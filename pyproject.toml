@@ -10,6 +10,7 @@ dependencies = [
     "uvicorn[standard]>=0.30",     # FastAPI を動かすサーバ
     "claude-agent-sdk>=0.1.0",     # Claude Code のエンジン
     "pydantic>=2.0",               # リクエスト/レスポンスの型定義
+    "python-dotenv>=1.0",          # .env ファイルの読み込み
 ]
 
 [build-system]
