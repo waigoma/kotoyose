@@ -1,0 +1,20 @@
+# Pythonプロジェクトの設定ファイル。
+# pip や uv が「このプロジェクトは何に依存しているか」を知るために読む。
+[project]
+name = "secretary-service"
+version = "0.1.0"
+description = "Claude Agent SDK を OpenAI 互換 API でラップする最小実装"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",              # Webフレームワーク
+    "uvicorn[standard]>=0.30",     # FastAPIを動かすサーバ
+    "claude-agent-sdk>=0.1.0",     # Claude Code のエンジン
+    "pydantic>=2.0",               # リクエスト/レスポンスの型定義
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["secretary"]
