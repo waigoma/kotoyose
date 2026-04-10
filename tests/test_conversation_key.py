@@ -55,3 +55,73 @@ def test_no_messages_and_no_header_returns_stateless():
     """メッセージなし・ヘッダなし → stateless キーを返す。"""
     key = derive_conversation_key(header_key=None, messages=[])
     assert key == "stateless"
+
+
+from secretary.conversation_key import (
+    derive_lookup_key,
+    derive_storage_key,
+)
+
+
+def _msg(role: str, content: str) -> ChatMessage:
+    return ChatMessage(role=role, content=content)
+
+
+# ── derive_lookup_key ──────────────────────────────────────────────
+
+def test_lookup_key_none_for_single_message():
+    messages = [_msg("user", "hello")]
+    assert derive_lookup_key(messages) is None
+
+
+def test_lookup_key_none_for_empty():
+    assert derive_lookup_key([]) is None
+
+
+def test_lookup_key_hashes_all_but_last():
+    messages = [
+        _msg("user", "hello"),
+        _msg("assistant", "hi!"),
+        _msg("user", "how are you?"),
+    ]
+    key = derive_lookup_key(messages)
+    assert key is not None
+    assert key.startswith("v2:")
+    assert len(key) > 5
+
+
+def test_lookup_key_equals_storage_key_of_previous_turn():
+    """Core invariant: turn N's lookup_key == turn N-1's storage_key."""
+    turn1_messages = [_msg("user", "hello")]
+    turn1_response = "hi!"
+    storage_key = derive_storage_key(turn1_messages, turn1_response)
+
+    turn2_messages = [
+        _msg("user", "hello"),
+        _msg("assistant", "hi!"),
+        _msg("user", "how are you?"),
+    ]
+    lookup_key = derive_lookup_key(turn2_messages)
+
+    assert lookup_key == storage_key
+
+
+def test_lookup_key_changes_when_history_differs():
+    messages_a = [_msg("user", "hello"), _msg("assistant", "hi!"), _msg("user", "q")]
+    messages_b = [_msg("user", "hey"),   _msg("assistant", "yo!"), _msg("user", "q")]
+    assert derive_lookup_key(messages_a) != derive_lookup_key(messages_b)
+
+
+# ── derive_storage_key ────────────────────────────────────────────
+
+def test_storage_key_has_v2_prefix():
+    messages = [_msg("user", "hello")]
+    key = derive_storage_key(messages, "hi!")
+    assert key.startswith("v2:")
+
+
+def test_storage_key_changes_with_different_response():
+    messages = [_msg("user", "hello")]
+    key1 = derive_storage_key(messages, "hi!")
+    key2 = derive_storage_key(messages, "hey there!")
+    assert key1 != key2
