@@ -5,24 +5,23 @@
 
 defaults:
   # どのモデルにも一致しない場合のデフォルト設定
-  setting_sources: [project]        # user: ~/.claude/, project: ./.claude/
-  cwd: ~/secretary-workspace        # Claude の作業ディレクトリ
-  deny: []                          # 拒否するツールパターン (空 = 制限なし)
-  # config_dir: ~/.claude-secretary  # CLAUDE_CONFIG_DIR を上書き。
-  #                                  # 設定すると ~/.claude/CLAUDE.md の auto-discovery を遮断できる。
-  #                                  # 事前に以下を実行: mkdir -p ~/.claude-secretary &&
-  #                                  #   ln -s ~/.claude/.credentials.json ~/.claude-secretary/
+  # setting_sources を省略 (None) すると ~/.claude/CLAUDE.md が読まれない
+  # setting_sources: [project]   # 必要な場合のみ指定
+  cwd: ~/secretary-workspace     # Claude の作業ディレクトリ
+  deny: []                       # 拒否するツールパターン (空 = 制限なし)
+  system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
 
 models:
   secretary-chat:
-    setting_sources: [project]
-    cwd: ~/secretary-workspace        # この cwd に .claude/CLAUDE.md を置くとユーザー設定を上書きできる
-    config_dir: ~/.claude-secretary   # 個人 CLAUDE.md を遮断 (要: 上記 mkdir/ln -s)
+    cwd: ~/secretary-workspace
+    # system_prompt_files で任意の CLAUDE.md を読み込める
+    # system_prompt_files:
+    #   - ~/.claude-myspace/CLAUDE.md
     deny:
-      - "Bash(rm -rf*)"             # 危険な削除コマンドを拒否
-      - "Bash(curl*)"               # 外部通信を制限
+      - "Bash(rm -rf*)"          # 危険な削除コマンドを拒否
+      - "Bash(curl*)"            # 外部通信を制限
       - "Bash(wget*)"
-      - "Write(/etc/*)"             # /etc への書き込みを拒否
+      - "Write(/etc/*)"          # /etc への書き込みを拒否
 
   secretary-dev:
     setting_sources: [user, project]  # 個人設定も読む (CLAUDE.md も読まれる)
