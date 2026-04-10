@@ -1,0 +1,90 @@
+"""
+ストリーミング SSE チャンクのフォーマット検証テスト。
+
+SDK の stream_claude をモックし、StreamingResponse が
+正しい SSE 形式 (data: {...}\n\n) を出力するかを確認する。
+"""
+
+import json
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from httpx import AsyncClient, ASGITransport
+
+from secretary.app import app
+
+
+async def _fake_stream(client, prompt: str):
+    for chunk in ["Hello", ", ", "world!"]:
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_streaming_sse_format():
+    """stream=true で SSE 行が正しい形式で返る。"""
+    with (
+        patch("secretary.routes.chat.get_or_resume_client") as mock_resume,
+        patch("secretary.routes.chat.stream_claude", new=_fake_stream),
+        patch("secretary.routes.chat._rotate_hash_key", new=AsyncMock()),
+    ):
+        mock_resume.return_value = (AsyncMock(), False)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            async with ac.stream(
+                "POST",
+                "/v1/chat/completions",
+                json={
+                    "model": "secretary-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            ) as response:
+                assert response.status_code == 200
+                assert "text/event-stream" in response.headers["content-type"]
+
+                lines = []
+                async for line in response.aiter_lines():
+                    if line:
+                        lines.append(line)
+
+    # Filter data lines
+    data_lines = [l for l in lines if l.startswith("data: ")]
+    assert len(data_lines) >= 3  # at least: first chunk, content chunks, [DONE]
+
+    # Last data line must be [DONE]
+    assert data_lines[-1] == "data: [DONE]"
+
+    # All non-[DONE] data lines must be valid JSON
+    for line in data_lines[:-1]:
+        payload = json.loads(line[len("data: "):])
+        assert "choices" in payload
+        assert payload["object"] == "chat.completion.chunk"
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_still_works():
+    """stream=false (デフォルト) で通常の JSON レスポンスが返る。"""
+    with (
+        patch("secretary.routes.chat.get_or_resume_client") as mock_resume,
+        patch("secretary.routes.chat.ask_claude", new=AsyncMock(return_value="hi!")),
+        patch("secretary.routes.chat._rotate_hash_key", new=AsyncMock()),
+    ):
+        mock_resume.return_value = (AsyncMock(), False)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "secretary-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["object"] == "chat.completion"
+        assert body["choices"][0]["message"]["content"] == "hi!"
