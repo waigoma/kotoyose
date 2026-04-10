@@ -1,0 +1,30 @@
+# Secretary Service モデル設定
+# このファイルをコピーして config.yml を作成してください (gitignore 対象)
+# SECRETARY_CONFIG 環境変数でパスを変更できます
+# models のキーが /v1/models エンドポイントで返るモデル一覧になります
+
+defaults:
+  # どのモデルにも一致しない場合のデフォルト設定
+  setting_sources: [project]        # user: ~/.claude/, project: ./.claude/
+  cwd: ~/secretary-workspace        # Claude の作業ディレクトリ
+  deny: []                          # 拒否するツールパターン (空 = 制限なし)
+  # config_dir: ~/.claude-secretary  # CLAUDE_CONFIG_DIR を上書き。
+  #                                  # 設定すると ~/.claude/CLAUDE.md の auto-discovery を遮断できる。
+  #                                  # 事前に以下を実行: mkdir -p ~/.claude-secretary &&
+  #                                  #   ln -s ~/.claude/.credentials.json ~/.claude-secretary/
+
+models:
+  secretary-chat:
+    setting_sources: [project]
+    cwd: ~/secretary-workspace
+    config_dir: ~/.claude-secretary   # 個人 CLAUDE.md を遮断 (要: 上記 mkdir/ln -s)
+    deny:
+      - "Bash(rm -rf*)"             # 危険な削除コマンドを拒否
+      - "Bash(curl*)"               # 外部通信を制限
+      - "Bash(wget*)"
+      - "Write(/etc/*)"             # /etc への書き込みを拒否
+
+  secretary-dev:
+    setting_sources: [user, project]  # 個人設定も読む (CLAUDE.md も読まれる)
+    cwd: ~/dev-workspace
+    deny: []                          # 開発用: 制限なし
