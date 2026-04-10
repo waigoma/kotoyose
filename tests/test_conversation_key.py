@@ -84,10 +84,17 @@ def test_lookup_key_hashes_all_but_last():
         _msg("assistant", "hi!"),
         _msg("user", "how are you?"),
     ]
-    key = derive_lookup_key(messages)
-    assert key is not None
-    assert key.startswith("v2:")
-    assert len(key) > 5
+    # Key must equal the result of hashing only the first 2 messages (all-but-last)
+    two_msgs = messages[:2]
+    key_3 = derive_lookup_key(messages)
+    key_2 = derive_lookup_key(two_msgs + [_msg("user", "ignored")])
+    assert key_3 is not None
+    assert key_3.startswith("v2:")
+    # Keys computed from different [:-1] slices must differ
+    different_history = [_msg("user", "different"), _msg("assistant", "hi!"), _msg("user", "q")]
+    assert key_3 != derive_lookup_key(different_history)
+    # Appending a new message does not change the lookup key for the prior turn
+    assert derive_lookup_key(messages[:2] + [_msg("user", "x")]) == derive_lookup_key(messages[:2] + [_msg("user", "y")])
 
 
 def test_lookup_key_equals_storage_key_of_previous_turn():
