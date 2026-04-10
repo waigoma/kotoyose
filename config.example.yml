@@ -16,7 +16,7 @@ defaults:
 models:
   secretary-chat:
     setting_sources: [project]
-    cwd: ~/secretary-workspace
+    cwd: ~/secretary-workspace        # この cwd に .claude/CLAUDE.md を置くとユーザー設定を上書きできる
     config_dir: ~/.claude-secretary   # 個人 CLAUDE.md を遮断 (要: 上記 mkdir/ln -s)
     deny:
       - "Bash(rm -rf*)"             # 危険な削除コマンドを拒否
