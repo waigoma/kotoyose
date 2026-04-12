@@ -1,21 +1,23 @@
 """
 config.yml の読み込みと ClaudeAgentOptions 生成テスト。
 """
+import json
 import os
 import textwrap
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import patch, mock_open
 
 import pytest
 
-from secretary.config import _load_yaml_config, build_options, ModelPreset, SecretaryConfig
+from secretary.config import _load_yaml_config, build_options, _get_oauth_token, ModelPreset, SecretaryConfig
 
 
 def test_defaults_when_no_config(tmp_path):
     """YAML ファイルがない場合はデフォルト preset が使われる。"""
     with patch.dict(os.environ, {"SECRETARY_CONFIG": str(tmp_path / "nonexistent.yml")}):
         config = _load_yaml_config()
-    # setting_sources のデフォルトは None (CLAUDE.md auto-discovery 無効)
-    assert config.defaults.setting_sources is None
+    # bare のデフォルトは True (--bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化)
+    assert config.defaults.bare is True
     assert config.defaults.deny == []
     assert config.defaults.system_prompt_files == []
 
@@ -25,7 +27,7 @@ def test_model_preset_override(tmp_path):
     yaml_content = textwrap.dedent("""
         models:
           secretary-chat:
-            setting_sources: [user, project]
+            bare: false
             deny:
               - "Bash(rm -rf*)"
     """)
@@ -34,7 +36,7 @@ def test_model_preset_override(tmp_path):
     with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("secretary-chat")
-    assert preset.setting_sources == ["user", "project"]
+    assert preset.bare is False
     assert "Bash(rm -rf*)" in preset.deny
 
 
@@ -42,7 +44,7 @@ def test_unknown_model_falls_back_to_defaults(tmp_path):
     """未知モデルは defaults が使われる。"""
     yaml_content = textwrap.dedent("""
         defaults:
-          setting_sources: [project]
+          bare: true
           deny: ["Bash(curl*)"]
     """)
     yaml_file = tmp_path / "config.yml"
@@ -50,7 +52,7 @@ def test_unknown_model_falls_back_to_defaults(tmp_path):
     with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("unknown-model")
-    assert preset.setting_sources == ["project"]
+    assert preset.bare is True
     assert "Bash(curl*)" in preset.deny
 
 
@@ -89,7 +91,7 @@ def test_deny_list_passed_to_disallowed_tools(tmp_path):
 def test_permission_mode_always_bypass(tmp_path):
     """permission_mode は常に bypassPermissions。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  setting_sources: [project]\n")
+    yaml_file.write_text("defaults:\n  bare: true\n")
     with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("secretary.config._config", config):
@@ -97,12 +99,12 @@ def test_permission_mode_always_bypass(tmp_path):
     assert opts.permission_mode == "bypassPermissions"
 
 
-def test_setting_sources_configurable(tmp_path):
-    """setting_sources が YAML から設定される。"""
+def test_bare_false_omits_flag(tmp_path):
+    """bare: false のモデルは --bare を extra_args に含まない。"""
     yaml_content = textwrap.dedent("""
         models:
           secretary-dev:
-            setting_sources: [user, project]
+            bare: false
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
@@ -110,18 +112,123 @@ def test_setting_sources_configurable(tmp_path):
         config = _load_yaml_config()
     with patch("secretary.config._config", config):
         opts = build_options("secretary-dev")
-    assert opts.setting_sources == ["user", "project"]
+    # bare: false → --bare を渡さない → 個人設定 (CLAUDE.md/MCP/skills) が有効
+    assert "bare" not in (opts.extra_args or {})
 
 
-def test_setting_sources_none_disables_claude_md(tmp_path):
-    """setting_sources を省略すると None になり、CLAUDE.md auto-discovery が無効になる。"""
+def test_bare_true_adds_flag(tmp_path):
+    """bare: true (デフォルト) は --bare を extra_args に設定し、CLAUDE.md 自動検出を無効化する。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  cwd: ~/secretary-workspace\n")
     with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    # 認証環境変数とcredentialsファイルをモック (env 注入のテスト対象外)
+    with patch("secretary.config._config", config), \
+         patch("secretary.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
-    assert opts.setting_sources is None
+    # bare: true (default) → extra_args に bare: None が入る (= --bare フラグ)
+    assert opts.extra_args == {"bare": None}
+
+
+# ── 認証 env 注入テスト ─────────────────────────────────────────────
+
+
+def test_auth_token_injected_from_anthropic_auth_token(tmp_path):
+    """ANTHROPIC_AUTH_TOKEN が設定されていれば ANTHROPIC_API_KEY として注入される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-auth", "ANTHROPIC_API_KEY": ""}):
+        opts = build_options("any-model")
+    assert opts.env.get("ANTHROPIC_API_KEY") == "tok-auth"
+
+
+def test_auth_token_injected_from_anthropic_api_key(tmp_path):
+    """ANTHROPIC_API_KEY が設定されていればそのまま注入される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "sk-ant-xxx"}):
+        opts = build_options("any-model")
+    assert opts.env.get("ANTHROPIC_API_KEY") == "sk-ant-xxx"
+
+
+def test_auth_token_from_oauth_credentials(tmp_path):
+    """環境変数未設定時は credentials.json の OAuth トークンが注入される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config), \
+         patch("secretary.config._get_oauth_token", return_value="oauth-access-token"), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}):
+        opts = build_options("any-model")
+    assert opts.env.get("ANTHROPIC_API_KEY") == "oauth-access-token"
+
+
+def test_anthropic_base_url_forwarded(tmp_path):
+    """ANTHROPIC_BASE_URL が設定されていれば env に転送される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config), \
+         patch("secretary.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {
+             "ANTHROPIC_BASE_URL": "https://proxy.example.com",
+             "ANTHROPIC_AUTH_TOKEN": "",
+             "ANTHROPIC_API_KEY": "",
+         }):
+        opts = build_options("any-model")
+    assert opts.env.get("ANTHROPIC_BASE_URL") == "https://proxy.example.com"
+
+
+def test_bare_false_skips_auth_env(tmp_path):
+    """bare: false のモデルは認証 env を注入しない。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          secretary-dev:
+            bare: false
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config):
+        opts = build_options("secretary-dev")
+    assert opts.env == {}
+
+
+# ── _get_oauth_token テスト ────────────────────────────────────────
+
+
+def test_get_oauth_token_valid(tmp_path):
+    """期限内のトークンはそのまま返す。"""
+    import time
+    creds = {
+        "claudeAiOauth": {
+            "accessToken": "valid-token",
+            "expiresAt": int((time.time() + 3600) * 1000),
+            "refreshToken": "refresh-tok",
+        }
+    }
+    creds_path = tmp_path / ".credentials.json"
+    creds_path.write_text(json.dumps(creds))
+    with patch("secretary.config._CREDENTIALS_PATH", creds_path):
+        token = _get_oauth_token()
+    assert token == "valid-token"
+
+
+def test_get_oauth_token_no_credentials_file(tmp_path):
+    """credentials.json が存在しない場合は None を返す。"""
+    with patch("secretary.config._CREDENTIALS_PATH", tmp_path / "nonexistent.json"):
+        token = _get_oauth_token()
+    assert token is None
 
 
 def test_system_prompt_files_appended(tmp_path):

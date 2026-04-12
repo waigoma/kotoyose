@@ -5,8 +5,9 @@
 
 defaults:
   # どのモデルにも一致しない場合のデフォルト設定
-  # setting_sources を省略 (None) すると ~/.claude/CLAUDE.md が読まれない
-  # setting_sources: [project]   # 必要な場合のみ指定
+  # bare: true がデフォルト → CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
+  # 全てこの config.yml で明示的に制御する
+  bare: true
   cwd: ~/secretary-workspace     # Claude の作業ディレクトリ
   deny: []                       # 拒否するツールパターン (空 = 制限なし)
   system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
@@ -24,6 +25,6 @@ models:
       - "Write(/etc/*)"          # /etc への書き込みを拒否
 
   secretary-dev:
-    setting_sources: [user, project]  # 個人設定も読む (CLAUDE.md も読まれる)
+    bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
     cwd: ~/dev-workspace
     deny: []                          # 開発用: 制限なし
