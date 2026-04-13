@@ -280,3 +280,86 @@ def test_system_prompt_files_missing_file_skipped(tmp_path):
         opts = build_options("test-model")
     # append キーなし (空ファイルリスト = スキップ)
     assert "append" not in opts.system_prompt
+
+
+# ── MCP サーバー設定テスト ─────────────────────────────────────────────
+
+
+def test_mcp_servers_default_empty():
+    """mcp_servers のデフォルトは空 dict。"""
+    preset = ModelPreset()
+    assert preset.mcp_servers == {}
+
+
+def test_mcp_servers_http_config(tmp_path):
+    """HTTP 型の MCP サーバーが config から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            mcp_servers:
+              mem0:
+                type: http
+                url: "http://localhost:3001/mcp"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("test-model")
+    assert "mem0" in preset.mcp_servers
+    assert preset.mcp_servers["mem0"]["type"] == "http"
+    assert preset.mcp_servers["mem0"]["url"] == "http://localhost:3001/mcp"
+
+
+def test_mcp_servers_stdio_config(tmp_path):
+    """stdio 型の MCP サーバーが config から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            mcp_servers:
+              local-tool:
+                command: "npx"
+                args: ["-y", "some-mcp-server"]
+                env:
+                  API_KEY: "test-key"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("test-model")
+    assert preset.mcp_servers["local-tool"]["command"] == "npx"
+    assert preset.mcp_servers["local-tool"]["args"] == ["-y", "some-mcp-server"]
+    assert preset.mcp_servers["local-tool"]["env"]["API_KEY"] == "test-key"
+
+
+def test_mcp_servers_passed_to_options(tmp_path):
+    """mcp_servers が ClaudeAgentOptions に正しく渡される。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            mcp_servers:
+              mem0:
+                type: http
+                url: "http://localhost:3001/mcp"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config):
+        opts = build_options("test-model")
+    assert opts.mcp_servers == {"mem0": {"type": "http", "url": "http://localhost:3001/mcp"}}
+
+
+def test_mcp_servers_empty_when_not_configured(tmp_path):
+    """mcp_servers 未設定のモデルは空 dict が渡される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config), \
+         patch("secretary.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        opts = build_options("any-model")
+    assert opts.mcp_servers == {}

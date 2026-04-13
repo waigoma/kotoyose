@@ -1,0 +1,326 @@
+# Secretary Service 利用ガイド
+
+Secretary Service は Claude を OpenAI 互換 API でラップする AI 実行ハーネスです。
+Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
+
+---
+
+## 1. エンドポイント一覧
+
+| メソッド | パス | 説明 |
+|----------|------|------|
+| POST | `/v1/chat/completions` | チャット補完 (メイン) |
+| GET | `/v1/models` | モデル一覧 |
+| GET | `/health` | ヘルスチェック |
+| GET | `/docs` | Swagger UI (対話的 API ドキュメント) |
+| GET | `/openapi.json` | OpenAPI スキーマ (JSON) |
+
+---
+
+## 2. 認証
+
+`SECRETARY_TOKEN` 環境変数が設定されている場合、全リクエストに Bearer トークンが必要です。
+
+```
+Authorization: Bearer <SECRETARY_TOKEN>
+```
+
+未設定時は認証なし (開発用)。
+
+---
+
+## 3. curl からの呼び出し
+
+### 3.1 通常の会話 (同期)
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "secretary-chat",
+    "messages": [
+      {"role": "user", "content": "今日のタスク整理を手伝って"}
+    ]
+  }'
+```
+
+### 3.2 ストリーミング
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Content-Type: application/json" \
+  --no-buffer \
+  -d '{
+    "model": "secretary-chat",
+    "messages": [
+      {"role": "user", "content": "長めの回答をストリーミングで"}
+    ],
+    "stream": true
+  }'
+```
+
+SSE (Server-Sent Events) 形式で `data: {...}` が順次返されます。
+最後に `data: [DONE]` が送信されます。
+
+### 3.3 会話キー指定 (セッション継続)
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "X-Conversation-Key: my-session-001" \
+  -d '{
+    "model": "secretary-chat",
+    "messages": [
+      {"role": "user", "content": "さっきの続きだけど..."}
+    ]
+  }'
+```
+
+同じ `X-Conversation-Key` を使えば、前回の会話文脈を引き継ぎます。
+
+---
+
+## 4. n8n からの呼び出し
+
+### 4.1 HTTP Request ノードの設定
+
+| 項目 | 値 |
+|------|-----|
+| Method | POST |
+| URL | `http://<secretary-host>:8000/v1/chat/completions` |
+| Authentication | Header Auth |
+| Header Name | `Authorization` |
+| Header Value | `Bearer <SECRETARY_TOKEN>` |
+| Body Content Type | JSON |
+
+### 4.2 Body (JSON)
+
+```json
+{
+  "model": "secretary-chat",
+  "messages": [
+    {
+      "role": "user",
+      "content": "{{ $json.message }}"
+    }
+  ]
+}
+```
+
+### 4.3 cron トリガー + HTTP Request の接続例
+
+```
+[Cron Trigger] → [HTTP Request]
+  毎朝 8:00          POST /v1/chat/completions
+```
+
+**Cron Trigger 設定:**
+- Mode: Every Day
+- Hour: 8
+- Minute: 0
+
+**HTTP Request Body:**
+
+```json
+{
+  "model": "secretary-news",
+  "messages": [
+    {
+      "role": "user",
+      "content": "今日の主要ニュースを要約してください"
+    }
+  ]
+}
+```
+
+**ヘッダ追加 (Send Headers → Add Header):**
+
+| Name | Value |
+|------|-------|
+| `X-Conversation-Key` | `cron:morning-briefing:{{ $now.format('yyyy-MM-dd') }}` |
+
+---
+
+## 5. Discord webhook (n8n 経由)
+
+Discord bot を常駐させず、webhook で n8n が中継するアーキテクチャです。
+
+### 5.1 フロー
+
+```
+[Discord Trigger] → [Function] → [HTTP Request] → [Discord (Send)]
+  webhook 受信      メッセージ加工    Secretary 呼出     応答返却
+```
+
+### 5.2 Discord Trigger 設定
+
+n8n の Discord Trigger ノードで webhook を受信します。
+
+### 5.3 Function ノード (メッセージ加工)
+
+```javascript
+// Discord の webhook payload からメッセージとチャンネル ID を抽出
+const channelId = $input.first().json.channel_id;
+const message = $input.first().json.content;
+
+return {
+  json: {
+    model: "secretary-chat",
+    messages: [
+      { role: "user", content: message }
+    ],
+    headers: {
+      "X-Conversation-Key": `discord:channel:${channelId}`
+    }
+  }
+};
+```
+
+### 5.4 HTTP Request ノード
+
+| 項目 | 値 |
+|------|-----|
+| URL | `http://<secretary-host>:8000/v1/chat/completions` |
+| Headers | `X-Conversation-Key: {{ $json.headers["X-Conversation-Key"] }}` |
+| Body | `{ "model": "{{ $json.model }}", "messages": {{ $json.messages }} }` |
+
+### 5.5 Discord Send ノード
+
+HTTP Request の応答から `choices[0].message.content` を取り出して Discord に返します。
+
+---
+
+## 6. Open WebUI からの接続
+
+### 6.1 設定
+
+1. Open WebUI の Settings → Connections を開く
+2. OpenAI API の接続を追加:
+   - **API Base URL**: `http://<secretary-host>:8000/v1`
+   - **API Key**: `<SECRETARY_TOKEN>`
+3. 保存後、モデル選択で `secretary-chat` などが表示される
+
+### 6.2 動作
+
+- Open WebUI は `X-Conversation-Key` ヘッダを送らない
+- Secretary Service は messages 履歴のハッシュで会話を自動追跡 (v2 ハッシュパス)
+- ストリーミング (`stream: true`) に対応済み
+
+---
+
+## 7. MCP サーバーの設定
+
+`config.yml` でモデルごとに MCP サーバーを宣言できます。
+Claude SDK が起動時に MCP サーバーへ接続します。
+
+### 7.1 HTTP / SSE 型
+
+```yaml
+models:
+  secretary-chat:
+    mcp_servers:
+      mem0:
+        type: http
+        url: "http://mem0-host:3001/mcp"
+      memU:
+        type: sse
+        url: "http://memu-host:3002/sse"
+```
+
+### 7.2 stdio 型
+
+```yaml
+models:
+  secretary-dev:
+    mcp_servers:
+      filesystem:
+        command: "npx"
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/docs"]
+      custom-tool:
+        command: "python"
+        args: ["my_mcp_server.py"]
+        env:
+          API_KEY: "xxx"
+```
+
+### 7.3 対応する MCP サーバータイプ
+
+| type | 説明 | 必須フィールド |
+|------|------|-------------|
+| `http` | HTTP Streamable トランスポート | `url` |
+| `sse` | SSE トランスポート | `url` |
+| (省略) | stdio トランスポート | `command` |
+
+`headers` (dict) を追加で指定可能 (http / sse のみ)。
+`env` (dict) を追加で指定可能 (stdio のみ)。
+
+---
+
+## 8. 会話キーの設計ガイド
+
+会話キーはセッションを一意に識別する文字列です。
+推奨フォーマット: `<source>:<scope>:<id>`
+
+### 例
+
+| 用途 | 会話キー例 |
+|------|-----------|
+| Discord チャンネル | `discord:channel:123456789` |
+| Discord スレッド | `discord:thread:987654321` |
+| cron: 朝のブリーフィング | `cron:morning-briefing:2026-04-13` |
+| cron: 日記壁打ち | `cron:journal:2026-04-13` |
+| 手動タスク | `task:deploy-review:001` |
+
+### ルール
+
+- **ヘッダあり**: `X-Conversation-Key` の値がそのままセッションキーになる
+- **ヘッダなし**: messages 履歴のハッシュで自動生成 (Open WebUI 用)
+- 同じキー → 同じ Claude セッションに接続 (会話継続)
+- 異なるキー → 別のセッション (新規会話)
+
+---
+
+## 9. レスポンス形式
+
+### 9.1 成功 (200)
+
+```json
+{
+  "id": "chatcmpl-abc123def456",
+  "object": "chat.completion",
+  "created": 1712707200,
+  "model": "secretary-chat",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "承知しました。今日のタスクを整理しましょう。"
+      },
+      "finish_reason": "stop"
+    }
+  ]
+}
+```
+
+### 9.2 エラー
+
+```json
+{
+  "error": {
+    "message": "Claude SDK error: connection refused",
+    "type": "internal_error",
+    "request_id": "req_abc12345"
+  }
+}
+```
+
+| コード | 意味 |
+|--------|------|
+| 400 | リクエスト不正 (messages 空など) |
+| 401 | 認証失敗 |
+| 500 | Claude SDK 内部エラー |
+| 503 | Claude SDK 接続失敗 |

@@ -11,6 +11,7 @@ defaults:
   cwd: ~/secretary-workspace     # Claude の作業ディレクトリ
   deny: []                       # 拒否するツールパターン (空 = 制限なし)
   system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
+  mcp_servers: {}                # MCP サーバー設定 (空 = なし)
 
 models:
   secretary-chat:
@@ -23,6 +24,20 @@ models:
       - "Bash(curl*)"            # 外部通信を制限
       - "Bash(wget*)"
       - "Write(/etc/*)"          # /etc への書き込みを拒否
+
+    # MCP サーバーの設定例:
+    # mcp_servers:
+    #   mem0:                        # サーバー名 (任意)
+    #     type: http                 # http | sse | stdio
+    #     url: "http://mem0-host:3001/mcp"
+    #   memU:
+    #     type: http
+    #     url: "http://memu-host:3002/mcp"
+    #   local-tool:                  # stdio 型の例
+    #     command: "npx"
+    #     args: ["-y", "some-mcp-server"]
+    #     env:
+    #       API_KEY: "xxx"
 
   secretary-dev:
     bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
