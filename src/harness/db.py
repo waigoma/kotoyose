@@ -1,0 +1,105 @@
+"""
+Postgres セッション永続化モジュール。
+
+harness.sessions テーブルへの CRUD を担当する。
+DATABASE_URL が未設定の場合は全操作が no-op になり、
+インメモリセッションのみで動作する。
+
+テーブル定義 (初回起動時に自動作成):
+    CREATE SCHEMA IF NOT EXISTS harness;
+    CREATE TABLE IF NOT EXISTS harness.sessions (
+        conversation_key  TEXT PRIMARY KEY,
+        claude_session_id TEXT NOT NULL,
+        model             TEXT NOT NULL,
+        created_at        TIMESTAMPTZ DEFAULT NOW(),
+        last_used_at      TIMESTAMPTZ DEFAULT NOW(),
+        metadata          JSONB DEFAULT '{}'::jsonb
+    );
+"""
+
+from __future__ import annotations
+
+import asyncpg
+
+from .config import DATABASE_URL
+from .logging_setup import log
+
+_pool: asyncpg.Pool | None = None
+
+
+async def init_db() -> None:
+    """接続プールを作成してテーブルを初期化する。起動時に1回呼ぶ。"""
+    global _pool
+    if DATABASE_URL is None:
+        log.warning("db.skipped", reason="DATABASE_URL not set — in-memory only")
+        return
+
+    _pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
+    async with _pool.acquire() as conn:
+        await conn.execute("""
+            CREATE SCHEMA IF NOT EXISTS harness;
+            CREATE TABLE IF NOT EXISTS harness.sessions (
+                conversation_key  TEXT PRIMARY KEY,
+                claude_session_id TEXT NOT NULL,
+                model             TEXT NOT NULL,
+                created_at        TIMESTAMPTZ DEFAULT NOW(),
+                last_used_at      TIMESTAMPTZ DEFAULT NOW(),
+                metadata          JSONB DEFAULT '{}'::jsonb
+            );
+            CREATE INDEX IF NOT EXISTS sessions_last_used
+                ON harness.sessions (last_used_at DESC);
+        """)
+    log.info("db.ready")
+
+
+async def close_db() -> None:
+    """接続プールを閉じる。シャットダウン時に呼ぶ。"""
+    global _pool
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
+
+
+async def upsert_session(
+    conversation_key: str,
+    claude_session_id: str,
+    model: str,
+) -> None:
+    """セッション情報を upsert する。DB 未設定時は no-op。"""
+    if _pool is None:
+        return
+    await _pool.execute(
+        """
+        INSERT INTO harness.sessions
+            (conversation_key, claude_session_id, model, last_used_at)
+        VALUES ($1, $2, $3, NOW())
+        ON CONFLICT (conversation_key)
+        DO UPDATE SET
+            claude_session_id = EXCLUDED.claude_session_id,
+            model             = EXCLUDED.model,
+            last_used_at      = NOW()
+        """,
+        conversation_key,
+        claude_session_id,
+        model,
+    )
+
+
+async def lookup_session(conversation_key: str) -> str | None:
+    """conversation_key から claude_session_id を引く。無ければ None。
+
+    UPDATE ... RETURNING で lookup と last_used_at 更新を1クエリに統合し、
+    TOCTOU (time-of-check/time-of-use) の競合を回避する。
+    """
+    if _pool is None:
+        return None
+    row = await _pool.fetchrow(
+        """
+        UPDATE harness.sessions
+        SET last_used_at = NOW()
+        WHERE conversation_key = $1
+        RETURNING claude_session_id
+        """,
+        conversation_key,
+    )
+    return row["claude_session_id"] if row else None

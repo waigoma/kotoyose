@@ -5,4 +5,4 @@
   uvicorn main:app --reload
 """
 
-from secretary.app import app  # noqa: F401
+from harness.app import app  # noqa: F401

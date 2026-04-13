@@ -1,0 +1,119 @@
+"""
+FastAPI アプリケーションの組み立て。
+
+起動時: structlog 設定 → DB 初期化 → TTL タスク開始
+終了時: TTL タスク停止 → 全セッション切断 → DB 接続プール解放
+"""
+
+import asyncio
+
+import structlog
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from .config import SESSION_TTL_SECONDS
+from .db import close_db, init_db
+from .logging_setup import configure_logging
+from .middleware import RequestIDMiddleware
+from .models import ErrorDetail, ErrorResponse
+from .routes import chat, health, models_api
+from .session import evict_expired_sessions, sessions, session_last_used
+
+log = structlog.get_logger()
+
+_TTL_CHECK_INTERVAL = 60  # seconds
+
+
+async def _ttl_loop() -> None:
+    """TTL 超過セッションを定期的に evict する。"""
+    while True:
+        await asyncio.sleep(_TTL_CHECK_INTERVAL)
+        await evict_expired_sessions(SESSION_TTL_SECONDS)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """アプリの起動/終了フック。"""
+    configure_logging()
+    await init_db()
+    ttl_task = asyncio.create_task(_ttl_loop())
+    log.info("app.started")
+    try:
+        yield
+    finally:
+        ttl_task.cancel()
+        try:
+            await ttl_task
+        except asyncio.CancelledError:
+            pass
+        for key, client in list(sessions.items()):
+            try:
+                await client.disconnect()
+            except Exception as e:
+                log.warning(
+                    "session.disconnect.failed",
+                    conversation_key=key,
+                    error=str(e),
+                )
+        sessions.clear()
+        session_last_used.clear()
+        await close_db()
+        log.info("app.stopped")
+
+
+app = FastAPI(
+    title="Secretary Service",
+    description=(
+        "Claude を OpenAI 互換 API でラップする AI 実行ハーネス。\n\n"
+        "Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。\n\n"
+        "## 認証\n\n"
+        "`Authorization: Bearer <HARNESS_TOKEN>` ヘッダが必要です。\n"
+        "`HARNESS_TOKEN` 環境変数未設定時は認証なし (開発用)。\n\n"
+        "## 会話キー\n\n"
+        "- `X-Conversation-Key` ヘッダ: n8n / Discord / curl から明示指定\n"
+        "- ヘッダなし: messages 履歴のハッシュで自動生成 (Open WebUI 用)\n\n"
+        "## ストリーミング\n\n"
+        '`"stream": true` で SSE (Server-Sent Events) ストリーミング応答が利用可能です。'
+    ),
+    version="0.2.0",
+    lifespan=lifespan,
+)
+app.add_middleware(RequestIDMiddleware)
+app.include_router(health.router)
+app.include_router(models_api.router)
+app.include_router(chat.router)
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """HTTPException を OpenAI 互換エラー形式で返す。"""
+    request_id = getattr(request.state, "request_id", "unknown")
+    log.warning("http.error", status_code=exc.status_code, detail=exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=ErrorResponse(
+            error=ErrorDetail(
+                message=str(exc.detail),
+                type="api_error",
+                request_id=request_id,
+            )
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    """未捕捉例外を 500 で返す。"""
+    request_id = getattr(request.state, "request_id", "unknown")
+    log.error("unhandled.exception", error=str(exc), exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content=ErrorResponse(
+            error=ErrorDetail(
+                message="Internal server error",
+                type="internal_error",
+                request_id=request_id,
+            )
+        ).model_dump(),
+    )

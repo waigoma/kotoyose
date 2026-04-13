@@ -9,12 +9,12 @@ from unittest.mock import patch, mock_open
 
 import pytest
 
-from secretary.config import _load_yaml_config, build_options, _get_oauth_token, ModelPreset, SecretaryConfig
+from harness.config import _load_yaml_config, build_options, _get_oauth_token, ModelPreset, HarnessConfig
 
 
 def test_defaults_when_no_config(tmp_path):
     """YAML ファイルがない場合はデフォルト preset が使われる。"""
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(tmp_path / "nonexistent.yml")}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "nonexistent.yml")}):
         config = _load_yaml_config()
     # bare のデフォルトは True (--bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化)
     assert config.defaults.bare is True
@@ -23,19 +23,19 @@ def test_defaults_when_no_config(tmp_path):
 
 
 def test_model_preset_override(tmp_path):
-    """models.secretary-chat が定義されていれば使われる。"""
+    """models.harness-chat が定義されていれば使われる。"""
     yaml_content = textwrap.dedent("""
         models:
-          secretary-chat:
+          harness-chat:
             bare: false
             deny:
               - "Bash(rm -rf*)"
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    preset = config.preset_for("secretary-chat")
+    preset = config.preset_for("harness-chat")
     assert preset.bare is False
     assert "Bash(rm -rf*)" in preset.deny
 
@@ -49,7 +49,7 @@ def test_unknown_model_falls_back_to_defaults(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("unknown-model")
     assert preset.bare is True
@@ -64,7 +64,7 @@ def test_cwd_tilde_expanded(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert not config.defaults.cwd.startswith("~")
     assert config.defaults.cwd.startswith("/")
@@ -79,9 +79,9 @@ def test_model_field_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
     assert opts.model == "claude-sonnet-4-5-20241022"
 
@@ -95,9 +95,9 @@ def test_model_field_default_none(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
     assert opts.model is None
 
@@ -113,9 +113,9 @@ def test_deny_list_passed_to_disallowed_tools(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
     assert opts.disallowed_tools == ["Bash(rm -rf*)", "Write(/etc/*)"]
 
@@ -124,9 +124,9 @@ def test_permission_mode_always_bypass(tmp_path):
     """permission_mode は常に bypassPermissions。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("any-model")
     assert opts.permission_mode == "bypassPermissions"
 
@@ -135,15 +135,15 @@ def test_bare_false_omits_flag(tmp_path):
     """bare: false のモデルは --bare を extra_args に含まない。"""
     yaml_content = textwrap.dedent("""
         models:
-          secretary-dev:
+          harness-dev:
             bare: false
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
-        opts = build_options("secretary-dev")
+    with patch("harness.config._config", config):
+        opts = build_options("harness-dev")
     # bare: false → --bare を渡さない → 個人設定 (CLAUDE.md/MCP/skills) が有効
     assert "bare" not in (opts.extra_args or {})
 
@@ -151,12 +151,12 @@ def test_bare_false_omits_flag(tmp_path):
 def test_bare_true_adds_flag(tmp_path):
     """bare: true (デフォルト) は --bare を extra_args に設定し、CLAUDE.md 自動検出を無効化する。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  cwd: ~/secretary-workspace\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    yaml_file.write_text("defaults:\n  cwd: ~/harness-workspace\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     # 認証環境変数とcredentialsファイルをモック (env 注入のテスト対象外)
-    with patch("secretary.config._config", config), \
-         patch("secretary.config._get_oauth_token", return_value=None), \
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     # bare: true (default) → extra_args に bare: None が入る (= --bare フラグ)
@@ -170,9 +170,9 @@ def test_auth_token_injected_from_anthropic_auth_token(tmp_path):
     """ANTHROPIC_AUTH_TOKEN が設定されていれば ANTHROPIC_API_KEY として注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config), \
+    with patch("harness.config._config", config), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-auth", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("any-model")
     assert opts.env.get("ANTHROPIC_API_KEY") == "tok-auth"
@@ -182,9 +182,9 @@ def test_auth_token_injected_from_anthropic_api_key(tmp_path):
     """ANTHROPIC_API_KEY が設定されていればそのまま注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config), \
+    with patch("harness.config._config", config), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "sk-ant-xxx"}):
         opts = build_options("any-model")
     assert opts.env.get("ANTHROPIC_API_KEY") == "sk-ant-xxx"
@@ -194,10 +194,10 @@ def test_auth_token_from_oauth_credentials(tmp_path):
     """環境変数未設定時は credentials.json の OAuth トークンが注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config), \
-         patch("secretary.config._get_oauth_token", return_value="oauth-access-token"), \
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value="oauth-access-token"), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("any-model")
     assert opts.env.get("ANTHROPIC_API_KEY") == "oauth-access-token"
@@ -207,10 +207,10 @@ def test_anthropic_base_url_forwarded(tmp_path):
     """ANTHROPIC_BASE_URL が設定されていれば env に転送される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config), \
-         patch("secretary.config._get_oauth_token", return_value=None), \
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {
              "ANTHROPIC_BASE_URL": "https://proxy.example.com",
              "ANTHROPIC_AUTH_TOKEN": "",
@@ -224,15 +224,15 @@ def test_bare_false_skips_auth_env(tmp_path):
     """bare: false のモデルは認証 env を注入しない。"""
     yaml_content = textwrap.dedent("""
         models:
-          secretary-dev:
+          harness-dev:
             bare: false
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
-        opts = build_options("secretary-dev")
+    with patch("harness.config._config", config):
+        opts = build_options("harness-dev")
     assert opts.env == {}
 
 
@@ -251,14 +251,14 @@ def test_get_oauth_token_valid(tmp_path):
     }
     creds_path = tmp_path / ".credentials.json"
     creds_path.write_text(json.dumps(creds))
-    with patch("secretary.config._CREDENTIALS_PATH", creds_path):
+    with patch("harness.config._CREDENTIALS_PATH", creds_path):
         token = _get_oauth_token()
     assert token == "valid-token"
 
 
 def test_get_oauth_token_no_credentials_file(tmp_path):
     """credentials.json が存在しない場合は None を返す。"""
-    with patch("secretary.config._CREDENTIALS_PATH", tmp_path / "nonexistent.json"):
+    with patch("harness.config._CREDENTIALS_PATH", tmp_path / "nonexistent.json"):
         token = _get_oauth_token()
     assert token is None
 
@@ -276,9 +276,9 @@ def test_system_prompt_files_appended(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
 
     assert opts.system_prompt is not None
@@ -289,9 +289,9 @@ def test_system_prompt_files_appended(tmp_path):
 
 def test_system_prompt_preset_always_set(tmp_path):
     """system_prompt_files が空でも SystemPromptPreset が設定される。"""
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(tmp_path / "none.yml")}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "none.yml")}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("any-model")
     assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
 
@@ -306,9 +306,9 @@ def test_system_prompt_files_missing_file_skipped(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
     # append キーなし (空ファイルリスト = スキップ)
     assert "append" not in opts.system_prompt
@@ -335,7 +335,7 @@ def test_mcp_servers_http_config(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert "mem0" in preset.mcp_servers
@@ -357,7 +357,7 @@ def test_mcp_servers_stdio_config(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert preset.mcp_servers["local-tool"]["command"] == "npx"
@@ -377,9 +377,9 @@ def test_mcp_servers_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config):
+    with patch("harness.config._config", config):
         opts = build_options("test-model")
     assert opts.mcp_servers == {"mem0": {"type": "http", "url": "http://localhost:3001/mcp"}}
 
@@ -388,10 +388,10 @@ def test_mcp_servers_empty_when_not_configured(tmp_path):
     """mcp_servers 未設定のモデルは空 dict が渡される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
-    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("secretary.config._config", config), \
-         patch("secretary.config._get_oauth_token", return_value=None), \
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.mcp_servers == {}

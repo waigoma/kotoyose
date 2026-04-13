@@ -1,6 +1,6 @@
-# Secretary Service 利用ガイド
+# Agent Harness Server 利用ガイド
 
-Secretary Service は Claude を OpenAI 互換 API でラップする AI 実行ハーネスです。
+Agent Harness Server は Claude を OpenAI 互換 API でラップする AI 実行ハーネスです。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ---
@@ -19,10 +19,10 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 
 ## 2. 認証
 
-`SECRETARY_TOKEN` 環境変数が設定されている場合、全リクエストに Bearer トークンが必要です。
+`HARNESS_TOKEN` 環境変数が設定されている場合、全リクエストに Bearer トークンが必要です。
 
 ```
-Authorization: Bearer <SECRETARY_TOKEN>
+Authorization: Bearer <HARNESS_TOKEN>
 ```
 
 未設定時は認証なし (開発用)。
@@ -35,10 +35,10 @@ Authorization: Bearer <SECRETARY_TOKEN>
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "secretary-chat",
+    "model": "harness-chat",
     "messages": [
       {"role": "user", "content": "今日のタスク整理を手伝って"}
     ]
@@ -49,11 +49,11 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
   -H "Content-Type: application/json" \
   --no-buffer \
   -d '{
-    "model": "secretary-chat",
+    "model": "harness-chat",
     "messages": [
       {"role": "user", "content": "長めの回答をストリーミングで"}
     ],
@@ -68,11 +68,11 @@ SSE (Server-Sent Events) 形式で `data: {...}` が順次返されます。
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $SECRETARY_TOKEN" \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
   -H "Content-Type: application/json" \
   -H "X-Conversation-Key: my-session-001" \
   -d '{
-    "model": "secretary-chat",
+    "model": "harness-chat",
     "messages": [
       {"role": "user", "content": "さっきの続きだけど..."}
     ]
@@ -90,17 +90,17 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 | 項目 | 値 |
 |------|-----|
 | Method | POST |
-| URL | `http://<secretary-host>:8000/v1/chat/completions` |
+| URL | `http://<harness-host>:8000/v1/chat/completions` |
 | Authentication | Header Auth |
 | Header Name | `Authorization` |
-| Header Value | `Bearer <SECRETARY_TOKEN>` |
+| Header Value | `Bearer <HARNESS_TOKEN>` |
 | Body Content Type | JSON |
 
 ### 4.2 Body (JSON)
 
 ```json
 {
-  "model": "secretary-chat",
+  "model": "harness-chat",
   "messages": [
     {
       "role": "user",
@@ -126,7 +126,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```json
 {
-  "model": "secretary-news",
+  "model": "harness-news",
   "messages": [
     {
       "role": "user",
@@ -168,7 +168,7 @@ const message = $input.first().json.content;
 
 return {
   json: {
-    model: "secretary-chat",
+    model: "harness-chat",
     messages: [
       { role: "user", content: message }
     ],
@@ -183,7 +183,7 @@ return {
 
 | 項目 | 値 |
 |------|-----|
-| URL | `http://<secretary-host>:8000/v1/chat/completions` |
+| URL | `http://<harness-host>:8000/v1/chat/completions` |
 | Headers | `X-Conversation-Key: {{ $json.headers["X-Conversation-Key"] }}` |
 | Body | `{ "model": "{{ $json.model }}", "messages": {{ $json.messages }} }` |
 
@@ -199,14 +199,14 @@ HTTP Request の応答から `choices[0].message.content` を取り出して Dis
 
 1. Open WebUI の Settings → Connections を開く
 2. OpenAI API の接続を追加:
-   - **API Base URL**: `http://<secretary-host>:8000/v1`
-   - **API Key**: `<SECRETARY_TOKEN>`
-3. 保存後、モデル選択で `secretary-chat` などが表示される
+   - **API Base URL**: `http://<harness-host>:8000/v1`
+   - **API Key**: `<HARNESS_TOKEN>`
+3. 保存後、モデル選択で `harness-chat` などが表示される
 
 ### 6.2 動作
 
 - Open WebUI は `X-Conversation-Key` ヘッダを送らない
-- Secretary Service は messages 履歴のハッシュで会話を自動追跡 (v2 ハッシュパス)
+- Agent Harness Server は messages 履歴のハッシュで会話を自動追跡 (v2 ハッシュパス)
 - ストリーミング (`stream: true`) に対応済み
 
 ---
@@ -220,7 +220,7 @@ Claude SDK が起動時に MCP サーバーへ接続します。
 
 ```yaml
 models:
-  secretary-chat:
+  harness-chat:
     mcp_servers:
       mem0:
         type: http
@@ -234,7 +234,7 @@ models:
 
 ```yaml
 models:
-  secretary-dev:
+  harness-dev:
     mcp_servers:
       filesystem:
         command: "npx"
@@ -292,7 +292,7 @@ models:
   "id": "chatcmpl-abc123def456",
   "object": "chat.completion",
   "created": 1712707200,
-  "model": "secretary-chat",
+  "model": "harness-chat",
   "choices": [
     {
       "index": 0,

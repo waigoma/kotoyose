@@ -1,4 +1,4 @@
-# Secretary Service (最小版)
+# Agent Harness Server (最小版)
 
 Claude Agent SDK を OpenAI 互換 API でラップしたもの。
 Open WebUI などの OpenAI 互換クライアントから叩ける。
@@ -21,17 +21,17 @@ pip install -e .
 
 # 3. 環境変数を設定 (作業ディレクトリの指定だけ)
 cp .env.example .env
-# .env を編集して SECRETARY_CWD を自分の環境に合わせる
+# .env を編集して HARNESS_CWD を自分の環境に合わせる
 set -a; source .env; set +a
 
 # 4. 作業ディレクトリを作る (まだ無ければ)
-mkdir -p "$SECRETARY_CWD"
+mkdir -p "$HARNESS_CWD"
 ```
 
 ## 起動
 
 ```bash
-uvicorn secretary.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn harness.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 ## 動作確認
@@ -47,7 +47,7 @@ curl http://localhost:8000/v1/models
 curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "secretary-chat",
+    "model": "harness-chat",
     "messages": [{"role": "user", "content": "自己紹介してください"}]
   }'
 ```
@@ -60,7 +60,7 @@ Open WebUI の設定画面で:
 - Base URL: `http://<このマシンのIP>:8000/v1`
 - API Key: `dummy` (任意の文字列でOK)
 
-保存するとモデル選択に `secretary-chat` / `secretary-journal` / `secretary-news` が出てくる。
+保存するとモデル選択に `harness-chat` / `harness-journal` / `harness-news` が出てくる。
 
 ## 現状の制限
 

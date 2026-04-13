@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient, ASGITransport
 
-from secretary.app import app
+from harness.app import app
 
 
 async def _fake_stream(client, prompt: str):
@@ -23,9 +23,9 @@ async def _fake_stream(client, prompt: str):
 async def test_streaming_sse_format():
     """stream=true で SSE 行が正しい形式で返る。"""
     with (
-        patch("secretary.routes.chat.get_or_resume_client") as mock_resume,
-        patch("secretary.routes.chat.stream_claude", new=_fake_stream),
-        patch("secretary.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("harness.routes.chat.stream_claude", new=_fake_stream),
+        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
 
@@ -36,7 +36,7 @@ async def test_streaming_sse_format():
                 "POST",
                 "/v1/chat/completions",
                 json={
-                    "model": "secretary-chat",
+                    "model": "harness-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": True,
                 },
@@ -67,9 +67,9 @@ async def test_streaming_sse_format():
 async def test_non_streaming_still_works():
     """stream=false (デフォルト) で通常の JSON レスポンスが返る。"""
     with (
-        patch("secretary.routes.chat.get_or_resume_client") as mock_resume,
-        patch("secretary.routes.chat.ask_claude", new=AsyncMock(return_value="hi!")),
-        patch("secretary.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="hi!")),
+        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
 
@@ -79,7 +79,7 @@ async def test_non_streaming_still_works():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "secretary-chat",
+                    "model": "harness-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },

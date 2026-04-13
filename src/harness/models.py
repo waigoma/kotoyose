@@ -1,0 +1,121 @@
+"""
+OpenAI 互換のリクエスト/レスポンス Pydantic モデル。
+
+OpenAI の /v1/chat/completions が期待する JSON 形式を定義。
+必要最小限のフィールドのみ。
+"""
+
+from pydantic import BaseModel, ConfigDict
+
+
+class ChatMessage(BaseModel):
+    role: str       # "user" / "assistant" / "system"
+    content: str
+
+
+class ChatCompletionRequest(BaseModel):
+    model: str                  # ← これを会話キーに流用する
+    messages: list[ChatMessage]
+    stream: bool = False
+
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [
+            {
+                "model": "harness-chat",
+                "messages": [
+                    {"role": "user", "content": "今日のタスク整理を手伝って"}
+                ],
+                "stream": False,
+            },
+            {
+                "model": "harness-news",
+                "messages": [
+                    {"role": "user", "content": "以下のニュースを要約してください\n\n[ニュース本文...]"}
+                ],
+                "stream": False,
+            },
+            {
+                "model": "harness-chat",
+                "messages": [
+                    {"role": "user", "content": "ストリーミングで応答して"}
+                ],
+                "stream": True,
+            },
+        ]
+    })
+
+
+class ChatCompletionChoice(BaseModel):
+    index: int = 0
+    message: ChatMessage
+    finish_reason: str = "stop"
+
+
+class ChatCompletionResponse(BaseModel):
+    id: str
+    object: str = "chat.completion"
+    created: int
+    model: str
+    choices: list[ChatCompletionChoice]
+
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [
+            {
+                "id": "chatcmpl-abc123def456",
+                "object": "chat.completion",
+                "created": 1712707200,
+                "model": "harness-chat",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "承知しました。今日のタスクを整理しましょう。",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        ]
+    })
+
+
+class ErrorDetail(BaseModel):
+    message: str
+    type: str = "internal_error"
+    request_id: str
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [
+            {
+                "error": {
+                    "message": "Claude SDK error: connection refused",
+                    "type": "internal_error",
+                    "request_id": "req_abc12345",
+                }
+            }
+        ]
+    })
+
+
+class ChatCompletionChunkDelta(BaseModel):
+    role: str | None = None
+    content: str | None = None
+
+
+class ChatCompletionChunkChoice(BaseModel):
+    index: int = 0
+    delta: ChatCompletionChunkDelta
+    finish_reason: str | None = None
+
+
+class ChatCompletionChunk(BaseModel):
+    id: str
+    object: str = "chat.completion.chunk"
+    created: int
+    model: str
+    choices: list[ChatCompletionChunkChoice]
