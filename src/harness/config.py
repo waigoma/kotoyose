@@ -94,7 +94,12 @@ def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
     for path in files:
         p = Path(path)
         if p.exists():
-            append_parts.append(p.read_text())
+            try:
+                append_parts.append(p.read_text(encoding="utf-8"))
+            except UnicodeDecodeError as e:
+                raise ValueError(
+                    f"system_prompt_file '{p}' は UTF-8 でエンコードされていません: {e}"
+                ) from e
 
     preset: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}
     if append_parts:
