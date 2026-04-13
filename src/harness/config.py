@@ -85,7 +85,29 @@ def _load_yaml_config() -> HarnessConfig:
         return HarnessConfig.model_validate(data)
     return HarnessConfig()
 
+
 _config = _load_yaml_config()
+
+
+def get_config() -> HarnessConfig:
+    """現在の HarnessConfig を返す。"""
+    return _config
+
+
+def reload_config() -> HarnessConfig:
+    """config.yml を再読み込みして _config を更新する。"""
+    global _config
+    _config = _load_yaml_config()
+    return _config
+
+
+def save_config(cfg: HarnessConfig) -> None:
+    """HarnessConfig を config.yml に書き込み、in-memory を同期する。"""
+    global _config
+    path = os.environ.get("HARNESS_CONFIG", "config.yml")
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.dump(cfg.model_dump(), f, allow_unicode=True, default_flow_style=False)
+    _config = cfg
 
 
 def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
