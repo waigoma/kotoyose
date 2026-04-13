@@ -70,6 +70,38 @@ def test_cwd_tilde_expanded(tmp_path):
     assert config.defaults.cwd.startswith("/")
 
 
+def test_model_field_passed_to_options(tmp_path):
+    """model フィールドが ClaudeAgentOptions.model に渡される。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            model: claude-sonnet-4-5-20241022
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config):
+        opts = build_options("test-model")
+    assert opts.model == "claude-sonnet-4-5-20241022"
+
+
+def test_model_field_default_none(tmp_path):
+    """model 未指定時は None が渡される (SDK デフォルト)。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            bare: true
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"SECRETARY_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("secretary.config._config", config):
+        opts = build_options("test-model")
+    assert opts.model is None
+
+
 def test_deny_list_passed_to_disallowed_tools(tmp_path):
     """deny リストが ClaudeAgentOptions.disallowed_tools に渡される。"""
     yaml_content = textwrap.dedent("""

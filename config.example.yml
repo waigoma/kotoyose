@@ -15,6 +15,7 @@ defaults:
 
 models:
   secretary-chat:
+    model: claude-sonnet-4-5-20241022  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/secretary-workspace
     # system_prompt_files で任意の CLAUDE.md を読み込める
     # system_prompt_files:
