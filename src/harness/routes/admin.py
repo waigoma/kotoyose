@@ -1,0 +1,133 @@
+"""
+管理エンドポイント。
+
+- POST /admin/reload       : config.yml を再読み込み
+- GET  /admin/config       : 現在の設定を確認
+- POST /admin/models       : モデルを追加
+- PUT  /admin/models/{id}  : モデルを更新
+- DELETE /admin/models/{id}: モデルを削除
+- PUT  /admin/defaults     : defaults を更新
+"""
+
+import os
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from ..auth import require_api_key
+from ..config import ModelPreset, get_config, reload_config, save_config
+
+log = structlog.get_logger()
+
+router = APIRouter(
+    prefix="/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_api_key)],
+)
+
+
+def _config_to_dict() -> dict[str, Any]:
+    """現在の HarnessConfig を JSON-safe な dict に変換する。"""
+    cfg = get_config()
+
+    def preset_dict(preset) -> dict[str, Any]:
+        return {
+            "model": preset.model,
+            "bare": preset.bare,
+            "cwd": preset.cwd,
+            "deny": preset.deny,
+            "system_prompt_files": preset.system_prompt_files,
+            "mcp_servers": {
+                name: {k: v for k, v in srv.items()}
+                for name, srv in preset.mcp_servers.items()
+            },
+        }
+
+    return {
+        "config_file": os.environ.get("HARNESS_CONFIG", "config.yml"),
+        "defaults": preset_dict(cfg.defaults),
+        "models": {name: preset_dict(p) for name, p in cfg.models.items()},
+    }
+
+
+@router.post(
+    "/reload",
+    summary="設定リロード",
+    description=(
+        "config.yml を再読み込みして設定を更新します。\n"
+        "サーバーを再起動せずにモデル設定の変更を反映できます。"
+    ),
+)
+async def reload_config_endpoint():
+    cfg = reload_config()
+    model_ids = list(cfg.models.keys()) or ["harness-chat"]
+    log.info("admin.config.reloaded", models=model_ids)
+    return {
+        "status": "ok",
+        "message": "設定をリロードしました",
+        "models": model_ids,
+    }
+
+
+@router.get(
+    "/config",
+    summary="設定確認",
+    description=(
+        "現在読み込まれている設定の内容を返します。\n"
+        "モデルプリセット・デフォルト設定・MCP サーバー設定などを確認できます。"
+    ),
+)
+async def show_config():
+    return _config_to_dict()
+
+
+class CreateModelRequest(BaseModel):
+    model_id: str
+    preset: ModelPreset
+
+
+@router.post("/models", summary="モデル追加")
+async def create_model(body: CreateModelRequest):
+    cfg = get_config()
+    if body.model_id in cfg.models:
+        raise HTTPException(status_code=409, detail=f"Model '{body.model_id}' already exists")
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.models[body.model_id] = body.preset
+    save_config(new_cfg)
+    log.info("admin.model.created", model_id=body.model_id)
+    return {"status": "ok", "model_id": body.model_id}
+
+
+@router.put("/models/{model_id}", summary="モデル更新")
+async def update_model(model_id: str, preset: ModelPreset):
+    cfg = get_config()
+    if model_id not in cfg.models:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.models[model_id] = preset
+    save_config(new_cfg)
+    log.info("admin.model.updated", model_id=model_id)
+    return {"status": "ok", "model_id": model_id}
+
+
+@router.delete("/models/{model_id}", summary="モデル削除")
+async def delete_model(model_id: str):
+    cfg = get_config()
+    if model_id not in cfg.models:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.models[model_id]
+    save_config(new_cfg)
+    log.info("admin.model.deleted", model_id=model_id)
+    return {"status": "ok", "model_id": model_id}
+
+
+@router.put("/defaults", summary="defaults 更新")
+async def update_defaults(preset: ModelPreset):
+    new_cfg = get_config().model_copy(deep=True)
+    new_cfg.defaults = preset
+    save_config(new_cfg)
+    log.info("admin.defaults.updated")
+    return {"status": "ok"}

@@ -1,0 +1,118 @@
+"""CRUD エンドポイントの統合テスト。"""
+import yaml
+import pytest
+from fastapi.testclient import TestClient
+
+from harness.app import app
+from harness.config import reload_config
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(tmp_path, monkeypatch):
+    """各テストを独立した config.yml で実行する。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    reload_config()
+    yield path
+    reload_config()
+
+
+# ── POST /admin/models ──────────────────────────────────────────────────
+
+def test_create_model(isolated_config):
+    res = client.post("/admin/models", json={
+        "model_id": "new-chat",
+        "preset": {"model": "claude-sonnet-4-5", "bare": True, "cwd": "/tmp",
+                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+    })
+    assert res.status_code == 200
+    assert res.json()["model_id"] == "new-chat"
+
+    with open(isolated_config) as f:
+        data = yaml.safe_load(f)
+    assert "new-chat" in data["models"]
+
+
+def test_create_model_duplicate_returns_409(isolated_config):
+    payload = {"model_id": "dup", "preset": {"bare": True, "cwd": "/tmp",
+               "deny": [], "system_prompt_files": [], "mcp_servers": {}}}
+    client.post("/admin/models", json=payload)
+    res = client.post("/admin/models", json=payload)
+    assert res.status_code == 409
+
+
+# ── PUT /admin/models/{model_id} ────────────────────────────────────────
+
+def test_update_model(isolated_config):
+    client.post("/admin/models", json={
+        "model_id": "edit-me",
+        "preset": {"model": "old-id", "bare": True, "cwd": "/tmp",
+                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+    })
+    res = client.put("/admin/models/edit-me", json={
+        "model": "new-id", "bare": False, "cwd": "/tmp",
+        "deny": ["Bash"], "system_prompt_files": [], "mcp_servers": {},
+    })
+    assert res.status_code == 200
+
+    with open(isolated_config) as f:
+        data = yaml.safe_load(f)
+    assert data["models"]["edit-me"]["model"] == "new-id"
+    assert data["models"]["edit-me"]["bare"] is False
+    assert "Bash" in data["models"]["edit-me"]["deny"]
+
+
+def test_update_model_not_found_returns_404(isolated_config):
+    res = client.put("/admin/models/ghost", json={
+        "bare": True, "cwd": "/tmp", "deny": [], "system_prompt_files": [], "mcp_servers": {}
+    })
+    assert res.status_code == 404
+
+
+# ── DELETE /admin/models/{model_id} ─────────────────────────────────────
+
+def test_delete_model(isolated_config):
+    client.post("/admin/models", json={
+        "model_id": "bye",
+        "preset": {"bare": True, "cwd": "/tmp",
+                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+    })
+    res = client.delete("/admin/models/bye")
+    assert res.status_code == 200
+
+    with open(isolated_config) as f:
+        data = yaml.safe_load(f)
+    assert "bye" not in data.get("models", {})
+
+
+def test_delete_model_not_found_returns_404(isolated_config):
+    res = client.delete("/admin/models/ghost")
+    assert res.status_code == 404
+
+
+# ── PUT /admin/defaults ─────────────────────────────────────────────────
+
+def test_update_defaults(isolated_config):
+    res = client.put("/admin/defaults", json={
+        "model": "claude-opus-4", "bare": False, "cwd": "/tmp",
+        "deny": [], "system_prompt_files": [], "mcp_servers": {},
+    })
+    assert res.status_code == 200
+
+    with open(isolated_config) as f:
+        data = yaml.safe_load(f)
+    assert data["defaults"]["model"] == "claude-opus-4"
+    assert data["defaults"]["bare"] is False
+
+
+# ── GET /admin/ui ────────────────────────────────────────────────────────
+
+def test_admin_ui_returns_html(isolated_config):
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]
+    assert "Harness Admin" in res.text
+    assert "loadConfig" in res.text
