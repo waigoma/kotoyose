@@ -212,6 +212,7 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         extra["bare"] = None  # --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
         env = _build_auth_env()  # 認証・エンドポイント env を Claude サブプロセスに注入
     return ClaudeAgentOptions(
+        setting_sources=["project"],
         model=p.model,
         cwd=p.cwd,
         permission_mode="bypassPermissions",
