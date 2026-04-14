@@ -1,70 +1,175 @@
-# Agent Harness Server (最小版)
+# Agent Harness Server
 
-Claude Agent SDK を OpenAI 互換 API でラップしたもの。
-Open WebUI などの OpenAI 互換クライアントから叩ける。
+Claude Agent SDK を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
+
+## エンドポイント一覧
+
+| メソッド | パス | 認証 | 説明 |
+|----------|------|------|------|
+| POST | `/v1/chat/completions` | 要 | チャット補完 (ストリーミング対応) |
+| GET | `/v1/models` | 要 | モデル一覧 |
+| GET | `/health` | 不要 | ヘルスチェック |
+| GET | `/admin/ui` | 不要 (JS 側で認証) | 管理 Web UI |
+| GET | `/admin/config` | 要 | 現在の設定を確認 |
+| POST | `/admin/reload` | 要 | `config.yml` を再読み込み |
+| POST | `/admin/models` | 要 | モデルを追加 |
+| PUT | `/admin/models/{id}` | 要 | モデルを更新 |
+| DELETE | `/admin/models/{id}` | 要 | モデルを削除 |
+| PUT | `/admin/defaults` | 要 | デフォルト設定を更新 |
+| GET | `/docs` | 不要 | Swagger UI |
+| GET | `/openapi.json` | 不要 | OpenAPI スキーマ |
 
 ## 前提
 
 - Python 3.11 以上
-- `claude` CLI が同じマシンに入っていて、Max サブスクにログイン済みであること
+- `claude` CLI が同じマシンに入っていて、Max サブスクにログイン済みであること  
   (SDK は CLI の認証情報をそのまま使うので API キーは不要)
 
 ## セットアップ
 
 ```bash
-# 1. venv を作る
-python3 -m venv .venv
-source .venv/bin/activate
+# 1. venv を作る (uv 推奨、pip でも可)
+uv venv                       # uv の場合
+# python3 -m venv .venv       # pip の場合
 
 # 2. 依存をインストール
-pip install -e .
+uv pip install -e .           # uv の場合
+# source .venv/bin/activate   # pip の場合
+# pip install -e .
 
-# 3. 環境変数を設定 (作業ディレクトリの指定だけ)
+# 3. 環境変数を設定
 cp .env.example .env
-# .env を編集して HARNESS_CWD を自分の環境に合わせる
-set -a; source .env; set +a
+# .env を編集して HARNESS_TOKEN 等を設定
 
-# 4. 作業ディレクトリを作る (まだ無ければ)
-mkdir -p "$HARNESS_CWD"
+# 4. モデル設定ファイルを作成
+cp config.example.yml config.yml
+# config.yml を編集してモデルやワークスペースを設定
+
+# 5. 作業ディレクトリを作る
+mkdir -p ~/harness-workspace
 ```
 
 ## 起動
 
 ```bash
-uvicorn harness.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn harness.app:app --host 0.0.0.0 --port 8000 --reload
 ```
+
+または開発用スクリプト:
+
+```bash
+bash dev.sh
+```
+
+## 設定 (config.yml)
+
+`config.yml` でモデルごとのプリセットを定義します。`/v1/models` が返すモデル一覧はこのファイルで決まります。
+
+```yaml
+defaults:
+  bare: true                      # CLAUDE.md/MCP/skills の自動検出を無効化
+  cwd: ~/harness-workspace        # Claude の作業ディレクトリ
+  deny: []                        # 拒否するツールパターン
+  system_prompt_files: []         # システムプロンプトに追記するファイル
+  mcp_servers: {}                 # MCP サーバー設定
+
+models:
+  harness-chat:
+    model: claude-sonnet-4-6      # Claude モデル ID
+    cwd: ~/harness-workspace
+    deny:
+      - "Bash(rm -rf*)"
+      - "Bash(curl*)"
+    mcp_servers:
+      mem0:
+        type: http
+        url: "http://mem0-host:3001/mcp"
+```
+
+変更後はサーバーを再起動するか、`POST /admin/reload` で即時反映できます。
+
+## 環境変数 (.env)
+
+| 変数 | 説明 | 既定値 |
+|------|------|--------|
+| `HARNESS_TOKEN` | Bearer トークン (未設定 = 認証なし) | なし |
+| `POSTGRES_URL` | Postgres ホスト | なし |
+| `POSTGRES_PORT` | Postgres ポート | `5432` |
+| `POSTGRES_USER` | Postgres ユーザー | なし |
+| `POSTGRES_PASSWORD` | Postgres パスワード | なし |
+| `POSTGRES_DB` | Postgres DB 名 | なし |
+| `ANTHROPIC_AUTH_TOKEN` | OAuth アクセストークン (--bare 用) | なし |
+| `ANTHROPIC_API_KEY` | Anthropic API キー (--bare 用) | なし |
+| `ANTHROPIC_BASE_URL` | エンドポイント上書き (プロキシ用) | なし |
+| `LOG_LEVEL` | ログレベル | `INFO` |
+| `SESSION_TTL_SECONDS` | セッション TTL (秒) | `1800` |
+| `HARNESS_CONFIG` | config.yml のパス | `config.yml` |
+
+Postgres の全項目を設定するとセッションが永続化され、再起動後も会話を継続できます。  
+いずれかが未設定の場合はインメモリのみ (再起動で会話がリセット)。
 
 ## 動作確認
 
 ```bash
-# 生存確認
+# ヘルスチェック
 curl http://localhost:8000/health
 
 # モデル一覧
-curl http://localhost:8000/v1/models
+curl -H "Authorization: Bearer $HARNESS_TOKEN" http://localhost:8000/v1/models
 
-# チャット
+# チャット (同期)
 curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "harness-chat",
-    "messages": [{"role": "user", "content": "自己紹介してください"}]
-  }'
+  -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "自己紹介してください"}]}'
+
+# ストリーミング
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  --no-buffer \
+  -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "長めの返答をお願いします"}], "stream": true}'
+
+# 会話継続 (会話キー指定)
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "X-Conversation-Key: my-session-001" \
+  -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "続きを話しましょう"}]}'
 ```
 
 ## Open WebUI から使う
 
-Open WebUI の設定画面で:
+Settings → Connections → OpenAI API:
 
-- Settings → Connections → OpenAI API
-- Base URL: `http://<このマシンのIP>:8000/v1`
-- API Key: `dummy` (任意の文字列でOK)
+- **API Base URL**: `http://<このマシンのIP>:8000/v1`
+- **API Key**: `<HARNESS_TOKEN>` (HARNESS_TOKEN 未設定なら `dummy`)
 
-保存するとモデル選択に `harness-chat` / `harness-journal` / `harness-news` が出てくる。
+保存するとモデル選択に `config.yml` で定義したモデルが表示されます。  
+Open WebUI はストリーミングに対応しており、タイピング表示でリアルタイムに応答が流れます。
+
+## 管理 Web UI
+
+`http://localhost:8000/admin/ui` でブラウザから設定を確認・変更できます。
+
+- モデル一覧の確認・追加・編集・削除
+- デフォルト設定の変更
+- config.yml の即時リロード
+
+## 会話キー
+
+セッションを一意に識別する文字列。`X-Conversation-Key` ヘッダで指定します。
+
+| 入口 | 会話キーの導出 |
+|------|-------------|
+| `X-Conversation-Key` ヘッダあり | ヘッダの値をそのまま使用 |
+| ヘッダなし (Open WebUI) | messages 履歴のハッシュで自動生成 |
+
+推奨フォーマット: `<source>:<scope>:<id>`  
+例: `discord:channel:123456789`, `cron:morning-briefing:2026-04-14`
 
 ## 現状の制限
 
-- ストリーミング非対応 (`stream: false` のみ)
-- セッションはメモリ上 → 再起動すると全部消える
-- model 名ごとに会話が1本だけ → 「新しい会話」を始めるには別の model 名を使うかサービス再起動
-- 認証なし → Tailscale など外部到達不可な内側で動かす前提
+- セッションはインメモリ → Postgres 未設定の場合、再起動すると全部消える
+- 認証はトークン固定 → Tailscale など外部到達不可な内側で動かす前提
