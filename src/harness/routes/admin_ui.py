@@ -14,73 +14,352 @@ _HTML = r"""<!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Harness Admin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <style>
+:root{
+  --bg:        #0d1117;
+  --bg-panel:  #161b22;
+  --bg-card:   #21262d;
+  --bg-input:  #0d1117;
+  --border:    #30363d;
+  --border-hi: #58a6ff;
+  --text-hi:   #f0f6fc;
+  --text-md:   #c9d1d9;
+  --text-lo:   #8b949e;
+  --text-dim:  #6e7681;
+  --blue:      #2563eb;
+  --blue-hi:   #58a6ff;
+  --green:     #059669;
+  --green-hi:  #3fb950;
+  --red:       #dc2626;
+  --red-hi:    #f85149;
+  --amber:     #d97706;
+}
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:monospace;background:#0f172a;color:#94a3b8;height:100vh;display:flex;flex-direction:column}
-.header{background:#020617;padding:10px 16px;border-bottom:1px solid #1e293b;color:#e2e8f0;font-weight:bold;font-size:14px;flex-shrink:0}
+body{
+  font-family:'Fira Sans',system-ui,sans-serif;
+  font-size:14px;
+  line-height:1.6;
+  background:var(--bg);
+  color:var(--text-md);
+  height:100vh;
+  display:flex;
+  flex-direction:column;
+}
+
+/* ── Header ─────────────────────────────────────────── */
+.header{
+  background:var(--bg-panel);
+  padding:12px 20px;
+  border-bottom:1px solid var(--border);
+  color:var(--text-hi);
+  font-weight:600;
+  font-size:15px;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-shrink:0;
+  letter-spacing:.01em;
+}
+.header-icon{font-size:17px;opacity:.9}
+
+/* ── Layout ─────────────────────────────────────────── */
 .layout{display:flex;flex:1;overflow:hidden}
-.sidebar{width:210px;background:#0f172a;border-right:1px solid #1e293b;display:flex;flex-direction:column;flex-shrink:0;overflow-y:auto}
-.reload-btn{margin:10px;background:#3b82f6;color:#fff;border:none;padding:7px 10px;border-radius:4px;font-size:12px;cursor:pointer;font-family:monospace}
-.reload-btn:hover{background:#2563eb}
-.section-label{padding:8px 12px 4px;color:#475569;font-size:10px;letter-spacing:.5px}
-.sidebar-item{padding:6px 14px;color:#64748b;font-size:11px;cursor:pointer;border-left:2px solid transparent}
-.sidebar-item:hover{color:#94a3b8;background:#1e293b}
-.sidebar-item.active{color:#93c5fd;background:#1e3a5f;border-left-color:#3b82f6}
-.add-model-btn{margin:10px;border:1px dashed #334155;color:#64748b;background:transparent;padding:6px 10px;border-radius:4px;font-size:11px;cursor:pointer;font-family:monospace}
-.add-model-btn:hover{border-color:#475569;color:#94a3b8}
-.panel{flex:1;padding:16px;overflow-y:auto}
-.panel-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
-.panel-title{color:#e2e8f0;font-size:14px;font-weight:bold}
-.btn-group{display:flex;gap:6px}
-.btn{padding:5px 12px;border:none;border-radius:4px;font-size:11px;cursor:pointer;font-family:monospace}
-.btn-cancel{background:#1e293b;color:#94a3b8}
-.btn-save{background:#22c55e;color:#fff}
-.btn-delete{background:#ef4444;color:#fff}
-.fields-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
-.field-block{background:#1e293b;padding:10px;border-radius:6px}
+
+/* ── Sidebar ─────────────────────────────────────────── */
+.sidebar{
+  width:230px;
+  background:var(--bg-panel);
+  border-right:1px solid var(--border);
+  display:flex;
+  flex-direction:column;
+  flex-shrink:0;
+  overflow-y:auto;
+}
+.reload-btn{
+  margin:12px 12px 8px;
+  background:var(--blue);
+  color:#fff;
+  border:none;
+  padding:9px 12px;
+  border-radius:6px;
+  font-size:13px;
+  font-family:'Fira Sans',sans-serif;
+  font-weight:500;
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  transition:background .15s;
+}
+.reload-btn:hover{background:#1d4ed8}
+.reload-btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:2px}
+.section-label{
+  padding:16px 14px 6px;
+  color:var(--text-dim);
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.08em;
+  text-transform:uppercase;
+}
+.sidebar-item{
+  padding:8px 14px;
+  color:var(--text-lo);
+  font-size:13px;
+  cursor:pointer;
+  border-left:3px solid transparent;
+  transition:color .12s, background .12s;
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.sidebar-item:hover{color:var(--text-md);background:rgba(139,148,158,.08)}
+.sidebar-item.active{
+  color:var(--blue-hi);
+  background:rgba(88,166,255,.1);
+  border-left-color:var(--blue-hi);
+  font-weight:500;
+}
+.add-model-btn{
+  margin:8px 12px 12px;
+  border:1px dashed var(--border);
+  color:var(--text-lo);
+  background:transparent;
+  padding:8px 12px;
+  border-radius:6px;
+  font-size:13px;
+  font-family:'Fira Sans',sans-serif;
+  cursor:pointer;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  transition:border-color .15s,color .15s;
+}
+.add-model-btn:hover{border-color:var(--text-lo);color:var(--text-md)}
+.add-model-btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:2px}
+.sidebar-spacer{flex:1}
+
+/* ── Error banner ────────────────────────────────────── */
+.err-banner{
+  background:rgba(220,38,38,.15);
+  color:#fca5a5;
+  border-bottom:1px solid rgba(248,81,73,.3);
+  padding:10px 20px;
+  font-size:13px;
+  display:none;
+  flex-shrink:0;
+  align-items:center;
+  gap:8px;
+}
+
+/* ── Main panel ──────────────────────────────────────── */
+.panel{flex:1;padding:20px 24px;overflow-y:auto;background:var(--bg)}
+.panel-header{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  margin-bottom:20px;
+  padding-bottom:16px;
+  border-bottom:1px solid var(--border);
+}
+.panel-title{
+  color:var(--text-hi);
+  font-size:18px;
+  font-weight:600;
+  letter-spacing:-.01em;
+}
+.btn-group{display:flex;gap:8px}
+.btn{
+  padding:7px 16px;
+  border:none;
+  border-radius:6px;
+  font-size:13px;
+  font-family:'Fira Sans',sans-serif;
+  font-weight:500;
+  cursor:pointer;
+  transition:filter .15s,opacity .15s;
+  display:flex;
+  align-items:center;
+  gap:5px;
+}
+.btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:2px}
+.btn-cancel{background:var(--bg-card);color:var(--text-md);border:1px solid var(--border)}
+.btn-cancel:hover{border-color:var(--text-lo)}
+.btn-save{background:var(--green);color:#fff}
+.btn-save:hover{filter:brightness(1.1)}
+.btn-delete{background:transparent;color:var(--red-hi);border:1px solid rgba(248,81,73,.4)}
+.btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
+
+/* ── Fields grid ─────────────────────────────────────── */
+.fields-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.field-block{
+  background:var(--bg-card);
+  padding:14px 16px;
+  border-radius:8px;
+  border:1px solid var(--border);
+}
 .field-block.full{grid-column:1/-1}
-.field-label{color:#475569;font-size:10px;letter-spacing:.5px;margin-bottom:6px}
-.field-input{background:#0f172a;border:1px solid #334155;border-radius:4px;padding:5px 8px;color:#94a3b8;font-size:11px;width:100%;font-family:monospace}
-.field-input:focus{outline:none;border-color:#3b82f6}
-.field-input.error{border-color:#ef4444}
+.field-label{
+  color:var(--text-lo);
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.07em;
+  text-transform:uppercase;
+  margin-bottom:8px;
+}
+.field-input{
+  background:var(--bg-input);
+  border:1px solid var(--border);
+  border-radius:6px;
+  padding:8px 10px;
+  color:var(--text-hi);
+  font-size:13px;
+  font-family:'Fira Code','Fira Mono',monospace;
+  width:100%;
+  transition:border-color .15s;
+}
+.field-input::placeholder{color:var(--text-dim)}
+.field-input:focus{outline:none;border-color:var(--border-hi);box-shadow:0 0 0 3px rgba(88,166,255,.12)}
+.field-input.error{border-color:var(--red-hi);box-shadow:0 0 0 3px rgba(248,81,73,.12)}
+
+/* ── Bare toggle ─────────────────────────────────────── */
 .toggle-group{display:flex;gap:6px}
-.tbtn{padding:4px 12px;border:1px solid #334155;border-radius:4px;font-size:11px;cursor:pointer;font-family:monospace;background:#1e293b;color:#64748b}
-.tbtn.active{background:#22c55e;color:#fff;border-color:#22c55e}
-.tags{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px;min-height:20px}
-.tag{background:#2d1b1b;border:1px solid #7f1d1d;color:#fca5a5;padding:2px 8px;border-radius:12px;font-size:10px;display:flex;align-items:center;gap:3px}
-.tag-x{color:#ef4444;cursor:pointer;font-size:12px}
-.list-items{display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
-.list-item-row{display:flex;align-items:center;gap:4px}
+.tbtn{
+  padding:7px 18px;
+  border:1px solid var(--border);
+  border-radius:6px;
+  font-size:13px;
+  font-family:'Fira Sans',sans-serif;
+  font-weight:500;
+  cursor:pointer;
+  background:var(--bg-input);
+  color:var(--text-lo);
+  transition:all .15s;
+}
+.tbtn:hover{color:var(--text-md);border-color:var(--text-lo)}
+.tbtn.active{background:var(--green);color:#fff;border-color:var(--green)}
+
+/* ── Deny tags ───────────────────────────────────────── */
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;min-height:26px}
+.tag{
+  background:rgba(220,38,38,.15);
+  border:1px solid rgba(248,81,73,.3);
+  color:#fca5a5;
+  padding:3px 10px;
+  border-radius:20px;
+  font-size:12px;
+  font-family:'Fira Sans',sans-serif;
+  display:flex;
+  align-items:center;
+  gap:5px;
+}
+.tag-x{
+  color:var(--red-hi);
+  cursor:pointer;
+  font-size:14px;
+  line-height:1;
+  opacity:.8;
+  transition:opacity .1s;
+}
+.tag-x:hover{opacity:1}
+
+/* ── Prompt files list ───────────────────────────────── */
+.list-items{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.list-item-row{display:flex;align-items:center;gap:6px}
 .list-item-row .field-input{flex:1}
-.list-x{color:#ef4444;cursor:pointer;font-size:16px;background:none;border:none;font-family:monospace;padding:0 4px}
-.add-row{display:flex;gap:4px}
+.list-x{
+  color:var(--text-lo);
+  cursor:pointer;
+  font-size:18px;
+  background:none;
+  border:none;
+  padding:0 4px;
+  line-height:1;
+  transition:color .1s;
+  flex-shrink:0;
+}
+.list-x:hover{color:var(--red-hi)}
+
+/* ── Add row ─────────────────────────────────────────── */
+.add-row{display:flex;gap:6px}
 .add-row .field-input{flex:1}
-.add-btn{background:#334155;color:#94a3b8;border:none;padding:4px 8px;border-radius:4px;font-size:13px;cursor:pointer;font-family:monospace}
-.add-btn:hover{background:#475569}
-textarea.field-input{resize:vertical;min-height:80px;line-height:1.5}
-.statusbar{background:#020617;padding:5px 14px;border-top:1px solid #1e293b;display:flex;align-items:center;gap:10px;font-size:10px;flex-shrink:0}
-.s-ok{color:#22c55e}.s-cfg{color:#64748b}
-.err-banner{background:#7f1d1d;color:#fca5a5;padding:8px 14px;font-size:11px;display:none;border-bottom:1px solid #991b1b;flex-shrink:0}
-.placeholder{color:#475569;font-size:12px;margin-top:60px;text-align:center}
+.add-btn{
+  background:var(--bg-card);
+  color:var(--text-md);
+  border:1px solid var(--border);
+  padding:6px 12px;
+  border-radius:6px;
+  font-size:16px;
+  cursor:pointer;
+  font-family:monospace;
+  transition:border-color .15s,color .15s;
+  flex-shrink:0;
+}
+.add-btn:hover{border-color:var(--text-lo);color:var(--text-hi)}
+
+/* ── Textarea ────────────────────────────────────────── */
+textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
+
+/* ── Status bar ──────────────────────────────────────── */
+.statusbar{
+  background:var(--bg-panel);
+  padding:7px 20px;
+  border-top:1px solid var(--border);
+  display:flex;
+  align-items:center;
+  gap:12px;
+  font-size:12px;
+  flex-shrink:0;
+}
+.s-ok{color:var(--green-hi)}
+.s-sep{color:var(--border)}
+.s-cfg{color:var(--text-dim)}
+
+/* ── Placeholder ─────────────────────────────────────── */
+.placeholder{
+  color:var(--text-dim);
+  font-size:14px;
+  margin-top:80px;
+  text-align:center;
+  line-height:2;
+}
 </style>
 </head>
 <body>
 <div class="err-banner" id="err"></div>
-<div class="header">&#x2699; Harness Admin</div>
+<div class="header">
+  <span class="header-icon">&#x2699;</span>
+  Harness Admin
+</div>
 <div class="layout">
   <div class="sidebar">
-    <button class="reload-btn" id="reload-btn">&#x27F3; Reload Config</button>
-    <div class="section-label">DEFAULTS</div>
+    <button class="reload-btn" id="reload-btn">
+      &#x27F3; Reload Config
+    </button>
+    <div class="section-label">Defaults</div>
     <div class="sidebar-item" id="item-defaults">defaults</div>
-    <div class="section-label">MODELS</div>
+    <div class="section-label">Models</div>
     <div id="models-list"></div>
-    <button class="add-model-btn" id="add-model-btn">&#xFF0B; &#x30E2;&#x30C7;&#x30EB;&#x8FFD;&#x52A0;</button>
+    <div class="sidebar-spacer"></div>
+    <button class="add-model-btn" id="add-model-btn">
+      &#xFF0B; モデル追加
+    </button>
   </div>
-  <div class="panel" id="panel"><div class="placeholder">&#x2190; &#x5DE6;&#x304B;&#x3089;&#x9805;&#x76EE;&#x3092;&#x9078;&#x3093;&#x3067;&#x304F;&#x3060;&#x3055;&#x3044;</div></div>
+  <div class="panel" id="panel">
+    <div class="placeholder">
+      &#x2190; 左から項目を選んでください
+    </div>
+  </div>
 </div>
 <div class="statusbar">
-  <span class="s-ok" id="last-reload">&#x672A; reload</span>
+  <span class="s-ok" id="last-reload">&#x25CF; 未 reload</span>
+  <span class="s-sep">|</span>
   <span class="s-cfg" id="cfg-file"></span>
 </div>
 <script>
@@ -114,7 +393,7 @@ async function api(path,opts){
 
 function showErr(msg){
   const b=document.getElementById('err');
-  b.textContent=msg;b.style.display='block';
+  b.textContent='\u26A0 '+msg;b.style.display='flex';
   clearTimeout(b._t);b._t=setTimeout(function(){b.style.display='none';},5000);
 }
 
@@ -128,12 +407,11 @@ async function loadConfig(){
 
 function renderSidebar(){
   const list=document.getElementById('models-list');
-  // 既存の子要素を削除してから再構築 (DOM 操作で XSS を回避)
   while(list.firstChild)list.removeChild(list.firstChild);
   Object.keys(cfg.models).forEach(function(id){
     const el=document.createElement('div');
     el.className='sidebar-item'+(cur&&cur.id===id&&cur.type==='model'?' active':'');
-    el.textContent=id;  // textContent で安全に設定
+    el.textContent=id;
     el.addEventListener('click',function(){selectItem('model',id);});
     list.appendChild(el);
   });
@@ -154,15 +432,12 @@ function handleNewModel(){
   renderSidebar();
 }
 
-// フォームを構築する。ユーザーデータは textContent か value 属性で設定し
-// 文字列補間では esc() を必ず通す。
 function renderForm(type,id,p,isNew){
   deny=(p.deny||[]).slice();
   pfiles=(p.system_prompt_files||[]).slice();
   const isDef=type==='defaults';
   const panel=document.getElementById('panel');
 
-  // パネルヘッダー
   const header=document.createElement('div');
   header.className='panel-header';
 
@@ -198,27 +473,25 @@ function renderForm(type,id,p,isNew){
   const grid=document.createElement('div');
   grid.className='fields-grid';
 
-  // モデルキー入力 (新規のみ)
   if(isNew){
     const kb=mkBlock(true);
-    kb.appendChild(mkLabel('MODEL KEY (設定ファイルのキー名)'));
+    kb.appendChild(mkLabel('MODEL KEY（設定ファイルのキー名）'));
     const ki=document.createElement('input');
-    ki.className='field-input';ki.type='text';ki.id='f-key';ki.placeholder='例: my-model';
+    ki.className='field-input';ki.type='text';ki.id='f-key';
+    ki.placeholder='例: my-model';
     kb.appendChild(ki);grid.appendChild(kb);
   }
 
-  // MODEL ID
   const mb=mkBlock(false);
-  mb.appendChild(mkLabel('MODEL ID (Claude モデル ID)'));
+  mb.appendChild(mkLabel('MODEL ID（Claude モデル ID）'));
   const mi=document.createElement('input');
   mi.className='field-input';mi.type='text';mi.id='f-model';
   mi.placeholder='例: claude-sonnet-4-5-20241022';
   mi.value=p.model||'';
   mb.appendChild(mi);grid.appendChild(mb);
 
-  // BARE トグル
   const bb=mkBlock(false);
-  bb.appendChild(mkLabel('BARE (--bare フラグ)'));
+  bb.appendChild(mkLabel('BARE モード（--bare フラグ）'));
   const tg=document.createElement('div');tg.className='toggle-group';
   const onBtn=document.createElement('button');
   onBtn.className='tbtn'+(p.bare?' active':'');onBtn.id='bare-on';onBtn.textContent='ON';
@@ -228,49 +501,51 @@ function renderForm(type,id,p,isNew){
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
 
-  // CWD
   const cb=mkBlock(true);
-  cb.appendChild(mkLabel('CWD'));
+  cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
   const ci=document.createElement('input');
   ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
   cb.appendChild(ci);grid.appendChild(cb);
 
-  // DENY
   const db=mkBlock(true);
-  db.appendChild(mkLabel('DENY'));
+  db.appendChild(mkLabel('DENY（拒否ツール）'));
   const dtags=document.createElement('div');dtags.className='tags';dtags.id='deny-tags';
   db.appendChild(dtags);
   const dar=document.createElement('div');dar.className='add-row';
   const di=document.createElement('input');
-  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力…';
+  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力して Enter…';
   di.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addDeny();}});
   const dab=document.createElement('button');dab.className='add-btn';dab.textContent='+';
   dab.addEventListener('click',addDeny);
   dar.appendChild(di);dar.appendChild(dab);db.appendChild(dar);grid.appendChild(db);
 
-  // SYSTEM PROMPT FILES
   const pb=mkBlock(true);
   pb.appendChild(mkLabel('SYSTEM PROMPT FILES'));
   const plist=document.createElement('div');plist.className='list-items';plist.id='pf-list';
   pb.appendChild(plist);
   const par=document.createElement('div');par.className='add-row';
   const pi=document.createElement('input');
-  pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='パスを入力…';
+  pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='ファイルパスを入力して Enter…';
   pi.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addPf();}});
   const pab=document.createElement('button');pab.className='add-btn';pab.textContent='+';
   pab.addEventListener('click',addPf);
   par.appendChild(pi);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
 
-  // MCP SERVERS
   const mcb=mkBlock(true);
-  mcb.appendChild(mkLabel('MCP SERVERS (JSON)'));
+  const mcHead=document.createElement('div');
+  mcHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
+  const mcLbl=mkLabel('MCP SERVERS（JSON）');
+  const mcHint=document.createElement('span');
+  mcHint.style.cssText='color:var(--text-dim);font-size:11px';
+  mcHint.textContent='不正な JSON は赤枠で警告';
+  mcHead.appendChild(mcLbl);mcHead.appendChild(mcHint);
+  mcb.appendChild(mcHead);
   const mct=document.createElement('textarea');
   mct.className='field-input';mct.id='f-mcp';
   mct.value=JSON.stringify(p.mcp_servers||{},null,2);
   mct.addEventListener('input',validateMcp);
   mcb.appendChild(mct);grid.appendChild(mcb);
 
-  // パネルを再構築
   while(panel.firstChild)panel.removeChild(panel.firstChild);
   panel.appendChild(header);
   panel.appendChild(grid);
@@ -298,7 +573,7 @@ function addDeny(){
   const i=document.getElementById('deny-in');
   const v=(i.value||'').trim();
   if(v&&!deny.includes(v)){deny.push(v);renderDeny();}
-  i.value='';
+  i.value='';i.focus();
 }
 function removeDeny(idx){deny.splice(idx,1);renderDeny();}
 function renderDeny(){
@@ -307,8 +582,9 @@ function renderDeny(){
   while(el.firstChild)el.removeChild(el.firstChild);
   deny.forEach(function(t,i){
     const span=document.createElement('span');span.className='tag';
-    const txt=document.createTextNode(t+' ');
-    const x=document.createElement('span');x.className='tag-x';x.textContent='x';
+    const txt=document.createTextNode(t);
+    const x=document.createElement('span');x.className='tag-x';x.textContent='\u00D7';
+    x.title='削除';
     x.addEventListener('click',function(){removeDeny(i);});
     span.appendChild(txt);span.appendChild(x);el.appendChild(span);
   });
@@ -318,7 +594,7 @@ function addPf(){
   const i=document.getElementById('pf-in');
   const v=(i.value||'').trim();
   if(v){pfiles.push(v);renderPf();}
-  i.value='';
+  i.value='';i.focus();
 }
 function removePf(idx){pfiles.splice(idx,1);renderPf();}
 function renderPf(){
@@ -330,7 +606,8 @@ function renderPf(){
     const inp=document.createElement('input');
     inp.className='field-input';inp.type='text';inp.value=p;
     inp.addEventListener('input',function(){pfiles[i]=inp.value;});
-    const x=document.createElement('button');x.className='list-x';x.textContent='x';
+    const x=document.createElement('button');x.className='list-x';x.textContent='\u00D7';
+    x.title='削除';
     x.addEventListener('click',function(){removePf(i);});
     row.appendChild(inp);row.appendChild(x);el.appendChild(row);
   });
@@ -355,7 +632,7 @@ function collectPreset(){
 }
 
 async function handleSave(){
-  if(!validateMcp()){showErr('mcp_servers の JSON が不正ですわ');return;}
+  if(!validateMcp()){showErr('mcp_servers の JSON が不正です');return;}
   const p=collectPreset();
   try{
     if(cur.type==='defaults'){
@@ -404,13 +681,12 @@ function handleCancel(){
 async function handleReload(){
   try{
     await api('/admin/reload',{method:'POST'});
-    document.getElementById('last-reload').textContent='● 最終 reload: '+new Date().toLocaleString('ja-JP');
+    document.getElementById('last-reload').textContent='\u25CF 最終 reload: '+new Date().toLocaleString('ja-JP');
     await loadConfig();
     if(cur&&cur.type!=='new')selectItem(cur.type,cur.id);
   }catch(e){showErr(e.message);}
 }
 
-// イベントリスナーをここで登録 (HTML 属性 onclick を使わない)
 document.getElementById('reload-btn').addEventListener('click',handleReload);
 document.getElementById('item-defaults').addEventListener('click',function(){selectItem('defaults','defaults');});
 document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
