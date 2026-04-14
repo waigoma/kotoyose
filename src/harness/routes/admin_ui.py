@@ -321,6 +321,27 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
 .s-sep{color:var(--border)}
 .s-cfg{color:var(--text-dim)}
 
+/* ── Editable panel title ────────────────────────────── */
+.panel-title-input{
+  background:transparent;
+  border:none;
+  border-bottom:1px dashed transparent;
+  color:var(--text-hi);
+  font-size:18px;
+  font-weight:600;
+  letter-spacing:-.01em;
+  font-family:'Fira Sans',system-ui,sans-serif;
+  padding:0 2px;
+  cursor:text;
+  min-width:120px;
+  max-width:420px;
+  width:auto;
+  transition:border-color .15s;
+}
+.panel-title-input:hover{border-bottom-color:var(--text-dim);}
+.panel-title-input:focus{outline:none;border-bottom-color:var(--border-hi);}
+.panel-title-input::placeholder{color:var(--text-dim);font-weight:400}
+
 /* ── Placeholder ─────────────────────────────────────── */
 .placeholder{
   color:var(--text-dim);
@@ -441,9 +462,21 @@ function renderForm(type,id,p,isNew){
   const header=document.createElement('div');
   header.className='panel-header';
 
-  const title=document.createElement('div');
-  title.className='panel-title';
-  title.textContent=isNew?'新規モデル':id;
+  let title;
+  if(isDef){
+    title=document.createElement('div');
+    title.className='panel-title';
+    title.textContent='defaults';
+  }else{
+    title=document.createElement('input');
+    title.className='panel-title-input';
+    title.id='f-key';
+    title.type='text';
+    title.value=isNew?'':id;
+    title.placeholder='モデルキー名';
+    title.setAttribute('spellcheck','false');
+    title.setAttribute('autocomplete','off');
+  }
   header.appendChild(title);
 
   const btnGroup=document.createElement('div');
@@ -472,15 +505,6 @@ function renderForm(type,id,p,isNew){
 
   const grid=document.createElement('div');
   grid.className='fields-grid';
-
-  if(isNew){
-    const kb=mkBlock(true);
-    kb.appendChild(mkLabel('MODEL KEY（設定ファイルのキー名）'));
-    const ki=document.createElement('input');
-    ki.className='field-input';ki.type='text';ki.id='f-key';
-    ki.placeholder='例: my-model';
-    kb.appendChild(ki);grid.appendChild(kb);
-  }
 
   const mb=mkBlock(false);
   mb.appendChild(mkLabel('MODEL ID（Claude モデル ID）'));
@@ -645,8 +669,20 @@ async function handleSave(){
       await api('/admin/models',{method:'POST',body:JSON.stringify({model_id:key,preset:p})});
       cfg.models[key]=p;cur={type:'model',id:key};
     }else{
-      await api('/admin/models/'+encodeURIComponent(cur.id),{method:'PUT',body:JSON.stringify(p)});
-      cfg.models[cur.id]=p;
+      const keyEl=document.getElementById('f-key');
+      const newKey=keyEl?keyEl.value.trim():'';
+      if(!newKey){showErr('モデルキーを入力してください');return;}
+      if(newKey!==cur.id){
+        if(cfg.models[newKey]){showErr('キー "'+newKey+'" は既に存在します');return;}
+        await api('/admin/models',{method:'POST',body:JSON.stringify({model_id:newKey,preset:p})});
+        await api('/admin/models/'+encodeURIComponent(cur.id),{method:'DELETE'});
+        delete cfg.models[cur.id];
+        cfg.models[newKey]=p;
+        cur={type:'model',id:newKey};
+      }else{
+        await api('/admin/models/'+encodeURIComponent(cur.id),{method:'PUT',body:JSON.stringify(p)});
+        cfg.models[cur.id]=p;
+      }
     }
     renderSidebar();
   }catch(e){showErr(e.message);}
