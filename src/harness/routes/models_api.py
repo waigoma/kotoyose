@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 
 from ..auth import require_api_key
-from ..config import _config
+from ..config import get_config
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
@@ -15,7 +15,7 @@ router = APIRouter(dependencies=[Depends(require_api_key)])
     ),
 )
 async def list_models():
-    model_ids = list(_config.models.keys()) or ["harness-chat"]
+    model_ids = list(get_config().models.keys()) or ["harness-chat"]
     return {
         "object": "list",
         "data": [
