@@ -12,7 +12,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from claude_agent_sdk import ClaudeAgentOptions
-from claude_agent_sdk.types import SystemPromptPreset
+from claude_agent_sdk.types import SystemPromptPreset, ToolsPreset
 from pydantic import BaseModel, Field, field_validator
 import yaml
 
@@ -212,10 +212,13 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         extra["bare"] = None  # --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
         env = _build_auth_env()  # 認証・エンドポイント env を Claude サブプロセスに注入
     return ClaudeAgentOptions(
+        # tools=["Bash","Edit","Read","Write","Glob","Grep","WebFetch","WebSearch","TodoWrite","Task"],
+        tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=["project"],
         model=p.model,
         cwd=p.cwd,
         permission_mode="bypassPermissions",
+        # allowed_tools=["WebFetch"],
         disallowed_tools=p.deny,
         system_prompt=_build_system_prompt(p.system_prompt_files),
         extra_args=extra,
