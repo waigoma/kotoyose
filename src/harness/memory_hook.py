@@ -25,6 +25,8 @@ log = structlog.get_logger()
 
 JST = timezone(timedelta(hours=9))
 
+_background_tasks: set[asyncio.Task] = set()
+
 Role = Literal["user", "assistant"]
 
 
@@ -131,4 +133,6 @@ def post_log_fire_and_forget(
         return
     if not content:
         return
-    asyncio.create_task(_post_log(ctx, role, content, model))
+    task = asyncio.create_task(_post_log(ctx, role, content, model))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
