@@ -188,3 +188,62 @@ async def test_chat_with_memory_service_down_still_returns_200():
 
     assert resp.status_code == 200
     assert resp.json()["choices"][0]["message"]["content"] == "ok"
+
+
+async def _fake_stream(client, prompt: str):
+    for chunk in ["お", "答え", "ですわ"]:
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_chat_streaming_posts_assistant_after_done():
+    """ストリーミングで [DONE] 送出後に assistant 記録が走る。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role, "content": content})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.stream_claude", new=_fake_stream),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_get.return_value = AsyncMock()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            async with ac.stream(
+                "POST",
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "ごきげんよう"}],
+                    "stream": True,
+                },
+                headers={
+                    "X-Memory-Source": "openwebui",
+                    "X-Memory-Channel": "openwebui:abc",
+                    "X-Memory-Sender": "waigoma",
+                    "X-Conversation-Key": "channel:999",
+                },
+            ) as resp:
+                assert resp.status_code == 200
+                async for _ in resp.aiter_lines():
+                    pass
+
+        # fire-and-forget タスク完了を決定論的に待機
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    # user + assistant 両方記録されている
+    roles = [p["role"] for p in posted]
+    assert roles.count("user") == 1
+    assert roles.count("assistant") == 1
+    assistant_post = next(p for p in posted if p["role"] == "assistant")
+    assert assistant_post["content"] == "お答えですわ"  # chunk 結合後
