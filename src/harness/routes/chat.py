@@ -71,7 +71,7 @@ async def chat_completions(
 ):
     request_id = getattr(request.state, "request_id", "unknown")
 
-    # M2.5: memory-service hook 用コンテキスト抽出。
+    # memory-service hook 用コンテキスト抽出。
     # X-Memory-Source 未指定なら memory_ctx=None で完全 skip される。
     memory_ctx = extract_memory_headers(request)
 

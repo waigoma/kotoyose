@@ -11,6 +11,7 @@ from fastapi import Request
 from httpx import AsyncClient, ASGITransport
 
 from harness.memory_hook import extract_memory_headers, post_log_fire_and_forget
+from harness import memory_hook
 
 
 def _make_request(headers: dict) -> Request:
@@ -92,7 +93,9 @@ async def test_chat_with_memory_header_triggers_post():
                 },
             )
         # fire-and-forget の task が走り終わるのを待つ
-        await asyncio.sleep(0.05)
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     assert resp.status_code == 200
     roles = [p["role"] for p in posted]
@@ -108,6 +111,7 @@ async def test_chat_with_memory_header_triggers_post():
 @pytest.mark.asyncio
 async def test_chat_without_memory_header_skips_post():
     """X-Memory-Source が無ければ memory-service は呼ばれない。"""
+    # ヘッダ無しは v2 ハッシュパス → get_or_resume_client + _rotate_hash_key を mock
     from harness.app import app
 
     posted: list[dict] = []
@@ -136,7 +140,9 @@ async def test_chat_without_memory_header_skips_post():
                     "stream": False,
                 },
             )
-        await asyncio.sleep(0.05)
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     assert resp.status_code == 200
     assert posted == []
@@ -176,7 +182,9 @@ async def test_chat_with_memory_service_down_still_returns_200():
                     "X-Conversation-Key": "channel:down-test",
                 },
             )
-        await asyncio.sleep(0.05)
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     assert resp.status_code == 200
     assert resp.json()["choices"][0]["message"]["content"] == "ok"
