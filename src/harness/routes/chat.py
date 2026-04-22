@@ -38,6 +38,7 @@ from ..session import (
     sessions,
     stream_claude,
 )
+from ..memory_hook import extract_memory_headers, post_log_fire_and_forget
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 log = structlog.get_logger()
@@ -70,6 +71,10 @@ async def chat_completions(
 ):
     request_id = getattr(request.state, "request_id", "unknown")
 
+    # M2.5: memory-service hook 用コンテキスト抽出。
+    # X-Memory-Source 未指定なら memory_ctx=None で完全 skip される。
+    memory_ctx = extract_memory_headers(request)
+
     log.info(
         "request.received",
         model=req.model,
@@ -98,6 +103,8 @@ async def chat_completions(
         )
 
     latest_prompt = user_messages[-1].content
+    # user メッセージを fire-and-forget で記録 (Claude 呼び出し前)
+    post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
@@ -202,6 +209,8 @@ async def chat_completions(
 
             # v2 ハッシュパス: ストリーム完了後にキー回転
             answer = "".join(full)
+            # assistant メッセージ記録 (ストリーミング完了後)
+            post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
             if not x_conversation_key:
                 await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
 
@@ -229,6 +238,8 @@ async def chat_completions(
     if not x_conversation_key:
         await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
 
+    # assistant メッセージ記録 (同期パス)
+    post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
     log.info("response.completed", answer_length=len(answer), streamed=False)
 
     return ChatCompletionResponse(

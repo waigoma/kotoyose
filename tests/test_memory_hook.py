@@ -2,11 +2,13 @@
 memory_hook モジュールのユニットテスト。
 """
 
+import asyncio
 from datetime import datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import Request
+from httpx import AsyncClient, ASGITransport
 
 from harness.memory_hook import extract_memory_headers, post_log_fire_and_forget
 
@@ -51,3 +53,130 @@ def test_extract_headers_source_present_other_missing_uses_defaults():
     assert ctx.source == "n8n"
     assert ctx.channel == "unknown"
     assert ctx.sender == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_chat_with_memory_header_triggers_post():
+    """X-Memory-Source 付きリクエストは user+assistant 両方を POST する。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role, "content": content, "source": ctx.source})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="お答えですわ")),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_get.return_value = AsyncMock()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "ごきげんよう"}],
+                    "stream": False,
+                },
+                headers={
+                    "X-Memory-Source": "discord",
+                    "X-Memory-Channel": "#main",
+                    "X-Memory-Sender": "waigoma",
+                    "X-Conversation-Key": "channel:123",
+                },
+            )
+        # fire-and-forget の task が走り終わるのを待つ
+        await asyncio.sleep(0.05)
+
+    assert resp.status_code == 200
+    roles = [p["role"] for p in posted]
+    assert "user" in roles
+    assert "assistant" in roles
+    user_post = next(p for p in posted if p["role"] == "user")
+    assert user_post["content"] == "ごきげんよう"
+    assert user_post["source"] == "discord"
+    assistant_post = next(p for p in posted if p["role"] == "assistant")
+    assert assistant_post["content"] == "お答えですわ"
+
+
+@pytest.mark.asyncio
+async def test_chat_without_memory_header_skips_post():
+    """X-Memory-Source が無ければ memory-service は呼ばれない。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="hi")),
+        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_resume.return_value = (AsyncMock(), False)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+        await asyncio.sleep(0.05)
+
+    assert resp.status_code == 200
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_chat_with_memory_service_down_still_returns_200():
+    """memory-service が例外を投げても本線レスポンスは 200。"""
+    from harness.app import app
+
+    async def failing_post_log(ctx, role, content, model):
+        raise ConnectionError("memory-service unreachable")
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
+        patch("harness.memory_hook._post_log", new=failing_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_get.return_value = AsyncMock()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+                headers={
+                    "X-Memory-Source": "discord",
+                    "X-Memory-Channel": "#main",
+                    "X-Memory-Sender": "waigoma",
+                    "X-Conversation-Key": "channel:down-test",
+                },
+            )
+        await asyncio.sleep(0.05)
+
+    assert resp.status_code == 200
+    assert resp.json()["choices"][0]["message"]["content"] == "ok"
