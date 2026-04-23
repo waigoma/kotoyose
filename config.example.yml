@@ -40,6 +40,12 @@ models:
     #     env:
     #       API_KEY: "xxx"
 
+    # 例: memory-service (127.0.0.1:8100/mcp) を secretary-chat に登録
+    # mcp_servers:
+    #   memory_retrieve:
+    #     type: http
+    #     url: "http://127.0.0.1:8100/mcp/"
+
   harness-dev:
     bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
     cwd: ~/dev-workspace
