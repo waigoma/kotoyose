@@ -125,3 +125,91 @@ async def test_record_failed_updates_row_with_error():
     assert "status = 'failed'" in sql
     assert 99 in args
     assert "connection refused" in args
+
+
+@pytest.mark.asyncio
+async def test_list_interactions_filters():
+    """list_interactions は WHERE 句でフィルタを適用する。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+    fake_pool.fetchval = AsyncMock(return_value=0)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.list_interactions(
+            limit=20, offset=0,
+            model="harness-chat", source="discord", status="completed",
+            conversation_key=None, since=None, until=None,
+        )
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "model = $" in sql
+    assert "source = $" in sql
+    assert "status = $" in sql
+    assert "ORDER BY received_at DESC" in sql
+    assert "LIMIT" in sql
+
+
+@pytest.mark.asyncio
+async def test_get_interaction_returns_full_row():
+    """get_interaction は単一行を fetchrow で返す。"""
+    fake_pool = MagicMock()
+    fake_pool.fetchrow = AsyncMock(return_value={"id": 7, "prompt": "hi"})
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        row = await interactions.get_interaction(7)
+    assert row["id"] == 7
+    sql, *args = fake_pool.fetchrow.await_args.args
+    assert "WHERE id = $1" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_groups_by_conversation_key():
+    """list_sessions は conversation_key で GROUP BY する。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+    fake_pool.fetchval = AsyncMock(return_value=0)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.list_sessions(limit=20, offset=0)
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "GROUP BY conversation_key" in sql
+    assert "MAX(received_at)" in sql
+
+
+@pytest.mark.asyncio
+async def test_get_session_turns_returns_ordered_list():
+    """get_session_turns は受信時刻の昇順で返す。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.get_session_turns("channel:123")
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "ORDER BY received_at ASC" in sql
+    assert "channel:123" in args
+
+
+@pytest.mark.asyncio
+async def test_compute_stats_returns_24h_and_7d():
+    """compute_stats は 24h / 7d の集計を返す (空 DB ならゼロ)。"""
+    fake_pool = MagicMock()
+    fake_pool.fetchrow = AsyncMock(return_value={
+        "total": 0, "completed": 0, "failed": 0,
+        "tokens_in": 0, "tokens_out": 0, "avg_duration_ms": None,
+    })
+    fake_pool.fetch = AsyncMock(return_value=[])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        stats = await interactions.compute_stats()
+    assert "past_24h" in stats
+    assert "past_7d" in stats
+    assert stats["past_24h"]["total_requests"] == 0
