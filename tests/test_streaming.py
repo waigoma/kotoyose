@@ -23,6 +23,7 @@ async def _fake_stream(client, prompt: str):
 async def test_streaming_sse_format():
     """stream=true で SSE 行が正しい形式で返る。"""
     with (
+        patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch("harness.routes.chat.stream_claude", new=_fake_stream),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
@@ -67,6 +68,7 @@ async def test_streaming_sse_format():
 async def test_non_streaming_still_works():
     """stream=false (デフォルト) で通常の JSON レスポンスが返る。"""
     with (
+        patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="hi!")),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
