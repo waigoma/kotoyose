@@ -395,3 +395,51 @@ def test_mcp_servers_empty_when_not_configured(tmp_path):
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.mcp_servers == {}
+
+
+# ── memory_enabled / memory_force テスト ───────────────────────────────
+
+
+def test_memory_enabled_default_false():
+    """memory_enabled の既定値は False (明示 opt-in)。"""
+    preset = ModelPreset()
+    assert preset.memory_enabled is False
+
+
+def test_memory_force_default_false():
+    """memory_force の既定値は False (ヘッダ必須)。"""
+    preset = ModelPreset()
+    assert preset.memory_force is False
+
+
+def test_memory_enabled_loaded_from_yaml(tmp_path):
+    """memory_enabled / memory_force が YAML から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            memory_enabled: true
+            memory_force: true
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("test-model")
+    assert preset.memory_enabled is True
+    assert preset.memory_force is True
+
+
+def test_memory_fields_default_when_omitted_in_yaml(tmp_path):
+    """YAML で省略された preset は memory_enabled=False, memory_force=False。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            bare: true
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("test-model")
+    assert preset.memory_enabled is False
+    assert preset.memory_force is False

@@ -60,6 +60,8 @@ class ModelPreset(BaseModel):
     deny: list[str] = Field(default_factory=list)
     system_prompt_files: list[str] = Field(default_factory=list)  # 追記するファイルのパス
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
+    memory_enabled: bool = False  # ゲート: True で memory-service への記録を許可
+    memory_force: bool = False  # ヘッダなしでも fallback context で発火させる
 
     @field_validator("cwd")
     @classmethod
