@@ -1,0 +1,94 @@
+"""
+オブザーバビリティ API エンドポイント。
+
+GET  /admin/interactions               一覧 (フィルタ可)
+GET  /admin/interactions/{id}          詳細
+GET  /admin/sessions                   conversation_key 集計
+GET  /admin/sessions/{key}             セッションの全ターン
+GET  /admin/stats                      24h / 7d 集計
+"""
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from ..auth import require_api_key
+from ..interactions import (
+    compute_stats,
+    get_interaction,
+    get_session_turns,
+    list_interactions,
+    list_sessions,
+)
+
+log = structlog.get_logger()
+
+router = APIRouter(
+    prefix="/admin",
+    tags=["observability"],
+    dependencies=[Depends(require_api_key)],
+)
+
+
+@router.get(
+    "/interactions",
+    summary="リクエスト一覧",
+    description="harness.interactions の時系列フラットリスト。フィルタ可。",
+)
+async def get_interactions(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    model: str | None = None,
+    source: str | None = None,
+    status: str | None = None,
+    conversation_key: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict:
+    return await list_interactions(
+        limit=limit, offset=offset,
+        model=model, source=source, status=status,
+        conversation_key=conversation_key, since=since, until=until,
+    )
+
+
+@router.get(
+    "/interactions/{interaction_id}",
+    summary="リクエスト詳細",
+    description="本文 (prompt / response) を含む全フィールド。",
+)
+async def get_interaction_detail(interaction_id: int) -> dict:
+    row = await get_interaction(interaction_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
+    return row
+
+
+@router.get(
+    "/sessions",
+    summary="セッション集計",
+    description="conversation_key ごとのターン数・トークン累積等。",
+)
+async def get_sessions(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    return await list_sessions(limit=limit, offset=offset)
+
+
+@router.get(
+    "/sessions/{conversation_key:path}",
+    summary="セッション詳細 (全ターン)",
+    description="該当 conversation_key の全ターンを時系列昇順で返す。",
+)
+async def get_session_detail(conversation_key: str) -> dict:
+    turns = await get_session_turns(conversation_key)
+    return {"conversation_key": conversation_key, "turns": turns}
+
+
+@router.get(
+    "/stats",
+    summary="統計サマリ",
+    description="past 24h / 7d の集計。",
+)
+async def get_stats() -> dict:
+    return await compute_stats()

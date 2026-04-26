@@ -17,7 +17,7 @@ from .db import close_db, init_db
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_ui, chat, health, models_api
+from .routes import admin, admin_ui, chat, health, models_api, observability
 from .session import evict_expired_sessions, sessions, session_last_used
 
 log = structlog.get_logger()
@@ -85,6 +85,7 @@ app.include_router(models_api.router)
 app.include_router(chat.router)
 app.include_router(admin.router)
 app.include_router(admin_ui.router)
+app.include_router(observability.router)
 
 
 @app.exception_handler(HTTPException)
