@@ -11,10 +11,12 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
-    """各テストを独立した config.yml で実行する。"""
+    """各テストを独立した config.yml で実行 (認証もバイパス)。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    # HARNESS_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
+    monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
     yield path
     reload_config()
