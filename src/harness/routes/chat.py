@@ -35,6 +35,7 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
+from ..interactions import record_completed, record_failed, record_received
 from ..session import (
     SDKConnectionError,
     ask_claude,
@@ -121,6 +122,16 @@ async def chat_completions(
     if memory_active:
         post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
 
+    # interactions 記録: 受付時 INSERT
+    interaction_id = await record_received(
+        request_id=request_id,
+        conversation_key=x_conversation_key,
+        model=req.model,
+        source=memory_ctx.source if memory_ctx else None,
+        prompt=latest_prompt,
+        streamed=req.stream,
+    )
+
     # ── セッション取得 ──────────────────────────────────────────
     try:
         if x_conversation_key:
@@ -156,13 +167,24 @@ async def chat_completions(
     conversation_key = x_conversation_key or (lookup_key or "first")
     structlog.contextvars.bind_contextvars(conversation_key=conversation_key)
 
+    # session_event の判定 (Recent Requests UI 用)
+    if x_conversation_key:
+        from ..session import sessions as _live_sessions
+        session_event = "cache_hit" if x_conversation_key in _live_sessions else "created"
+    else:
+        if was_replayed:
+            session_event = "replayed"
+        elif lookup_key is None:
+            session_event = "first"
+        else:
+            session_event = "created"
+
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
 
         async def _sse():
-            # 最初のチャンク: role を宣言
             first = ChatCompletionChunk(
                 id=chunk_id,
                 created=created,
@@ -176,11 +198,13 @@ async def chat_completions(
             yield f"data: {first.model_dump_json()}\n\n"
 
             full: list[str] = []
+            usage: dict | None = None
             try:
-                async for text in stream_claude(client, latest_prompt):
-                    # stream_claude の最終 yield は (None, usage) タプル — スキップ
-                    if isinstance(text, tuple):
+                async for item in stream_claude(client, latest_prompt):
+                    if isinstance(item, tuple):
+                        _, usage = item
                         continue
+                    text = item
                     full.append(text)
                     chunk = ChatCompletionChunk(
                         id=chunk_id,
@@ -195,6 +219,7 @@ async def chat_completions(
                     yield f"data: {chunk.model_dump_json()}\n\n"
             except Exception as e:
                 log.error("sdk.error", error=str(e))
+                await record_failed(interaction_id, str(e))
                 err_chunk = ChatCompletionChunk(
                     id=chunk_id,
                     created=created,
@@ -210,7 +235,6 @@ async def chat_completions(
                 yield "data: [DONE]\n\n"
                 return
 
-            # 終端チャンク
             final = ChatCompletionChunk(
                 id=chunk_id,
                 created=created,
@@ -225,9 +249,16 @@ async def chat_completions(
             yield f"data: {final.model_dump_json()}\n\n"
             yield "data: [DONE]\n\n"
 
-            # v2 ハッシュパス: ストリーム完了後にキー回転
             answer = "".join(full)
-            # assistant メッセージ記録 (ストリーミング完了後)
+            tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+            await record_completed(
+                interaction_id=interaction_id,
+                response=answer,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                tokens_source=tokens_source,
+                session_event=session_event,
+            )
             if memory_active:
                 post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
             if not x_conversation_key:
@@ -239,10 +270,10 @@ async def chat_completions(
 
     # ── 同期レスポンス ──────────────────────────────────────────
     try:
-        # ask_claude は (text, usage) を返す。usage は B-Task 4 で record_completed に渡す
-        answer, _usage = await ask_claude(client, latest_prompt)
+        answer, usage = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
+        await record_failed(interaction_id, str(e))
         return JSONResponse(
             status_code=500,
             content=ErrorResponse(
@@ -253,6 +284,16 @@ async def chat_completions(
                 )
             ).model_dump(),
         )
+
+    tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+    await record_completed(
+        interaction_id=interaction_id,
+        response=answer,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        tokens_source=tokens_source,
+        session_event=session_event,
+    )
 
     # v2 ハッシュパス: キー回転
     if not x_conversation_key:
@@ -305,3 +346,22 @@ async def _rotate_hash_key(
 
     session_id = getattr(client, "session_id", None) or storage_key
     await upsert_session(storage_key, session_id, model)
+
+
+def _extract_tokens(
+    usage: dict | None,
+    prompt: str,
+    response: str,
+) -> tuple[int, int, str]:
+    """SDK usage があればそこから、なければ文字数 ÷ 4 で近似する。"""
+    if usage and ("input_tokens" in usage or "output_tokens" in usage):
+        return (
+            int(usage.get("input_tokens", 0) or 0),
+            int(usage.get("output_tokens", 0) or 0),
+            "sdk",
+        )
+    return (
+        max(1, len(prompt) // 4),
+        max(1, len(response) // 4),
+        "estimated",
+    )
