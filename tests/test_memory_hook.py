@@ -80,6 +80,20 @@ def test_synthesize_fallback_ctx_picks_up_conversation_key():
     assert ctx.conversation_key == "airi:room:42"
 
 
+def _patch_preset_enabled(memory_enabled: bool = True, memory_force: bool = False):
+    """get_config().preset_for(...) を mock するヘルパ (既存テスト互換用)。"""
+    from harness.config import ModelPreset
+    fake_preset = ModelPreset(
+        bare=True,
+        cwd="/tmp",
+        memory_enabled=memory_enabled,
+        memory_force=memory_force,
+    )
+    fake_config = MagicMock()
+    fake_config.preset_for = MagicMock(return_value=fake_preset)
+    return patch("harness.routes.chat.get_config", return_value=fake_config)
+
+
 @pytest.mark.asyncio
 async def test_chat_with_memory_header_triggers_post():
     """X-Memory-Source 付きリクエストは user+assistant 両方を POST する。"""
@@ -92,6 +106,7 @@ async def test_chat_with_memory_header_triggers_post():
 
     with (
         patch("harness.auth.API_KEY", None),
+        _patch_preset_enabled(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="お答えですわ")),
         patch("harness.memory_hook._post_log", new=fake_post_log),
@@ -182,6 +197,7 @@ async def test_chat_with_memory_service_down_still_returns_200():
 
     with (
         patch("harness.auth.API_KEY", None),
+        _patch_preset_enabled(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
         patch("harness.memory_hook._post_log", new=failing_post_log),
@@ -231,6 +247,7 @@ async def test_chat_streaming_posts_assistant_after_done():
 
     with (
         patch("harness.auth.API_KEY", None),
+        _patch_preset_enabled(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.stream_claude", new=_fake_stream),
         patch("harness.memory_hook._post_log", new=fake_post_log),
@@ -271,3 +288,192 @@ async def test_chat_streaming_posts_assistant_after_done():
     assert roles.count("assistant") == 1
     assistant_post = next(p for p in posted if p["role"] == "assistant")
     assert assistant_post["content"] == "お答えですわ"  # chunk 結合後
+
+
+# ── memory_enabled / memory_force ゲートのテスト ──────────────────────────
+
+
+def _patch_preset(memory_enabled: bool, memory_force: bool):
+    """get_config().preset_for(...) を mock するヘルパ。"""
+    from harness.config import ModelPreset
+    fake_preset = ModelPreset(
+        bare=True,
+        cwd="/tmp",
+        memory_enabled=memory_enabled,
+        memory_force=memory_force,
+    )
+    fake_config = MagicMock()
+    fake_config.preset_for = MagicMock(return_value=fake_preset)
+    return patch("harness.routes.chat.get_config", return_value=fake_config)
+
+
+@pytest.mark.asyncio
+async def test_memory_disabled_skips_post_even_with_header():
+    """memory_enabled=False のとき、有効な X-Memory-Source があっても POST しない。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        _patch_preset(memory_enabled=False, memory_force=False),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_get.return_value = AsyncMock()
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+                headers={
+                    "X-Memory-Source": "discord",
+                    "X-Memory-Channel": "#main",
+                    "X-Memory-Sender": "waigoma",
+                    "X-Conversation-Key": "channel:disabled-test",
+                },
+            )
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert resp.status_code == 200
+    assert posted == []  # 一切 POST されない
+
+
+@pytest.mark.asyncio
+async def test_memory_enabled_no_force_no_header_skips_post():
+    """memory_enabled=True かつ memory_force=False でヘッダなし → POST されない。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        _patch_preset(memory_enabled=True, memory_force=False),
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
+        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_resume.return_value = (AsyncMock(), False)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert resp.status_code == 200
+    assert posted == []
+
+
+@pytest.mark.asyncio
+async def test_memory_force_no_header_uses_fallback_ctx():
+    """memory_force=True かつヘッダなし → fallback context で POST される。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role, "source": ctx.source, "channel": ctx.channel})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        _patch_preset(memory_enabled=True, memory_force=True),
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
+        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_resume.return_value = (AsyncMock(), False)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert resp.status_code == 200
+    roles = [p["role"] for p in posted]
+    assert "user" in roles and "assistant" in roles
+    user_post = next(p for p in posted if p["role"] == "user")
+    assert user_post["source"] == "preset:harness-chat"
+    assert user_post["channel"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_memory_force_with_header_prefers_header_ctx():
+    """memory_force=True でもヘッダがあればヘッダ由来 context を使う (force 上書きしない)。"""
+    from harness.app import app
+
+    posted: list[dict] = []
+
+    async def fake_post_log(ctx, role, content, model):
+        posted.append({"role": role, "source": ctx.source, "channel": ctx.channel})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        _patch_preset(memory_enabled=True, memory_force=True),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
+        patch("harness.memory_hook._post_log", new=fake_post_log),
+        patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
+    ):
+        mock_get.return_value = AsyncMock()
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+                headers={
+                    "X-Memory-Source": "discord",
+                    "X-Memory-Channel": "#main",
+                    "X-Memory-Sender": "waigoma",
+                    "X-Conversation-Key": "channel:force-with-header",
+                },
+            )
+        pending = list(memory_hook._background_tasks)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    assert resp.status_code == 200
+    user_post = next(p for p in posted if p["role"] == "user")
+    assert user_post["source"] == "discord"  # ヘッダが優先
+    assert user_post["channel"] == "#main"

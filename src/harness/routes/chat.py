@@ -38,7 +38,12 @@ from ..session import (
     sessions,
     stream_claude,
 )
-from ..memory_hook import extract_memory_headers, post_log_fire_and_forget
+from ..config import get_config
+from ..memory_hook import (
+    extract_memory_headers,
+    post_log_fire_and_forget,
+    synthesize_fallback_ctx,
+)
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 log = structlog.get_logger()
@@ -75,6 +80,15 @@ async def chat_completions(
     # X-Memory-Source 未指定なら memory_ctx=None で完全 skip される。
     memory_ctx = extract_memory_headers(request)
 
+    # preset 単位の memory ゲート + force 分岐
+    preset = get_config().preset_for(req.model)
+    if preset.memory_enabled:
+        if memory_ctx is None and preset.memory_force:
+            memory_ctx = synthesize_fallback_ctx(req.model, request)
+        memory_active = memory_ctx is not None
+    else:
+        memory_active = False
+
     log.info(
         "request.received",
         model=req.model,
@@ -104,7 +118,8 @@ async def chat_completions(
 
     latest_prompt = user_messages[-1].content
     # user メッセージを fire-and-forget で記録 (Claude 呼び出し前)
-    post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
+    if memory_active:
+        post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
@@ -210,7 +225,8 @@ async def chat_completions(
             # v2 ハッシュパス: ストリーム完了後にキー回転
             answer = "".join(full)
             # assistant メッセージ記録 (ストリーミング完了後)
-            post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
+            if memory_active:
+                post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
             if not x_conversation_key:
                 await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
 
@@ -239,7 +255,8 @@ async def chat_completions(
         await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
 
     # assistant メッセージ記録 (同期パス)
-    post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
+    if memory_active:
+        post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
     log.info("response.completed", answer_length=len(answer), streamed=False)
 
     return ChatCompletionResponse(
