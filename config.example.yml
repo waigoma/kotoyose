@@ -50,3 +50,59 @@ models:
     bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
     cwd: ~/dev-workspace
     deny: []                          # 開発用: 制限なし
+
+  # ── Secretary プリセット ──────────────────────────────────────────────
+  # secretary-chat: 対話型 AI secretary。persona → 原則 → ユーザー情報 → 動的メモリの順に読み込む
+  secretary-chat:
+    bare: true
+    cwd: ~/harness/secretary-workspace
+    deny:
+    - Bash(rm -rf*)
+    - Bash(curl*)
+    - Bash(wget*)
+    - Write(/etc/*)
+    mcp_servers:
+      mem0:                     # 長期記憶ストア (mem0 MCP)
+        type: http
+        url: http://mem0-host:3001/mcp
+      memory_retrieve:          # 構造化メモリ検索 (memory-service)
+        type: http
+        url: http://127.0.0.1:8100/mcp/
+    model: cc/claude-sonnet-4-6
+    # system_prompt_files の読み込み順:
+    #   1. identity.md    → persona (immutable)
+    #   2. principles.md  → 行動原則 (immutable)
+    #   3. user.md        → ユーザープロフィール (semi-mutable)
+    #   4. memory.md      → 動的メモリ (weekly refresh で更新)
+    system_prompt_files:
+    - ~/harness/secretary-workspace/prompts/identity.md
+    - ~/harness/secretary-workspace/prompts/principles.md
+    - ~/harness/secretary-workspace/prompts/user.md
+    - ~/harness/secretary-workspace/prompts/memory.md
+
+  # secretary-cron: 週次 memory.md refresh 用。crontab から POST /v1/chat/completions で呼び出される
+  # NOTE: companion crontab エントリは harness config では管理されない。
+  #       crontab に別途追加が必要。スケジュール設計の詳細は
+  #       docs/2026-04-22-memory-foundation-design.md §8 を参照。
+  secretary-cron:
+    bare: true
+    cwd: ~/harness/secretary-workspace  # memory/, prompts/memory.md, memo/ へのアクセスに必要
+    deny:
+    - Bash(rm -rf*)
+    - Bash(curl*)
+    - Bash(wget*)
+    - Write(/etc/*)
+    - Write(~/harness/secretary-workspace/prompts/identity.md)    # refresh.md はこれらを書き換えてはならない
+    - Write(~/harness/secretary-workspace/prompts/principles.md)  # belt-and-suspenders
+    - Write(~/harness/secretary-workspace/prompts/user.md)
+    mcp_servers:
+      mem0:                     # refresh.md が mem0 から記憶を読み込む
+        type: http
+        url: http://mem0-host:3001/mcp
+      memory_retrieve:          # 構造化メモリ検索 (memory-service)
+        type: http
+        url: http://127.0.0.1:8100/mcp/
+    model: cc/claude-sonnet-4-6  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
+    # system_prompt_files に refresh プロンプト自体をシステムプロンプトとして読み込む
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/memory/refresh.md
