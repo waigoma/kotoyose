@@ -48,6 +48,37 @@ async def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS sessions_last_used
                 ON harness.sessions (last_used_at DESC);
+
+            CREATE TABLE IF NOT EXISTS harness.interactions (
+                id                BIGSERIAL PRIMARY KEY,
+                request_id        TEXT NOT NULL,
+                conversation_key  TEXT,
+                model             TEXT NOT NULL,
+                source            TEXT,
+                received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                completed_at      TIMESTAMPTZ,
+                duration_ms       INTEGER,
+                prompt            TEXT NOT NULL,
+                response          TEXT,
+                prompt_chars      INTEGER NOT NULL,
+                response_chars    INTEGER,
+                tokens_in         INTEGER,
+                tokens_out        INTEGER,
+                tokens_source     TEXT,
+                streamed          BOOLEAN NOT NULL DEFAULT FALSE,
+                session_event     TEXT,
+                status            TEXT NOT NULL,
+                error_message     TEXT,
+                metadata          JSONB NOT NULL DEFAULT '{}'::jsonb
+            );
+            CREATE INDEX IF NOT EXISTS idx_interactions_received_at
+                ON harness.interactions (received_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_interactions_conv_key
+                ON harness.interactions (conversation_key, received_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_interactions_model
+                ON harness.interactions (model, received_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_interactions_source
+                ON harness.interactions (source, received_at DESC);
         """)
     log.info("db.ready")
 
