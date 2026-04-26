@@ -11,8 +11,6 @@ DATABASE_URL 未設定の環境では全関数が no-op 相当 (record_received 
 
 from __future__ import annotations
 
-from typing import Any
-
 import structlog
 
 from . import db
@@ -63,7 +61,7 @@ async def record_received(
 
 
 async def record_completed(
-    interaction_id: int,
+    interaction_id: int | None,
     response: str,
     tokens_in: int | None,
     tokens_out: int | None,
@@ -101,7 +99,7 @@ async def record_completed(
         log.warning("interactions.record_completed.failed", error=str(e))
 
 
-async def record_failed(interaction_id: int, error_message: str) -> None:
+async def record_failed(interaction_id: int | None, error_message: str) -> None:
     """失敗時の UPDATE。"""
     pool = _get_pool()
     if pool is None or interaction_id is None:
