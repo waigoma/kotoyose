@@ -244,6 +244,8 @@ body{
 }
 .tbtn:hover{color:var(--text-md);border-color:var(--text-lo)}
 .tbtn.active{background:var(--green);color:#fff;border-color:var(--green)}
+.tbtn[disabled]{opacity:.4;cursor:not-allowed;border-color:var(--border)}
+.tbtn[disabled]:hover{color:var(--text-lo);border-color:var(--border)}
 
 /* ── Deny tags ───────────────────────────────────────── */
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;min-height:26px}
@@ -449,7 +451,7 @@ function selectItem(type,id){
 
 function handleNewModel(){
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{}},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false},true);
   renderSidebar();
 }
 
@@ -525,6 +527,33 @@ function renderForm(type,id,p,isNew){
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
 
+  // MEMORY HOOK トグル
+  const memb=mkBlock(false);
+  memb.appendChild(mkLabel('MEMORY HOOK（memory-service への記録）'));
+  const memTg=document.createElement('div');memTg.className='toggle-group';
+  const memOnBtn=document.createElement('button');
+  memOnBtn.className='tbtn'+(p.memory_enabled?' active':'');memOnBtn.id='mem-on';memOnBtn.textContent='ON';
+  memOnBtn.addEventListener('click',function(){setMemEnabled(true);});
+  const memOffBtn=document.createElement('button');
+  memOffBtn.className='tbtn'+(!p.memory_enabled?' active':'');memOffBtn.id='mem-off';memOffBtn.textContent='OFF';
+  memOffBtn.addEventListener('click',function(){setMemEnabled(false);});
+  memTg.appendChild(memOnBtn);memTg.appendChild(memOffBtn);memb.appendChild(memTg);grid.appendChild(memb);
+
+  // MEMORY FORCE トグル
+  const fcb=mkBlock(false);
+  fcb.appendChild(mkLabel('MEMORY FORCE（ヘッダなしでも記録）'));
+  const fcTg=document.createElement('div');fcTg.className='toggle-group';
+  const fcOnBtn=document.createElement('button');
+  fcOnBtn.className='tbtn'+(p.memory_force?' active':'');fcOnBtn.id='force-on';fcOnBtn.textContent='ON';
+  fcOnBtn.addEventListener('click',function(){if(!fcOnBtn.hasAttribute('disabled'))setMemForce(true);});
+  const fcOffBtn=document.createElement('button');
+  fcOffBtn.className='tbtn'+(!p.memory_force?' active':'');fcOffBtn.id='force-off';fcOffBtn.textContent='OFF';
+  fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
+  fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
+
+  // 初期状態の disabled 制御 (HOOK が OFF なら FORCE は disabled)
+  applyForceDisabled(!!p.memory_enabled);
+
   const cb=mkBlock(true);
   cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
   const ci=document.createElement('input');
@@ -584,6 +613,29 @@ function mkBlock(full){
 }
 function mkLabel(text){
   const d=document.createElement('div');d.className='field-label';d.textContent=text;return d;
+}
+
+function setMemEnabled(v){
+  const on=document.getElementById('mem-on');
+  const off=document.getElementById('mem-off');
+  if(on)on.className='tbtn'+(v?' active':'');
+  if(off)off.className='tbtn'+(!v?' active':'');
+  applyForceDisabled(v);
+  if(!v)setMemForce(false);  // HOOK OFF 時は FORCE もリセット
+}
+function setMemForce(v){
+  const on=document.getElementById('force-on');
+  const off=document.getElementById('force-off');
+  if(on)on.className='tbtn'+(v?' active':'')+(on.hasAttribute('disabled')?' ':'');
+  if(off)off.className='tbtn'+(!v?' active':'')+(off.hasAttribute('disabled')?' ':'');
+}
+function applyForceDisabled(hookEnabled){
+  ['force-on','force-off'].forEach(function(id){
+    const el=document.getElementById(id);
+    if(!el)return;
+    if(hookEnabled){el.removeAttribute('disabled');}
+    else{el.setAttribute('disabled','');}
+  });
 }
 
 function setBare(v){
@@ -652,6 +704,8 @@ function collectPreset(){
     deny:deny.slice(),
     system_prompt_files:pfiles.slice(),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
+    memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
+    memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
   };
 }
 

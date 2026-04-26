@@ -120,6 +120,22 @@ def test_admin_ui_returns_html(isolated_config):
     assert "loadConfig" in res.text
 
 
+def test_admin_ui_contains_memory_toggles(isolated_config):
+    """admin UI HTML に MEMORY HOOK / MEMORY FORCE トグルが埋まっている。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # ラベル文字列
+    assert "MEMORY HOOK" in body
+    assert "MEMORY FORCE" in body
+    # collectPreset の dump 部分
+    assert "memory_enabled:" in body
+    assert "memory_force:" in body
+    # トグル ID (renderForm 内の DOM 要素)
+    assert "mem-on" in body
+    assert "force-on" in body
+
+
 # ── memory_enabled / memory_force CRUD ─────────────────────────────────
 
 
