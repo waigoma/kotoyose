@@ -51,7 +51,7 @@ async def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS harness.interactions (
                 id                BIGSERIAL PRIMARY KEY,
-                request_id        TEXT NOT NULL,
+                request_id        TEXT NOT NULL UNIQUE,
                 conversation_key  TEXT,
                 model             TEXT NOT NULL,
                 source            TEXT,
@@ -67,7 +67,7 @@ async def init_db() -> None:
                 tokens_source     TEXT,
                 streamed          BOOLEAN NOT NULL DEFAULT FALSE,
                 session_event     TEXT,
-                status            TEXT NOT NULL,
+                status            TEXT NOT NULL CHECK (status IN ('completed', 'failed', 'in_progress')),
                 error_message     TEXT,
                 metadata          JSONB NOT NULL DEFAULT '{}'::jsonb
             );

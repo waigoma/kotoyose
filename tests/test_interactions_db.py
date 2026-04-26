@@ -7,6 +7,13 @@ import pytest
 from harness import db
 
 
+@pytest.fixture(autouse=True)
+def reset_db_pool():
+    """各テスト後に db._pool をリセットしてテスト間の状態漏洩を防ぐ。"""
+    yield
+    db._pool = None
+
+
 @pytest.mark.asyncio
 async def test_init_db_creates_interactions_table():
     """init_db() の execute で interactions テーブル作成 SQL が含まれる。"""
@@ -29,4 +36,5 @@ async def test_init_db_creates_interactions_table():
     assert "response" in sql_executed
     assert "tokens_in" in sql_executed
     assert "status" in sql_executed
-    db._pool = None
+    # インデックス DDL も実行されること
+    assert "idx_interactions_received_at" in sql_executed
