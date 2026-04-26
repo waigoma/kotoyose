@@ -19,6 +19,7 @@ from ..conversation_key import (
     derive_storage_key,
 )
 from ..db import upsert_session
+from ..interactions import record_completed, record_failed, record_received
 from ..memory_hook import (
     extract_memory_headers,
     post_log_fire_and_forget,
@@ -35,7 +36,6 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
-from ..interactions import record_completed, record_failed, record_received
 from ..session import (
     SDKConnectionError,
     ask_claude,
@@ -132,6 +132,10 @@ async def chat_completions(
         streamed=req.stream,
     )
 
+    # v1 cache_hit 判定はセッション取得 *前* に行う必要がある
+    # (get_or_create_client が常に sessions に追加するため)
+    v1_cache_hit = bool(x_conversation_key) and x_conversation_key in sessions
+
     # ── セッション取得 ──────────────────────────────────────────
     try:
         if x_conversation_key:
@@ -153,6 +157,7 @@ async def chat_completions(
             )
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
+        await record_failed(interaction_id, str(e))
         return JSONResponse(
             status_code=503,
             content=ErrorResponse(
@@ -170,8 +175,7 @@ async def chat_completions(
     # session_event の判定 (Recent Requests UI 用)
     # spec §3.1 で 5 値: cache_hit / created / resumed / replayed / first
     if x_conversation_key:
-        from ..session import sessions as _live_sessions
-        session_event = "cache_hit" if x_conversation_key in _live_sessions else "created"
+        session_event = "cache_hit" if v1_cache_hit else "created"
     else:
         history = req.messages[:-1]
         if was_replayed and history:

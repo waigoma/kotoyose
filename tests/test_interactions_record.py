@@ -55,6 +55,8 @@ async def test_chat_records_interaction_on_completion():
     assert completed_calls[0]["tokens_in"] == 11
     assert completed_calls[0]["tokens_out"] == 3
     assert completed_calls[0]["tokens_source"] == "sdk"
+    # session_event は "created" (mock_get で新規 mock client が AsyncMock になり sessions には事前にない)
+    assert completed_calls[0]["session_event"] == "created"
 
 
 @pytest.mark.asyncio
@@ -130,3 +132,101 @@ async def test_chat_record_received_returns_none_does_not_break():
                 headers={"X-Conversation-Key": "channel:no-db"},
             )
     assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_chat_streaming_records_interaction_on_completion():
+    """ストリーミングパスでも record_received → record_completed が呼ばれる。"""
+    from harness.app import app
+
+    received_calls = []
+    completed_calls = []
+
+    async def fake_received(**kw):
+        received_calls.append(kw)
+        return 77
+
+    async def fake_completed(**kw):
+        completed_calls.append(kw)
+
+    async def fake_stream(client, prompt):
+        for chunk in ["お", "答", "え"]:
+            yield chunk
+        yield (None, {"input_tokens": 22, "output_tokens": 6})
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.stream_claude", new=fake_stream),
+        patch("harness.routes.chat.record_received", new=fake_received),
+        patch("harness.routes.chat.record_completed", new=fake_completed),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+    ):
+        mock_get.return_value = AsyncMock()
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            async with ac.stream(
+                "POST",
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "ごきげんよう"}],
+                    "stream": True,
+                },
+                headers={"X-Conversation-Key": "channel:stream-record"},
+            ) as resp:
+                assert resp.status_code == 200
+                async for _ in resp.aiter_lines():
+                    pass
+
+    assert len(received_calls) == 1
+    assert received_calls[0]["streamed"] is True
+    assert len(completed_calls) == 1
+    assert completed_calls[0]["interaction_id"] == 77
+    assert completed_calls[0]["response"] == "お答え"
+    assert completed_calls[0]["tokens_in"] == 22
+    assert completed_calls[0]["tokens_out"] == 6
+    assert completed_calls[0]["tokens_source"] == "sdk"
+
+
+@pytest.mark.asyncio
+async def test_chat_503_calls_record_failed():
+    """SDKConnectionError (503) でも record_failed が呼ばれる (interaction を in_progress に放置しない)。"""
+    from harness.app import app
+    from harness.session import SDKConnectionError
+
+    failed_calls = []
+
+    async def fake_failed(interaction_id, error_message):
+        failed_calls.append({"id": interaction_id, "msg": error_message})
+
+    async def fake_received(**kw):
+        return 100
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch(
+            "harness.routes.chat.get_or_create_client",
+            new=AsyncMock(side_effect=SDKConnectionError("connect refused")),
+        ),
+        patch("harness.routes.chat.record_received", new=fake_received),
+        patch("harness.routes.chat.record_completed", new=AsyncMock()),
+        patch("harness.routes.chat.record_failed", new=fake_failed),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+                headers={"X-Conversation-Key": "channel:503-test"},
+            )
+    assert resp.status_code == 503
+    assert len(failed_calls) == 1
+    assert failed_calls[0]["id"] == 100
+    assert "connect refused" in failed_calls[0]["msg"]
