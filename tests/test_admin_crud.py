@@ -118,3 +118,38 @@ def test_admin_ui_returns_html(isolated_config):
     assert "text/html" in res.headers["content-type"]
     assert "Harness Admin" in res.text
     assert "loadConfig" in res.text
+
+
+# ── memory_enabled / memory_force CRUD ─────────────────────────────────
+
+
+def test_get_config_includes_memory_fields(isolated_config):
+    """GET /admin/config が memory_enabled / memory_force を返す。"""
+    res = client.get("/admin/config")
+    assert res.status_code == 200
+    data = res.json()
+    assert "memory_enabled" in data["defaults"]
+    assert "memory_force" in data["defaults"]
+
+
+def test_create_model_with_memory_fields(isolated_config):
+    """POST /admin/models で memory_enabled / memory_force を保存できる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "airi-preset",
+        "preset": {
+            "model": "claude-haiku-4-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "deny": [],
+            "system_prompt_files": [],
+            "mcp_servers": {},
+            "memory_enabled": True,
+            "memory_force": True,
+        },
+    })
+    assert res.status_code == 200
+
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["airi-preset"]
+    assert saved["memory_enabled"] is True
+    assert saved["memory_force"] is True

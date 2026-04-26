@@ -43,6 +43,8 @@ def _config_to_dict() -> dict[str, Any]:
                 name: {k: v for k, v in srv.items()}
                 for name, srv in preset.mcp_servers.items()
             },
+            "memory_enabled": preset.memory_enabled,
+            "memory_force": preset.memory_force,
         }
 
     return {
