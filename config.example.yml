@@ -12,11 +12,16 @@ defaults:
   deny: []                       # 拒否するツールパターン (空 = 制限なし)
   system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
   mcp_servers: {}                # MCP サーバー設定 (空 = なし)
+  memory_enabled: false          # 既定: memory hook を無効化 (明示 opt-in)
+  memory_force: false            # 既定: X-Memory-Source ヘッダ必須
 
 models:
   harness-chat:
     model: claude-sonnet-4-6  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/harness-workspace
+    # memory-service との連携設定:
+    # memory_enabled: true   # この preset で memory_hook を発火させたい場合は true
+    # memory_force: true     # X-Memory-Source ヘッダを送れないクライアント (例: airi) 用
     # system_prompt_files で任意の CLAUDE.md を読み込める
     # system_prompt_files:
     #   - ~/.claude-myspace/CLAUDE.md
@@ -61,6 +66,8 @@ models:
     - Bash(curl*)
     - Bash(wget*)
     - Write(/etc/*)
+    memory_enabled: true   # secretary-chat は memory-service に会話を記録する
+    memory_force: false    # ヘッダ駆動 (n8n / Discord はヘッダを送る)
     mcp_servers:
       mem0:                     # 長期記憶ストア (mem0 MCP)
         type: http
@@ -106,3 +113,30 @@ models:
     # system_prompt_files に refresh プロンプト自体をシステムプロンプトとして読み込む
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/memory/refresh.md
+
+  # ── airi 用 preset (カスタムヘッダを送れないクライアント) ─────────────────
+  # secretary-airi: airi など、X-Memory-Source ヘッダを送れないクライアント向け。
+  # memory_force: true により preset 名から fallback context を合成して記録する。
+  secretary-airi:
+    bare: true
+    cwd: ~/harness/secretary-workspace
+    deny:
+    - Bash(rm -rf*)
+    - Bash(curl*)
+    - Bash(wget*)
+    - Write(/etc/*)
+    memory_enabled: true   # 記録する
+    memory_force: true     # ヘッダなしでも fallback context (source="preset:secretary-airi") で記録
+    mcp_servers:
+      mem0:
+        type: http
+        url: http://mem0-host:3001/mcp
+      memory_retrieve:
+        type: http
+        url: http://127.0.0.1:8100/mcp/
+    model: cc/claude-sonnet-4-6
+    system_prompt_files:
+    - ~/harness/secretary-workspace/prompts/identity.md
+    - ~/harness/secretary-workspace/prompts/principles.md
+    - ~/harness/secretary-workspace/prompts/user.md
+    - ~/harness/secretary-workspace/prompts/memory.md
