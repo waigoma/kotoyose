@@ -551,9 +551,6 @@ function renderForm(type,id,p,isNew){
   fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
   fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
 
-  // 初期状態の disabled 制御 (HOOK が OFF なら FORCE は disabled)
-  applyForceDisabled(!!p.memory_enabled);
-
   const cb=mkBlock(true);
   cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
   const ci=document.createElement('input');
@@ -603,6 +600,9 @@ function renderForm(type,id,p,isNew){
   panel.appendChild(header);
   panel.appendChild(grid);
 
+  // DOM 接続後に FORCE の初期 disabled 状態を設定
+  applyForceDisabled(!!p.memory_enabled);
+
   renderDeny();renderPf();
 }
 
@@ -626,8 +626,8 @@ function setMemEnabled(v){
 function setMemForce(v){
   const on=document.getElementById('force-on');
   const off=document.getElementById('force-off');
-  if(on)on.className='tbtn'+(v?' active':'')+(on.hasAttribute('disabled')?' ':'');
-  if(off)off.className='tbtn'+(!v?' active':'')+(off.hasAttribute('disabled')?' ':'');
+  if(on)on.className='tbtn'+(v?' active':'');
+  if(off)off.className='tbtn'+(!v?' active':'');
 }
 function applyForceDisabled(hookEnabled){
   ['force-on','force-off'].forEach(function(id){
