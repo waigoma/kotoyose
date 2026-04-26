@@ -58,6 +58,21 @@ def extract_memory_headers(request: Request) -> MemoryContext | None:
     )
 
 
+def synthesize_fallback_ctx(model: str, request: Request) -> MemoryContext:
+    """
+    memory_force=True かつ X-Memory-Source ヘッダなしの時に使う fallback context。
+
+    source は preset 名 (= リクエストの model) から導出する。
+    X-Conversation-Key はあれば取り込む (memory ヘッダとは独立に送られることが多い)。
+    """
+    return MemoryContext(
+        source=f"preset:{model}",
+        channel="default",
+        sender="default",
+        conversation_key=request.headers.get("x-conversation-key"),
+    )
+
+
 async def _post_log(
     ctx: MemoryContext,
     role: Role,

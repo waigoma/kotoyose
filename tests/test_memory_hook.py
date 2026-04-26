@@ -56,6 +56,30 @@ def test_extract_headers_source_present_other_missing_uses_defaults():
     assert ctx.sender == "unknown"
 
 
+def test_synthesize_fallback_ctx_uses_preset_name_as_source():
+    """memory_force=True かつヘッダなし時、source は preset 名から導出される。"""
+    from harness.memory_hook import synthesize_fallback_ctx
+
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx("secretary-airi", req)
+
+    assert ctx.source == "preset:secretary-airi"
+    assert ctx.channel == "default"
+    assert ctx.sender == "default"
+    assert ctx.conversation_key is None
+
+
+def test_synthesize_fallback_ctx_picks_up_conversation_key():
+    """X-Conversation-Key ヘッダはあれば fallback context に取り込む。"""
+    from harness.memory_hook import synthesize_fallback_ctx
+
+    req = _make_request({"X-Conversation-Key": "airi:room:42"})
+    ctx = synthesize_fallback_ctx("harness-chat", req)
+
+    assert ctx.source == "preset:harness-chat"
+    assert ctx.conversation_key == "airi:room:42"
+
+
 @pytest.mark.asyncio
 async def test_chat_with_memory_header_triggers_post():
     """X-Memory-Source 付きリクエストは user+assistant 両方を POST する。"""
