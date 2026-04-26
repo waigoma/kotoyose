@@ -10,7 +10,11 @@ import pytest
 from fastapi import Request
 from httpx import AsyncClient, ASGITransport
 
-from harness.memory_hook import extract_memory_headers, post_log_fire_and_forget
+from harness.memory_hook import (
+    extract_memory_headers,
+    post_log_fire_and_forget,
+    synthesize_fallback_ctx,
+)
 from harness import memory_hook
 
 
@@ -58,8 +62,6 @@ def test_extract_headers_source_present_other_missing_uses_defaults():
 
 def test_synthesize_fallback_ctx_uses_preset_name_as_source():
     """memory_force=True かつヘッダなし時、source は preset 名から導出される。"""
-    from harness.memory_hook import synthesize_fallback_ctx
-
     req = _make_request({})
     ctx = synthesize_fallback_ctx("secretary-airi", req)
 
@@ -71,8 +73,6 @@ def test_synthesize_fallback_ctx_uses_preset_name_as_source():
 
 def test_synthesize_fallback_ctx_picks_up_conversation_key():
     """X-Conversation-Key ヘッダはあれば fallback context に取り込む。"""
-    from harness.memory_hook import synthesize_fallback_ctx
-
     req = _make_request({"X-Conversation-Key": "airi:room:42"})
     ctx = synthesize_fallback_ctx("harness-chat", req)
 
