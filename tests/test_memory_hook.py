@@ -234,6 +234,7 @@ async def test_chat_with_memory_service_down_still_returns_200():
 async def _fake_stream(client, prompt: str):
     for chunk in ["お", "答え", "ですわ"]:
         yield chunk
+    yield (None, None)
 
 
 @pytest.mark.asyncio

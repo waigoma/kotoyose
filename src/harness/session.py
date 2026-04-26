@@ -194,26 +194,56 @@ async def get_or_resume_client(
 
 # ── Claude 呼び出し ────────────────────────────────────────────────
 
-async def ask_claude(client: ClaudeSDKClient, prompt: str) -> str:
-    """Claude に質問して、最終的なテキスト応答だけを文字列で返す。"""
+
+async def ask_claude(client: ClaudeSDKClient, prompt: str) -> tuple[str, dict | None]:
+    """Claude に質問して (応答テキスト, usage_dict_or_None) を返す。"""
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
 
     parts: list[str] = []
+    usage: dict | None = None
     async for message in client.receive_response():
         if isinstance(message, AssistantMessage):
             for block in message.content:
                 if isinstance(block, TextBlock):
                     parts.append(block.text)
-    return "".join(parts)
+        elif _is_result_message(message):
+            usage = _extract_usage(message)
+    return "".join(parts), usage
 
 
 async def stream_claude(client: ClaudeSDKClient, prompt: str):
-    """Claude の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。"""
+    """
+    Claude の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
+    最後に (None, usage_dict_or_None) のタプルを 1 回だけ yield する。
+    """
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
+    usage: dict | None = None
     async for message in client.receive_response():
         if isinstance(message, AssistantMessage):
             for block in message.content:
                 if isinstance(block, TextBlock):
                     yield block.text
+        elif _is_result_message(message):
+            usage = _extract_usage(message)
+    yield (None, usage)
+
+
+def _is_result_message(message) -> bool:
+    """ResultMessage 判定 (SDK バージョンに依存しすぎないよう duck typing)。"""
+    return hasattr(message, "usage") and not isinstance(message, AssistantMessage)
+
+
+def _extract_usage(message) -> dict | None:
+    """ResultMessage.usage を dict 化する (None / dict / オブジェクトに対応)。"""
+    u = getattr(message, "usage", None)
+    if u is None:
+        return None
+    if isinstance(u, dict):
+        return u
+    if hasattr(u, "model_dump"):
+        return u.model_dump()
+    if hasattr(u, "__dict__"):
+        return dict(u.__dict__)
+    return None

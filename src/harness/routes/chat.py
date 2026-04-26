@@ -178,6 +178,9 @@ async def chat_completions(
             full: list[str] = []
             try:
                 async for text in stream_claude(client, latest_prompt):
+                    # stream_claude の最終 yield は (None, usage) タプル — スキップ
+                    if isinstance(text, tuple):
+                        continue
                     full.append(text)
                     chunk = ChatCompletionChunk(
                         id=chunk_id,

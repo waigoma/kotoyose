@@ -17,6 +17,7 @@ from harness.app import app
 async def _fake_stream(client, prompt: str):
     for chunk in ["Hello", ", ", "world!"]:
         yield chunk
+    yield (None, None)
 
 
 @pytest.mark.asyncio
