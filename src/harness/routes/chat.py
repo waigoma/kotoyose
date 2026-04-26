@@ -168,12 +168,16 @@ async def chat_completions(
     structlog.contextvars.bind_contextvars(conversation_key=conversation_key)
 
     # session_event の判定 (Recent Requests UI 用)
+    # spec §3.1 で 5 値: cache_hit / created / resumed / replayed / first
     if x_conversation_key:
         from ..session import sessions as _live_sessions
         session_event = "cache_hit" if x_conversation_key in _live_sessions else "created"
     else:
-        if was_replayed:
-            session_event = "replayed"
+        history = req.messages[:-1]
+        if was_replayed and history:
+            session_event = "replayed"  # DB session_id あり + 履歴を SDK に再送
+        elif was_replayed:
+            session_event = "resumed"   # DB session_id あり + 履歴空 (replay 不可)
         elif lookup_key is None:
             session_event = "first"
         else:
