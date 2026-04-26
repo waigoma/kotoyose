@@ -13,11 +13,17 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..auth import require_api_key
+from ..config import get_config
 from ..conversation_key import (
     derive_lookup_key,
     derive_storage_key,
 )
 from ..db import upsert_session
+from ..memory_hook import (
+    extract_memory_headers,
+    post_log_fire_and_forget,
+    synthesize_fallback_ctx,
+)
 from ..models import (
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -37,12 +43,6 @@ from ..session import (
     session_last_used,
     sessions,
     stream_claude,
-)
-from ..config import get_config
-from ..memory_hook import (
-    extract_memory_headers,
-    post_log_fire_and_forget,
-    synthesize_fallback_ctx,
 )
 
 router = APIRouter(dependencies=[Depends(require_api_key)])

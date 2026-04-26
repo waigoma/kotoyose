@@ -80,8 +80,8 @@ def test_synthesize_fallback_ctx_picks_up_conversation_key():
     assert ctx.conversation_key == "airi:room:42"
 
 
-def _patch_preset_enabled(memory_enabled: bool = True, memory_force: bool = False):
-    """get_config().preset_for(...) を mock するヘルパ (既存テスト互換用)。"""
+def _patch_preset(memory_enabled: bool = False, memory_force: bool = False):
+    """get_config().preset_for(...) を mock するヘルパ。"""
     from harness.config import ModelPreset
     fake_preset = ModelPreset(
         bare=True,
@@ -106,7 +106,7 @@ async def test_chat_with_memory_header_triggers_post():
 
     with (
         patch("harness.auth.API_KEY", None),
-        _patch_preset_enabled(memory_enabled=True),
+        _patch_preset(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="お答えですわ")),
         patch("harness.memory_hook._post_log", new=fake_post_log),
@@ -149,7 +149,7 @@ async def test_chat_with_memory_header_triggers_post():
 
 @pytest.mark.asyncio
 async def test_chat_without_memory_header_skips_post():
-    """X-Memory-Source が無ければ memory-service は呼ばれない。"""
+    """X-Memory-Source が無ければ memory-service は呼ばれない (force=False のため fallback も発火しない)。"""
     # ヘッダ無しは v2 ハッシュパス → get_or_resume_client + _rotate_hash_key を mock
     from harness.app import app
 
@@ -160,6 +160,7 @@ async def test_chat_without_memory_header_skips_post():
 
     with (
         patch("harness.auth.API_KEY", None),
+        _patch_preset(memory_enabled=True, memory_force=False),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="hi")),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
@@ -197,7 +198,7 @@ async def test_chat_with_memory_service_down_still_returns_200():
 
     with (
         patch("harness.auth.API_KEY", None),
-        _patch_preset_enabled(memory_enabled=True),
+        _patch_preset(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value="ok")),
         patch("harness.memory_hook._post_log", new=failing_post_log),
@@ -247,7 +248,7 @@ async def test_chat_streaming_posts_assistant_after_done():
 
     with (
         patch("harness.auth.API_KEY", None),
-        _patch_preset_enabled(memory_enabled=True),
+        _patch_preset(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch("harness.routes.chat.stream_claude", new=_fake_stream),
         patch("harness.memory_hook._post_log", new=fake_post_log),
@@ -291,20 +292,6 @@ async def test_chat_streaming_posts_assistant_after_done():
 
 
 # ── memory_enabled / memory_force ゲートのテスト ──────────────────────────
-
-
-def _patch_preset(memory_enabled: bool, memory_force: bool):
-    """get_config().preset_for(...) を mock するヘルパ。"""
-    from harness.config import ModelPreset
-    fake_preset = ModelPreset(
-        bare=True,
-        cwd="/tmp",
-        memory_enabled=memory_enabled,
-        memory_force=memory_force,
-    )
-    fake_config = MagicMock()
-    fake_config.preset_for = MagicMock(return_value=fake_preset)
-    return patch("harness.routes.chat.get_config", return_value=fake_config)
 
 
 @pytest.mark.asyncio
