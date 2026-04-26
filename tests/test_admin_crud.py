@@ -169,3 +169,22 @@ def test_create_model_with_memory_fields(isolated_config):
     saved = cfg["models"]["airi-preset"]
     assert saved["memory_enabled"] is True
     assert saved["memory_force"] is True
+
+
+def test_admin_ui_contains_observability_section(isolated_config):
+    """admin UI HTML に Observability セクションと Recent Requests タブが埋まっている。"""
+    res = client.get("/admin/ui")
+    body = res.text
+    assert "OBSERVABILITY" in body
+    assert "Recent Requests" in body
+    assert "loadInteractions" in body
+    assert "/admin/interactions" in body
+
+
+def test_admin_ui_does_not_use_innerhtml(isolated_config):
+    """XSS 対策: HTML に innerHTML 代入が含まれない (既存 esc() 内の使用は除く)。"""
+    res = client.get("/admin/ui")
+    body = res.text
+    # 既存 esc() ヘルパは d.innerHTML を返り値として読み取るのみ (XSS リスクなし)
+    # 新規追加コードに代入形 .innerHTML= が含まれないことを確認
+    assert ".innerHTML=" not in body or body.count(".innerHTML=") == 0

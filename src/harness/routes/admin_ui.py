@@ -344,6 +344,46 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
 .panel-title-input:focus{outline:none;border-bottom-color:var(--border-hi);}
 .panel-title-input::placeholder{color:var(--text-dim);font-weight:400}
 
+/* ── Observability ─────────────────────────────────────── */
+.obs-toolbar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center}
+.obs-toolbar select,.obs-toolbar input{
+  background:var(--bg-input);border:1px solid var(--border);color:var(--text-md);
+  padding:6px 10px;border-radius:6px;font-size:12px;font-family:'Fira Code',monospace
+}
+.obs-table{width:100%;border-collapse:collapse;font-size:12px;font-family:'Fira Sans',sans-serif}
+.obs-table th{
+  text-align:left;padding:8px 10px;color:var(--text-dim);
+  border-bottom:1px solid var(--border);font-weight:600;font-size:11px;
+  text-transform:uppercase;letter-spacing:.06em
+}
+.obs-table td{
+  padding:8px 10px;border-bottom:1px solid var(--border);
+  vertical-align:top;color:var(--text-md)
+}
+.obs-table tr:hover{background:rgba(88,166,255,.04);cursor:pointer}
+.obs-cell-mono{font-family:'Fira Code',monospace;font-size:12px}
+.obs-source-badge{
+  display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;
+  background:rgba(88,166,255,.15);border:1px solid rgba(88,166,255,.3);color:#79c0ff
+}
+.obs-status-ok{color:var(--green-hi)}
+.obs-status-fail{color:var(--red-hi)}
+.obs-status-running{color:var(--amber)}
+.obs-detail-pane{
+  margin-top:16px;background:var(--bg-card);border:1px solid var(--border);
+  border-radius:8px;padding:14px 16px
+}
+.obs-detail-section{margin-bottom:12px}
+.obs-detail-label{
+  color:var(--text-dim);font-size:11px;font-weight:600;
+  letter-spacing:.07em;text-transform:uppercase;margin-bottom:6px
+}
+.obs-detail-content{
+  background:var(--bg-input);padding:10px 12px;border-radius:6px;
+  white-space:pre-wrap;word-break:break-word;color:var(--text-hi);
+  font-family:'Fira Code',monospace;font-size:12px;max-height:300px;overflow-y:auto
+}
+
 /* ── Placeholder ─────────────────────────────────────── */
 .placeholder{
   color:var(--text-dim);
@@ -373,6 +413,10 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
     <button class="add-model-btn" id="add-model-btn">
       &#xFF0B; モデル追加
     </button>
+    <div class="section-label">OBSERVABILITY</div>
+    <div class="sidebar-item" id="obs-recent">Recent Requests</div>
+    <div class="sidebar-item" id="obs-sessions">Sessions</div>
+    <div class="sidebar-item" id="obs-stats">Stats</div>
   </div>
   <div class="panel" id="panel">
     <div class="placeholder">
@@ -443,6 +487,7 @@ function renderSidebar(){
 }
 
 function selectItem(type,id){
+  stopObsPoll();
   cur={type:type,id:id};
   const p=type==='defaults'?cfg.defaults:cfg.models[id];
   renderForm(type,id,p,false);
@@ -778,8 +823,167 @@ async function handleReload(){
 }
 
 document.getElementById('reload-btn').addEventListener('click',handleReload);
-document.getElementById('item-defaults').addEventListener('click',function(){selectItem('defaults','defaults');});
+document.getElementById('item-defaults').addEventListener('click',function(){
+  stopObsPoll();selectItem('defaults','defaults');
+});
 document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
+
+// ── Observability handlers (textContent + createElement only) ──
+let obsPollHandle=null;
+
+function fmtTime(iso){
+  if(!iso)return '';
+  const d=new Date(iso);
+  const now=new Date();
+  const diffSec=(now-d)/1000;
+  if(diffSec<60)return Math.floor(diffSec)+'s ago';
+  if(diffSec<3600)return Math.floor(diffSec/60)+'m ago';
+  if(diffSec<86400)return Math.floor(diffSec/3600)+'h ago';
+  return d.toLocaleString('ja-JP');
+}
+function statusClass(s){
+  if(s==='completed')return 'obs-status-ok';
+  if(s==='failed')return 'obs-status-fail';
+  return 'obs-status-running';
+}
+function statusGlyph(s){
+  if(s==='completed')return '✓';
+  if(s==='failed')return '✗';
+  return '●';
+}
+
+function clearActive(){
+  ['item-defaults','obs-recent','obs-sessions','obs-stats'].forEach(function(id){
+    const el=document.getElementById(id);
+    if(el)el.classList.remove('active');
+  });
+  Array.from(document.querySelectorAll('#models-list .sidebar-item')).forEach(function(el){
+    el.classList.remove('active');
+  });
+}
+
+function stopObsPoll(){
+  if(obsPollHandle){clearInterval(obsPollHandle);obsPollHandle=null;}
+}
+
+function makeHeaderRow(labels){
+  const tr=document.createElement('tr');
+  labels.forEach(function(text){
+    const th=document.createElement('th');
+    th.textContent=text;
+    tr.appendChild(th);
+  });
+  return tr;
+}
+
+async function loadInteractions(){
+  const url='/admin/interactions?limit=50';
+  try{
+    const data=await api(url);
+    renderInteractions(data.items||[]);
+  }catch(e){showErr(e.message);}
+}
+
+function renderInteractions(items){
+  const panel=document.getElementById('panel');
+  while(panel.firstChild)panel.removeChild(panel.firstChild);
+
+  const header=document.createElement('div');
+  header.className='panel-header';
+  const title=document.createElement('div');
+  title.className='panel-title';title.textContent='Recent Requests';
+  header.appendChild(title);
+  panel.appendChild(header);
+
+  const tbl=document.createElement('table');
+  tbl.className='obs-table';
+
+  const thead=document.createElement('thead');
+  thead.appendChild(makeHeaderRow(['Time','Source','Model','Status','Prompt','Tokens','Duration']));
+  tbl.appendChild(thead);
+
+  const body=document.createElement('tbody');
+  items.forEach(function(it){
+    const tr=document.createElement('tr');
+    tr.addEventListener('click',function(){selectInteractionDetail(it.id);});
+
+    const tdTime=document.createElement('td');tdTime.textContent=fmtTime(it.received_at);
+    tdTime.title=it.received_at||'';tr.appendChild(tdTime);
+
+    const tdSrc=document.createElement('td');
+    if(it.source){
+      const badge=document.createElement('span');badge.className='obs-source-badge';
+      badge.textContent=it.source;tdSrc.appendChild(badge);
+    }
+    tr.appendChild(tdSrc);
+
+    const tdModel=document.createElement('td');tdModel.className='obs-cell-mono';
+    tdModel.textContent=it.model||'';tr.appendChild(tdModel);
+
+    const tdStatus=document.createElement('td');
+    tdStatus.className=statusClass(it.status);tdStatus.textContent=statusGlyph(it.status);
+    tdStatus.title=it.status||'';tr.appendChild(tdStatus);
+
+    const tdPrompt=document.createElement('td');
+    tdPrompt.textContent=(it.prompt_preview||'').slice(0,80);tr.appendChild(tdPrompt);
+
+    const tdTok=document.createElement('td');tdTok.className='obs-cell-mono';
+    const inT=it.tokens_in==null?'?':it.tokens_in;
+    const outT=it.tokens_out==null?'?':it.tokens_out;
+    const prefix=it.tokens_source==='estimated'?'~':'';
+    tdTok.textContent=prefix+inT+'/'+outT;tr.appendChild(tdTok);
+
+    const tdDur=document.createElement('td');tdDur.className='obs-cell-mono';
+    tdDur.textContent=it.duration_ms==null?'':it.duration_ms+'ms';tr.appendChild(tdDur);
+
+    body.appendChild(tr);
+  });
+  tbl.appendChild(body);
+  panel.appendChild(tbl);
+
+  const detail=document.createElement('div');
+  detail.id='obs-detail-host';
+  panel.appendChild(detail);
+}
+
+function makeDetailSection(label,content){
+  const sec=document.createElement('div');sec.className='obs-detail-section';
+  const lbl=document.createElement('div');lbl.className='obs-detail-label';lbl.textContent=label;
+  const c=document.createElement('div');c.className='obs-detail-content';c.textContent=content||'';
+  sec.appendChild(lbl);sec.appendChild(c);return sec;
+}
+
+async function selectInteractionDetail(id){
+  try{
+    const it=await api('/admin/interactions/'+id);
+    const host=document.getElementById('obs-detail-host');
+    if(!host)return;
+    while(host.firstChild)host.removeChild(host.firstChild);
+
+    const pane=document.createElement('div');pane.className='obs-detail-pane';
+    pane.appendChild(makeDetailSection('PROMPT',it.prompt));
+    pane.appendChild(makeDetailSection('RESPONSE',it.response||'(no response)'));
+    if(it.error_message)pane.appendChild(makeDetailSection('ERROR',it.error_message));
+    pane.appendChild(makeDetailSection('META',
+      'request_id: '+it.request_id+'\n'+
+      'session_event: '+(it.session_event||'')+'\n'+
+      'streamed: '+it.streamed+'\n'+
+      'received_at: '+it.received_at+'\n'+
+      'completed_at: '+(it.completed_at||'')+'\n'+
+      'duration_ms: '+(it.duration_ms||'')+'\n'+
+      'tokens: '+(it.tokens_source==='estimated'?'~':'')+
+        (it.tokens_in||0)+' in / '+(it.tokens_out||0)+' out'
+    ));
+    host.appendChild(pane);
+  }catch(e){showErr(e.message);}
+}
+
+document.getElementById('obs-recent').addEventListener('click',function(){
+  clearActive();this.classList.add('active');cur={type:'obs',id:'recent'};
+  stopObsPoll();
+  loadInteractions();
+  obsPollHandle=setInterval(loadInteractions,5000);
+});
 
 loadConfig();
 })();
