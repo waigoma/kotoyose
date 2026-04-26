@@ -239,7 +239,8 @@ async def chat_completions(
 
     # ── 同期レスポンス ──────────────────────────────────────────
     try:
-        answer = await ask_claude(client, latest_prompt)
+        # ask_claude は (text, usage) を返す。usage は B-Task 4 で record_completed に渡す
+        answer, _usage = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
         return JSONResponse(
