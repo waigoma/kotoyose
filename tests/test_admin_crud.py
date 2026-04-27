@@ -196,3 +196,10 @@ def test_admin_ui_has_sessions_tab(isolated_config):
     assert "loadSessions" in body
     assert "/admin/sessions" in body
     assert "openSessionView" in body
+
+
+def test_admin_ui_has_stats_tab(isolated_config):
+    res = client.get("/admin/ui")
+    body = res.text
+    assert "loadStats" in body
+    assert "/admin/stats" in body

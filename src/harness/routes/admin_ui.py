@@ -1095,6 +1095,71 @@ document.getElementById('obs-sessions').addEventListener('click',function(){
   obsPollHandle=setInterval(loadSessions,5000);
 });
 
+async function loadStats(){
+  try{
+    const s=await api('/admin/stats');
+    renderStats(s);
+  }catch(e){showErr(e.message);}
+}
+
+function renderStats(s){
+  const panel=document.getElementById('panel');
+  while(panel.firstChild)panel.removeChild(panel.firstChild);
+
+  const header=document.createElement('div');
+  header.className='panel-header';
+  const title=document.createElement('div');
+  title.className='panel-title';title.textContent='Stats';
+  header.appendChild(title);panel.appendChild(header);
+
+  const grid=document.createElement('div');
+  grid.style.cssText='display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px';
+
+  function card(label,bucket){
+    const c=document.createElement('div');c.className='field-block full';
+    const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=label;
+    c.appendChild(lbl);
+    const lines=[
+      bucket.total_requests+' requests',
+      '✓ '+bucket.successful+' / ✗ '+bucket.failed,
+      bucket.total_tokens_in+' → '+bucket.total_tokens_out+' tokens',
+      'avg '+(bucket.avg_duration_ms/1000).toFixed(1)+'s',
+    ];
+    lines.forEach(function(t){
+      const row=document.createElement('div');
+      row.style.cssText='font-family:Fira Code,monospace;font-size:13px;color:var(--text-hi);margin:3px 0';
+      row.textContent=t;c.appendChild(row);
+    });
+    return c;
+  }
+
+  function breakdown(label,obj){
+    const c=document.createElement('div');c.className='field-block full';
+    const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=label;
+    c.appendChild(lbl);
+    const total=Object.values(obj||{}).reduce(function(a,b){return a+b;},0)||1;
+    Object.keys(obj||{}).forEach(function(k){
+      const pct=Math.round(100*obj[k]/total);
+      const row=document.createElement('div');
+      row.style.cssText='font-family:Fira Code,monospace;font-size:13px;color:var(--text-hi);margin:3px 0';
+      row.textContent=k+': '+pct+'% ('+obj[k]+')';c.appendChild(row);
+    });
+    return c;
+  }
+
+  grid.appendChild(card('PAST 24H',s.past_24h));
+  grid.appendChild(card('PAST 7D',s.past_7d));
+  grid.appendChild(breakdown('SOURCE (24H)',s.past_24h.by_source));
+  panel.appendChild(grid);
+}
+
+document.getElementById('obs-stats').addEventListener('click',function(){
+  clearActive();this.classList.add('active');cur={type:'obs',id:'stats'};
+  stopObsPoll();
+  loadStats();
+  obsPollHandle=setInterval(loadStats,10000);
+});
+
 document.getElementById('obs-recent').addEventListener('click',function(){
   clearActive();this.classList.add('active');cur={type:'obs',id:'recent'};
   stopObsPoll();
