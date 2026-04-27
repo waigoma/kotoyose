@@ -188,3 +188,11 @@ def test_admin_ui_does_not_use_innerhtml(isolated_config):
     # 既存 esc() ヘルパは d.innerHTML を返り値として読み取るのみ (XSS リスクなし)
     # 新規追加コードに代入形 .innerHTML= が含まれないことを確認
     assert ".innerHTML=" not in body or body.count(".innerHTML=") == 0
+
+
+def test_admin_ui_has_sessions_tab(isolated_config):
+    res = client.get("/admin/ui")
+    body = res.text
+    assert "loadSessions" in body
+    assert "/admin/sessions" in body
+    assert "openSessionView" in body
