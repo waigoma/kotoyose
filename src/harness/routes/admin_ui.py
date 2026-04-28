@@ -384,6 +384,40 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
   font-family:'Fira Code',monospace;font-size:12px;max-height:300px;overflow-y:auto
 }
 
+/* ── Interaction detail drawer ────────────────────────── */
+.obs-drawer-overlay{
+  position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:200;
+  display:none;
+}
+.obs-drawer-overlay.open{display:block}
+.obs-drawer{
+  position:fixed;top:0;right:0;bottom:0;
+  width:min(680px,90vw);
+  background:var(--bg-panel);
+  border-left:1px solid var(--border);
+  display:flex;flex-direction:column;
+  z-index:201;
+  transform:translateX(100%);
+  transition:transform .22s cubic-bezier(.4,0,.2,1);
+  overflow:hidden;
+}
+.obs-drawer.open{transform:translateX(0)}
+.obs-drawer-header{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:14px 18px;border-bottom:1px solid var(--border);flex-shrink:0;
+}
+.obs-drawer-title{
+  color:var(--text-hi);font-size:14px;font-weight:600;
+  font-family:'Fira Code',monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.obs-drawer-close{
+  background:none;border:none;color:var(--text-lo);
+  font-size:22px;cursor:pointer;line-height:1;padding:0 4px;
+  transition:color .15s;flex-shrink:0;
+}
+.obs-drawer-close:hover{color:var(--text-hi)}
+.obs-drawer-body{flex:1;overflow-y:auto;padding:16px}
+
 /* ── Placeholder ─────────────────────────────────────── */
 .placeholder{
   color:var(--text-dim);
@@ -395,6 +429,14 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
 </style>
 </head>
 <body>
+<div class="obs-drawer-overlay" id="obs-drawer-overlay"></div>
+<div class="obs-drawer" id="obs-drawer">
+  <div class="obs-drawer-header">
+    <div class="obs-drawer-title" id="obs-drawer-title">Request Detail</div>
+    <button class="obs-drawer-close" id="obs-drawer-close" title="閉じる">&#x00D7;</button>
+  </div>
+  <div class="obs-drawer-body" id="obs-drawer-body"></div>
+</div>
 <div class="err-banner" id="err"></div>
 <div class="header">
   <span class="header-icon">&#x2699;</span>
@@ -941,9 +983,6 @@ function renderInteractions(items){
   tbl.appendChild(body);
   panel.appendChild(tbl);
 
-  const detail=document.createElement('div');
-  detail.id='obs-detail-host';
-  panel.appendChild(detail);
 }
 
 function makeDetailSection(label,content){
@@ -956,11 +995,13 @@ function makeDetailSection(label,content){
 async function selectInteractionDetail(id){
   try{
     const it=await api('/admin/interactions/'+id);
-    const host=document.getElementById('obs-detail-host');
-    if(!host)return;
-    while(host.firstChild)host.removeChild(host.firstChild);
+    const body=document.getElementById('obs-drawer-body');
+    const titleEl=document.getElementById('obs-drawer-title');
+    if(!body||!titleEl)return;
+    titleEl.textContent=it.request_id||id;
+    while(body.firstChild)body.removeChild(body.firstChild);
 
-    const pane=document.createElement('div');pane.className='obs-detail-pane';
+    const pane=document.createElement('div');
     pane.appendChild(makeDetailSection('PROMPT',it.prompt));
     pane.appendChild(makeDetailSection('RESPONSE',it.response||'(no response)'));
     if(it.error_message)pane.appendChild(makeDetailSection('ERROR',it.error_message));
@@ -974,8 +1015,16 @@ async function selectInteractionDetail(id){
       'tokens: '+(it.tokens_source==='estimated'?'~':'')+
         (it.tokens_in||0)+' in / '+(it.tokens_out||0)+' out'
     ));
-    host.appendChild(pane);
+    body.appendChild(pane);
+
+    document.getElementById('obs-drawer-overlay').classList.add('open');
+    document.getElementById('obs-drawer').classList.add('open');
   }catch(e){showErr(e.message);}
+}
+
+function closeDrawer(){
+  document.getElementById('obs-drawer-overlay').classList.remove('open');
+  document.getElementById('obs-drawer').classList.remove('open');
 }
 
 async function loadSessions(){
@@ -1091,6 +1140,7 @@ async function openSessionView(key){
 document.getElementById('obs-sessions').addEventListener('click',function(){
   clearActive();this.classList.add('active');cur={type:'obs',id:'sessions'};
   stopObsPoll();
+  closeDrawer();
   loadSessions();
   obsPollHandle=setInterval(loadSessions,5000);
 });
@@ -1156,13 +1206,18 @@ function renderStats(s){
 document.getElementById('obs-stats').addEventListener('click',function(){
   clearActive();this.classList.add('active');cur={type:'obs',id:'stats'};
   stopObsPoll();
+  closeDrawer();
   loadStats();
   obsPollHandle=setInterval(loadStats,10000);
 });
 
+document.getElementById('obs-drawer-close').addEventListener('click',closeDrawer);
+document.getElementById('obs-drawer-overlay').addEventListener('click',closeDrawer);
+
 document.getElementById('obs-recent').addEventListener('click',function(){
   clearActive();this.classList.add('active');cur={type:'obs',id:'recent'};
   stopObsPoll();
+  closeDrawer();
   loadInteractions();
   obsPollHandle=setInterval(loadInteractions,5000);
 });
