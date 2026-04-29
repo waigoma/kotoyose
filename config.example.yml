@@ -140,3 +140,47 @@ models:
     - ~/harness/secretary-workspace/prompts/principles.md
     - ~/harness/secretary-workspace/prompts/user.md
     - ~/harness/secretary-workspace/prompts/memory.md
+
+  # ── Task Hub プリセット ───────────────────────────────────────────────
+  # task-hub-structurer: memo → tasks 構造化エンジン (AI Task Hub Worker から呼ばれる)
+  # JSON のみ返す厳格なフォーマッタ。MCP も memory も使わない。
+  task-hub-structurer:
+    bare: true
+    cwd: ~/harness-workspace
+    deny:
+    - Bash(*)        # 構造化のみ。シェル不要。
+    - Write(*)       # 出力は HTTP レスポンスのみ。ファイル書き込み不要。
+    model: cc/claude-haiku-4-5  # haiku で十分; 速度・コスト優先
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/task-hub/structurer.md
+
+  # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
+  # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に
+  # task-hub の操作ガイダンスを supplement で重ねる。
+  task-hub-secretary:
+    bare: true
+    cwd: ~/harness/secretary-workspace
+    deny:
+    - Bash(rm -rf*)
+    - Bash(curl*)
+    - Bash(wget*)
+    - Write(/etc/*)
+    memory_enabled: true
+    memory_force: false
+    mcp_servers:
+      mem0:
+        type: http
+        url: http://mem0-host:3001/mcp
+      memory_retrieve:
+        type: http
+        url: http://127.0.0.1:8100/mcp/
+      # task_hub:                # AI Task Hub MCP server
+      #   type: http             # Phase 0.3 で MCP server が立ち上がってから有効化
+      #   url: http://127.0.0.1:8200/mcp/
+    model: cc/claude-sonnet-4-6
+    system_prompt_files:
+    - ~/harness/secretary-workspace/prompts/identity.md
+    - ~/harness/secretary-workspace/prompts/principles.md
+    - ~/harness/secretary-workspace/prompts/user.md
+    - ~/harness/secretary-workspace/prompts/memory.md
+    - ~/programming/agent-harness-server/prompts/task-hub/secretary-supplement.md
