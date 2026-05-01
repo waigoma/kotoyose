@@ -481,6 +481,19 @@ function esc(s){const d=document.createElement('div');d.textContent=s??'';return
 let tok=sessionStorage.getItem('harness_token');
 let cfg=null,cur=null,deny=[],pfiles=[];
 
+// ── Dirty state (未保存変更の追跡) ──────────────────────
+let isDirty=false;
+function markDirty(){isDirty=true;}
+function clearDirty(){isDirty=false;}
+function confirmDiscardChanges(){
+  if(!isDirty)return true;
+  if(confirm('未保存の変更があります。破棄してよろしいですか？')){
+    isDirty=false;
+    return true;
+  }
+  return false;
+}
+
 function getTok(){
   if(!tok){tok=prompt('HARNESS_TOKEN を入力してください');if(tok)sessionStorage.setItem('harness_token',tok);}
   return tok;
@@ -521,7 +534,7 @@ function renderSidebar(){
     const el=document.createElement('div');
     el.className='sidebar-item'+(cur&&cur.id===id&&cur.type==='model'?' active':'');
     el.textContent=id;
-    el.addEventListener('click',function(){selectItem('model',id);});
+    el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem('model',id);});
     list.appendChild(el);
   });
   const defEl=document.getElementById('item-defaults');
@@ -537,9 +550,28 @@ function selectItem(type,id){
 }
 
 function handleNewModel(){
+  if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
   renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false},true);
   renderSidebar();
+}
+
+function handleClone(){
+  if(!cur||cur.type!=='model')return;
+  if(!confirmDiscardChanges())return;
+  const src=cfg&&cfg.models?cfg.models[cur.id]:null;
+  if(!src){showErr('複製元のモデルが見つかりません');return;}
+  const cloned=JSON.parse(JSON.stringify(src));
+  const baseName=cur.id+'-copy';
+  let newKey=baseName;
+  let n=2;
+  while(cfg.models[newKey]){newKey=baseName+n;n++;}
+  cur={type:'new',id:'__new__'};
+  renderForm('model','',cloned,true);
+  const keyEl=document.getElementById('f-key');
+  if(keyEl)keyEl.value=newKey;
+  renderSidebar();
+  markDirty();
 }
 
 function renderForm(type,id,p,isNew){
@@ -589,6 +621,13 @@ function renderForm(type,id,p,isNew){
     delBtn.textContent='削除';
     delBtn.addEventListener('click',handleDelete);
     btnGroup.appendChild(delBtn);
+
+    const cloneBtn=document.createElement('button');
+    cloneBtn.className='btn btn-cancel';
+    cloneBtn.id='clone-btn';
+    cloneBtn.textContent='複製';
+    cloneBtn.addEventListener('click',handleClone);
+    btnGroup.appendChild(cloneBtn);
   }
   header.appendChild(btnGroup);
 
@@ -691,6 +730,7 @@ function renderForm(type,id,p,isNew){
   applyForceDisabled(!!p.memory_enabled);
 
   renderDeny();renderPf();
+  clearDirty();
 }
 
 function mkBlock(full){
@@ -709,12 +749,14 @@ function setMemEnabled(v){
   if(off)off.className='tbtn'+(!v?' active':'');
   applyForceDisabled(v);
   if(!v)setMemForce(false);  // HOOK OFF 時は FORCE もリセット
+  markDirty();
 }
 function setMemForce(v){
   const on=document.getElementById('force-on');
   const off=document.getElementById('force-off');
   if(on)on.className='tbtn'+(v?' active':'');
   if(off)off.className='tbtn'+(!v?' active':'');
+  markDirty();
 }
 function applyForceDisabled(hookEnabled){
   ['force-on','force-off'].forEach(function(id){
@@ -730,15 +772,16 @@ function setBare(v){
   const off=document.getElementById('bare-off');
   if(on)on.className='tbtn'+(v?' active':'');
   if(off)off.className='tbtn'+(!v?' active':'');
+  markDirty();
 }
 
 function addDeny(){
   const i=document.getElementById('deny-in');
   const v=(i.value||'').trim();
-  if(v&&!deny.includes(v)){deny.push(v);renderDeny();}
+  if(v&&!deny.includes(v)){deny.push(v);renderDeny();markDirty();}
   i.value='';i.focus();
 }
-function removeDeny(idx){deny.splice(idx,1);renderDeny();}
+function removeDeny(idx){deny.splice(idx,1);renderDeny();markDirty();}
 function renderDeny(){
   const el=document.getElementById('deny-tags');
   if(!el)return;
@@ -756,10 +799,10 @@ function renderDeny(){
 function addPf(){
   const i=document.getElementById('pf-in');
   const v=(i.value||'').trim();
-  if(v){pfiles.push(v);renderPf();}
+  if(v){pfiles.push(v);renderPf();markDirty();}
   i.value='';i.focus();
 }
-function removePf(idx){pfiles.splice(idx,1);renderPf();}
+function removePf(idx){pfiles.splice(idx,1);renderPf();markDirty();}
 function renderPf(){
   const el=document.getElementById('pf-list');
   if(!el)return;
@@ -825,6 +868,7 @@ async function handleSave(){
         cfg.models[cur.id]=p;
       }
     }
+    clearDirty();
     renderSidebar();
   }catch(e){showErr(e.message);}
 }
@@ -838,11 +882,13 @@ async function handleDelete(){
     while(panel.firstChild)panel.removeChild(panel.firstChild);
     const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';
     panel.appendChild(ph);
+    clearDirty();
     renderSidebar();
   }catch(e){showErr(e.message);}
 }
 
 function handleCancel(){
+  clearDirty();
   if(cur&&cur.type!=='new'){
     selectItem(cur.type,cur.id);
   }else{
@@ -856,16 +902,19 @@ function handleCancel(){
 }
 
 async function handleReload(){
+  if(!confirmDiscardChanges())return;
   try{
     await api('/admin/reload',{method:'POST'});
     document.getElementById('last-reload').textContent='\u25CF 最終 reload: '+new Date().toLocaleString('ja-JP');
     await loadConfig();
     if(cur&&cur.type!=='new')selectItem(cur.type,cur.id);
+    clearDirty();
   }catch(e){showErr(e.message);}
 }
 
 document.getElementById('reload-btn').addEventListener('click',handleReload);
 document.getElementById('item-defaults').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('defaults','defaults');
 });
 document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
@@ -1138,6 +1187,7 @@ async function openSessionView(key){
 }
 
 document.getElementById('obs-sessions').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
   clearActive();this.classList.add('active');cur={type:'obs',id:'sessions'};
   stopObsPoll();
   closeDrawer();
@@ -1204,6 +1254,7 @@ function renderStats(s){
 }
 
 document.getElementById('obs-stats').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
   clearActive();this.classList.add('active');cur={type:'obs',id:'stats'};
   stopObsPoll();
   closeDrawer();
@@ -1215,11 +1266,25 @@ document.getElementById('obs-drawer-close').addEventListener('click',closeDrawer
 document.getElementById('obs-drawer-overlay').addEventListener('click',closeDrawer);
 
 document.getElementById('obs-recent').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
   clearActive();this.classList.add('active');cur={type:'obs',id:'recent'};
   stopObsPoll();
   closeDrawer();
   loadInteractions();
   obsPollHandle=setInterval(loadInteractions,5000);
+});
+
+// パネルへの入力で dirty フラグを立てる (フォーム表示中のみ反応)
+const _panelEl=document.getElementById('panel');
+function _maybeMarkDirty(){
+  if(cur&&(cur.type==='defaults'||cur.type==='model'||cur.type==='new'))markDirty();
+}
+_panelEl.addEventListener('input',_maybeMarkDirty);
+_panelEl.addEventListener('change',_maybeMarkDirty);
+
+// ブラウザ離脱時の警告 (未保存があるとき)
+window.addEventListener('beforeunload',function(e){
+  if(isDirty){e.preventDefault();e.returnValue='';}
 });
 
 loadConfig();

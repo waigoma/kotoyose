@@ -203,3 +203,34 @@ def test_admin_ui_has_stats_tab(isolated_config):
     body = res.text
     assert "loadStats" in body
     assert "/admin/stats" in body
+
+
+def test_admin_ui_contains_clone_button(isolated_config):
+    """admin UI HTML に複製ボタンと handleClone 関数が含まれる。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # 複製ボタンの DOM
+    assert "複製" in body
+    assert "clone-btn" in body
+    assert "handleClone" in body
+    # 既存モデルプリセットをディープコピーしている
+    assert "JSON.parse(JSON.stringify(src))" in body
+    # 候補キー名は <id>-copy 形式
+    assert "-copy" in body
+
+
+def test_admin_ui_contains_dirty_guard(isolated_config):
+    """admin UI HTML に未保存警告 (dirty guard) のフックが含まれる。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # 状態管理ヘルパ
+    assert "isDirty" in body
+    assert "markDirty" in body
+    assert "clearDirty" in body
+    assert "confirmDiscardChanges" in body
+    # ブラウザ離脱時の警告
+    assert "beforeunload" in body
+    # 確認ダイアログのメッセージ
+    assert "未保存の変更があります" in body
