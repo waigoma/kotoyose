@@ -102,6 +102,8 @@ async def http_exception_handler(request: Request, exc: HTTPException):
                 request_id=request_id,
             )
         ).model_dump(),
+        # WWW-Authenticate などの認証チャレンジヘッダを保持する
+        headers=exc.headers,
     )
 
 

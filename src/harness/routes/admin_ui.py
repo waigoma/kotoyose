@@ -2,13 +2,17 @@
 管理 Web UI エンドポイント。
 
 GET /admin/ui — 管理用 HTML ページを返す。
-認証は JS 側で行うため、このエンドポイント自体は認証不要。
+HTTP Basic 認証で保護 (user=HARNESS_BASIC_USER, pass=HARNESS_TOKEN)。
+ブラウザがネイティブの認証ダイアログを表示し、以降の /admin/* API
+リクエストにも自動的に Basic ヘッダを付与する。
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 
-router = APIRouter(tags=["admin"])
+from ..auth import require_basic_auth
+
+router = APIRouter(tags=["admin"], dependencies=[Depends(require_basic_auth)])
 
 _HTML = r"""<!DOCTYPE html>
 <html lang="ja">
@@ -478,7 +482,6 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
 // HTML エスケープ — API レスポンス由来の値を DOM に挿入する前に必ず通す
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML;}
 
-let tok=sessionStorage.getItem('harness_token');
 let cfg=null,cur=null,deny=[],pfiles=[];
 
 // ── Dirty state (未保存変更の追跡) ──────────────────────
@@ -494,16 +497,12 @@ function confirmDiscardChanges(){
   return false;
 }
 
-function getTok(){
-  if(!tok){tok=prompt('HARNESS_TOKEN を入力してください');if(tok)sessionStorage.setItem('harness_token',tok);}
-  return tok;
-}
-
+// /admin/* は HTTP Basic 認証で保護。ブラウザがページアクセス時に
+// 資格情報をキャッシュし、以降の同一 origin 配下のリクエストへ自動付与するため、
+// JS 側で Authorization ヘッダを設定する必要はない。
 async function api(path,opts){
   opts=opts||{};
-  const t=getTok();
   const headers={'Content-Type':'application/json'};
-  if(t)headers['Authorization']='Bearer '+t;
   const r=await fetch(path,Object.assign({},opts,{headers:headers}));
   if(!r.ok){
     let msg=r.statusText;

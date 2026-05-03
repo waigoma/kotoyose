@@ -1,25 +1,39 @@
 """
-API キー認証ユーティリティ。
+認証ユーティリティ。
 
 FastAPI の Depends() で各ルートに差し込む。
-config.API_KEY が設定されている場合、
-Authorization: Bearer <key> ヘッダーを必須とする。
+
+- require_api_key:    /v1/* (OpenAI 互換 API) 用。Authorization: Bearer <HARNESS_TOKEN>
+- require_basic_auth: /admin/* (管理 UI + API) 用。HTTP Basic (user=HARNESS_BASIC_USER, pass=HARNESS_TOKEN)
+
+config.API_KEY (HARNESS_TOKEN) が未設定なら認証バイパス (ローカル開発用)。
 """
 
-import structlog
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import secrets
 
-from .config import API_KEY
+import structlog
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBasic,
+    HTTPBasicCredentials,
+    HTTPBearer,
+)
+
+from .config import API_KEY, BASIC_AUTH_USER
 
 _bearer = HTTPBearer(auto_error=False)
+_basic = HTTPBasic(auto_error=False, realm="harness-admin")
 log = structlog.get_logger()
+
+_BASIC_REALM = "harness-admin"
+_BASIC_CHALLENGE = {"WWW-Authenticate": f'Basic realm="{_BASIC_REALM}"'}
 
 
 def require_api_key(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> None:
-    """API_KEY が設定されているエンドポイントに差し込む認証 dependency。"""
+    """API_KEY が設定されているエンドポイントに差し込む Bearer 認証 dependency。"""
     if API_KEY is None:
         # 環境変数未設定 = 認証なし (開発用)
         return
@@ -33,3 +47,43 @@ def require_api_key(
         )
 
     log.info("auth.ok")
+
+
+def require_basic_auth(
+    request: Request,
+    credentials: HTTPBasicCredentials | None = Depends(_basic),
+) -> None:
+    """/admin 系エンドポイント用の HTTP Basic 認証 dependency。
+
+    user=BASIC_AUTH_USER, password=API_KEY (HARNESS_TOKEN) を比較する。
+    認証失敗時は WWW-Authenticate: Basic realm="harness-admin" を返し、
+    ブラウザに資格情報入力ダイアログを出させる。
+    """
+    if API_KEY is None:
+        # 環境変数未設定 = 認証なし (開発用)
+        return
+
+    def _unauthorized(reason: str) -> HTTPException:
+        log.warning("auth.basic.failed", reason=reason, path=request.url.path)
+        return HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers=_BASIC_CHALLENGE,
+        )
+
+    if credentials is None:
+        raise _unauthorized("missing_credentials")
+
+    # secrets.compare_digest でタイミング攻撃を回避
+    user_ok = secrets.compare_digest(
+        credentials.username.encode("utf-8"),
+        BASIC_AUTH_USER.encode("utf-8"),
+    )
+    pass_ok = secrets.compare_digest(
+        credentials.password.encode("utf-8"),
+        API_KEY.encode("utf-8"),
+    )
+    if not (user_ok and pass_ok):
+        raise _unauthorized("invalid_credentials")
+
+    log.info("auth.basic.ok", user=credentials.username)

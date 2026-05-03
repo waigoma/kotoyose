@@ -234,3 +234,106 @@ def test_admin_ui_contains_dirty_guard(isolated_config):
     assert "beforeunload" in body
     # 確認ダイアログのメッセージ
     assert "未保存の変更があります" in body
+
+
+def test_admin_ui_no_token_prompt(isolated_config):
+    """JS 側の HARNESS_TOKEN プロンプト (Bearer 入力) が撤廃されている。"""
+    res = client.get("/admin/ui")
+    body = res.text
+    # 旧 prompt フローの痕跡が無いこと
+    assert "HARNESS_TOKEN を入力してください" not in body
+    assert "sessionStorage.getItem('harness_token')" not in body
+    assert "Bearer '+" not in body
+
+
+# ── HTTP Basic 認証 ─────────────────────────────────────────────────────
+
+
+def test_admin_basic_auth_rejects_no_credentials(tmp_path, monkeypatch):
+    """HARNESS_TOKEN 設定時、認証情報なしの /admin アクセスは 401 + Basic challenge。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    try:
+        res = client.get("/admin/config")
+        assert res.status_code == 401
+        assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+    finally:
+        reload_config()
+
+
+def test_admin_basic_auth_rejects_wrong_password(tmp_path, monkeypatch):
+    """誤ったパスワードは 401。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    try:
+        res = client.get(
+            "/admin/config",
+            auth=("harness-service", "wrong-password"),
+        )
+        assert res.status_code == 401
+    finally:
+        reload_config()
+
+
+def test_admin_basic_auth_rejects_wrong_user(tmp_path, monkeypatch):
+    """誤ったユーザー名は 401。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    try:
+        res = client.get(
+            "/admin/config",
+            auth=("attacker", "secret-token"),
+        )
+        assert res.status_code == 401
+    finally:
+        reload_config()
+
+
+def test_admin_basic_auth_accepts_correct_credentials(tmp_path, monkeypatch):
+    """正しい user/password で /admin/config が 200 を返す。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    try:
+        res = client.get(
+            "/admin/config",
+            auth=("harness-service", "secret-token"),
+        )
+        assert res.status_code == 200
+    finally:
+        reload_config()
+
+
+def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
+    """/admin/ui も Basic 認証で守られ、無認証アクセスは 401 を返す。"""
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    try:
+        res = client.get("/admin/ui")
+        assert res.status_code == 401
+        assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+
+        ok = client.get("/admin/ui", auth=("harness-service", "secret-token"))
+        assert ok.status_code == 200
+        assert "Harness Admin" in ok.text
+    finally:
+        reload_config()

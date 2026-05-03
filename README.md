@@ -10,13 +10,13 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 | POST | `/v1/chat/completions` | 要 | チャット補完 (ストリーミング対応) |
 | GET | `/v1/models` | 要 | モデル一覧 |
 | GET | `/health` | 不要 | ヘルスチェック |
-| GET | `/admin/ui` | 不要 (JS 側で認証) | 管理 Web UI |
-| GET | `/admin/config` | 要 | 現在の設定を確認 |
-| POST | `/admin/reload` | 要 | `config.yml` を再読み込み |
-| POST | `/admin/models` | 要 | モデルを追加 |
-| PUT | `/admin/models/{id}` | 要 | モデルを更新 |
-| DELETE | `/admin/models/{id}` | 要 | モデルを削除 |
-| PUT | `/admin/defaults` | 要 | デフォルト設定を更新 |
+| GET | `/admin/ui` | Basic | 管理 Web UI (ブラウザに認証ダイアログを表示) |
+| GET | `/admin/config` | Basic | 現在の設定を確認 |
+| POST | `/admin/reload` | Basic | `config.yml` を再読み込み |
+| POST | `/admin/models` | Basic | モデルを追加 |
+| PUT | `/admin/models/{id}` | Basic | モデルを更新 |
+| DELETE | `/admin/models/{id}` | Basic | モデルを削除 |
+| PUT | `/admin/defaults` | Basic | デフォルト設定を更新 |
 | GET | `/docs` | 不要 | Swagger UI |
 | GET | `/openapi.json` | 不要 | OpenAPI スキーマ |
 
@@ -93,7 +93,8 @@ models:
 
 | 変数 | 説明 | 既定値 |
 |------|------|--------|
-| `HARNESS_TOKEN` | Bearer トークン (未設定 = 認証なし) | なし |
+| `HARNESS_TOKEN` | Bearer トークン / Basic パスワード (未設定 = 認証なし) | なし |
+| `HARNESS_BASIC_USER` | `/admin` Basic 認証ユーザー名 (パスワードは `HARNESS_TOKEN`) | `harness-service` |
 | `POSTGRES_URL` | Postgres ホスト | なし |
 | `POSTGRES_PORT` | Postgres ポート | `5432` |
 | `POSTGRES_USER` | Postgres ユーザー | なし |
@@ -153,6 +154,11 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 
 `http://localhost:8000/admin/ui` でブラウザから設定を確認・変更できます。
 
+`HARNESS_TOKEN` を設定している場合は HTTP Basic 認証で保護され、初回アクセス時にブラウザのダイアログで認証情報を求められます。
+- ユーザー名: `HARNESS_BASIC_USER` (既定値 `harness-service`)
+- パスワード: `HARNESS_TOKEN`
+
+機能:
 - モデル一覧の確認・追加・編集・削除
 - デフォルト設定の変更
 - config.yml の即時リロード

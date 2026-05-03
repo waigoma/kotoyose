@@ -11,7 +11,7 @@ GET  /admin/stats                      24h / 7d 集計
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..auth import require_api_key
+from ..auth import require_basic_auth
 from ..interactions import (
     compute_stats,
     get_interaction,
@@ -25,7 +25,7 @@ log = structlog.get_logger()
 router = APIRouter(
     prefix="/admin",
     tags=["observability"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_basic_auth)],
 )
 
 

@@ -26,6 +26,10 @@ API_KEY: str | None = (
     or None
 )
 
+# /admin (Web UI + API) で使う HTTP Basic 認証のユーザー名。
+# パスワードは HARNESS_TOKEN を流用する。
+BASIC_AUTH_USER: str = os.environ.get("HARNESS_BASIC_USER") or "harness-service"
+
 def _build_database_url() -> str | None:
     """個別の POSTGRES_* 変数から asyncpg 用 DSN を組み立てる。
     いずれかが未設定なら None を返す (インメモリモード)。
