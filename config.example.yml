@@ -15,6 +15,19 @@ defaults:
   memory_enabled: false          # 既定: memory hook を無効化 (明示 opt-in)
   memory_force: false            # 既定: X-Memory-Source ヘッダ必須
 
+  # Thinking / effort 設定 (任意; 省略時は SDK のデフォルト):
+  #   thinking:
+  #     adaptive  → Opus 4.6+ / Sonnet 4.6 推奨。Claude が思考量を自動決定。
+  #     enabled   → 旧形式の固定 budget。thinking_budget_tokens も指定要。
+  #     disabled  → Haiku 4.5 など adaptive 非対応モデル向け。
+  #   thinking_budget_tokens: thinking="enabled" のときのみ必須。
+  #   effort:
+  #     low | medium | high | xhigh | max
+  #     xhigh は Opus 4.7 で追加 (high と max の間)。
+  #     Haiku 4.5 / Sonnet 4.5 は effort 非対応。
+  # thinking: adaptive
+  # effort: high
+
 models:
   harness-chat:
     model: claude-sonnet-4-6  # Claude モデル ID (省略時は SDK デフォルト)
@@ -151,6 +164,7 @@ models:
     - Bash(*)        # 構造化のみ。シェル不要。
     - Write(*)       # 出力は HTTP レスポンスのみ。ファイル書き込み不要。
     model: cc/claude-haiku-4-5  # haiku で十分; 速度・コスト優先
+    thinking: disabled  # haiku は adaptive thinking / effort 非対応
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/structurer.md
 

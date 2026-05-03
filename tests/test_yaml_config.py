@@ -443,3 +443,145 @@ def test_memory_fields_default_when_omitted_in_yaml(tmp_path):
     preset = config.preset_for("test-model")
     assert preset.memory_enabled is False
     assert preset.memory_force is False
+
+
+# ── thinking / effort 設定 ───────────────────────────────────────
+
+
+def test_thinking_default_none():
+    """ModelPreset の thinking フィールドはデフォルト None。"""
+    preset = ModelPreset()
+    assert preset.thinking is None
+    assert preset.thinking_budget_tokens is None
+    assert preset.effort is None
+
+
+def test_thinking_disabled_loaded_from_yaml(tmp_path):
+    """thinking: disabled が YAML から読み込まれる (haiku 用途)。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          haiku-model:
+            model: claude-haiku-4-5
+            thinking: disabled
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("haiku-model")
+    assert preset.thinking == "disabled"
+
+
+def test_thinking_adaptive_loaded_from_yaml(tmp_path):
+    """thinking: adaptive + effort: high が YAML から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          opus-model:
+            model: claude-opus-4-7
+            thinking: adaptive
+            effort: high
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("opus-model")
+    assert preset.thinking == "adaptive"
+    assert preset.effort == "high"
+
+
+def test_thinking_enabled_requires_budget():
+    """thinking='enabled' のとき thinking_budget_tokens 必須。"""
+    with pytest.raises(ValueError, match="thinking_budget_tokens"):
+        ModelPreset(thinking="enabled")
+
+
+def test_thinking_enabled_with_budget_ok():
+    """thinking='enabled' + budget があれば作成可能。"""
+    preset = ModelPreset(thinking="enabled", thinking_budget_tokens=8000)
+    assert preset.thinking == "enabled"
+    assert preset.thinking_budget_tokens == 8000
+
+
+def test_effort_xhigh_accepted():
+    """effort='xhigh' (Opus 4.7 専用) を受け入れる。"""
+    preset = ModelPreset(effort="xhigh")
+    assert preset.effort == "xhigh"
+
+
+def test_effort_invalid_rejected():
+    """無効な effort 値はバリデーションエラー。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        ModelPreset(effort="ultra")
+
+
+def test_thinking_disabled_passed_to_options(tmp_path):
+    """thinking: disabled が ClaudeAgentOptions.thinking に dict 形式で渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          haiku-model:
+            model: claude-haiku-4-5
+            thinking: disabled
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        options = build_options("haiku-model")
+    assert options.thinking == {"type": "disabled"}
+
+
+def test_thinking_adaptive_passed_to_options(tmp_path):
+    """thinking: adaptive + effort が ClaudeAgentOptions に渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          opus-model:
+            model: claude-opus-4-7
+            thinking: adaptive
+            effort: xhigh
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        options = build_options("opus-model")
+    assert options.thinking == {"type": "adaptive"}
+    assert options.effort == "xhigh"
+
+
+def test_thinking_enabled_passed_to_options(tmp_path):
+    """thinking: enabled + budget が enabled dict として渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          legacy-model:
+            model: claude-sonnet-4-5
+            thinking: enabled
+            thinking_budget_tokens: 8192
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        options = build_options("legacy-model")
+    assert options.thinking == {"type": "enabled", "budget_tokens": 8192}
+
+
+def test_thinking_none_omits_options(tmp_path):
+    """thinking 未指定なら ClaudeAgentOptions.thinking は None (SDK デフォルト)。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          plain-model:
+            model: claude-sonnet-4-6
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        options = build_options("plain-model")
+    assert options.thinking is None
+    assert options.effort is None

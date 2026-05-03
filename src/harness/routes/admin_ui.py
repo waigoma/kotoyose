@@ -551,7 +551,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,thinking:null,thinking_budget_tokens:null,effort:null},true);
   renderSidebar();
 }
 
@@ -676,6 +676,39 @@ function renderForm(type,id,p,isNew){
   fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
   fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
 
+  // THINKING セレクト
+  const thb=mkBlock(false);
+  thb.appendChild(mkLabel('THINKING（思考モード）'));
+  const ths=document.createElement('select');
+  ths.className='field-input';ths.id='f-thinking';
+  [['','(default / SDK 任せ)'],['adaptive','adaptive (Opus 4.6+ 推奨)'],['enabled','enabled (旧形式; budget 必須)'],['disabled','disabled (haiku など非対応モデル)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
+  ths.value=p.thinking||'';
+  ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
+  thb.appendChild(ths);grid.appendChild(thb);
+
+  // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示）
+  const tbb=mkBlock(false);
+  tbb.id='thinking-budget-block';
+  tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
+  const tbi=document.createElement('input');
+  tbi.className='field-input';tbi.type='number';tbi.id='f-thinking-budget';
+  tbi.placeholder='例: 8192 (enabled モード時のみ)';tbi.min='1024';
+  tbi.value=(typeof p.thinking_budget_tokens==='number')?p.thinking_budget_tokens:'';
+  tbi.addEventListener('input',markDirty);
+  tbb.appendChild(tbi);grid.appendChild(tbb);
+
+  // EFFORT セレクト
+  const efb=mkBlock(false);
+  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
+  const efs=document.createElement('select');
+  efs.className='field-input';efs.id='f-effort';
+  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
+  efs.value=p.effort||'';
+  efs.addEventListener('change',markDirty);
+  efb.appendChild(efs);grid.appendChild(efb);
+
   const cb=mkBlock(true);
   cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
   const ci=document.createElement('input');
@@ -727,9 +760,18 @@ function renderForm(type,id,p,isNew){
 
   // DOM 接続後に FORCE の初期 disabled 状態を設定
   applyForceDisabled(!!p.memory_enabled);
+  applyThinkingBudgetVisibility();
 
   renderDeny();renderPf();
   clearDirty();
+}
+
+// thinking=enabled のときのみ THINKING BUDGET TOKENS ブロックを表示する
+function applyThinkingBudgetVisibility(){
+  const sel=document.getElementById('f-thinking');
+  const blk=document.getElementById('thinking-budget-block');
+  if(!sel||!blk)return;
+  blk.style.display=(sel.value==='enabled')?'':'none';
 }
 
 function mkBlock(full){
@@ -826,6 +868,10 @@ function validateMcp(){
 }
 
 function collectPreset(){
+  const thinkingVal=(document.getElementById('f-thinking')||{}).value||'';
+  const budgetRaw=(document.getElementById('f-thinking-budget')||{}).value||'';
+  const budgetParsed=budgetRaw.trim()?parseInt(budgetRaw,10):NaN;
+  const effortVal=(document.getElementById('f-effort')||{}).value||'';
   return{
     model:document.getElementById('f-model').value.trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
@@ -835,6 +881,9 @@ function collectPreset(){
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
+    thinking:thinkingVal||null,
+    thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,
+    effort:effortVal||null,
   };
 }
 

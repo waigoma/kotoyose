@@ -9,11 +9,12 @@ import os
 import time
 import urllib.request
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from claude_agent_sdk import ClaudeAgentOptions
-from claude_agent_sdk.types import SystemPromptPreset, ToolsPreset
-from pydantic import BaseModel, Field, field_validator
+from claude_agent_sdk.types import SystemPromptPreset, ThinkingConfig, ToolsPreset
+from pydantic import BaseModel, Field, field_validator, model_validator
 import yaml
 
 load_dotenv()
@@ -67,6 +68,21 @@ class ModelPreset(BaseModel):
     memory_enabled: bool = False  # ゲート: True で memory-service への記録を許可
     memory_force: bool = False  # ヘッダなしでも fallback context で発火させる
 
+    # Thinking / effort 設定。
+    #   thinking:
+    #     - None     -> SDK のデフォルト挙動 (Opus 4.6+ では adaptive)
+    #     - "adaptive" -> {"type": "adaptive"} を明示送信
+    #     - "enabled"  -> {"type": "enabled", "budget_tokens": N} (旧形式)
+    #     - "disabled" -> {"type": "disabled"} (Haiku など adaptive 非対応モデル用)
+    #   effort: low | medium | high | xhigh | max | None
+    #     - xhigh は Opus 4.7 で追加された段階 (high と max の間)。
+    #     - Haiku 4.5 / Sonnet 4.5 は effort 非対応。
+    #     - SDK 0.1.72 の Literal には xhigh が無いが、SDK は値をそのまま
+    #       CLI 引数 (--effort) に転送するため文字列として通る。
+    thinking: Literal["adaptive", "enabled", "disabled"] | None = None
+    thinking_budget_tokens: int | None = None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+
     @field_validator("cwd")
     @classmethod
     def expand_cwd(cls, v: str) -> str:
@@ -76,6 +92,14 @@ class ModelPreset(BaseModel):
     @classmethod
     def expand_prompt_files(cls, v: list[str]) -> list[str]:
         return [os.path.expanduser(p) for p in v]
+
+    @model_validator(mode="after")
+    def _validate_thinking(self) -> "ModelPreset":
+        if self.thinking == "enabled" and self.thinking_budget_tokens is None:
+            raise ValueError(
+                "thinking='enabled' のときは thinking_budget_tokens を指定してください"
+            )
+        return self
 
 
 class HarnessConfig(BaseModel):
@@ -214,6 +238,24 @@ def _build_auth_env() -> dict[str, str]:
     return env
 
 
+def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
+    """ModelPreset から SDK 用 ThinkingConfig (TypedDict) を組み立てる。
+
+    None を返した場合は SDK のデフォルト挙動 (モデルに応じた自動選択) になる。
+    Haiku 系は adaptive 非対応のため、明示的に "disabled" を指定すること。
+    """
+    if p.thinking is None:
+        return None
+    if p.thinking == "adaptive":
+        return {"type": "adaptive"}
+    if p.thinking == "disabled":
+        return {"type": "disabled"}
+    if p.thinking == "enabled":
+        # ModelPreset._validate_thinking で budget の存在は保証されている
+        return {"type": "enabled", "budget_tokens": p.thinking_budget_tokens}  # type: ignore[typeddict-item]
+    return None
+
+
 def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。"""
     p = _config.preset_for(model)
@@ -235,4 +277,6 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         extra_args=extra,
         env=env,
         mcp_servers=p.mcp_servers,
+        thinking=_build_thinking(p),
+        effort=p.effort,  # type: ignore[arg-type]  # SDK Literal に xhigh が未追加
     )

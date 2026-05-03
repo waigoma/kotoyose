@@ -136,6 +136,30 @@ def test_admin_ui_contains_memory_toggles(isolated_config):
     assert "force-on" in body
 
 
+def test_admin_ui_contains_thinking_effort_fields(isolated_config):
+    """admin UI に THINKING / THINKING BUDGET / EFFORT 入力フィールドが埋まっている。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # ラベル
+    assert "THINKING" in body
+    assert "THINKING BUDGET TOKENS" in body
+    assert "EFFORT" in body
+    # input/select ID
+    assert "f-thinking" in body
+    assert "f-thinking-budget" in body
+    assert "f-effort" in body
+    # collectPreset で送信される JSON キー
+    assert "thinking_budget_tokens" in body
+    # enabled/adaptive/disabled の選択肢が存在
+    assert "adaptive" in body
+    assert "disabled" in body
+    # xhigh の選択肢 (Opus 4.7 対応)
+    assert "xhigh" in body
+    # enabled モード切替時に budget 表示制御を行う関数
+    assert "applyThinkingBudgetVisibility" in body
+
+
 # ── memory_enabled / memory_force CRUD ─────────────────────────────────
 
 
@@ -169,6 +193,76 @@ def test_create_model_with_memory_fields(isolated_config):
     saved = cfg["models"]["airi-preset"]
     assert saved["memory_enabled"] is True
     assert saved["memory_force"] is True
+
+
+def test_create_model_with_thinking_disabled(isolated_config):
+    """POST /admin/models で thinking: disabled を保存できる (haiku 用途)。"""
+    res = client.post("/admin/models", json={
+        "model_id": "haiku-route",
+        "preset": {
+            "model": "claude-haiku-4-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "thinking": "disabled",
+        },
+    })
+    assert res.status_code == 200
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["haiku-route"]
+    assert saved["thinking"] == "disabled"
+    assert saved["thinking_budget_tokens"] is None
+
+
+def test_create_model_with_thinking_adaptive_and_xhigh(isolated_config):
+    """POST /admin/models で thinking: adaptive + effort: xhigh を保存できる (Opus 4.7)。"""
+    res = client.post("/admin/models", json={
+        "model_id": "opus-route",
+        "preset": {
+            "model": "claude-opus-4-7",
+            "bare": True,
+            "cwd": "/tmp",
+            "thinking": "adaptive",
+            "effort": "xhigh",
+        },
+    })
+    assert res.status_code == 200
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["opus-route"]
+    assert saved["thinking"] == "adaptive"
+    assert saved["effort"] == "xhigh"
+
+
+def test_create_model_with_thinking_enabled_requires_budget(isolated_config):
+    """thinking: enabled で budget 未指定はバリデーションエラー (422)。"""
+    res = client.post("/admin/models", json={
+        "model_id": "legacy-route",
+        "preset": {
+            "model": "claude-sonnet-4-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "thinking": "enabled",
+        },
+    })
+    assert res.status_code == 422
+
+
+def test_create_model_with_thinking_enabled_and_budget(isolated_config):
+    """thinking: enabled + budget は OK (旧形式)。"""
+    res = client.post("/admin/models", json={
+        "model_id": "legacy-route",
+        "preset": {
+            "model": "claude-sonnet-4-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "thinking": "enabled",
+            "thinking_budget_tokens": 8192,
+        },
+    })
+    assert res.status_code == 200
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["legacy-route"]
+    assert saved["thinking"] == "enabled"
+    assert saved["thinking_budget_tokens"] == 8192
 
 
 def test_admin_ui_contains_observability_section(isolated_config):
