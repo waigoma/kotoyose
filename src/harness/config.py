@@ -67,6 +67,7 @@ class ModelPreset(BaseModel):
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
     memory_enabled: bool = False  # ゲート: True で memory-service への記録を許可
     memory_force: bool = False  # ヘッダなしでも fallback context で発火させる
+    fixed_conversation_key: str | None = None  # ヘッダなしでも v1 パスに固定する key (airi など)
 
     # Thinking / effort 設定。
     #   thinking:

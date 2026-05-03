@@ -116,6 +116,21 @@ async def upsert_session(
     )
 
 
+async def delete_session(conversation_key: str) -> bool:
+    """harness.sessions の 1 行を削除する。
+
+    削除に成功したら True、対象行が存在しなければ False を返す。
+    DB 未設定時は no-op で False。
+    """
+    if _pool is None:
+        return False
+    result = await _pool.execute(
+        "DELETE FROM harness.sessions WHERE conversation_key = $1",
+        conversation_key,
+    )
+    return result.endswith(" 1")  # asyncpg は "DELETE 1" / "DELETE 0" を返す
+
+
 async def lookup_session(conversation_key: str) -> str | None:
     """conversation_key から claude_session_id を引く。無ければ None。
 

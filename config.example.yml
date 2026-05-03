@@ -14,6 +14,7 @@ defaults:
   mcp_servers: {}                # MCP サーバー設定 (空 = なし)
   memory_enabled: false          # 既定: memory hook を無効化 (明示 opt-in)
   memory_force: false            # 既定: X-Memory-Source ヘッダ必須
+  fixed_conversation_key: null   # 既定: ヘッダなしは v2 ハッシュパス。固定したい場合のみ指定
 
   # Thinking / effort 設定 (任意; 省略時は SDK のデフォルト):
   #   thinking:
@@ -140,6 +141,7 @@ models:
     - Write(/etc/*)
     memory_enabled: true   # 記録する
     memory_force: true     # ヘッダなしでも fallback context (source="preset:secretary-airi") で記録
+    fixed_conversation_key: airi:default  # ヘッダなしでも v1 固定パスに合流させ SDK セッションを永続化
     mcp_servers:
       mem0:
         type: http

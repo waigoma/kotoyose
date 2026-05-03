@@ -18,6 +18,8 @@ from pydantic import BaseModel
 
 from ..auth import require_basic_auth
 from ..config import ModelPreset, get_config, reload_config, save_config
+from ..db import delete_session
+from ..session import session_last_used, sessions
 
 log = structlog.get_logger()
 
@@ -45,6 +47,7 @@ def _config_to_dict() -> dict[str, Any]:
             },
             "memory_enabled": preset.memory_enabled,
             "memory_force": preset.memory_force,
+            "fixed_conversation_key": preset.fixed_conversation_key,
             "thinking": preset.thinking,
             "thinking_budget_tokens": preset.thinking_budget_tokens,
             "effort": preset.effort,
@@ -136,3 +139,55 @@ async def update_defaults(preset: ModelPreset):
     save_config(new_cfg)
     log.info("admin.defaults.updated")
     return {"status": "ok"}
+
+
+class ClearSessionRequest(BaseModel):
+    conversation_key: str
+
+
+@router.post(
+    "/sessions/clear",
+    summary="セッションリセット",
+    description=(
+        "指定 conversation_key のセッションを完全に破棄します。\n"
+        "- インメモリ sessions / session_last_used から削除\n"
+        "- Claude SDK クライアントを disconnect\n"
+        "- Postgres harness.sessions の行を削除\n"
+        "interactions ログ (会話履歴) は保全されます。\n"
+        "固定セッション (fixed_conversation_key) の context 肥大時のリセット手段です。"
+    ),
+)
+async def clear_session(body: ClearSessionRequest):
+    key = body.conversation_key.strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="conversation_key is required")
+
+    client = sessions.pop(key, None)
+    session_last_used.pop(key, None)
+
+    disconnect_error: str | None = None
+    if client is not None:
+        try:
+            await client.disconnect()
+        except Exception as e:
+            disconnect_error = str(e)
+            log.warning(
+                "admin.session.clear.disconnect_failed",
+                conversation_key=key,
+                error=disconnect_error,
+            )
+
+    db_deleted = await delete_session(key)
+    log.info(
+        "admin.session.cleared",
+        conversation_key=key,
+        memory_cleared=client is not None,
+        db_deleted=db_deleted,
+    )
+    return {
+        "status": "ok",
+        "conversation_key": key,
+        "memory_cleared": client is not None,
+        "db_deleted": db_deleted,
+        "disconnect_error": disconnect_error,
+    }

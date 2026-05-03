@@ -551,7 +551,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,thinking:null,thinking_budget_tokens:null,effort:null},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
   renderSidebar();
 }
 
@@ -675,6 +675,34 @@ function renderForm(type,id,p,isNew){
   fcOffBtn.className='tbtn'+(!p.memory_force?' active':'');fcOffBtn.id='force-off';fcOffBtn.textContent='OFF';
   fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
   fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
+
+  // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン）
+  const fkb=mkBlock(true);
+  const fkHead=document.createElement('div');
+  fkHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
+  const fkLbl=mkLabel('FIXED CONVERSATION KEY（ヘッダなし時の固定セッションキー）');
+  const fkHint=document.createElement('span');
+  fkHint.style.cssText='color:var(--text-dim);font-size:11px';
+  fkHint.textContent='空欄で無効。例: airi:default';
+  fkHead.appendChild(fkLbl);fkHead.appendChild(fkHint);
+  fkb.appendChild(fkHead);
+  const fkRow=document.createElement('div');
+  fkRow.style.cssText='display:flex;gap:8px;align-items:center';
+  const fki=document.createElement('input');
+  fki.className='field-input';fki.type='text';fki.id='f-fixed-key';
+  fki.placeholder='例: airi:default（空 = ヘッダ駆動 / v2 ハッシュ）';
+  fki.value=p.fixed_conversation_key||'';
+  fki.addEventListener('input',markDirty);
+  fki.style.cssText='flex:1';
+  fkRow.appendChild(fki);
+  // Clear ボタン: 現在の値 (またはフォーム値) を conversation_key として clear API を叩く
+  const fkClearBtn=document.createElement('button');
+  fkClearBtn.className='btn btn-delete';fkClearBtn.id='fixed-key-clear';
+  fkClearBtn.textContent='SESSION CLEAR';
+  fkClearBtn.title='この conversation_key のセッションを破棄します (DB 行 + メモリクライアント)';
+  fkClearBtn.addEventListener('click',handleClearFixedSession);
+  fkRow.appendChild(fkClearBtn);
+  fkb.appendChild(fkRow);grid.appendChild(fkb);
 
   // THINKING セレクト
   const thb=mkBlock(false);
@@ -881,6 +909,7 @@ function collectPreset(){
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
+    fixed_conversation_key:((document.getElementById('f-fixed-key')||{}).value||'').trim()||null,
     thinking:thinkingVal||null,
     thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,
     effort:effortVal||null,
@@ -918,6 +947,26 @@ async function handleSave(){
     }
     clearDirty();
     renderSidebar();
+  }catch(e){showErr(e.message);}
+}
+
+async function handleClearFixedSession(){
+  // 入力欄の現在値を最優先 (未保存の編集中値もそのまま使えるようにする)
+  const fkInp=document.getElementById('f-fixed-key');
+  const key=(fkInp?fkInp.value.trim():'')||'';
+  if(!key){
+    showErr('FIXED CONVERSATION KEY が空です');
+    return;
+  }
+  if(!confirm('セッション "'+key+'" を破棄しますか？\n(SDK クライアント切断 + DB 行削除。会話履歴ログは保全されます)'))return;
+  try{
+    const r=await api('/admin/sessions/clear',{method:'POST',body:JSON.stringify({conversation_key:key})});
+    const memo=[];
+    if(r.memory_cleared)memo.push('メモリクライアント切断');
+    if(r.db_deleted)memo.push('DB 行削除');
+    if(r.disconnect_error)memo.push('disconnect 警告: '+r.disconnect_error);
+    if(memo.length===0)memo.push('対象セッションは存在しませんでした');
+    showErr('✓ '+key+' をリセット ('+memo.join(' / ')+')');
   }catch(e){showErr(e.message);}
 }
 

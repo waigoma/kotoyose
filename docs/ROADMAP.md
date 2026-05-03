@@ -1,0 +1,48 @@
+---
+project: agent-harness-server
+subtitle: 個人用 AI 実行ハーネス (OpenAI 互換 / Claude Agent SDK)
+started: 2026-04-13
+target: 2026-06-30
+vision: |
+  どこからでも (スマホ / PC / サーバ / cron / Discord / airi) Claude にタスクを依頼でき、
+  既存資産 (n8n / mem0 / memU / Postgres / Tailscale) を活かす自分専用の実行基盤を作る。
+  「対話」は目的ではなく手段の一つであり、本質は OpenClaw 廃止後の AI 活用基盤を自前で持つこと。
+  クライアントごとの仕様差は preset で吸収し、ハーネス本体は OpenAI 互換 API 一枚で勝負する。
+---
+
+# agent-harness-server 構築ロードマップ
+
+## Phase 1: v1 MVP (基盤)
+- [x] OpenAI 互換 API (`/v1/chat/completions`, `/v1/models`, `/health`) ✅ 2026-04-13
+- [x] HARNESS_TOKEN による Bearer 認証 ✅ 2026-04-13
+- [x] 会話キー (header 優先 + messages hash フォールバック) ✅ 2026-04-13
+- [x] インメモリセッションプール + Postgres 永続化 ✅ 2026-04-13
+- [x] JSONL ログ + structlog + request_id ✅ 2026-04-13
+- [x] systemd ユニット ✅ 2026-04-13
+
+## Phase 2: v2 機能拡張
+- [x] ストリーミング応答 (SSE) ✅ 2026-04-22
+- [x] 履歴ハッシュ + replay によるセッション復旧 ✅ 2026-04-22
+- [x] セッション TTL 管理 (1800s アイドルで切断) ✅ 2026-04-22
+
+## Phase 3: メモリ統合
+- [x] M2.5 secretary memory hook (memory-service への fire-and-forget 記録) ✅ 2026-04-22
+- [x] preset 単位の memory_enabled / memory_force トグル ✅ 2026-04-26
+- [x] config.yml YAML 駆動 (ModelPreset / SecretaryConfig) ✅ 2026-04-11
+
+## Phase 4: 運用品質
+- [x] admin UI clone & dirty guard ✅ 2026-05-01
+- [x] /admin を Bearer プロンプトから HTTP Basic 認証に切替 ✅ 2026-05-03
+- [x] thinking / effort / thinking_budget_tokens の preset 化 (Haiku 4.5 の 400 回避) ✅ 2026-05-03
+- [x] task-hub-structurer preset 追加 ✅ 2026-04-30
+
+## Phase 5: クライアント互換性
+- [x] preset 単位の固定 conversation_key + セッション clear API ✅ 2026-05-04
+  - related: docs/features/fixed-conversation-key.md
+- [ ] airi 固定セッション運用での context 肥大ガイドライン整備
+- [ ] Open WebUI 履歴同梱クライアントとの v2 ハッシュパス整合性再確認
+
+## Phase 6: 監視・観測 (Subproject B)
+- [ ] Observability Layer (interactions ログの集計 / ダッシュボード)
+- [ ] Recent Requests UI のフィルタ強化 (preset / source / status)
+- [ ] エラー率 / token 消費の可視化
