@@ -92,7 +92,11 @@ async def chat_completions(
     if preset.memory_enabled:
         if memory_ctx is None and preset.memory_force:
             memory_ctx = synthesize_fallback_ctx(
-                req.model, request, preset.memory_source
+                req.model,
+                request,
+                memory_source=preset.memory_source,
+                memory_channel=preset.memory_channel,
+                memory_sender=preset.memory_sender,
             )
         memory_active = memory_ctx is not None
     else:
@@ -215,10 +219,11 @@ async def chat_completions(
 
             full: list[str] = []
             usage: dict | None = None
+            claude_session_id: str | None = None
             try:
                 async for item in stream_claude(client, latest_prompt):
                     if isinstance(item, tuple):
-                        _, usage = item
+                        _, usage, claude_session_id = item
                         continue
                     text = item
                     full.append(text)
@@ -274,19 +279,23 @@ async def chat_completions(
                 tokens_out=tokens_out,
                 tokens_source=tokens_source,
                 session_event=session_event,
+                claude_session_id=claude_session_id,
             )
             if memory_active:
                 post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
+            if x_conversation_key and claude_session_id:
+                await upsert_session(x_conversation_key, claude_session_id, req.model)
             if not x_conversation_key:
-                await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
+                await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
 
             log.info("response.completed", answer_length=len(answer), streamed=True)
 
         return StreamingResponse(_sse(), media_type="text/event-stream")
 
     # ── 同期レスポンス ──────────────────────────────────────────
+    claude_session_id: str | None = None
     try:
-        answer, usage = await ask_claude(client, latest_prompt)
+        answer, usage, claude_session_id = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
         await record_failed(interaction_id, str(e))
@@ -309,11 +318,16 @@ async def chat_completions(
         tokens_out=tokens_out,
         tokens_source=tokens_source,
         session_event=session_event,
+        claude_session_id=claude_session_id,
     )
+
+    # v1: セッション DB を本物の claude_session_id で更新
+    if x_conversation_key and claude_session_id:
+        await upsert_session(x_conversation_key, claude_session_id, req.model)
 
     # v2 ハッシュパス: キー回転
     if not x_conversation_key:
-        await _rotate_hash_key(lookup_key, req.messages, answer, req.model, client)
+        await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
 
     # assistant メッセージ記録 (同期パス)
     if memory_active:
@@ -337,7 +351,8 @@ async def _rotate_hash_key(
     messages: list[ChatMessage],
     answer: str,
     model: str,
-    client,
+    claude_session_id: str | None,
+    client=None,
 ) -> None:
     """
     v2 ハッシュパスのキー回転処理。
@@ -353,14 +368,17 @@ async def _rotate_hash_key(
         storage_key=storage_key,
         answer_length=len(answer),
     )
-    sessions[storage_key] = client
+    if client is None and lookup_key:
+        client = sessions.get(lookup_key)
+    if client:
+        sessions[storage_key] = client
     session_last_used[storage_key] = time.time()
 
-    if lookup_key and lookup_key in sessions:
+    if lookup_key and lookup_key != storage_key and lookup_key in sessions:
         sessions.pop(lookup_key)
         session_last_used.pop(lookup_key, None)
 
-    session_id = getattr(client, "session_id", None) or storage_key
+    session_id = claude_session_id or storage_key
     await upsert_session(storage_key, session_id, model)
 
 

@@ -62,20 +62,24 @@ def synthesize_fallback_ctx(
     model: str,
     request: Request,
     memory_source: str | None = None,
+    memory_channel: str | None = None,
+    memory_sender: str | None = None,
 ) -> MemoryContext:
     """
     memory_force=True かつ X-Memory-Source ヘッダなしの時に使う fallback context。
 
-    source は memory-service 側の Literal ('discord','openwebui','n8n','manual') を
-    満たす必要があるため、preset.memory_source の指定があればそれを採用し、
-    無ければ汎用の 'manual' に倒す。channel は preset 名 (model) を残して
-    記録元を識別できるようにする。
+    優先順位: ヘッダ → preset 設定 → ハードコード fallback。
+
+    - source: preset.memory_source → "manual"
+    - channel: preset.memory_channel → f"preset:{model}"
+    - sender: preset.memory_sender → "default"
+
     X-Conversation-Key はあれば取り込む (memory ヘッダとは独立に送られることが多い)。
     """
     return MemoryContext(
         source=memory_source or "manual",
-        channel=f"preset:{model}",
-        sender="default",
+        channel=memory_channel or f"preset:{model}",
+        sender=memory_sender or "default",
         conversation_key=request.headers.get("x-conversation-key"),
     )
 

@@ -39,6 +39,19 @@ vision: |
 ## Phase 5: クライアント互換性
 - [x] preset 単位の固定 conversation_key + セッション clear API ✅ 2026-05-04
   - related: docs/features/fixed-conversation-key.md
+- [x] セッション境界識別 (interactions.claude_session_id) ✅ 2026-05-04
+  - related: docs/features/fixed-conversation-key.md
+- [x] 真の claude_session_id 取得 + soft-delete + memory fallback 拡張 ✅ 2026-05-04
+  - related: docs/features/fixed-conversation-key.md
+  - `AssistantMessage.session_id` 経由で SDK の本物のセッション ID を取得 (resume 機能修正)
+  - Sessions タブからの soft-delete (`deleted_at` 印付け)、Models タブから SESSION CLEAR 撤去
+  - `memory_channel` / `memory_sender` を ModelPreset に追加 (HEADER 付与困難クライアント向け)
+- [x] SDK resume silent failure 修正 + Sessions リセットボタン ✅ 2026-05-05
+  - related: docs/features/fixed-conversation-key.md
+  - `model_copy()` (Pydantic 専用) を `dataclasses.replace()` (ClaudeAgentOptions は dataclass) に修正
+  - bare except 撤去で resume 失敗を顕在化、早期 upsert を削除して conversation_key の session_id 上書きを防止
+  - Sessions タブ: active 行に「リセット」(履歴保持) / 全行に「削除」(soft-delete) の 2 ボタン構成
+  - サイドバーフォーカス同期バグ修正 (obs 系の active class 残留)
 - [ ] airi 固定セッション運用での context 肥大ガイドライン整備
 - [ ] Open WebUI 履歴同梱クライアントとの v2 ハッシュパス整合性再確認
 

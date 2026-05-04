@@ -197,6 +197,135 @@ async def test_get_session_turns_returns_ordered_list():
 
 
 @pytest.mark.asyncio
+async def test_soft_delete_session_marks_rows():
+    """soft_delete_session は UPDATE で deleted_at を設定し件数を返す。"""
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(return_value="UPDATE 3")
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        n = await interactions.soft_delete_session("airi:default", "sess_xyz")
+
+    assert n == 3
+    sql, *args = fake_pool.execute.await_args.args
+    assert "UPDATE harness.interactions" in sql
+    assert "SET deleted_at = NOW()" in sql
+    assert "IS NOT DISTINCT FROM" in sql  # NULL-safe match
+    assert "deleted_at IS NULL" in sql  # 冪等性のための既存削除済み除外
+    assert "airi:default" in args
+    assert "sess_xyz" in args
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_session_with_null_session_id():
+    """claude_session_id=None なら IS NOT DISTINCT FROM で NULL 行も対象にできる。"""
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(return_value="UPDATE 1")
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        n = await interactions.soft_delete_session("legacy:key", None)
+
+    assert n == 1
+    _, *args = fake_pool.execute.await_args.args
+    assert args[0] == "legacy:key"
+    assert args[1] is None
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_session_idempotent_returns_zero():
+    """既に削除済みの行のみ対象なら UPDATE 0 → 0 を返す。"""
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(return_value="UPDATE 0")
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        n = await interactions.soft_delete_session("airi:default", "sess_xyz")
+
+    assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_soft_delete_session_no_pool_returns_zero():
+    """DB プール無しなら 0 を返す (no-op)。"""
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=None):
+        n = await interactions.soft_delete_session("any:key", "sid")
+    assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_includes_is_active_subquery():
+    """list_sessions は harness.sessions と照合する is_active EXISTS subquery を含む。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+    fake_pool.fetchval = AsyncMock(return_value=0)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.list_sessions(limit=10, offset=0)
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "is_active" in sql
+    assert "FROM harness.sessions s" in sql
+    # 同じ conversation_key + 同じ claude_session_id のみ active 扱い
+    assert "s.conversation_key = harness.interactions.conversation_key" in sql
+    assert "s.claude_session_id = harness.interactions.claude_session_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_filters_deleted_by_default():
+    """list_sessions は deleted_at IS NULL でフィルタする (既定)。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+    fake_pool.fetchval = AsyncMock(return_value=0)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.list_sessions(limit=20, offset=0)
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "deleted_at IS NULL" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_sessions_include_deleted_disables_filter():
+    """include_deleted=True で削除済みも含む。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+    fake_pool.fetchval = AsyncMock(return_value=0)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.list_sessions(limit=20, offset=0, include_deleted=True)
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "deleted_at IS NULL" not in sql
+
+
+@pytest.mark.asyncio
+async def test_get_session_turns_filters_deleted_by_default():
+    """get_session_turns は deleted_at IS NULL でフィルタする (既定)。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.get_session_turns("k", "sid")
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "deleted_at IS NULL" in sql
+
+
+@pytest.mark.asyncio
 async def test_compute_stats_returns_24h_and_7d():
     """compute_stats は 24h / 7d の集計を返す (空 DB ならゼロ)。"""
     fake_pool = MagicMock()

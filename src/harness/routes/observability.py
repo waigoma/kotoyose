@@ -78,11 +78,21 @@ async def get_sessions(
 @router.get(
     "/sessions/{conversation_key:path}",
     summary="セッション詳細 (全ターン)",
-    description="該当 conversation_key の全ターンを時系列昇順で返す。",
+    description=(
+        "該当 conversation_key の全ターンを時系列昇順で返す。\n"
+        "`claude_session_id` クエリパラメータを指定すると特定のセッション分のみ返す。"
+    ),
 )
-async def get_session_detail(conversation_key: str) -> dict:
-    turns = await get_session_turns(conversation_key)
-    return {"conversation_key": conversation_key, "turns": turns}
+async def get_session_detail(
+    conversation_key: str,
+    claude_session_id: str | None = Query(default=None),
+) -> dict:
+    turns = await get_session_turns(conversation_key, claude_session_id=claude_session_id)
+    return {
+        "conversation_key": conversation_key,
+        "claude_session_id": claude_session_id,
+        "turns": turns,
+    }
 
 
 @router.get(

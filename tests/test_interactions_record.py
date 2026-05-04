@@ -26,7 +26,7 @@ async def test_chat_records_interaction_on_completion():
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch(
             "harness.routes.chat.ask_claude",
-            new=AsyncMock(return_value=("お答え", {"input_tokens": 11, "output_tokens": 3})),
+            new=AsyncMock(return_value=("お答え", {"input_tokens": 11, "output_tokens": 3}, "sess_test_001")),
         ),
         patch("harness.routes.chat.record_received", new=fake_received),
         patch("harness.routes.chat.record_completed", new=fake_completed),
@@ -112,7 +112,7 @@ async def test_chat_record_received_returns_none_does_not_break():
         patch("harness.routes.chat.get_or_create_client") as mock_get,
         patch(
             "harness.routes.chat.ask_claude",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=("ok", None, None)),
         ),
         patch("harness.routes.chat.record_received", new=fake_received),
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
@@ -152,7 +152,7 @@ async def test_chat_streaming_records_interaction_on_completion():
     async def fake_stream(client, prompt):
         for chunk in ["お", "答", "え"]:
             yield chunk
-        yield (None, {"input_tokens": 22, "output_tokens": 6})
+        yield (None, {"input_tokens": 22, "output_tokens": 6}, "sess_test_002")
 
     with (
         patch("harness.auth.API_KEY", None),

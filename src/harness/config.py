@@ -74,6 +74,14 @@ class ModelPreset(BaseModel):
     # airi のような OpenWebUI 互換クライアントは 'openwebui' が自然。
     # None の場合は 'manual' (汎用) で送信される。
     memory_source: str | None = None
+    # X-Memory-Channel ヘッダ未指定時の fallback channel 値。
+    # None の場合は f"preset:{model}" (例: "preset:airi-test") で送信される。
+    # airi のような HEADER 付与困難なクライアントから "airi:default" 等を指定可能にするための設定。
+    memory_channel: str | None = None
+    # X-Memory-Sender ヘッダ未指定時の fallback sender 値。
+    # None の場合は "default" で送信される。
+    # 同様にユーザー名や bot 名を preset 単位で固定したい時に使う。
+    memory_sender: str | None = None
 
     # Thinking / effort 設定。
     #   thinking:

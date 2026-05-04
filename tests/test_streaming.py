@@ -17,7 +17,7 @@ from harness.app import app
 async def _fake_stream(client, prompt: str):
     for chunk in ["Hello", ", ", "world!"]:
         yield chunk
-    yield (None, None)
+    yield (None, None, None)
 
 
 @pytest.mark.asyncio
@@ -71,7 +71,7 @@ async def test_non_streaming_still_works():
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("hi!", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("hi!", None, None))),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)

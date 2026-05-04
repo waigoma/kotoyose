@@ -64,7 +64,7 @@ async def test_no_header_with_fixed_key_uses_v1_path():
         patch("harness.routes.chat.get_or_resume_client") as mock_v2,
         patch(
             "harness.routes.chat.ask_claude",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
         mock_v1.return_value = AsyncMock()
@@ -100,7 +100,7 @@ async def test_header_overrides_fixed_conversation_key():
         patch("harness.routes.chat.get_or_create_client") as mock_v1,
         patch(
             "harness.routes.chat.ask_claude",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
         mock_v1.return_value = AsyncMock()
@@ -135,7 +135,7 @@ async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
         patch("harness.routes.chat.get_or_resume_client") as mock_v2,
         patch(
             "harness.routes.chat.ask_claude",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=("ok", None, None)),
         ),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
@@ -249,6 +249,138 @@ def test_clear_session_disconnect_failure_still_removes(clean_admin):
     assert body["disconnect_error"] is not None
     assert "kaboom" in body["disconnect_error"]
     assert "airi:default" not in sessions
+
+
+# ── /admin/sessions/delete エンドポイント (soft-delete) ────────────────
+
+
+def test_delete_session_calls_soft_delete(clean_admin):
+    """soft_delete_session が呼ばれ件数が返る。"""
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=3)),
+        patch("harness.routes.admin.lookup_session", new=AsyncMock(return_value=None)),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={"conversation_key": "airi:default", "claude_session_id": "sess_old"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["interactions_marked_deleted"] == 3
+    assert body["active_session_cleared"] is False
+    assert body["client_disconnected"] is False
+
+
+def test_delete_session_active_match_disconnects_client(clean_admin):
+    """active な session_id と一致するなら client 切断 + DB 行削除も走る。"""
+    from harness.session import sessions, session_last_used
+
+    fake_client = MagicMock()
+    fake_client.disconnect = AsyncMock()
+    sessions["airi:default"] = fake_client
+    session_last_used["airi:default"] = 12345.0
+
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=2)),
+        patch("harness.routes.admin.lookup_session", new=AsyncMock(return_value="sess_active")),
+        patch("harness.routes.admin.delete_session", new=AsyncMock(return_value=True)),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={"conversation_key": "airi:default", "claude_session_id": "sess_active"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["interactions_marked_deleted"] == 2
+    assert body["active_session_cleared"] is True
+    assert body["client_disconnected"] is True
+    assert body["db_session_deleted"] is True
+    fake_client.disconnect.assert_awaited_once()
+    assert "airi:default" not in sessions
+    assert "airi:default" not in session_last_used
+
+
+def test_delete_session_old_id_does_not_clear_active(clean_admin):
+    """古い session_id 削除は active な session を触らない。"""
+    from harness.session import sessions
+
+    fake_client = MagicMock()
+    fake_client.disconnect = AsyncMock()
+    sessions["airi:default"] = fake_client
+
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=5)),
+        patch("harness.routes.admin.lookup_session", new=AsyncMock(return_value="sess_active_now")),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={"conversation_key": "airi:default", "claude_session_id": "sess_OLD_archived"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["interactions_marked_deleted"] == 5
+    assert body["active_session_cleared"] is False
+    assert body["client_disconnected"] is False
+    fake_client.disconnect.assert_not_awaited()
+    assert "airi:default" in sessions  # active のまま
+
+
+def test_delete_session_disconnect_failure_returns_error(clean_admin):
+    """active session の disconnect 失敗時は disconnect_error が返る。"""
+    from harness.session import sessions
+
+    fake_client = MagicMock()
+    fake_client.disconnect = AsyncMock(side_effect=ConnectionError("kaboom"))
+    sessions["airi:default"] = fake_client
+
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=1)),
+        patch("harness.routes.admin.lookup_session", new=AsyncMock(return_value="sess_active")),
+        patch("harness.routes.admin.delete_session", new=AsyncMock(return_value=True)),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={"conversation_key": "airi:default", "claude_session_id": "sess_active"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["client_disconnected"] is False
+    assert body["disconnect_error"] is not None
+    assert "kaboom" in body["disconnect_error"]
+    assert body["active_session_cleared"] is True  # active match 自体は成立
+    assert "airi:default" not in sessions
+
+
+def test_delete_session_empty_key_returns_400(clean_admin):
+    """空 key は 400。"""
+    client = TestClient(app)
+    res = client.post(
+        "/admin/sessions/delete",
+        json={"conversation_key": "   ", "claude_session_id": "sid"},
+    )
+    assert res.status_code == 400
+
+
+def test_delete_session_null_session_id_allowed(clean_admin):
+    """claude_session_id 省略 (NULL) も受け付ける (legacy 行の削除用)。"""
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=2)) as mock_soft,
+        patch("harness.routes.admin.lookup_session", new=AsyncMock(return_value=None)),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={"conversation_key": "legacy:key"},
+        )
+    assert res.status_code == 200
+    assert res.json()["interactions_marked_deleted"] == 2
+    # claude_session_id=None で呼ばれている
+    mock_soft.assert_awaited_once_with("legacy:key", None)
 
 
 # ── /admin CRUD: fixed_conversation_key の保存・取得 ───────────────────

@@ -12,6 +12,7 @@ v2 追加:
   stream_claude          — ストリーミング用の非同期ジェネレータ
 """
 
+import dataclasses
 import time
 
 from claude_agent_sdk import (
@@ -99,11 +100,10 @@ async def get_or_create_client(conversation_key: str, model: str) -> ClaudeSDKCl
     options = build_options(model)
 
     if existing_session_id:
-        try:
-            resume_options = options.model_copy(update={"resume": existing_session_id})
-            client = ClaudeSDKClient(options=resume_options)
-        except Exception:
-            client = ClaudeSDKClient(options=options)
+        # ClaudeAgentOptions は dataclass のため dataclasses.replace を使う
+        # (model_copy は Pydantic 専用で dataclass にはない)
+        resume_options = dataclasses.replace(options, resume=existing_session_id)
+        client = ClaudeSDKClient(options=resume_options)
         log.info(
             "session.resumed",
             conversation_key=conversation_key,
@@ -120,8 +120,9 @@ async def get_or_create_client(conversation_key: str, model: str) -> ClaudeSDKCl
 
     sessions[conversation_key] = client
     _touch(conversation_key)
-    session_id = getattr(client, "session_id", None) or conversation_key
-    await upsert_session(conversation_key, session_id, model)
+    # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
+    # ここでは ClaudeSDKClient.session_id 属性が存在しないため、conversation_key を session_id として
+    # 書き込むと resume が壊れる (参照: 2026-05-04 のバグ調査)。
     return client
 
 
@@ -182,12 +183,11 @@ async def get_or_resume_client(
     else:
         log.info("session.created", conversation_key=lookup_key or "first")
 
-    # 5. lookup_key が確定している場合のみメモリ/DB に登録
+    # 5. lookup_key が確定している場合のみメモリに登録
+    # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
     if lookup_key:
         sessions[lookup_key] = client
         _touch(lookup_key)
-        session_id = getattr(client, "session_id", None) or lookup_key
-        await upsert_session(lookup_key, session_id, model)
 
     return client, needs_replay
 
@@ -195,39 +195,45 @@ async def get_or_resume_client(
 # ── Claude 呼び出し ────────────────────────────────────────────────
 
 
-async def ask_claude(client: ClaudeSDKClient, prompt: str) -> tuple[str, dict | None]:
-    """Claude に質問して (応答テキスト, usage_dict_or_None) を返す。"""
+async def ask_claude(client: ClaudeSDKClient, prompt: str) -> tuple[str, dict | None, str | None]:
+    """Claude に質問して (応答テキスト, usage_dict_or_None, claude_session_id) を返す。"""
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
 
     parts: list[str] = []
     usage: dict | None = None
+    claude_session_id: str | None = None
     async for message in client.receive_response():
         if isinstance(message, AssistantMessage):
+            if claude_session_id is None:
+                claude_session_id = getattr(message, "session_id", None)
             for block in message.content:
                 if isinstance(block, TextBlock):
                     parts.append(block.text)
         elif _is_result_message(message):
             usage = _extract_usage(message)
-    return "".join(parts), usage
+    return "".join(parts), usage, claude_session_id
 
 
 async def stream_claude(client: ClaudeSDKClient, prompt: str):
     """
     Claude の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
-    最後に (None, usage_dict_or_None) のタプルを 1 回だけ yield する。
+    最後に (None, usage_dict_or_None, claude_session_id) のタプルを 1 回だけ yield する。
     """
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
     usage: dict | None = None
+    claude_session_id: str | None = None
     async for message in client.receive_response():
         if isinstance(message, AssistantMessage):
+            if claude_session_id is None:
+                claude_session_id = getattr(message, "session_id", None)
             for block in message.content:
                 if isinstance(block, TextBlock):
                     yield block.text
         elif _is_result_message(message):
             usage = _extract_usage(message)
-    yield (None, usage)
+    yield (None, usage, claude_session_id)
 
 
 def _is_result_message(message) -> bool:

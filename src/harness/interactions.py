@@ -67,6 +67,7 @@ async def record_completed(
     tokens_out: int | None,
     tokens_source: str,
     session_event: str | None,
+    claude_session_id: str | None = None,
 ) -> None:
     """完了時の UPDATE。duration は received_at との差で自動計算。"""
     pool = _get_pool()
@@ -83,6 +84,7 @@ async def record_completed(
                 tokens_out = $5,
                 tokens_source = $6,
                 session_event = $7,
+                claude_session_id = $8,
                 completed_at = NOW(),
                 duration_ms = EXTRACT(EPOCH FROM (NOW() - received_at)) * 1000
             WHERE id = $1
@@ -94,6 +96,7 @@ async def record_completed(
             tokens_out,
             tokens_source,
             session_event,
+            claude_session_id,
         )
     except Exception as e:
         log.warning("interactions.record_completed.failed", error=str(e))
@@ -145,14 +148,19 @@ async def list_interactions(
     conversation_key: str | None = None,
     since: str | None = None,
     until: str | None = None,
+    include_deleted: bool = False,
 ) -> dict:
-    """フィルタ付き一覧。{items, total, limit, offset}。"""
+    """フィルタ付き一覧。{items, total, limit, offset}。
+    include_deleted=False で soft-delete された行を除外する。
+    """
     pool = _get_pool()
     if pool is None:
         return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
     where_parts: list[str] = []
     params: list = []
+    if not include_deleted:
+        where_parts.append("deleted_at IS NULL")
     if model:
         params.append(model); where_parts.append(f"model = ${len(params)}")
     if source:
@@ -204,16 +212,29 @@ async def get_interaction(interaction_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-async def list_sessions(*, limit: int = 50, offset: int = 0) -> dict:
-    """conversation_key グルーピングで集計。"""
+async def list_sessions(
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    include_deleted: bool = False,
+) -> dict:
+    """(conversation_key, claude_session_id) グルーピングで集計。
+    clear 後の新セッションは別行として表示されるよう、セッション ID も GROUP BY に含める。
+    claude_session_id が NULL の旧行は NULL ごとにまとめる (後方互換)。
+    include_deleted=False で soft-delete されたセッション (= 全ターンが deleted_at に印付き)
+    を除外する。
+    """
     pool = _get_pool()
     if pool is None:
         return {"items": [], "total": 0, "limit": limit, "offset": offset}
+
+    deleted_filter = "" if include_deleted else " AND deleted_at IS NULL"
 
     rows = await pool.fetch(
         f"""
         SELECT
             conversation_key,
+            claude_session_id,
             (ARRAY_AGG(model ORDER BY received_at DESC))[1] AS model,
             MIN(received_at) AS first_seen_at,
             MAX(received_at) AS last_seen_at,
@@ -222,16 +243,31 @@ async def list_sessions(*, limit: int = 50, offset: int = 0) -> dict:
             COALESCE(SUM(tokens_out), 0) AS total_tokens_out,
             ARRAY(SELECT DISTINCT source FROM harness.interactions i2
                   WHERE i2.conversation_key = harness.interactions.conversation_key
-                    AND i2.source IS NOT NULL) AS sources
+                    AND i2.claude_session_id IS NOT DISTINCT FROM harness.interactions.claude_session_id
+                    AND i2.source IS NOT NULL
+                    {deleted_filter.replace("deleted_at", "i2.deleted_at")}) AS sources,
+            EXISTS(
+                SELECT 1 FROM harness.sessions s
+                WHERE s.conversation_key = harness.interactions.conversation_key
+                  AND s.claude_session_id = harness.interactions.claude_session_id
+            ) AS is_active
         FROM harness.interactions
-        WHERE conversation_key IS NOT NULL
-        GROUP BY conversation_key
+        WHERE conversation_key IS NOT NULL{deleted_filter}
+        GROUP BY conversation_key, claude_session_id
         ORDER BY last_seen_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}
         """,
     )
     total = await pool.fetchval(
-        "SELECT COUNT(DISTINCT conversation_key) FROM harness.interactions WHERE conversation_key IS NOT NULL"
+        f"""
+        SELECT COUNT(*)
+        FROM (
+            SELECT conversation_key, claude_session_id
+            FROM harness.interactions
+            WHERE conversation_key IS NOT NULL{deleted_filter}
+            GROUP BY conversation_key, claude_session_id
+        ) sub
+        """
     )
     return {
         "items": [dict(r) for r in rows],
@@ -241,21 +277,70 @@ async def list_sessions(*, limit: int = 50, offset: int = 0) -> dict:
     }
 
 
-async def get_session_turns(conversation_key: str) -> list[dict]:
-    """1 セッションの全ターンを時系列昇順で。"""
+async def get_session_turns(
+    conversation_key: str,
+    claude_session_id: str | None = None,
+    include_deleted: bool = False,
+) -> list[dict]:
+    """1 セッションの全ターンを時系列昇順で。
+    claude_session_id を指定すると、そのセッション分のみ返す。
+    include_deleted=False で soft-delete された行を除外する。
+    """
     pool = _get_pool()
     if pool is None:
         return []
-    rows = await pool.fetch(
+    deleted_filter = "" if include_deleted else " AND deleted_at IS NULL"
+    if claude_session_id is not None:
+        rows = await pool.fetch(
+            f"""
+            SELECT *
+            FROM harness.interactions
+            WHERE conversation_key = $1
+              AND claude_session_id = $2{deleted_filter}
+            ORDER BY received_at ASC
+            """,
+            conversation_key,
+            claude_session_id,
+        )
+    else:
+        rows = await pool.fetch(
+            f"""
+            SELECT *
+            FROM harness.interactions
+            WHERE conversation_key = $1{deleted_filter}
+            ORDER BY received_at ASC
+            """,
+            conversation_key,
+        )
+    return [dict(r) for r in rows]
+
+
+async def soft_delete_session(
+    conversation_key: str,
+    claude_session_id: str | None,
+) -> int:
+    """指定 (conversation_key, claude_session_id) の interactions を soft-delete する。
+
+    deleted_at を NOW() で印付けし、対象行数を返す。冪等 (再実行で 0 を返す)。
+    claude_session_id=None の場合は IS NOT DISTINCT FROM で NULL も対象にする。
+    """
+    pool = _get_pool()
+    if pool is None:
+        return 0
+    result = await pool.execute(
         """
-        SELECT *
-        FROM harness.interactions
+        UPDATE harness.interactions
+        SET deleted_at = NOW()
         WHERE conversation_key = $1
-        ORDER BY received_at ASC
+          AND claude_session_id IS NOT DISTINCT FROM $2
+          AND deleted_at IS NULL
         """,
         conversation_key,
+        claude_session_id,
     )
-    return [dict(r) for r in rows]
+    # asyncpg returns "UPDATE N"
+    parts = result.split()
+    return int(parts[1]) if len(parts) >= 2 else 0
 
 
 async def compute_stats() -> dict:

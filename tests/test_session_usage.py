@@ -1,4 +1,4 @@
-"""ask_claude / stream_claude が usage 情報を返すことを確認するテスト。"""
+"""ask_claude / stream_claude が usage 情報と claude_session_id を返すことを確認するテスト。"""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,24 +15,29 @@ class _FakeResultMessage:
 
 
 @pytest.mark.asyncio
-async def test_ask_claude_returns_text_and_usage():
-    """ResultMessage.usage が取れる場合、(text, usage) を返す。"""
+async def test_ask_claude_returns_text_usage_and_session_id():
+    """AssistantMessage.session_id があれば (text, usage, session_id) を返す。"""
     async def fake_receive():
-        yield AssistantMessage(content=[TextBlock(text="お答え")], model="haiku")
+        yield AssistantMessage(
+            content=[TextBlock(text="お答え")],
+            model="haiku",
+            session_id="sess_abc123",
+        )
         yield _FakeResultMessage({"input_tokens": 10, "output_tokens": 3})
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
 
-    text, usage = await ask_claude(fake_client, "hi")
+    text, usage, session_id = await ask_claude(fake_client, "hi")
     assert text == "お答え"
     assert usage == {"input_tokens": 10, "output_tokens": 3}
+    assert session_id == "sess_abc123"
 
 
 @pytest.mark.asyncio
-async def test_ask_claude_returns_none_usage_when_missing():
-    """ResultMessage がない場合、(text, None) を返す。"""
+async def test_ask_claude_returns_none_usage_and_none_session_id_when_missing():
+    """ResultMessage / session_id がない場合、(text, None, None) を返す。"""
     async def fake_receive():
         yield AssistantMessage(content=[TextBlock(text="hi")], model="haiku")
 
@@ -40,17 +45,33 @@ async def test_ask_claude_returns_none_usage_when_missing():
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
 
-    text, usage = await ask_claude(fake_client, "hi")
+    text, usage, session_id = await ask_claude(fake_client, "hi")
     assert text == "hi"
     assert usage is None
+    assert session_id is None
 
 
 @pytest.mark.asyncio
-async def test_stream_claude_yields_chunks_then_returns_usage():
-    """stream_claude は文字列 chunk を yield しつつ最後に (None, usage_dict_or_None) タプルを yield する。"""
+async def test_ask_claude_captures_first_session_id_only():
+    """複数 AssistantMessage が来ても session_id は最初の値だけ採用する。"""
     async def fake_receive():
-        yield AssistantMessage(content=[TextBlock(text="お")], model="haiku")
-        yield AssistantMessage(content=[TextBlock(text="答え")], model="haiku")
+        yield AssistantMessage(content=[TextBlock(text="A")], model="haiku", session_id="sess_first")
+        yield AssistantMessage(content=[TextBlock(text="B")], model="haiku", session_id="sess_second")
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+
+    _, _, session_id = await ask_claude(fake_client, "hi")
+    assert session_id == "sess_first"
+
+
+@pytest.mark.asyncio
+async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
+    """stream_claude は文字列 chunk を yield しつつ最後に (None, usage, session_id) タプルを yield する。"""
+    async def fake_receive():
+        yield AssistantMessage(content=[TextBlock(text="お")], model="haiku", session_id="sess_xyz")
+        yield AssistantMessage(content=[TextBlock(text="答え")], model="haiku", session_id="sess_xyz")
         yield _FakeResultMessage({"input_tokens": 5, "output_tokens": 2})
 
     fake_client = MagicMock()
@@ -59,10 +80,12 @@ async def test_stream_claude_yields_chunks_then_returns_usage():
 
     chunks = []
     final_usage = None
+    final_session_id = None
     async for item in stream_claude(fake_client, "hi"):
         if isinstance(item, tuple):
-            _, final_usage = item
+            _, final_usage, final_session_id = item
         else:
             chunks.append(item)
     assert chunks == ["お", "答え"]
     assert final_usage == {"input_tokens": 5, "output_tokens": 2}
+    assert final_session_id == "sess_xyz"

@@ -555,6 +555,14 @@ function renderSidebar(){
   });
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
+  // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
+  // これを忘れると、Sessions タブを開いた後に model を選んでも obs-sessions が active のまま残る。
+  ['recent','sessions','stats'].forEach(function(obsId){
+    const el=document.getElementById('obs-'+obsId);
+    if(!el)return;
+    const isActive=cur&&cur.type==='obs'&&cur.id===obsId;
+    el.classList.toggle('active',isActive);
+  });
 }
 
 function selectItem(type,id){
@@ -568,7 +576,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
   renderSidebar();
 }
 
@@ -808,6 +816,32 @@ function renderForm(type,id,p,isNew){
   });
   msb.appendChild(mss);msb.appendChild(dl);grid.appendChild(msb);
 
+  // MEMORY CHANNEL / MEMORY SENDER は 2 カラム並び (3 列グリッド全幅を取る sub-grid)
+  const memCsRow=document.createElement('div');
+  memCsRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
+
+  // MEMORY CHANNEL（fallback 時の channel 値。空欄で f"preset:{model}"）
+  const memoryChannelBlock=mkBlock(false);
+  memoryChannelBlock.appendChild(mkLabel('MEMORY CHANNEL（fallback 時の channel; 空欄で preset:<model>）'));
+  const memoryChannelInput=document.createElement('input');
+  memoryChannelInput.className='field-input';memoryChannelInput.id='f-memory-channel';memoryChannelInput.type='text';
+  memoryChannelInput.placeholder='例: airi:default / discord:#general';
+  memoryChannelInput.value=p.memory_channel||'';
+  memoryChannelInput.addEventListener('input',markDirty);
+  memoryChannelBlock.appendChild(memoryChannelInput);memCsRow.appendChild(memoryChannelBlock);
+
+  // MEMORY SENDER（fallback 時の sender 値。空欄で "default"）
+  const memorySenderBlock=mkBlock(false);
+  memorySenderBlock.appendChild(mkLabel('MEMORY SENDER（fallback 時の sender; 空欄で default）'));
+  const memorySenderInput=document.createElement('input');
+  memorySenderInput.className='field-input';memorySenderInput.id='f-memory-sender';memorySenderInput.type='text';
+  memorySenderInput.placeholder='例: <username> / airi-default';
+  memorySenderInput.value=p.memory_sender||'';
+  memorySenderInput.addEventListener('input',markDirty);
+  memorySenderBlock.appendChild(memorySenderInput);memCsRow.appendChild(memorySenderBlock);
+
+  grid.appendChild(memCsRow);
+
   // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン。memory section の最後に配置）
   const fkb=mkBlock(true);
   const fkHead=document.createElement('div');
@@ -818,23 +852,13 @@ function renderForm(type,id,p,isNew){
   fkHint.textContent='空欄で無効。例: airi:default';
   fkHead.appendChild(fkLbl);fkHead.appendChild(fkHint);
   fkb.appendChild(fkHead);
-  const fkRow=document.createElement('div');
-  fkRow.style.cssText='display:flex;gap:8px;align-items:center';
   const fki=document.createElement('input');
   fki.className='field-input';fki.type='text';fki.id='f-fixed-key';
   fki.placeholder='例: airi:default（空 = ヘッダ駆動 / v2 ハッシュ）';
   fki.value=p.fixed_conversation_key||'';
   fki.addEventListener('input',markDirty);
-  fki.style.cssText='flex:1';
-  fkRow.appendChild(fki);
-  // Clear ボタン: 現在の値 (またはフォーム値) を conversation_key として clear API を叩く
-  const fkClearBtn=document.createElement('button');
-  fkClearBtn.className='btn btn-delete';fkClearBtn.id='fixed-key-clear';
-  fkClearBtn.textContent='SESSION CLEAR';
-  fkClearBtn.title='この conversation_key のセッションを破棄します (DB 行 + メモリクライアント)';
-  fkClearBtn.addEventListener('click',handleClearFixedSession);
-  fkRow.appendChild(fkClearBtn);
-  fkb.appendChild(fkRow);grid.appendChild(fkb);
+  fkb.appendChild(fki);grid.appendChild(fkb);
+  // SESSION CLEAR ボタンは Sessions タブへ移動済み (Models タブからは撤去)
 
   while(panel.firstChild)panel.removeChild(panel.firstChild);
   panel.appendChild(header);
@@ -980,6 +1004,8 @@ function collectPreset(){
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
     memory_source:((document.getElementById('f-memory-source')||{}).value||'').trim()||null,
+    memory_channel:((document.getElementById('f-memory-channel')||{}).value||'').trim()||null,
+    memory_sender:((document.getElementById('f-memory-sender')||{}).value||'').trim()||null,
     fixed_conversation_key:((document.getElementById('f-fixed-key')||{}).value||'').trim()||null,
     thinking:thinkingVal||null,
     thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,
@@ -1018,26 +1044,6 @@ async function handleSave(){
     }
     clearDirty();
     renderSidebar();
-  }catch(e){showErr(e.message);}
-}
-
-async function handleClearFixedSession(){
-  // 入力欄の現在値を最優先 (未保存の編集中値もそのまま使えるようにする)
-  const fkInp=document.getElementById('f-fixed-key');
-  const key=(fkInp?fkInp.value.trim():'')||'';
-  if(!key){
-    showErr('FIXED CONVERSATION KEY が空です');
-    return;
-  }
-  if(!confirm('セッション "'+key+'" を破棄しますか？\n(SDK クライアント切断 + DB 行削除。会話履歴ログは保全されます)'))return;
-  try{
-    const r=await api('/admin/sessions/clear',{method:'POST',body:JSON.stringify({conversation_key:key})});
-    const memo=[];
-    if(r.memory_cleared)memo.push('メモリクライアント切断');
-    if(r.db_deleted)memo.push('DB 行削除');
-    if(r.disconnect_error)memo.push('disconnect 警告: '+r.disconnect_error);
-    if(memo.length===0)memo.push('対象セッションは存在しませんでした');
-    showErr('✓ '+key+' をリセット ('+memo.join(' / ')+')');
   }catch(e){showErr(e.message);}
 }
 
@@ -1265,16 +1271,22 @@ function renderSessions(items){
   tbl.className='obs-table';
 
   const thead=document.createElement('thead');
-  thead.appendChild(makeHeaderRow(['Conversation Key','Model','Sources','Last seen','Turns','Tokens']));
+  thead.appendChild(makeHeaderRow(['Conversation Key','Session ID','Model','Sources','Last seen','Turns','Tokens','']));
   tbl.appendChild(thead);
 
   const body=document.createElement('tbody');
   items.forEach(function(s){
     const tr=document.createElement('tr');
-    tr.addEventListener('click',function(){openSessionView(s.conversation_key);});
+    tr.addEventListener('click',function(){openSessionView(s.conversation_key,s.claude_session_id||null);});
 
     const tdKey=document.createElement('td');tdKey.className='obs-cell-mono';
     tdKey.textContent=s.conversation_key||'';tr.appendChild(tdKey);
+
+    const tdSid=document.createElement('td');tdSid.className='obs-cell-mono';
+    tdSid.style.color='#888';tdSid.style.fontSize='11px';
+    tdSid.textContent=s.claude_session_id?(s.claude_session_id.slice(0,12)+'…'):'—';
+    tdSid.title=s.claude_session_id||'(legacy / unknown)';
+    tr.appendChild(tdSid);
 
     const tdModel=document.createElement('td');tdModel.className='obs-cell-mono';
     tdModel.textContent=s.model||'';tr.appendChild(tdModel);
@@ -1296,23 +1308,88 @@ function renderSessions(items){
     const tdTok=document.createElement('td');tdTok.className='obs-cell-mono';
     tdTok.textContent=(s.total_tokens_in||0)+'/'+(s.total_tokens_out||0);tr.appendChild(tdTok);
 
+    // アクションボタン群 (行クリックの伝播を止める)
+    const tdAct=document.createElement('td');tdAct.style.textAlign='right';tdAct.style.whiteSpace='nowrap';
+
+    // リセット: active セッションのみ表示。harness.sessions 行削除 + client 切断、interactions は保全
+    if(s.is_active){
+      const resetBtn=document.createElement('button');
+      resetBtn.className='btn btn-cancel';resetBtn.textContent='リセット';
+      resetBtn.style.marginRight='6px';
+      resetBtn.title='SDK セッションを切って次回チャットから新規開始 (履歴は保持)';
+      resetBtn.addEventListener('click',function(ev){
+        ev.stopPropagation();
+        handleResetSession(s.conversation_key);
+      });
+      tdAct.appendChild(resetBtn);
+    }
+
+    // 削除: 全行に表示。soft-delete (admin 非表示) + active なら SDK client も切断
+    const delBtn=document.createElement('button');
+    delBtn.className='btn btn-delete';delBtn.textContent='削除';
+    delBtn.title='このセッションを admin 表示から非表示にします (audit log は保全)';
+    delBtn.addEventListener('click',function(ev){
+      ev.stopPropagation();
+      handleDeleteSession(s.conversation_key,s.claude_session_id||null);
+    });
+    tdAct.appendChild(delBtn);tr.appendChild(tdAct);
+
+    // active 行は視覚的に強調 (淡いハイライト)
+    if(s.is_active){
+      tr.style.background='rgba(46,160,67,0.08)';
+    }
+
     body.appendChild(tr);
   });
   tbl.appendChild(body);
   panel.appendChild(tbl);
 }
 
-async function openSessionView(key){
+async function handleResetSession(key){
+  if(!confirm('セッションをリセットしますか？\n\nconversation_key: '+key+'\n\n次回のチャットから新しい SDK セッションが開始されます。\n会話履歴 (interactions) は admin 上に残ります。'))return;
+  try{
+    const r=await api('/admin/sessions/clear',{method:'POST',body:JSON.stringify({conversation_key:key})});
+    const memo=[];
+    if(r.memory_cleared)memo.push('メモリクライアント切断');
+    if(r.db_deleted)memo.push('DB 行削除');
+    if(r.disconnect_error)memo.push('disconnect 警告: '+r.disconnect_error);
+    if(memo.length===0)memo.push('対象セッションは存在しませんでした');
+    showErr('✓ '+key+' をリセット ('+memo.join(' / ')+')');
+    await loadSessions();
+  }catch(e){showErr(e.message);}
+}
+
+async function handleDeleteSession(key,sessionId){
+  const sidLabel=sessionId?sessionId.slice(0,12)+'…':'(legacy)';
+  if(!confirm('セッションを削除しますか？\n\nconversation_key: '+key+'\nsession_id: '+sidLabel+'\n\n会話ログは soft-delete (admin 表示から除外) で保全されます。\nこのセッションが現在 active な場合、SDK クライアントも切断されます。'))return;
+  try{
+    const r=await api('/admin/sessions/delete',{method:'POST',body:JSON.stringify({
+      conversation_key:key,
+      claude_session_id:sessionId
+    })});
+    const memo=[];
+    memo.push(r.interactions_marked_deleted+' 行を soft-delete');
+    if(r.active_session_cleared)memo.push('active session 切断');
+    if(r.disconnect_error)memo.push('disconnect 警告: '+r.disconnect_error);
+    showErr('✓ '+key+' / '+sidLabel+' ('+memo.join(' / ')+')');
+    await loadSessions();
+  }catch(e){showErr(e.message);}
+}
+
+async function openSessionView(key,sessionId){
   stopObsPoll();
   try{
-    const data=await api('/admin/sessions/'+encodeURIComponent(key));
+    let url='/admin/sessions/'+encodeURIComponent(key);
+    if(sessionId)url+='?claude_session_id='+encodeURIComponent(sessionId);
+    const data=await api(url);
     const panel=document.getElementById('panel');
     while(panel.firstChild)panel.removeChild(panel.firstChild);
 
     const header=document.createElement('div');
     header.className='panel-header';
     const title=document.createElement('div');
-    title.className='panel-title';title.textContent='Conversation: '+key;
+    title.className='panel-title';
+    title.textContent='Conversation: '+key+(sessionId?' ['+sessionId.slice(0,12)+'…]':'');
     header.appendChild(title);
 
     const back=document.createElement('button');

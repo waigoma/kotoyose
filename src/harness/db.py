@@ -53,6 +53,7 @@ async def init_db() -> None:
                 id                BIGSERIAL PRIMARY KEY,
                 request_id        TEXT NOT NULL UNIQUE,
                 conversation_key  TEXT,
+                claude_session_id TEXT,
                 model             TEXT NOT NULL,
                 source            TEXT,
                 received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -79,6 +80,21 @@ async def init_db() -> None:
                 ON harness.interactions (model, received_at DESC);
             CREATE INDEX IF NOT EXISTS idx_interactions_source
                 ON harness.interactions (source, received_at DESC);
+        """)
+        # 既存 DB への migration: claude_session_id が無い場合に追加
+        await conn.execute("""
+            ALTER TABLE harness.interactions
+            ADD COLUMN IF NOT EXISTS claude_session_id TEXT
+        """)
+        # soft-delete 用 deleted_at + 部分インデックス
+        await conn.execute("""
+            ALTER TABLE harness.interactions
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_interactions_visible_session
+                ON harness.interactions (conversation_key, claude_session_id, received_at DESC)
+                WHERE deleted_at IS NULL
         """)
     log.info("db.ready")
 

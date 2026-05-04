@@ -91,6 +91,56 @@ def test_synthesize_fallback_ctx_picks_up_conversation_key():
     assert ctx.conversation_key == "airi:room:42"
 
 
+def test_synthesize_fallback_ctx_with_memory_channel_override():
+    """preset.memory_channel が指定されていればそれを channel として採用する。"""
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx(
+        "airi-test", req, memory_channel="airi:default"
+    )
+
+    assert ctx.channel == "airi:default"
+    assert ctx.sender == "default"  # memory_sender 未指定なら fallback
+
+
+def test_synthesize_fallback_ctx_with_memory_sender_override():
+    """preset.memory_sender が指定されていればそれを sender として採用する。"""
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx(
+        "airi-test", req, memory_sender="Hiroki"
+    )
+
+    assert ctx.sender == "Hiroki"
+    assert ctx.channel == "preset:airi-test"  # memory_channel 未指定なら fallback
+
+
+def test_synthesize_fallback_ctx_full_preset_override():
+    """source / channel / sender 全て preset 値が指定されている場合の優先順位。"""
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx(
+        "airi-test",
+        req,
+        memory_source="openwebui",
+        memory_channel="airi:default",
+        memory_sender="Hiroki",
+    )
+
+    assert ctx.source == "openwebui"
+    assert ctx.channel == "airi:default"
+    assert ctx.sender == "Hiroki"
+
+
+def test_synthesize_fallback_ctx_empty_string_falls_back():
+    """preset 値が空文字列なら fallback (memory_channel='' は無効として扱う)。"""
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx(
+        "airi-test", req, memory_channel="", memory_sender=""
+    )
+
+    # 空文字列は falsy なので fallback が使われる
+    assert ctx.channel == "preset:airi-test"
+    assert ctx.sender == "default"
+
+
 def _patch_preset(memory_enabled: bool = False, memory_force: bool = False):
     """get_config().preset_for(...) を mock するヘルパ。"""
     from harness.config import ModelPreset
@@ -119,7 +169,7 @@ async def test_chat_with_memory_header_triggers_post():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("お答えですわ", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("お答えですわ", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
@@ -173,7 +223,7 @@ async def test_chat_without_memory_header_skips_post():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True, memory_force=False),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("hi", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("hi", None, None))),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
@@ -211,7 +261,7 @@ async def test_chat_with_memory_service_down_still_returns_200():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=failing_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
@@ -245,7 +295,7 @@ async def test_chat_with_memory_service_down_still_returns_200():
 async def _fake_stream(client, prompt: str):
     for chunk in ["お", "答え", "ですわ"]:
         yield chunk
-    yield (None, None)
+    yield (None, None, None)
 
 
 @pytest.mark.asyncio
@@ -320,7 +370,7 @@ async def test_memory_disabled_skips_post_even_with_header():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=False, memory_force=False),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
@@ -364,7 +414,7 @@ async def test_memory_enabled_no_force_no_header_skips_post():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True, memory_force=False),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
@@ -403,7 +453,7 @@ async def test_memory_force_no_header_uses_fallback_ctx():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True, memory_force=True),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
@@ -447,7 +497,7 @@ async def test_memory_force_with_header_prefers_header_ctx():
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True, memory_force=True),
         patch("harness.routes.chat.get_or_create_client") as mock_get,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None))),
+        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
