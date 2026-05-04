@@ -56,3 +56,94 @@ async def test_init_db_creates_claude_session_store_table():
     assert "subpath TEXT NOT NULL DEFAULT ''" in normalized
     assert "claude_session_store_list_idx" in normalized
     assert "WHERE subpath = ''" in normalized
+
+
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+from harness.session_store import PostgresSessionStore
+
+
+@pytest.fixture
+def fake_pool():
+    pool = MagicMock()
+    pool.execute = AsyncMock()
+    pool.fetch = AsyncMock(return_value=[])
+    return pool
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_create_schema_uses_harness_schema(fake_pool):
+    """create_schema() で harness schema 配下のテーブルを CREATE する SQL が発行される。"""
+    store = PostgresSessionStore(pool=fake_pool)
+    await store.create_schema()
+
+    args = fake_pool.execute.await_args_list
+    assert len(args) >= 1
+    sql = args[0].args[0]
+    assert "harness.claude_session_store" in sql
+    assert "CREATE TABLE IF NOT EXISTS" in sql
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_append_inserts_entries(fake_pool):
+    """append() は INSERT ... SELECT FROM unnest() の形で 1 RTT で書く。"""
+    store = PostgresSessionStore(pool=fake_pool)
+    key = {"project_key": "proj1", "session_id": "sess1"}
+    entries = [{"type": "user", "content": "hi"}, {"type": "assistant", "content": "hello"}]
+
+    await store.append(key, entries)
+
+    fake_pool.execute.assert_awaited_once()
+    sql = fake_pool.execute.await_args.args[0]
+    assert "INSERT INTO harness.claude_session_store" in sql
+    assert "unnest" in sql.lower()
+    # entries が JSON 文字列化されて第 4 引数で渡されている
+    json_args = fake_pool.execute.await_args.args[4]
+    assert json_args == [json.dumps(e) for e in entries]
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_append_empty_is_noop(fake_pool):
+    """空リストでは SQL を発行しない。"""
+    store = PostgresSessionStore(pool=fake_pool)
+    await store.append({"project_key": "p", "session_id": "s"}, [])
+    fake_pool.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_load_returns_none_for_unknown(fake_pool):
+    """load() は行が無ければ None を返す。"""
+    fake_pool.fetch = AsyncMock(return_value=[])
+    store = PostgresSessionStore(pool=fake_pool)
+    result = await store.load({"project_key": "p", "session_id": "missing"})
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_load_orders_by_seq(fake_pool):
+    """load() は ORDER BY seq で行を取得する。"""
+    fake_pool.fetch = AsyncMock(return_value=[
+        {"entry": json.dumps({"type": "user", "content": "first"})},
+        {"entry": json.dumps({"type": "user", "content": "second"})},
+    ])
+    store = PostgresSessionStore(pool=fake_pool)
+    result = await store.load({"project_key": "p", "session_id": "s"})
+
+    sql = fake_pool.fetch.await_args.args[0]
+    assert "ORDER BY seq" in sql
+    assert result == [
+        {"type": "user", "content": "first"},
+        {"type": "user", "content": "second"},
+    ]
+
+
+def test_postgres_session_store_rejects_invalid_table_name():
+    """SQL injection を防ぐため、table 名は識別子文字のみ受け付ける。"""
+    with pytest.raises(ValueError, match="must match"):
+        PostgresSessionStore(pool=MagicMock(), table="users; DROP TABLE x")
+
+
+def test_postgres_session_store_requires_pool():
+    with pytest.raises(ValueError, match="requires 'pool'"):
+        PostgresSessionStore(pool=None)
