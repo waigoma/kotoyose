@@ -201,7 +201,7 @@ body{
 .btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
 
 /* ── Fields grid ─────────────────────────────────────── */
-.fields-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.fields-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:12px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -209,6 +209,23 @@ body{
   border:1px solid var(--border);
 }
 .field-block.full{grid-column:1/-1}
+.field-block.col-3{grid-column:3}
+/* セクション見出し: 竹割りバー (─── LABEL ──────────) */
+.section-header{
+  grid-column:1/-1;
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin:8px 0 -2px 0;
+  color:var(--text-lo);
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.18em;
+  text-transform:uppercase;
+}
+.section-header::before{content:"";flex:0 0 16px;height:1px;background:var(--border)}
+.section-header::after{content:"";flex:1 1 auto;height:1px;background:var(--border)}
+.section-header:first-child{margin-top:0}
 .field-label{
   color:var(--text-lo);
   font-size:11px;
@@ -633,6 +650,10 @@ function renderForm(type,id,p,isNew){
   const grid=document.createElement('div');
   grid.className='fields-grid';
 
+  // ── MODEL section ─────────────────────────────────────
+  grid.appendChild(mkSection('Model'));
+
+  // MODEL ID
   const mb=mkBlock(false);
   mb.appendChild(mkLabel('MODEL ID（Claude モデル ID）'));
   const mi=document.createElement('input');
@@ -641,6 +662,16 @@ function renderForm(type,id,p,isNew){
   mi.value=p.model||'';
   mb.appendChild(mi);grid.appendChild(mb);
 
+  // CWD（行 1 の中央列。長いパスはホバーでフルを表示できる）
+  const cb=mkBlock(false);
+  cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
+  const ci=document.createElement('input');
+  ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
+  ci.title=ci.value;
+  ci.addEventListener('input',function(){ci.title=ci.value;markDirty();});
+  cb.appendChild(ci);grid.appendChild(cb);
+
+  // BARE トグル
   const bb=mkBlock(false);
   bb.appendChild(mkLabel('BARE モード（--bare フラグ）'));
   const tg=document.createElement('div');tg.className='toggle-group';
@@ -651,6 +682,85 @@ function renderForm(type,id,p,isNew){
   offBtn.className='tbtn'+(!p.bare?' active':'');offBtn.id='bare-off';offBtn.textContent='OFF';
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
+
+  // THINKING セレクト
+  const thb=mkBlock(false);
+  thb.appendChild(mkLabel('THINKING（思考モード）'));
+  const ths=document.createElement('select');
+  ths.className='field-input';ths.id='f-thinking';
+  [['','(default / SDK 任せ)'],['adaptive','adaptive (Opus 4.6+ 推奨)'],['enabled','enabled (旧形式; budget 必須)'],['disabled','disabled (haiku など非対応モデル)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
+  ths.value=p.thinking||'';
+  ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
+  thb.appendChild(ths);grid.appendChild(thb);
+
+  // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示。col 2 で auto-flow される）
+  const tbb=mkBlock(false);
+  tbb.id='thinking-budget-block';
+  tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
+  const tbi=document.createElement('input');
+  tbi.className='field-input';tbi.type='number';tbi.id='f-thinking-budget';
+  tbi.placeholder='例: 8192 (enabled モード時のみ)';tbi.min='1024';
+  tbi.value=(typeof p.thinking_budget_tokens==='number')?p.thinking_budget_tokens:'';
+  tbi.addEventListener('input',markDirty);
+  tbb.appendChild(tbi);grid.appendChild(tbb);
+
+  // EFFORT セレクト (col 3 固定。THINKING BUDGET が hidden になっても EFFORT が左にズレないように)
+  const efb=mkBlock(false);
+  efb.classList.add('col-3');
+  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
+  const efs=document.createElement('select');
+  efs.className='field-input';efs.id='f-effort';
+  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
+  efs.value=p.effort||'';
+  efs.addEventListener('change',markDirty);
+  efb.appendChild(efs);grid.appendChild(efb);
+
+  // DENY (full)
+  const db=mkBlock(true);
+  db.appendChild(mkLabel('DENY（拒否ツール）'));
+  const dtags=document.createElement('div');dtags.className='tags';dtags.id='deny-tags';
+  db.appendChild(dtags);
+  const dar=document.createElement('div');dar.className='add-row';
+  const di=document.createElement('input');
+  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力して Enter…';
+  di.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addDeny();}});
+  const dab=document.createElement('button');dab.className='add-btn';dab.textContent='+';
+  dab.addEventListener('click',addDeny);
+  dar.appendChild(di);dar.appendChild(dab);db.appendChild(dar);grid.appendChild(db);
+
+  // SYSTEM PROMPT FILES (full)
+  const pb=mkBlock(true);
+  pb.appendChild(mkLabel('SYSTEM PROMPT FILES'));
+  const plist=document.createElement('div');plist.className='list-items';plist.id='pf-list';
+  pb.appendChild(plist);
+  const par=document.createElement('div');par.className='add-row';
+  const pi=document.createElement('input');
+  pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='ファイルパスを入力して Enter…';
+  pi.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addPf();}});
+  const pab=document.createElement('button');pab.className='add-btn';pab.textContent='+';
+  pab.addEventListener('click',addPf);
+  par.appendChild(pi);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
+
+  // MCP SERVERS (full)
+  const mcb=mkBlock(true);
+  const mcHead=document.createElement('div');
+  mcHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
+  const mcLbl=mkLabel('MCP SERVERS（JSON）');
+  const mcHint=document.createElement('span');
+  mcHint.style.cssText='color:var(--text-dim);font-size:11px';
+  mcHint.textContent='不正な JSON は赤枠で警告';
+  mcHead.appendChild(mcLbl);mcHead.appendChild(mcHint);
+  mcb.appendChild(mcHead);
+  const mct=document.createElement('textarea');
+  mct.className='field-input';mct.id='f-mcp';
+  mct.value=JSON.stringify(p.mcp_servers||{},null,2);
+  mct.addEventListener('input',function(){validateMcp();autoResizeTextarea(mct);});
+  mcb.appendChild(mct);grid.appendChild(mcb);
+
+  // ── MEMORY section ────────────────────────────────────
+  grid.appendChild(mkSection('Memory'));
 
   // MEMORY HOOK トグル
   const memb=mkBlock(false);
@@ -692,7 +802,7 @@ function renderForm(type,id,p,isNew){
   });
   msb.appendChild(mss);msb.appendChild(dl);grid.appendChild(msb);
 
-  // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン）
+  // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン。memory section の最後に配置）
   const fkb=mkBlock(true);
   const fkHead=document.createElement('div');
   fkHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
@@ -719,84 +829,6 @@ function renderForm(type,id,p,isNew){
   fkClearBtn.addEventListener('click',handleClearFixedSession);
   fkRow.appendChild(fkClearBtn);
   fkb.appendChild(fkRow);grid.appendChild(fkb);
-
-  // THINKING セレクト
-  const thb=mkBlock(false);
-  thb.appendChild(mkLabel('THINKING（思考モード）'));
-  const ths=document.createElement('select');
-  ths.className='field-input';ths.id='f-thinking';
-  [['','(default / SDK 任せ)'],['adaptive','adaptive (Opus 4.6+ 推奨)'],['enabled','enabled (旧形式; budget 必須)'],['disabled','disabled (haiku など非対応モデル)']]
-    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
-  ths.value=p.thinking||'';
-  ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
-  thb.appendChild(ths);grid.appendChild(thb);
-
-  // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示）
-  const tbb=mkBlock(false);
-  tbb.id='thinking-budget-block';
-  tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
-  const tbi=document.createElement('input');
-  tbi.className='field-input';tbi.type='number';tbi.id='f-thinking-budget';
-  tbi.placeholder='例: 8192 (enabled モード時のみ)';tbi.min='1024';
-  tbi.value=(typeof p.thinking_budget_tokens==='number')?p.thinking_budget_tokens:'';
-  tbi.addEventListener('input',markDirty);
-  tbb.appendChild(tbi);grid.appendChild(tbb);
-
-  // EFFORT セレクト
-  const efb=mkBlock(false);
-  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
-  const efs=document.createElement('select');
-  efs.className='field-input';efs.id='f-effort';
-  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
-    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
-  efs.value=p.effort||'';
-  efs.addEventListener('change',markDirty);
-  efb.appendChild(efs);grid.appendChild(efb);
-
-  const cb=mkBlock(true);
-  cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
-  const ci=document.createElement('input');
-  ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
-  cb.appendChild(ci);grid.appendChild(cb);
-
-  const db=mkBlock(true);
-  db.appendChild(mkLabel('DENY（拒否ツール）'));
-  const dtags=document.createElement('div');dtags.className='tags';dtags.id='deny-tags';
-  db.appendChild(dtags);
-  const dar=document.createElement('div');dar.className='add-row';
-  const di=document.createElement('input');
-  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力して Enter…';
-  di.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addDeny();}});
-  const dab=document.createElement('button');dab.className='add-btn';dab.textContent='+';
-  dab.addEventListener('click',addDeny);
-  dar.appendChild(di);dar.appendChild(dab);db.appendChild(dar);grid.appendChild(db);
-
-  const pb=mkBlock(true);
-  pb.appendChild(mkLabel('SYSTEM PROMPT FILES'));
-  const plist=document.createElement('div');plist.className='list-items';plist.id='pf-list';
-  pb.appendChild(plist);
-  const par=document.createElement('div');par.className='add-row';
-  const pi=document.createElement('input');
-  pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='ファイルパスを入力して Enter…';
-  pi.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addPf();}});
-  const pab=document.createElement('button');pab.className='add-btn';pab.textContent='+';
-  pab.addEventListener('click',addPf);
-  par.appendChild(pi);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
-
-  const mcb=mkBlock(true);
-  const mcHead=document.createElement('div');
-  mcHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
-  const mcLbl=mkLabel('MCP SERVERS（JSON）');
-  const mcHint=document.createElement('span');
-  mcHint.style.cssText='color:var(--text-dim);font-size:11px';
-  mcHint.textContent='不正な JSON は赤枠で警告';
-  mcHead.appendChild(mcLbl);mcHead.appendChild(mcHint);
-  mcb.appendChild(mcHead);
-  const mct=document.createElement('textarea');
-  mct.className='field-input';mct.id='f-mcp';
-  mct.value=JSON.stringify(p.mcp_servers||{},null,2);
-  mct.addEventListener('input',function(){validateMcp();autoResizeTextarea(mct);});
-  mcb.appendChild(mct);grid.appendChild(mcb);
 
   while(panel.firstChild)panel.removeChild(panel.firstChild);
   panel.appendChild(header);
@@ -837,6 +869,10 @@ function mkBlock(full){
 }
 function mkLabel(text){
   const d=document.createElement('div');d.className='field-label';d.textContent=text;return d;
+}
+function mkSection(text){
+  // セクション見出し: 竹割りバー (横線) + 大文字ラベル。grid 全幅を取る
+  const d=document.createElement('div');d.className='section-header';d.textContent=text;return d;
 }
 
 function setMemEnabled(v){
