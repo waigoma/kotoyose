@@ -683,6 +683,11 @@ function renderForm(type,id,p,isNew){
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
 
+  // THINKING / EFFORT は 2 カラム並び (3 列グリッド全幅を取る sub-grid)。
+  // 横幅が select 1 つには十分すぎるが、左右に間延びさせず adjacent に保つために 1/2 ずつに分ける。
+  const teRow=document.createElement('div');
+  teRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
+
   // THINKING セレクト
   const thb=mkBlock(false);
   thb.appendChild(mkLabel('THINKING（思考モード）'));
@@ -692,10 +697,23 @@ function renderForm(type,id,p,isNew){
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
   ths.value=p.thinking||'';
   ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
-  thb.appendChild(ths);grid.appendChild(thb);
+  thb.appendChild(ths);teRow.appendChild(thb);
 
-  // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示。col 2 で auto-flow される）
-  const tbb=mkBlock(false);
+  // EFFORT セレクト
+  const efb=mkBlock(false);
+  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
+  const efs=document.createElement('select');
+  efs.className='field-input';efs.id='f-effort';
+  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
+  efs.value=p.effort||'';
+  efs.addEventListener('change',markDirty);
+  efb.appendChild(efs);teRow.appendChild(efb);
+
+  grid.appendChild(teRow);
+
+  // THINKING BUDGET TOKENS（thinking=enabled のときのみ全幅表示。THINKING/EFFORT 行とは独立）
+  const tbb=mkBlock(true);
   tbb.id='thinking-budget-block';
   tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
   const tbi=document.createElement('input');
@@ -704,18 +722,6 @@ function renderForm(type,id,p,isNew){
   tbi.value=(typeof p.thinking_budget_tokens==='number')?p.thinking_budget_tokens:'';
   tbi.addEventListener('input',markDirty);
   tbb.appendChild(tbi);grid.appendChild(tbb);
-
-  // EFFORT セレクト (col 3 固定。THINKING BUDGET が hidden になっても EFFORT が左にズレないように)
-  const efb=mkBlock(false);
-  efb.classList.add('col-3');
-  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
-  const efs=document.createElement('select');
-  efs.className='field-input';efs.id='f-effort';
-  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
-    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
-  efs.value=p.effort||'';
-  efs.addEventListener('change',markDirty);
-  efb.appendChild(efs);grid.appendChild(efb);
 
   // DENY (full)
   const db=mkBlock(true);
