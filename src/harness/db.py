@@ -80,6 +80,19 @@ async def init_db() -> None:
                 ON harness.interactions (model, received_at DESC);
             CREATE INDEX IF NOT EXISTS idx_interactions_source
                 ON harness.interactions (source, received_at DESC);
+
+            CREATE TABLE IF NOT EXISTS harness.claude_session_store (
+                project_key  TEXT NOT NULL,
+                session_id   TEXT NOT NULL,
+                subpath      TEXT NOT NULL DEFAULT '',
+                seq          BIGSERIAL,
+                entry        JSONB NOT NULL,
+                mtime        BIGINT NOT NULL,
+                PRIMARY KEY (project_key, session_id, subpath, seq)
+            );
+            CREATE INDEX IF NOT EXISTS claude_session_store_list_idx
+                ON harness.claude_session_store (project_key, session_id)
+                WHERE subpath = '';
         """)
         # 既存 DB への migration: claude_session_id が無い場合に追加
         await conn.execute("""
