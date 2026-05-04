@@ -310,7 +310,7 @@ body{
 .add-btn:hover{border-color:var(--text-lo);color:var(--text-hi)}
 
 /* ── Textarea ────────────────────────────────────────── */
-textarea.field-input{resize:vertical;min-height:100px;line-height:1.6}
+textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:hidden}
 
 /* ── Status bar ──────────────────────────────────────── */
 .statusbar{
@@ -551,7 +551,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
   renderSidebar();
 }
 
@@ -676,6 +676,22 @@ function renderForm(type,id,p,isNew){
   fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
   fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
 
+  // MEMORY SOURCE 入力（fallback context の source 値。任意文字列。memory-service が受理する値を入れる）
+  // datalist で代表値を候補表示するが、その他の文字列も入力可能。
+  const msb=mkBlock(false);
+  msb.appendChild(mkLabel('MEMORY SOURCE（fallback 時の source 値; 空欄で manual）'));
+  const mss=document.createElement('input');
+  mss.className='field-input';mss.id='f-memory-source';mss.type='text';
+  mss.setAttribute('list','memory-source-suggestions');
+  mss.placeholder='例: openwebui (airi) / discord / n8n / manual / 任意の文字列';
+  mss.value=p.memory_source||'';
+  mss.addEventListener('input',markDirty);
+  const dl=document.createElement('datalist');dl.id='memory-source-suggestions';
+  ['discord','openwebui','n8n','manual'].forEach(function(v){
+    const o=document.createElement('option');o.value=v;dl.appendChild(o);
+  });
+  msb.appendChild(mss);msb.appendChild(dl);grid.appendChild(msb);
+
   // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン）
   const fkb=mkBlock(true);
   const fkHead=document.createElement('div');
@@ -779,7 +795,7 @@ function renderForm(type,id,p,isNew){
   const mct=document.createElement('textarea');
   mct.className='field-input';mct.id='f-mcp';
   mct.value=JSON.stringify(p.mcp_servers||{},null,2);
-  mct.addEventListener('input',validateMcp);
+  mct.addEventListener('input',function(){validateMcp();autoResizeTextarea(mct);});
   mcb.appendChild(mct);grid.appendChild(mcb);
 
   while(panel.firstChild)panel.removeChild(panel.firstChild);
@@ -791,7 +807,19 @@ function renderForm(type,id,p,isNew){
   applyThinkingBudgetVisibility();
 
   renderDeny();renderPf();
+  // MCP textarea を内容量に合わせて初期表示時に展開する (要素を panel に attach した後でないと scrollHeight が 0)
+  autoResizeTextarea(document.getElementById('f-mcp'));
   clearDirty();
+}
+
+// textarea を内容量に合わせて auto-resize する。
+// CSS overflow:hidden + style.height = scrollHeight で全行表示。
+// resize:vertical は残しておくのでユーザーが手動で縮めることも可能。
+function autoResizeTextarea(el){
+  if(!el)return;
+  el.style.height='auto';
+  // 余白 (padding/border) 込みで合わせる
+  el.style.height=(el.scrollHeight+2)+'px';
 }
 
 // thinking=enabled のときのみ THINKING BUDGET TOKENS ブロックを表示する
@@ -909,6 +937,7 @@ function collectPreset(){
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
+    memory_source:((document.getElementById('f-memory-source')||{}).value||'').trim()||null,
     fixed_conversation_key:((document.getElementById('f-fixed-key')||{}).value||'').trim()||null,
     thinking:thinkingVal||null,
     thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,

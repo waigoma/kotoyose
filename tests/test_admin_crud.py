@@ -195,6 +195,57 @@ def test_create_model_with_memory_fields(isolated_config):
     assert saved["memory_force"] is True
 
 
+def test_create_model_rejects_url_without_type(isolated_config):
+    """admin POST: mcp_servers に url-only エントリがあれば 422 で拒否される。"""
+    res = client.post("/admin/models", json={
+        "model_id": "broken",
+        "preset": {
+            "model": "claude-sonnet-4-6",
+            "bare": True,
+            "cwd": "/tmp",
+            "mcp_servers": {
+                "ai-task-hub": {"url": "http://localhost:8200/mcp"},
+            },
+        },
+    })
+    assert res.status_code == 422
+    body = res.json()
+    # FastAPI の Pydantic ValidationError 形式: detail に各 issue が並ぶ
+    assert any("type は 'http' または 'sse' を明示" in str(d) for d in body["detail"])
+
+
+def test_create_model_with_memory_source(isolated_config):
+    """admin POST: memory_source に valid な Literal を保存できる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "airi-preset",
+        "preset": {
+            "model": "claude-sonnet-4-6",
+            "bare": True,
+            "cwd": "/tmp",
+            "memory_enabled": True,
+            "memory_force": True,
+            "memory_source": "openwebui",
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["airi-preset"]
+    assert saved["memory_source"] == "openwebui"
+
+
+def test_create_model_accepts_arbitrary_memory_source(isolated_config):
+    """admin POST: memory_source は任意文字列 (Literal 制約なし)。妥当性は memory-service に委ねる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "custom-source",
+        "preset": {
+            "model": "claude-sonnet-4-6",
+            "memory_source": "preset:airi",
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["custom-source"]
+    assert saved["memory_source"] == "preset:airi"
+
+
 def test_create_model_with_thinking_disabled(isolated_config):
     """POST /admin/models で thinking: disabled を保存できる (haiku 用途)。"""
     res = client.post("/admin/models", json={

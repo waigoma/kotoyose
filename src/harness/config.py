@@ -68,6 +68,12 @@ class ModelPreset(BaseModel):
     memory_enabled: bool = False  # ゲート: True で memory-service への記録を許可
     memory_force: bool = False  # ヘッダなしでも fallback context で発火させる
     fixed_conversation_key: str | None = None  # ヘッダなしでも v1 パスに固定する key (airi など)
+    # memory_force=True かつ X-Memory-Source ヘッダなし時の fallback source 値。
+    # 任意文字列を許容 (中継地点で型を絞らず、判定は memory-service 側に委ねる)。
+    # 推奨値は memory-service が現在受け付けている 'discord' / 'openwebui' / 'n8n' / 'manual'。
+    # airi のような OpenWebUI 互換クライアントは 'openwebui' が自然。
+    # None の場合は 'manual' (汎用) で送信される。
+    memory_source: str | None = None
 
     # Thinking / effort 設定。
     #   thinking:
@@ -94,6 +100,46 @@ class ModelPreset(BaseModel):
     def expand_prompt_files(cls, v: list[str]) -> list[str]:
         return [os.path.expanduser(p) for p in v]
 
+    @field_validator("mcp_servers")
+    @classmethod
+    def _validate_mcp_servers(cls, v: dict[str, dict]) -> dict[str, dict]:
+        """各 MCP server エントリが Claude SDK の McpServerConfig スキーマを満たすことを検証する。
+
+        - type: 'http' / 'sse' なら url が必須
+        - type: 'stdio' (または省略) なら command が必須
+        - url がある場合は type が 'http' または 'sse' のいずれかでなければならない
+          (`url` だけ書いて `type` を忘れる事故が一番多い)
+        """
+        for name, srv in v.items():
+            if not isinstance(srv, dict):
+                raise ValueError(f"mcp_servers['{name}'] は dict でなければなりません")
+            stype = srv.get("type")
+            has_url = "url" in srv
+            has_cmd = "command" in srv
+
+            if stype is not None and stype not in ("http", "sse", "stdio"):
+                raise ValueError(
+                    f"mcp_servers['{name}'].type は 'http' / 'sse' / 'stdio' のいずれかでなければなりません (受領: {stype!r})"
+                )
+            if has_url and stype not in ("http", "sse"):
+                raise ValueError(
+                    f"mcp_servers['{name}']: url を指定する場合 type は 'http' または 'sse' を明示してください"
+                )
+            if stype in ("http", "sse") and not has_url:
+                raise ValueError(
+                    f"mcp_servers['{name}']: type='{stype}' のときは url が必須です"
+                )
+            if stype == "stdio" and not has_cmd:
+                raise ValueError(
+                    f"mcp_servers['{name}']: type='stdio' のときは command が必須です"
+                )
+            if stype is None and not has_cmd and not has_url:
+                # 空の dict (type も command も url も無い) は無効
+                raise ValueError(
+                    f"mcp_servers['{name}']: command (stdio) または url+type (http/sse) のいずれかが必要です"
+                )
+        return v
+
     @model_validator(mode="after")
     def _validate_thinking(self) -> "ModelPreset":
         if self.thinking == "enabled" and self.thinking_budget_tokens is None:
@@ -112,12 +158,46 @@ class HarnessConfig(BaseModel):
         return self.models.get(model, self.defaults)
 
 
+def _migrate_legacy_mcp_servers(data: dict) -> None:
+    """yaml に保存された旧形式の MCP server エントリを ModelPreset の現行スキーマに合わせて補正する。
+
+    旧形式: `url` のみで `type` が無いエントリ (Claude CLI 起動時に schema エラー)。
+    補正:   `type: http` を補い、警告を stderr に出す。原ファイルは書き換えない (admin 保存時に上書きされる)。
+    """
+    import sys
+
+    def _patch(presets: dict, scope: str) -> None:
+        for preset_name, preset in (presets or {}).items():
+            if not isinstance(preset, dict):
+                continue
+            servers = preset.get("mcp_servers")
+            if not isinstance(servers, dict):
+                continue
+            for srv_name, srv in servers.items():
+                if (
+                    isinstance(srv, dict)
+                    and "url" in srv
+                    and "type" not in srv
+                ):
+                    srv["type"] = "http"
+                    print(
+                        f"[config.migrate] {scope} '{preset_name}'.mcp_servers['{srv_name}']: "
+                        f"type:http を補完しました (元の yaml は未変更)",
+                        file=sys.stderr,
+                    )
+
+    _patch({"defaults": data.get("defaults")}, "defaults")
+    _patch(data.get("models") or {}, "models")
+
+
 def _load_yaml_config() -> HarnessConfig:
     """HARNESS_CONFIG 環境変数 (デフォルト: config.yml) からロード。"""
     path = os.environ.get("HARNESS_CONFIG", "config.yml")
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or {}
+        # 旧形式 (url-only) を type:http に migrate してから strict validation
+        _migrate_legacy_mcp_servers(data)
         return HarnessConfig.model_validate(data)
     return HarnessConfig()
 

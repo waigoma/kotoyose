@@ -47,6 +47,7 @@ def _config_to_dict() -> dict[str, Any]:
             },
             "memory_enabled": preset.memory_enabled,
             "memory_force": preset.memory_force,
+            "memory_source": preset.memory_source,
             "fixed_conversation_key": preset.fixed_conversation_key,
             "thinking": preset.thinking,
             "thinking_budget_tokens": preset.thinking_budget_tokens,

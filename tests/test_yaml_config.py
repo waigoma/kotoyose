@@ -585,3 +585,121 @@ def test_thinking_none_omits_options(tmp_path):
         options = build_options("plain-model")
     assert options.thinking is None
     assert options.effort is None
+
+
+# ── MCP server schema 検証 ─────────────────────────────────────────────
+
+
+def test_mcp_servers_accepts_http_with_type_and_url():
+    """type:http + url がそろっていれば valid。"""
+    p = ModelPreset(
+        mcp_servers={"mem0": {"type": "http", "url": "http://example/mcp"}}
+    )
+    assert p.mcp_servers["mem0"]["type"] == "http"
+
+
+def test_mcp_servers_accepts_sse_with_type_and_url():
+    """type:sse も同様に valid。"""
+    p = ModelPreset(
+        mcp_servers={"sse-srv": {"type": "sse", "url": "http://example/sse"}}
+    )
+    assert p.mcp_servers["sse-srv"]["type"] == "sse"
+
+
+def test_mcp_servers_accepts_stdio_with_command():
+    """type:stdio + command が valid (type 省略時の stdio も OK)。"""
+    p = ModelPreset(
+        mcp_servers={
+            "explicit": {"type": "stdio", "command": "npx"},
+            "implicit": {"command": "/bin/cmd"},
+        }
+    )
+    assert p.mcp_servers["explicit"]["command"] == "npx"
+
+
+def test_mcp_servers_rejects_url_without_type():
+    """url 指定 + type 未指定は schema 違反として ValidationError。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(
+            mcp_servers={"broken": {"url": "http://example/mcp"}}
+        )
+    assert "type は 'http' または 'sse' を明示" in str(exc.value)
+
+
+def test_mcp_servers_rejects_invalid_type():
+    """type に 'http' / 'sse' / 'stdio' 以外の値は拒否。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(mcp_servers={"weird": {"type": "websocket", "url": "ws://x"}})
+    assert "type は" in str(exc.value)
+
+
+def test_mcp_servers_rejects_http_without_url():
+    """type:http で url が無いのは拒否。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(mcp_servers={"http-no-url": {"type": "http"}})
+    assert "url が必須" in str(exc.value)
+
+
+def test_mcp_servers_rejects_stdio_without_command():
+    """type:stdio で command が無いのは拒否。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(mcp_servers={"stdio-no-cmd": {"type": "stdio"}})
+    assert "command が必須" in str(exc.value)
+
+
+def test_mcp_servers_empty_dict_passes():
+    """空 dict は valid。"""
+    p = ModelPreset(mcp_servers={})
+    assert p.mcp_servers == {}
+
+
+def test_yaml_load_auto_migrates_url_without_type(tmp_path, capfd):
+    """yaml ロード時に url-only エントリは type:http で自動補完され、警告が stderr に出る。"""
+    yaml_content = textwrap.dedent(
+        """
+        models:
+          legacy:
+            model: claude-sonnet-4-6
+            mcp_servers:
+              ai-task-hub:
+                url: http://localhost:8200/mcp
+                headers:
+                  Authorization: Bearer xxx
+        """
+    )
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        cfg = _load_yaml_config()
+    server = cfg.models["legacy"].mcp_servers["ai-task-hub"]
+    assert server["type"] == "http"  # 補完された
+    assert server["url"] == "http://localhost:8200/mcp"
+    captured = capfd.readouterr()
+    assert "config.migrate" in captured.err
+    assert "ai-task-hub" in captured.err
+
+
+# ── memory_source override ─────────────────────────────────────────────
+# memory_source は任意文字列 (Literal にせず memory-service 側の判定に委ねる)。
+# ハーネスは中継地点なので、契約を二重化しないことで memory-service の VALID_SOURCES
+# 拡張に追従する必要がなくなる。値の妥当性は memory-service が 422 で返し warn ログに残る。
+
+
+def test_memory_source_default_is_none():
+    p = ModelPreset()
+    assert p.memory_source is None
+
+
+def test_memory_source_accepts_arbitrary_string():
+    """memory_source は任意文字列を受容する。"""
+    for src in ("discord", "openwebui", "n8n", "manual", "slack", "custom-tag"):
+        p = ModelPreset(memory_source=src)
+        assert p.memory_source == src

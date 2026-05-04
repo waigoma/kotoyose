@@ -91,7 +91,9 @@ async def chat_completions(
 
     if preset.memory_enabled:
         if memory_ctx is None and preset.memory_force:
-            memory_ctx = synthesize_fallback_ctx(req.model, request)
+            memory_ctx = synthesize_fallback_ctx(
+                req.model, request, preset.memory_source
+            )
         memory_active = memory_ctx is not None
     else:
         memory_active = False

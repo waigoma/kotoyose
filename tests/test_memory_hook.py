@@ -60,15 +60,25 @@ def test_extract_headers_source_present_other_missing_uses_defaults():
     assert ctx.sender == "unknown"
 
 
-def test_synthesize_fallback_ctx_uses_preset_name_as_source():
-    """memory_force=True かつヘッダなし時、source は preset 名から導出される。"""
+def test_synthesize_fallback_ctx_default_source_is_manual():
+    """memory_source 未指定時は memory-service の Literal 互換のため 'manual' に倒す。
+    channel に preset 名を残して記録元を識別できるようにする。"""
     req = _make_request({})
     ctx = synthesize_fallback_ctx("secretary-airi", req)
 
-    assert ctx.source == "preset:secretary-airi"
-    assert ctx.channel == "default"
+    assert ctx.source == "manual"
+    assert ctx.channel == "preset:secretary-airi"
     assert ctx.sender == "default"
     assert ctx.conversation_key is None
+
+
+def test_synthesize_fallback_ctx_with_memory_source_override():
+    """preset.memory_source が指定されていればそれを source として採用する。"""
+    req = _make_request({})
+    ctx = synthesize_fallback_ctx("secretary-airi", req, "openwebui")
+
+    assert ctx.source == "openwebui"
+    assert ctx.channel == "preset:secretary-airi"
 
 
 def test_synthesize_fallback_ctx_picks_up_conversation_key():
@@ -76,7 +86,8 @@ def test_synthesize_fallback_ctx_picks_up_conversation_key():
     req = _make_request({"X-Conversation-Key": "airi:room:42"})
     ctx = synthesize_fallback_ctx("harness-chat", req)
 
-    assert ctx.source == "preset:harness-chat"
+    assert ctx.source == "manual"
+    assert ctx.channel == "preset:harness-chat"
     assert ctx.conversation_key == "airi:room:42"
 
 
@@ -417,8 +428,9 @@ async def test_memory_force_no_header_uses_fallback_ctx():
     roles = [p["role"] for p in posted]
     assert "user" in roles and "assistant" in roles
     user_post = next(p for p in posted if p["role"] == "user")
-    assert user_post["source"] == "preset:harness-chat"
-    assert user_post["channel"] == "default"
+    # memory_source override が無ければ default は 'manual' (memory-service Literal 互換)
+    assert user_post["source"] == "manual"
+    assert user_post["channel"] == "preset:harness-chat"
 
 
 @pytest.mark.asyncio
