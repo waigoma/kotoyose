@@ -56,19 +56,17 @@ def _patch_preset(
 
 @pytest.mark.asyncio
 async def test_no_header_with_fixed_key_uses_v1_path():
-    """ヘッダなし + preset.fixed_conversation_key 設定 → v1 ヘッダパス (get_or_create_client) に合流する。"""
+    """ヘッダなし + preset.fixed_conversation_key 設定 → 固定キーで get_or_resume_client が呼ばれる。"""
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key="airi:default"),
-        patch("harness.routes.chat.get_or_create_client") as mock_v1,
-        patch("harness.routes.chat.get_or_resume_client") as mock_v2,
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch(
             "harness.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
-        mock_v1.return_value = AsyncMock()
-        mock_v2.return_value = (AsyncMock(), False)
+        mock_resume.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -83,27 +81,25 @@ async def test_no_header_with_fixed_key_uses_v1_path():
             )
 
     assert resp.status_code == 200
-    # v1 パスに合流していること (preset の固定キーで)
-    mock_v1.assert_awaited_once()
-    args, _kwargs = mock_v1.call_args
+    # preset 由来の固定キーで get_or_resume_client が呼ばれていること
+    mock_resume.assert_awaited_once()
+    args, _kwargs = mock_resume.call_args
     assert args[0] == "airi:default"
-    # v2 ハッシュパスは使われない
-    mock_v2.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_header_overrides_fixed_conversation_key():
-    """ヘッダがあれば preset.fixed_conversation_key より優先される (v1 パスでヘッダ値を採用)。"""
+    """ヘッダがあれば preset.fixed_conversation_key より優先される (ヘッダ値で get_or_resume_client)。"""
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key="airi:default"),
-        patch("harness.routes.chat.get_or_create_client") as mock_v1,
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch(
             "harness.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
-        mock_v1.return_value = AsyncMock()
+        mock_resume.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -119,27 +115,26 @@ async def test_header_overrides_fixed_conversation_key():
             )
 
     assert resp.status_code == 200
-    mock_v1.assert_awaited_once()
-    args, _kwargs = mock_v1.call_args
+    mock_resume.assert_awaited_once()
+    args, _kwargs = mock_resume.call_args
     # ヘッダ由来の値が採用される (preset の固定キーは使われない)
     assert args[0] == "explicit:override"
 
 
 @pytest.mark.asyncio
 async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
-    """ヘッダなし + preset.fixed_conversation_key=None → 既存挙動 (v2 ハッシュパス)。"""
+    """ヘッダなし + preset.fixed_conversation_key=None → messages ハッシュ由来 lookup_key で get_or_resume_client。"""
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key=None),
-        patch("harness.routes.chat.get_or_create_client") as mock_v1,
-        patch("harness.routes.chat.get_or_resume_client") as mock_v2,
+        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch(
             "harness.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
-        mock_v2.return_value = (AsyncMock(), False)
+        mock_resume.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -154,8 +149,10 @@ async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
             )
 
     assert resp.status_code == 200
-    mock_v2.assert_awaited_once()
-    mock_v1.assert_not_awaited()
+    mock_resume.assert_awaited_once()
+    # 単一メッセージ (履歴なし) → lookup_key は None → get_or_resume_client(None, model) が呼ばれる
+    args, _kwargs = mock_resume.call_args
+    assert args[0] is None  # lookup_key=None (single message, no history)
 
 
 # ── /admin/sessions/clear エンドポイント ───────────────────────────────

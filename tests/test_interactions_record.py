@@ -23,7 +23,7 @@ async def test_chat_records_interaction_on_completion():
 
     with (
         patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch(
             "harness.routes.chat.ask_claude",
             new=AsyncMock(return_value=("お答え", {"input_tokens": 11, "output_tokens": 3}, "sess_test_001")),
@@ -32,7 +32,7 @@ async def test_chat_records_interaction_on_completion():
         patch("harness.routes.chat.record_completed", new=fake_completed),
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
@@ -74,13 +74,13 @@ async def test_chat_records_failed_on_sdk_error():
 
     with (
         patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(side_effect=RuntimeError("SDK boom"))),
         patch("harness.routes.chat.record_received", new=fake_received),
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
         patch("harness.routes.chat.record_failed", new=fake_failed),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
@@ -109,7 +109,7 @@ async def test_chat_record_received_returns_none_does_not_break():
 
     with (
         patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch(
             "harness.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
@@ -118,7 +118,7 @@ async def test_chat_record_received_returns_none_does_not_break():
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
@@ -156,13 +156,13 @@ async def test_chat_streaming_records_interaction_on_completion():
 
     with (
         patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.stream_claude", new=fake_stream),
         patch("harness.routes.chat.record_received", new=fake_received),
         patch("harness.routes.chat.record_completed", new=fake_completed),
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
@@ -207,7 +207,7 @@ async def test_chat_503_calls_record_failed():
     with (
         patch("harness.auth.API_KEY", None),
         patch(
-            "harness.routes.chat.get_or_create_client",
+            "harness.routes.chat.get_or_resume_client",
             new=AsyncMock(side_effect=SDKConnectionError("connect refused")),
         ),
         patch("harness.routes.chat.record_received", new=fake_received),

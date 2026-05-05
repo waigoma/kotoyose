@@ -1,8 +1,10 @@
 """
 /v1/chat/completions ルート。
 
-ヘッダあり (n8n/Discord): v1 パス — get_or_create_client (キー固定)
-ヘッダなし (Open WebUI):  v2 パス — get_or_resume_client (ターンごとキー回転)
+ヘッダあり (n8n/Discord): X-Conversation-Key 固定キーでセッション取得
+ヘッダなし (Open WebUI):  messages ハッシュ由来の lookup_key でセッション取得 (ターンごとキー回転)
+
+どちらのパスも get_or_resume_client(lookup_key, model) に統合されている。
 """
 
 import time
@@ -39,7 +41,6 @@ from ..models import (
 from ..session import (
     SDKConnectionError,
     ask_claude,
-    get_or_create_client,
     get_or_resume_client,
     session_last_used,
     sessions,
@@ -144,29 +145,17 @@ async def chat_completions(
         streamed=req.stream,
     )
 
-    # v1 cache_hit 判定はセッション取得 *前* に行う必要がある
-    # (get_or_create_client が常に sessions に追加するため)
-    v1_cache_hit = bool(x_conversation_key) and x_conversation_key in sessions
+    # cache_hit 判定はセッション取得 *前* に行う必要がある
+    # (get_or_resume_client が常に sessions に追加するため)
+    if x_conversation_key:
+        lookup_key: str | None = x_conversation_key
+    else:
+        lookup_key = derive_lookup_key(req.messages)
+    cache_hit = bool(lookup_key) and lookup_key in sessions
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
-        if x_conversation_key:
-            # v1 ヘッダパス: キー固定
-            client = await get_or_create_client(x_conversation_key, req.model)
-            lookup_key = x_conversation_key
-            was_replayed = False
-        else:
-            # v2 ハッシュパス: ターンごとにキー回転
-            lookup_key = derive_lookup_key(req.messages)
-            log.debug(
-                "v2.lookup",
-                lookup_key=lookup_key,
-                history_count=len(req.messages) - 1 if len(req.messages) > 1 else 0,
-                first_msg_preview=req.messages[0].content[:80] if req.messages else "",
-            )
-            client, was_replayed = await get_or_resume_client(
-                lookup_key, req.model, req.messages[:-1]
-            )
+        client, was_resumed = await get_or_resume_client(lookup_key, req.model)
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
         await record_failed(interaction_id, str(e))
@@ -184,20 +173,17 @@ async def chat_completions(
     conversation_key = x_conversation_key or (lookup_key or "first")
     structlog.contextvars.bind_contextvars(conversation_key=conversation_key)
 
-    # session_event の判定 (Recent Requests UI 用)
-    # spec §3.1 で 5 値: cache_hit / created / resumed / replayed / first
-    if x_conversation_key:
-        session_event = "cache_hit" if v1_cache_hit else "created"
+    # session_event の 4 値: cache_hit / resumed / created / first
+    # session_store 導入で "replayed" は廃止 (replay_messages を削除したため)
+    if cache_hit:
+        session_event = "cache_hit"
+    elif lookup_key is None:
+        session_event = "first"
     else:
-        history = req.messages[:-1]
-        if was_replayed and history:
-            session_event = "replayed"  # DB session_id あり + 履歴を SDK に再送
-        elif was_replayed:
-            session_event = "resumed"   # DB session_id あり + 履歴空 (replay 不可)
-        elif lookup_key is None:
-            session_event = "first"
-        else:
-            session_event = "created"
+        # was_resumed は get_or_resume_client が DB から claude_session_id を
+        # 引けたかを示す。lookup_session を 2 度呼ぶ TOCTOU を避けるため、
+        # 戻り値の bool を信用する。
+        session_event = "resumed" if was_resumed else "created"
 
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:

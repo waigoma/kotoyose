@@ -168,12 +168,12 @@ async def test_chat_with_memory_header_triggers_post():
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("お答えですわ", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -260,12 +260,12 @@ async def test_chat_with_memory_service_down_still_returns_200():
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=failing_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -311,12 +311,12 @@ async def test_chat_streaming_posts_assistant_after_done():
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.stream_claude", new=_fake_stream),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -369,12 +369,12 @@ async def test_memory_disabled_skips_post_even_with_header():
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=False, memory_force=False),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
@@ -496,12 +496,12 @@ async def test_memory_force_with_header_prefers_header_ctx():
     with (
         patch("harness.auth.API_KEY", None),
         _patch_preset(memory_enabled=True, memory_force=True),
-        patch("harness.routes.chat.get_or_create_client") as mock_get,
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
         patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
         patch("harness.memory_hook._post_log", new=fake_post_log),
         patch("harness.memory_hook.config.MEMORY_SERVICE_URL", "http://127.0.0.1:8100"),
     ):
-        mock_get.return_value = AsyncMock()
+        mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as ac:
