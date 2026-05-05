@@ -37,6 +37,11 @@ async def lifespan(app: FastAPI):
     """アプリの起動/終了フック。"""
     configure_logging()
     await init_db()
+    from .session_store import get_default_store
+    log.info(
+        "session_store.ready",
+        enabled=get_default_store() is not None,
+    )
     ttl_task = asyncio.create_task(_ttl_loop())
     log.info("app.started")
     try:

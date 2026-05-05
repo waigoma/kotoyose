@@ -236,3 +236,28 @@ def test_build_options_session_store_none_when_pool_missing():
     with patch("harness.session_store._pool_provider", return_value=None):
         options = build_options("harness-chat")
     assert options.session_store is None
+
+
+# ---------------------------------------------------------------------------
+# Task 6: app.py 起動時の session_store sanity ログテスト
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_app_startup_logs_session_store_state(capsys):
+    """init_db 後、session_store が利用可能か起動ログに残す。"""
+    from harness import app as app_module
+
+    fake_pool = MagicMock()
+    with (
+        patch("harness.db._pool", fake_pool),
+        patch("harness.app.init_db", new=AsyncMock()),
+        patch("harness.app.close_db", new=AsyncMock()),
+        patch("harness.app.evict_expired_sessions", new=AsyncMock()),
+    ):
+        # lifespan の startup フェーズだけ走らせる
+        async with app_module.lifespan(app_module.app):
+            pass
+
+    out = capsys.readouterr().out
+    assert "session_store" in out.lower()
