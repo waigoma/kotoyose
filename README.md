@@ -50,6 +50,21 @@ cp config.example.yml config.yml
 mkdir -p ~/harness-workspace
 ```
 
+## マイグレーション
+
+### SDK Session Store 移行 (2026-05-05)
+
+`claude_agent_sdk` の `SessionStore` Protocol を Postgres ミラーで採用しました。
+過去の `replay_messages` による (N+1)×Claude コスト爆発が解消されています。
+
+リリース時の手順:
+
+1. `psql "$DATABASE_URL" -f scripts/migrate_session_store.sql`
+2. harness.service を再起動
+
+進行中の会話は次のリクエストで新規セッションとして再開されます。
+admin-ui の過去ログ (`harness.interactions`) は影響を受けません。
+
 ## 起動
 
 ```bash
