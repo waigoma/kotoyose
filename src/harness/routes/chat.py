@@ -151,6 +151,13 @@ async def chat_completions(
         lookup_key: str | None = x_conversation_key
     else:
         lookup_key = derive_lookup_key(req.messages)
+    log.debug(
+        "session.lookup",
+        lookup_key=lookup_key,
+        source="header" if x_conversation_key else "hash",
+        history_count=len(req.messages) - 1 if len(req.messages) > 1 else 0,
+        first_msg_preview=req.messages[0].content[:80] if req.messages else "",
+    )
     cache_hit = bool(lookup_key) and lookup_key in sessions
 
     # ── セッション取得 ──────────────────────────────────────────

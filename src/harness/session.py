@@ -130,10 +130,6 @@ async def get_or_resume_client(
     return client, bool(existing_session_id)
 
 
-# 移行期エイリアス (Task 5 で chat.py 更新後に削除予定)
-get_or_create_client = get_or_resume_client
-
-
 # ── Claude 呼び出し ────────────────────────────────────────────────
 
 
