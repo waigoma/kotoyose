@@ -163,3 +163,23 @@ class PostgresSessionStore(SessionStore):
             key["session_id"],
         )
         return [r["subpath"] for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton helpers (place here to avoid forward-reference issues)
+# ---------------------------------------------------------------------------
+
+
+def _pool_provider() -> asyncpg.Pool | None:
+    """harness.db._pool を取得する間接化ヘルパ。テストでパッチしやすい。"""
+    from . import db
+
+    return db._pool
+
+
+def get_default_store() -> PostgresSessionStore | None:
+    """db._pool が利用可能なら共有 PostgresSessionStore インスタンスを返す。"""
+    pool = _pool_provider()
+    if pool is None:
+        return None
+    return PostgresSessionStore(pool=pool)

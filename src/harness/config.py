@@ -347,6 +347,8 @@ def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
 
 def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。"""
+    from .session_store import get_default_store
+
     p = _config.preset_for(model)
     extra: dict[str, str | None] = {}
     env: dict[str, str] = {}
@@ -354,13 +356,11 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         extra["bare"] = None  # --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
         env = _build_auth_env()  # 認証・エンドポイント env を Claude サブプロセスに注入
     return ClaudeAgentOptions(
-        # tools=["Bash","Edit","Read","Write","Glob","Grep","WebFetch","WebSearch","TodoWrite","Task"],
         tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=["project"],
         model=p.model,
         cwd=p.cwd,
         permission_mode="bypassPermissions",
-        # allowed_tools=["WebFetch"],
         disallowed_tools=p.deny,
         system_prompt=_build_system_prompt(p.system_prompt_files),
         extra_args=extra,
@@ -368,4 +368,5 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         mcp_servers=p.mcp_servers,
         thinking=_build_thinking(p),
         effort=p.effort,  # type: ignore[arg-type]  # SDK Literal に xhigh が未追加
+        session_store=get_default_store(),  # DB 未設定時は None で従来動作
     )
