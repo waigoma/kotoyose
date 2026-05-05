@@ -65,6 +65,23 @@ mkdir -p ~/harness-workspace
 進行中の会話は次のリクエストで新規セッションとして再開されます。
 admin-ui の過去ログ (`harness.interactions`) は影響を受けません。
 
+### Source of Truth と Retention
+
+SDK Session Store は **dual-write 設計** で動作します:
+
+- **`harness.claude_session_store` (Postgres)**: resume の authoritative store。harness 再起動・別ホストデプロイで参照される正本。
+- **ローカル jsonl (`~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`)**: SDK が自動的に書き続ける local diagnostic artifact。fallback 用途で残るが、複数 worker 間で共有できないため運用の正本としては使わない。
+
+**`mirror_error` 挙動**: SDK は store.append 失敗時に `{"type": "system", "subtype": "mirror_error"}` を yield します。harness は warning ログを残してリクエストを続行します (応答は止めない)。連続発生時はログ監視で検知してください。
+
+**Retention**: 現状の `harness.claude_session_store` は無期限保持です。長期運用では DB 容量増加が見込まれるため、将来的に以下のような cron による削除運用が必要になります (本実装には含まれません):
+
+```sql
+-- 例: 90 日経過した古いセッションを削除
+DELETE FROM harness.claude_session_store
+WHERE mtime < (EXTRACT(EPOCH FROM NOW() - INTERVAL '90 days') * 1000)::bigint;
+```
+
 ## 起動
 
 ```bash
