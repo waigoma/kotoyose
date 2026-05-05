@@ -166,7 +166,8 @@ class PostgresSessionStore(SessionStore):
 
 
 # ---------------------------------------------------------------------------
-# Module-level singleton helpers (place here to avoid forward-reference issues)
+# Module-level helpers — placed after PostgresSessionStore to keep
+# definition order readable; these are called lazily, never at import time.
 # ---------------------------------------------------------------------------
 
 
