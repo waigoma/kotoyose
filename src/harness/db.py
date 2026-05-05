@@ -81,6 +81,7 @@ async def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_interactions_source
                 ON harness.interactions (source, received_at DESC);
 
+            -- NOTE: must stay in sync with src/harness/session_store.py PostgresSessionStore.create_schema
             CREATE TABLE IF NOT EXISTS harness.claude_session_store (
                 project_key  TEXT NOT NULL,
                 session_id   TEXT NOT NULL,

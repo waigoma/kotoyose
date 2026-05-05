@@ -11,6 +11,7 @@
     await run_session_store_conformance(lambda: store)
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -57,9 +58,6 @@ async def test_init_db_creates_claude_session_store_table():
     assert "claude_session_store_list_idx" in normalized
     assert "WHERE subpath = ''" in normalized
 
-
-import json
-from unittest.mock import AsyncMock, MagicMock
 
 from harness.session_store import PostgresSessionStore
 
@@ -147,3 +145,73 @@ def test_postgres_session_store_rejects_invalid_table_name():
 def test_postgres_session_store_requires_pool():
     with pytest.raises(ValueError, match="requires 'pool'"):
         PostgresSessionStore(pool=None)
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_delete_with_subpath_targets_only_that_row(fake_pool):
+    """subpath を指定した delete は、その subpath だけを WHERE 句で絞り込む。"""
+    store = PostgresSessionStore(pool=fake_pool)
+    await store.delete({
+        "project_key": "p",
+        "session_id": "s",
+        "subpath": "subagents/agent-abc",
+    })
+
+    fake_pool.execute.assert_awaited_once()
+    sql = fake_pool.execute.await_args.args[0]
+    assert "DELETE FROM harness.claude_session_store" in sql
+    assert "subpath = $3" in sql
+    args = fake_pool.execute.await_args.args
+    assert args[1] == "p"
+    assert args[2] == "s"
+    assert args[3] == "subagents/agent-abc"
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_delete_without_subpath_cascades(fake_pool):
+    """subpath 無しの delete は session 全体を cascade 削除する (subpath WHERE 無し)。"""
+    store = PostgresSessionStore(pool=fake_pool)
+    await store.delete({"project_key": "p", "session_id": "s"})
+
+    fake_pool.execute.assert_awaited_once()
+    sql = fake_pool.execute.await_args.args[0]
+    assert "DELETE FROM harness.claude_session_store" in sql
+    assert "subpath" not in sql  # WHERE 句に subpath が含まれない (cascade)
+    args = fake_pool.execute.await_args.args
+    assert args[1] == "p"
+    assert args[2] == "s"
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_list_sessions_filters_main_transcripts(fake_pool):
+    """list_sessions は subpath = '' (main transcript) のみを集計する。"""
+    fake_pool.fetch = AsyncMock(return_value=[
+        {"session_id": "s1", "mtime": 1700000000000},
+        {"session_id": "s2", "mtime": 1700000001000},
+    ])
+    store = PostgresSessionStore(pool=fake_pool)
+    result = await store.list_sessions("proj1")
+
+    sql = fake_pool.fetch.await_args.args[0]
+    assert "subpath = ''" in sql
+    assert "GROUP BY session_id" in sql
+    assert result == [
+        {"session_id": "s1", "mtime": 1700000000000},
+        {"session_id": "s2", "mtime": 1700000001000},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_postgres_session_store_list_subkeys_excludes_main_transcript(fake_pool):
+    """list_subkeys は subpath <> '' で main transcript を除外する。"""
+    fake_pool.fetch = AsyncMock(return_value=[
+        {"subpath": "subagents/agent-abc"},
+        {"subpath": "subagents/agent-def"},
+    ])
+    store = PostgresSessionStore(pool=fake_pool)
+    result = await store.list_subkeys({"project_key": "p", "session_id": "s"})
+
+    sql = fake_pool.fetch.await_args.args[0]
+    assert "subpath <> ''" in sql
+    assert "DISTINCT subpath" in sql
+    assert result == ["subagents/agent-abc", "subagents/agent-def"]

@@ -34,7 +34,7 @@ class PostgresSessionStore(SessionStore):
 
     def __init__(
         self,
-        pool: asyncpg.Pool | None = None,
+        pool: asyncpg.Pool,
         table: str = "harness.claude_session_store",
     ) -> None:
         if pool is None:
@@ -53,6 +53,7 @@ class PostgresSessionStore(SessionStore):
         harness.db.init_db でも同じ DDL を作るため、独立利用 (テスト等) のための
         補助メソッド。本番運用では init_db 経由で十分。
         """
+        # NOTE: must stay in sync with src/harness/db.py init_db DDL block
         await self._pool.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {self._table} (
@@ -125,6 +126,10 @@ class PostgresSessionStore(SessionStore):
         ]
 
     async def delete(self, key: SessionKey) -> None:
+        # NOTE: 厳密には SDK Protocol 上 subpath="" は「main transcript のみ削除」を
+        # 意味するが、本実装は falsy 比較で main + subagent をすべて cascade 削除する
+        # (upstream examples/postgres_session_store.py と同じ挙動)。SDK が明示的に
+        # subpath="" を送る運用が現れたら subpath is not None への切替を検討する。
         subpath = key.get("subpath")
         if subpath:
             await self._pool.execute(
