@@ -1,9 +1,9 @@
 """SDK resume の正しい注入を検証するテスト。
 
-2026-05-04 に発覚した silent failure バグの再発防止:
-- ClaudeAgentOptions は Pydantic ではなく dataclass のため `model_copy` は使えない
-- 過去の実装は try/except で AttributeError を握り潰し resume なしで起動していた
-- 結果: harness.service の再起動を跨ぐと毎回新規 SDK セッションが作られていた
+2026-05-04 の silent failure バグ再発防止 + session_store 導入後の挙動検証:
+- ClaudeAgentOptions は dataclass のため `model_copy` は使えない (dataclasses.replace 必須)
+- get_or_resume_client は v1 ヘッダパス・v2 ハッシュパスの統合エントリ
+- replay_messages は廃止され、SDK が session_store から履歴を復元する
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import harness.session as session_module
-from harness.session import get_or_create_client
+from harness.session import get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
@@ -24,8 +24,8 @@ def reset_session_state():
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_client_passes_resume_option_when_session_exists():
-    """DB に既存 session_id があれば、SDK クライアントに resume が注入される。"""
+async def test_resume_option_injected_when_session_exists():
+    """DB に既存 session_id があれば resume が SDK に注入される。"""
     captured_options = []
 
     def fake_sdk_client_ctor(options=None):
@@ -35,24 +35,18 @@ async def test_get_or_create_client_passes_resume_option_when_session_exists():
         return c
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_existing_xyz")),
-        patch("harness.session.upsert_session", new=AsyncMock()),
+        patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        await get_or_create_client("airi:default", "cc/claude-sonnet-4-6")
+        await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
 
     assert len(captured_options) == 1
-    opts = captured_options[0]
-    # ClaudeAgentOptions は dataclass であり、resume フィールドが正しく設定されているはず
-    assert getattr(opts, "resume", None) == "sess_existing_xyz", (
-        "resume option must be injected via dataclasses.replace(). "
-        "If you see None here, the silent failure regression is back."
-    )
+    assert getattr(captured_options[0], "resume", None) == "sess_xyz"
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_client_no_resume_when_first_time():
-    """DB に session_id が無ければ resume は None のまま (新規セッション)。"""
+async def test_no_resume_when_no_existing_session():
+    """DB に session_id が無ければ resume は None。"""
     captured_options = []
 
     def fake_sdk_client_ctor(options=None):
@@ -63,54 +57,55 @@ async def test_get_or_create_client_no_resume_when_first_time():
 
     with (
         patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.upsert_session", new=AsyncMock()),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        await get_or_create_client("brand-new:key", "cc/claude-sonnet-4-6")
+        await get_or_resume_client("brand-new:key", "cc/claude-sonnet-4-6")
 
     assert len(captured_options) == 1
-    opts = captured_options[0]
-    assert getattr(opts, "resume", None) is None
+    assert getattr(captured_options[0], "resume", None) is None
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_client_does_not_upsert_session_with_conversation_key():
-    """連結後の早期 upsert で conversation_key が session_id として書き込まれない。
-
-    過去の実装は `getattr(client, "session_id", None) or conversation_key` の式で
-    DB に conversation_key を session_id として書き込んでおり、次回の lookup で
-    その値を resume に渡してしまっていた。修正後は connect 時点で upsert しない。
-    """
-    upsert_mock = AsyncMock()
-
-    def fake_sdk_client_ctor(options=None):
-        c = MagicMock()
-        c.connect = AsyncMock()
-        return c
-
+async def test_no_lookup_when_lookup_key_is_none():
+    """lookup_key=None (初回ハッシュパス) は DB 照会せず即新規。"""
+    lookup_mock = AsyncMock()
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.upsert_session", new=upsert_mock),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+        patch("harness.session.lookup_session", new=lookup_mock),
+        patch(
+            "harness.session.ClaudeSDKClient",
+            side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
+        ),
     ):
-        await get_or_create_client("airi:default", "cc/claude-sonnet-4-6")
-
-    # connect 時点では upsert は行われない (チャット完了後 chat.py が真の session_id で行う)
-    upsert_mock.assert_not_awaited()
+        await get_or_resume_client(None, "cc/claude-sonnet-4-6")
+    lookup_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_get_or_create_client_in_memory_cache_hit_skips_lookup():
-    """インメモリキャッシュにあれば lookup_session も resume も不要。"""
+async def test_in_memory_cache_hit_skips_lookup():
+    """インメモリキャッシュにあれば lookup_session は呼ばれない。"""
     cached_client = MagicMock()
     session_module.sessions["airi:default"] = cached_client
 
     lookup_mock = AsyncMock(return_value="ignored")
-    with (
-        patch("harness.session.lookup_session", new=lookup_mock),
-        patch("harness.session.upsert_session", new=AsyncMock()),
-    ):
-        client = await get_or_create_client("airi:default", "cc/claude-sonnet-4-6")
+    with patch("harness.session.lookup_session", new=lookup_mock):
+        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
 
     assert client is cached_client
+    assert was_resumed is False  # cache hit は resumed ではない
     lookup_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_does_not_upsert_session_at_connect():
+    """connect 時点では DB upsert は行われない (chat.py が真の session_id で行う)。"""
+    upsert_mock = AsyncMock()
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("harness.session.upsert_session", new=upsert_mock),
+        patch(
+            "harness.session.ClaudeSDKClient",
+            side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
+        ),
+    ):
+        await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
+    upsert_mock.assert_not_awaited()

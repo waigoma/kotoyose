@@ -4,12 +4,10 @@
 会話キーに対応する Claude クライアントをインメモリ辞書で管理し、
 Postgres にも session_id を永続化する。
 
-v2 追加:
-  session_last_used     — TTL 管理用の最終使用タイムスタンプ
-  evict_expired_sessions — TTL 超過セッションを切断して削除
-  replay_messages        — 履歴を SDK に再送して文脈を復旧する
-  get_or_resume_client   — v2 ハッシュパス用: 検索→replay→新規作成
-  stream_claude          — ストリーミング用の非同期ジェネレータ
+v3 改修 (session_store 統合):
+  get_or_resume_client — v1/v2 統合エントリ: DB lookup → SDK resume= 注入
+  replay_messages 削除 — SDK の session_store が履歴を復元するため不要
+  stream_claude        — ストリーミング用の非同期ジェネレータ
 """
 
 import dataclasses
@@ -24,7 +22,6 @@ from claude_agent_sdk import (
 from .config import build_options
 from .db import lookup_session, upsert_session
 from .logging_setup import log
-from .models import ChatMessage
 
 # { 会話キー: 接続済みの ClaudeSDKClient }
 sessions: dict[str, ClaudeSDKClient] = {}
@@ -38,16 +35,6 @@ class SDKConnectionError(Exception):
 
 
 # ── 共通ヘルパー ───────────────────────────────────────────────────
-
-async def _connect_new_client(model: str = "harness-chat") -> ClaudeSDKClient:
-    """新規 ClaudeSDKClient を作成して接続する。失敗時は SDKConnectionError。"""
-    client = ClaudeSDKClient(options=build_options(model))
-    try:
-        await client.connect()
-    except Exception as e:
-        raise SDKConnectionError(str(e)) from e
-    return client
-
 
 def _touch(key: str) -> None:
     """session_last_used を現在時刻で更新する。"""
@@ -81,115 +68,69 @@ async def evict_expired_sessions(ttl_seconds: int) -> None:
         log.info("session.expired", conversation_key=key)
 
 
-# ── v1 ヘッダパス ──────────────────────────────────────────────────
-
-async def get_or_create_client(conversation_key: str, model: str) -> ClaudeSDKClient:
-    """
-    会話キーに対応する Claude クライアントを返す (v1 ヘッダパス)。
-
-    1. インメモリキャッシュにあればそれを返す (高速パス)
-    2. なければ DB を照会して session_id があれば resume を試みる
-    3. それもなければ新規セッションを作成
-    """
-    if conversation_key in sessions:
-        _touch(conversation_key)
-        log.info("session.cache_hit", conversation_key=conversation_key)
-        return sessions[conversation_key]
-
-    existing_session_id = await lookup_session(conversation_key)
-    options = build_options(model)
-
-    if existing_session_id:
-        # ClaudeAgentOptions は dataclass のため dataclasses.replace を使う
-        # (model_copy は Pydantic 専用で dataclass にはない)
-        resume_options = dataclasses.replace(options, resume=existing_session_id)
-        client = ClaudeSDKClient(options=resume_options)
-        log.info(
-            "session.resumed",
-            conversation_key=conversation_key,
-            claude_session_id=existing_session_id,
-        )
-    else:
-        client = ClaudeSDKClient(options=options)
-        log.info("session.created", conversation_key=conversation_key)
-
-    try:
-        await client.connect()
-    except Exception as e:
-        raise SDKConnectionError(str(e)) from e
-
-    sessions[conversation_key] = client
-    _touch(conversation_key)
-    # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
-    # ここでは ClaudeSDKClient.session_id 属性が存在しないため、conversation_key を session_id として
-    # 書き込むと resume が壊れる (参照: 2026-05-04 のバグ調査)。
-    return client
-
-
-# ── v2 ハッシュパス ────────────────────────────────────────────────
-
-async def replay_messages(client: ClaudeSDKClient, history: list[ChatMessage]) -> None:
-    """
-    会話履歴の user メッセージを SDK に順番に送り、文脈を再構築する。
-    assistant メッセージはスキップ (SDK が新たに生成するため)。
-    応答は破棄する (文脈復旧が目的のため)。
-    """
-    for msg in history:
-        if msg.role != "user":
-            continue
-        await client.query(msg.content)
-        async for _ in client.receive_response():
-            pass  # discard
+# ── 統合エントリ (v1 ヘッダパス / v2 ハッシュパス共通) ────────────
 
 
 async def get_or_resume_client(
     lookup_key: str | None,
     model: str,
-    history: list[ChatMessage],
 ) -> tuple[ClaudeSDKClient, bool]:
-    """
-    Open WebUI ハッシュパス用セッション取得。(client, was_replayed) を返す。
+    """会話キーに対応する Claude クライアントを返す。
 
-    lookup_key=None は初回メッセージ → 常に新規セッション。
-    lookup_key が DB にあるがメモリにない → replay で文脈復旧。
+    v1 ヘッダパス (X-Conversation-Key 由来の固定キー) と
+    v2 ハッシュパス (messages[:-1] のハッシュ) の両方の入口がこの関数を使う。
+    呼び出し側は lookup_key の導出方法だけ責務を持つ。
+
+    Returns:
+        (client, was_resumed):
+            was_resumed=True なら DB に既存 claude_session_id があり SDK の
+            resume= に渡された (= chat.py の session_event="resumed")。
+            False なら新規セッション (= "created" or "first")。
+
+    フロー:
+        1. インメモリキャッシュにあればそれを返す (高速パス, was_resumed=False)
+        2. なければ DB を照会して claude_session_id があれば SDK の resume= に渡す
+        3. SDK は session_store (Postgres) から履歴を load し、最新発言だけを Claude へ
+        4. それもなければ新規セッションを作成
+
+    なお、build_options() で session_store が ClaudeAgentOptions に注入されるため、
+    過去の replay_messages による N 倍 Claude API 呼び出しは不要になっている。
     """
-    # 1. インメモリ高速パス
     if lookup_key and lookup_key in sessions:
         _touch(lookup_key)
         log.info("session.cache_hit", conversation_key=lookup_key)
         return sessions[lookup_key], False
 
-    # 2. DB 照会: 再起動後の復旧判定
-    needs_replay = False
+    existing_session_id: str | None = None
     if lookup_key:
-        existing = await lookup_session(lookup_key)
-        if existing:
-            needs_replay = True
+        existing_session_id = await lookup_session(lookup_key)
 
-    # 3. 新規 SDK セッション作成
-    client = await _connect_new_client(model)
-
-    # 4. 必要なら履歴を replay
-    if needs_replay and history:
-        await replay_messages(client, history)
+    options = build_options(model)
+    if existing_session_id:
+        options = dataclasses.replace(options, resume=existing_session_id)
         log.info(
-            "session.replayed",
+            "session.resumed",
             conversation_key=lookup_key,
-            history_length=len(history),
+            claude_session_id=existing_session_id,
         )
-    elif needs_replay:
-        # DB に session_id はあるが history が空 → replay 不可、新規扱い
-        log.info("session.resumed_no_history", conversation_key=lookup_key)
     else:
         log.info("session.created", conversation_key=lookup_key or "first")
 
-    # 5. lookup_key が確定している場合のみメモリに登録
-    # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
+    client = ClaudeSDKClient(options=options)
+    try:
+        await client.connect()
+    except Exception as e:
+        raise SDKConnectionError(str(e)) from e
+
     if lookup_key:
         sessions[lookup_key] = client
         _touch(lookup_key)
+    # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
+    return client, existing_session_id is not None
 
-    return client, needs_replay
+
+# 移行期エイリアス (Task 5 で chat.py 更新後に削除予定)
+get_or_create_client = get_or_resume_client
 
 
 # ── Claude 呼び出し ────────────────────────────────────────────────
