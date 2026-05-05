@@ -38,10 +38,11 @@ async def test_resume_option_injected_when_session_exists():
         patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
 
     assert len(captured_options) == 1
     assert getattr(captured_options[0], "resume", None) == "sess_xyz"
+    assert was_resumed is True
 
 
 @pytest.mark.asyncio
@@ -59,10 +60,11 @@ async def test_no_resume_when_no_existing_session():
         patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        await get_or_resume_client("brand-new:key", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("brand-new:key", "cc/claude-sonnet-4-6")
 
     assert len(captured_options) == 1
     assert getattr(captured_options[0], "resume", None) is None
+    assert was_resumed is False
 
 
 @pytest.mark.asyncio
@@ -109,3 +111,24 @@ async def test_does_not_upsert_session_at_connect():
     ):
         await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
     upsert_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_string_session_id_treated_as_no_resume():
+    """lookup_session が空文字列を返すバグった DB 状態でも、was_resumed=False になる。"""
+    captured_options = []
+
+    def fake_sdk_client_ctor(options=None):
+        captured_options.append(options)
+        c = MagicMock()
+        c.connect = AsyncMock()
+        return c
+
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value="")),
+        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+    ):
+        client, was_resumed = await get_or_resume_client("buggy:key", "cc/claude-sonnet-4-6")
+
+    assert getattr(captured_options[0], "resume", None) is None
+    assert was_resumed is False

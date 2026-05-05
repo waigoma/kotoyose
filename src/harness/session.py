@@ -126,7 +126,8 @@ async def get_or_resume_client(
         sessions[lookup_key] = client
         _touch(lookup_key)
     # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
-    return client, existing_session_id is not None
+    # bool() を使うことで空文字列 ("") も False になり、if existing_session_id: 分岐と整合する。
+    return client, bool(existing_session_id)
 
 
 # 移行期エイリアス (Task 5 で chat.py 更新後に削除予定)
