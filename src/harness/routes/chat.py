@@ -7,6 +7,7 @@
 どちらのパスも get_or_resume_client(lookup_key, model) に統合されている。
 """
 
+import os
 import time
 import uuid
 
@@ -85,6 +86,38 @@ async def chat_completions(
     # preset 単位の memory ゲート + force 分岐
     preset = get_config().preset_for(req.model)
 
+    # ── per-request cwd バリデーション ───────────────────────────────
+    # preset が allow_cwd_override=False の場合、cwd を含むリクエストを 400 で即時拒否する。
+    # silent ignore は禁止 (belt-and-suspenders: 呼び出し元の設定ミスを loud に検知する)。
+    if req.cwd is not None and not preset.allow_cwd_override:
+        return JSONResponse(
+            status_code=400,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    message=(
+                        f"preset '{req.model}' は allow_cwd_override=False のため"
+                        " cwd の上書きを許可していません"
+                    ),
+                    type="invalid_request_error",
+                    request_id=request_id,
+                )
+            ).model_dump(),
+        )
+    # cwd が指定されている場合は展開後に存在確認する (worktree 未作成の検知)。
+    if req.cwd is not None:
+        expanded_cwd = os.path.expanduser(req.cwd)
+        if not os.path.isdir(expanded_cwd):
+            return JSONResponse(
+                status_code=400,
+                content=ErrorResponse(
+                    error=ErrorDetail(
+                        message=f"cwd does not exist or is not a directory: {expanded_cwd}",
+                        type="invalid_request_error",
+                        request_id=request_id,
+                    )
+                ).model_dump(),
+            )
+
     # fixed_conversation_key: ヘッダ未指定時のみ preset 由来の固定キーを採用し、
     # v1 ヘッダパスに合流させる (airi など X-Conversation-Key を送れないクライアント用)
     if not x_conversation_key and preset.fixed_conversation_key:
@@ -162,7 +195,7 @@ async def chat_completions(
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
-        client, was_resumed = await get_or_resume_client(lookup_key, req.model)
+        client, was_resumed = await get_or_resume_client(lookup_key, req.model, cwd_override=req.cwd)
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
         await record_failed(interaction_id, str(e))

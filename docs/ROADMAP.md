@@ -65,3 +65,9 @@ vision: |
   - related: docs/features/file-browser-and-deny-picker.md
 - [x] DENY ツールクイックピッカー (ツール名チップ / パターン例 / テンプレートバンドル) ✅ 2026-05-28
   - related: docs/features/file-browser-and-deny-picker.md
+
+## Phase 7: 並列エージェント・オーケストレーション連携
+- [x] coding preset + per-request cwd 上書き (TaskHub 並列オーケストレーション Step 3) ✅ 2026-06-05
+  - related: docs/features/coding-preset.md
+  - 設計: bare=false + setting_sources [user, project] + allow_cwd_override gate (400 で明示拒否)
+  - 成果: ModelPreset 2 フィールド追加、body cwd plumbing、admin UI round-trip 対応、テスト 231 pass (+27)

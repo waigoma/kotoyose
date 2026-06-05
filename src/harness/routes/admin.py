@@ -57,6 +57,8 @@ def _config_to_dict() -> dict[str, Any]:
             "thinking": preset.thinking,
             "thinking_budget_tokens": preset.thinking_budget_tokens,
             "effort": preset.effort,
+            "allow_cwd_override": preset.allow_cwd_override,
+            "setting_sources": preset.setting_sources,
         }
 
     return {

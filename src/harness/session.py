@@ -74,12 +74,20 @@ async def evict_expired_sessions(ttl_seconds: int) -> None:
 async def get_or_resume_client(
     lookup_key: str | None,
     model: str,
+    cwd_override: str | None = None,
 ) -> tuple[ClaudeSDKClient, bool]:
     """会話キーに対応する Claude クライアントを返す。
 
     v1 ヘッダパス (X-Conversation-Key 由来の固定キー) と
     v2 ハッシュパス (messages[:-1] のハッシュ) の両方の入口がこの関数を使う。
     呼び出し側は lookup_key の導出方法だけ責務を持つ。
+
+    Args:
+        lookup_key: セッション検索キー。None の場合は v2 ハッシュパスの初回リクエスト。
+        model: preset キー。build_options に転送する。
+        cwd_override: request body の cwd フィールド。クライアント生成時のみ適用される。
+            インメモリキャッシュヒット時は無視される (TaskHub の conversation key は
+            run 単位で一意 = "taskhub:task:<id>:run:<id>" なので問題ない)。
 
     Returns:
         (client, was_resumed):
@@ -105,7 +113,7 @@ async def get_or_resume_client(
     if lookup_key:
         existing_session_id = await lookup_session(lookup_key)
 
-    options = build_options(model)
+    options = build_options(model, cwd_override=cwd_override)
     if existing_session_id:
         options = dataclasses.replace(options, resume=existing_session_id)
         log.info(

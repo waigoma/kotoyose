@@ -1,0 +1,353 @@
+"""
+coding preset + per-request cwd 上書き機能のテスト。
+
+対象:
+  - ModelPreset の新フィールド (allow_cwd_override / setting_sources)
+  - build_options の cwd_override gate と setting_sources フォールバック
+  - chat.py の 400 バリデーション (allow_cwd_override=False / cwd 不存在)
+  - get_or_resume_client への cwd_override plumbing
+"""
+import os
+import textwrap
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from harness.config import ModelPreset, _load_yaml_config, build_options
+
+
+# ── ModelPreset フィールドのデフォルト値 ──────────────────────────────────
+
+
+def test_allow_cwd_override_default_false():
+    """allow_cwd_override の既定値は False (安全側 opt-in)。"""
+    preset = ModelPreset()
+    assert preset.allow_cwd_override is False
+
+
+def test_setting_sources_default_none():
+    """setting_sources の既定値は None (build_options で ['project'] にフォールバック)。"""
+    preset = ModelPreset()
+    assert preset.setting_sources is None
+
+
+def test_setting_sources_accepts_empty_list():
+    """setting_sources=[] (隔離モード) を受け入れる。"""
+    preset = ModelPreset(setting_sources=[])
+    assert preset.setting_sources == []
+
+
+def test_setting_sources_accepts_user_project():
+    """setting_sources=['user', 'project'] を受け入れる。"""
+    preset = ModelPreset(setting_sources=["user", "project"])
+    assert preset.setting_sources == ["user", "project"]
+
+
+def test_allow_cwd_override_accepts_true():
+    """allow_cwd_override=True を受け入れる。"""
+    preset = ModelPreset(allow_cwd_override=True)
+    assert preset.allow_cwd_override is True
+
+
+# ── YAML からの読み込み ───────────────────────────────────────────────────
+
+
+def test_coding_preset_loaded_from_yaml(tmp_path):
+    """coding preset の新フィールドが YAML から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            setting_sources: [user, project]
+            cwd: ~/harness-workspace
+            model: cc/claude-sonnet-4-6
+            deny:
+              - "Bash(rm -rf*)"
+              - "Write(/etc/*)"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("coding")
+    assert preset.allow_cwd_override is True
+    assert preset.setting_sources == ["user", "project"]
+    assert preset.bare is False
+
+
+def test_allow_cwd_override_defaults_to_false_when_omitted(tmp_path):
+    """allow_cwd_override を省略した YAML は False になる (後方互換)。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("models:\n  any:\n    bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("any").allow_cwd_override is False
+
+
+def test_setting_sources_none_when_omitted(tmp_path):
+    """setting_sources を省略した YAML は None になる。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("models:\n  any:\n    bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("any").setting_sources is None
+
+
+def test_setting_sources_empty_list_from_yaml(tmp_path):
+    """setting_sources: [] (隔離モード) が YAML から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          isolated:
+            setting_sources: []
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("isolated")
+    assert preset.setting_sources == []
+
+
+# ── build_options の cwd_override gate ───────────────────────────────────
+
+
+def test_build_options_cwd_override_applied_when_allowed(tmp_path):
+    """allow_cwd_override=True + cwd_override 指定 → ClaudeAgentOptions.cwd に反映される。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            cwd: ~/harness-workspace
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        opts = build_options("coding", cwd_override="/tmp/worktree-42")
+    assert opts.cwd == "/tmp/worktree-42"
+
+
+def test_build_options_cwd_override_expanduser(tmp_path):
+    """cwd_override の ~ が os.path.expanduser で展開される。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            cwd: ~/harness-workspace
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        opts = build_options("coding", cwd_override="~/some-worktree")
+    # ~ が展開されていること
+    assert not opts.cwd.startswith("~")
+    assert opts.cwd.startswith("/")
+
+
+def test_build_options_cwd_override_raises_when_not_allowed(tmp_path):
+    """allow_cwd_override=False の preset に cwd_override を渡すと ValueError。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          harness-chat:
+            bare: true
+            allow_cwd_override: false
+            cwd: ~/harness-workspace
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        with pytest.raises(ValueError, match="allow_cwd_override=False"):
+            build_options("harness-chat", cwd_override="/tmp/worktree-42")
+
+
+def test_build_options_cwd_override_none_uses_preset_cwd(tmp_path):
+    """cwd_override=None の場合は preset の cwd が使われる (後方互換)。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            cwd: ~/my-workspace
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        opts = build_options("coding", cwd_override=None)
+    # cwd はバリデータで expanduser 済み
+    assert opts.cwd == os.path.expanduser("~/my-workspace")
+
+
+# ── build_options の setting_sources フォールバック ───────────────────────
+
+
+def test_build_options_setting_sources_none_falls_back_to_project(tmp_path):
+    """setting_sources=None → ClaudeAgentOptions.setting_sources=['project'] (後方互換)。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("models:\n  any:\n    bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        with patch("harness.config._get_oauth_token", return_value=None), \
+             patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+            opts = build_options("any")
+    assert opts.setting_sources == ["project"]
+
+
+def test_build_options_setting_sources_explicit_list_passed_through(tmp_path):
+    """setting_sources=['user','project'] → そのまま SDK に渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            setting_sources: [user, project]
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        opts = build_options("coding")
+    assert opts.setting_sources == ["user", "project"]
+
+
+def test_build_options_setting_sources_empty_list_passed_through(tmp_path):
+    """setting_sources=[] (隔離モード) → そのまま SDK に渡る (Noneへのフォールバックなし)。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          isolated:
+            bare: true
+            setting_sources: []
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        from harness import config as config_module
+        config_module._config = config_module._load_yaml_config()
+        with patch("harness.config._get_oauth_token", return_value=None), \
+             patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+            opts = build_options("isolated")
+    assert opts.setting_sources == []
+
+
+# ── chat.py の 400 バリデーション ─────────────────────────────────────────
+
+
+@pytest.fixture()
+def chat_client(tmp_path, monkeypatch):
+    """chat ルートテスト用の TestClient。認証無効化 + 独立した config。"""
+    from fastapi.testclient import TestClient
+    from harness.app import app
+    from harness.config import reload_config
+
+    path = tmp_path / "config.yml"
+    path.write_text(textwrap.dedent("""
+        models:
+          strict-preset:
+            bare: true
+            allow_cwd_override: false
+            cwd: ~/harness-workspace
+          coding:
+            bare: false
+            allow_cwd_override: true
+            setting_sources: [user, project]
+            cwd: ~/harness-workspace
+    """))
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    reload_config()
+    yield TestClient(app)
+    reload_config()
+
+
+def test_chat_400_when_cwd_override_not_allowed(chat_client):
+    """allow_cwd_override=False の preset に cwd を送ると 400 が返る。"""
+    res = chat_client.post("/v1/chat/completions", json={
+        "model": "strict-preset",
+        "messages": [{"role": "user", "content": "hello"}],
+        "cwd": "/tmp/some-worktree",
+    })
+    assert res.status_code == 400
+    body = res.json()
+    assert body["error"]["type"] == "invalid_request_error"
+    # preset 名がメッセージに含まれること
+    assert "strict-preset" in body["error"]["message"]
+
+
+def test_chat_400_when_cwd_does_not_exist(chat_client, tmp_path):
+    """cwd に存在しないディレクトリを指定すると 400 が返る。"""
+    nonexistent = str(tmp_path / "nonexistent-worktree")
+    res = chat_client.post("/v1/chat/completions", json={
+        "model": "coding",
+        "messages": [{"role": "user", "content": "hello"}],
+        "cwd": nonexistent,
+    })
+    assert res.status_code == 400
+    body = res.json()
+    assert body["error"]["type"] == "invalid_request_error"
+    assert "does not exist or is not a directory" in body["error"]["message"]
+    assert nonexistent in body["error"]["message"]
+
+
+def test_chat_passes_cwd_override_to_get_or_resume_client(chat_client, tmp_path):
+    """正常系: get_or_resume_client に cwd_override が渡ること (mock で検証)。"""
+    worktree = tmp_path / "worktree-42"
+    worktree.mkdir()
+
+    mock_client = MagicMock()
+    mock_client.connect = AsyncMock()
+
+    captured: dict = {}
+
+    async def mock_get_or_resume(lookup_key, model, cwd_override=None):
+        captured["cwd_override"] = cwd_override
+        return mock_client, False
+
+    async def mock_ask_claude(client, prompt):
+        return "OK", None, None
+
+    with patch("harness.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
+         patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
+         patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
+         patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
+         patch("harness.routes.chat.upsert_session", new_callable=AsyncMock):
+        chat_client.post("/v1/chat/completions", json={
+            "model": "coding",
+            "messages": [{"role": "user", "content": "hello"}],
+            "cwd": str(worktree),
+        })
+
+    assert captured.get("cwd_override") == str(worktree)
+
+
+def test_chat_no_cwd_field_still_works(chat_client):
+    """cwd フィールドなしの通常リクエストは 400 にならない (後方互換)。"""
+    mock_client = MagicMock()
+
+    async def mock_get_or_resume(lookup_key, model, cwd_override=None):
+        return mock_client, False
+
+    async def mock_ask_claude(client, prompt):
+        return "hello!", None, None
+
+    with patch("harness.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
+         patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
+         patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
+         patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
+         patch("harness.routes.chat.upsert_session", new_callable=AsyncMock):
+        res = chat_client.post("/v1/chat/completions", json={
+            "model": "strict-preset",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+    # cwd なしは 400 にならない (SDK 接続失敗は 503 だが mock があるので 200)
+    assert res.status_code != 400

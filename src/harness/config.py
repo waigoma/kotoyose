@@ -98,6 +98,21 @@ class ModelPreset(BaseModel):
     thinking_budget_tokens: int | None = None
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
 
+    # per-request cwd 上書きの opt-in ゲート。
+    # False (既定) の preset に cwd を含むリクエストが来ると build_options で ValueError、
+    # chat.py で 400 を返す。TaskHub の coding_run worker など worktree を指定する
+    # 呼び出し元のみ True を設定し、他 preset への誤送信を loud に失敗させる。
+    allow_cwd_override: bool = False
+
+    # Claude SDK に渡す --setting-sources の値。
+    #   None (既定) → build_options で ["project"] にフォールバック (既存 preset 動作を維持)。
+    #   明示指定    → 空リスト含めそのまま SDK へ渡す。
+    #   推奨例:
+    #     ["user", "project"] — user 設定 (plugins/skills) + worktree の CLAUDE.md を両方読む
+    #     ["project"]         — プロジェクト設定のみ (デフォルト相当)
+    #     []                  — 設定ファイルを一切読まない (隔離モード)
+    setting_sources: list[Literal["user", "project", "local"]] | None = None
+
     @field_validator("cwd")
     @classmethod
     def expand_cwd(cls, v: str) -> str:
@@ -345,11 +360,31 @@ def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
     return None
 
 
-def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
-    """モデル名に対応する ClaudeAgentOptions を返す。"""
+def build_options(model: str = "harness-chat", cwd_override: str | None = None) -> ClaudeAgentOptions:
+    """モデル名に対応する ClaudeAgentOptions を返す。
+
+    Args:
+        model: preset キー (例: "harness-chat", "coding")。
+        cwd_override: request body から渡された cwd。preset の allow_cwd_override=True の
+            場合のみ有効。False の preset に渡すと ValueError (呼び出し元の検証漏れを loud
+            に失敗させる belt-and-suspenders。silent ignore 禁止)。
+    """
     from .session_store import get_default_store
 
     p = _config.preset_for(model)
+
+    # cwd_override gate: allow_cwd_override=False の preset への誤送信を検知する
+    if cwd_override is not None and not p.allow_cwd_override:
+        raise ValueError(
+            f"preset '{model}' は allow_cwd_override=False のため cwd の上書きを許可していません"
+        )
+
+    # cwd: cwd_override を expanduser して優先、なければ preset の cwd (既にバリデータ済み)
+    effective_cwd = os.path.expanduser(cwd_override) if cwd_override is not None else p.cwd
+
+    # setting_sources: None の場合は ["project"] にフォールバック (既存挙動を一切変えない)
+    effective_sources = p.setting_sources if p.setting_sources is not None else ["project"]
+
     extra: dict[str, str | None] = {}
     env: dict[str, str] = {}
     if p.bare:
@@ -357,9 +392,9 @@ def build_options(model: str = "harness-chat") -> ClaudeAgentOptions:
         env = _build_auth_env()  # 認証・エンドポイント env を Claude サブプロセスに注入
     return ClaudeAgentOptions(
         tools=ToolsPreset(type="preset", preset="claude_code"),
-        setting_sources=["project"],
+        setting_sources=effective_sources,
         model=p.model,
-        cwd=p.cwd,
+        cwd=effective_cwd,
         permission_mode="bypassPermissions",
         disallowed_tools=p.deny,
         system_prompt=_build_system_prompt(p.system_prompt_files),

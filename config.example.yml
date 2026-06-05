@@ -170,6 +170,35 @@ models:
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/structurer.md
 
+  # ── coding preset (TaskHub 並列オーケストレーション用) ─────────────────────
+  # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
+  #
+  # 設計判断:
+  #   bare: false   — plugin sync / skills / hooks / CLAUDE.md 自動探索を有効化。
+  #                    coding agent に ~/.claude の skills や各 worktree の CLAUDE.md を読ませる。
+  #   setting_sources: [user, project]
+  #                 — user 設定 (plugins / skills) と worktree にコミットされた CLAUDE.md を両方読む。
+  #   allow_cwd_override: true
+  #                 — TaskHub worker が worktree パスを request body の cwd で指定できるようにする。
+  #                    他 preset は false のまま (誤送信を 400 で検知)。
+  #   cwd: ~/harness-workspace
+  #                 — fallback (通常は request cwd で上書きされる)。
+  #   model: cc/claude-sonnet-4-6
+  #                 — 他 preset と統一。config.yml でいつでも変更可。
+  #   deny           — 破壊的操作とシステムファイル書き込みのみ拒否。開発に必要な操作は通す。
+  #
+  # NOTE: bare=false のため _build_auth_env の注入は行われない。
+  #       CLI 標準の OAuth (~/.claude/.credentials.json) で認証される (harness-dev と同じ経路)。
+  coding:
+    bare: false
+    setting_sources: [user, project]
+    allow_cwd_override: true
+    cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
+    model: cc/claude-sonnet-4-6
+    deny:
+    - "Bash(rm -rf*)"
+    - "Write(/etc/*)"
+
   # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
   # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に
   # task-hub の操作ガイダンスを supplement で重ねる。

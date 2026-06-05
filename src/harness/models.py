@@ -17,6 +17,9 @@ class ChatCompletionRequest(BaseModel):
     model: str                  # ← これを会話キーに流用する
     messages: list[ChatMessage]
     stream: bool = False
+    # per-request cwd 上書き。preset の allow_cwd_override=True の場合のみ有効。
+    # OpenAI 互換クライアントはこのフィールドを送らないだけで、既存動作は変わらない。
+    cwd: str | None = None
 
     model_config = ConfigDict(json_schema_extra={
         "examples": [
@@ -40,6 +43,14 @@ class ChatCompletionRequest(BaseModel):
                     {"role": "user", "content": "ストリーミングで応答して"}
                 ],
                 "stream": True,
+            },
+            {
+                "model": "coding",
+                "messages": [
+                    {"role": "user", "content": "src/main.py にバグがある。修正してください。"}
+                ],
+                "stream": False,
+                "cwd": "/home/user/harness-workspace/worktrees/task-42-run-1",
             },
         ]
     })

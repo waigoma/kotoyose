@@ -714,7 +714,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null},true);
+  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null},true);
   renderSidebar();
 }
 
@@ -828,6 +828,43 @@ function renderForm(type,id,p,isNew){
   offBtn.className='tbtn'+(!p.bare?' active':'');offBtn.id='bare-off';offBtn.textContent='OFF';
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
+
+  // CWD OVERRIDE トグル (allow_cwd_override: memory_enabled / memory_force と同パターン)
+  const cwdOvb=mkBlock(false);
+  cwdOvb.appendChild(mkLabel('CWD OVERRIDE（per-request cwd 上書き許可）'));
+  const cwdOvTg=document.createElement('div');cwdOvTg.className='toggle-group';
+  const cwdOvOn=document.createElement('button');
+  cwdOvOn.className='tbtn'+((p.allow_cwd_override)?' active':'');cwdOvOn.id='cwd-ov-on';cwdOvOn.textContent='ON';
+  cwdOvOn.addEventListener('click',function(){setCwdOverride(true);});
+  const cwdOvOff=document.createElement('button');
+  cwdOvOff.className='tbtn'+(!(p.allow_cwd_override)?' active':'');cwdOvOff.id='cwd-ov-off';cwdOvOff.textContent='OFF';
+  cwdOvOff.addEventListener('click',function(){setCwdOverride(false);});
+  cwdOvTg.appendChild(cwdOvOn);cwdOvTg.appendChild(cwdOvOff);cwdOvb.appendChild(cwdOvTg);grid.appendChild(cwdOvb);
+
+  // SETTING SOURCES セレクト (null と明示リストの round-trip 保持が必要なため select + value 変換)
+  // 選択肢: null=(既定: project) / ["project"] / ["user","project"] / ["user","project","local"] / []=(隔離)
+  const ssb=mkBlock(false);
+  ssb.appendChild(mkLabel('SETTING SOURCES（設定ファイル読み込み元）'));
+  const sss=document.createElement('select');
+  sss.className='field-input';sss.id='f-setting-sources';
+  [
+    ['__null__','(既定: project)'],
+    ['project','project のみ'],
+    ['user,project','user + project（coding preset 推奨）'],
+    ['user,project,local','user + project + local'],
+    ['__empty__','(なし = 隔離)'],
+  ].forEach(function(opt){
+    const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];sss.appendChild(o);
+  });
+  // 現在値を select に反映: null → "__null__"、[] → "__empty__"、配列 → join(',')
+  var ssVal;
+  if(p.setting_sources===null||p.setting_sources===undefined){ssVal='__null__';}
+  else if(Array.isArray(p.setting_sources)&&p.setting_sources.length===0){ssVal='__empty__';}
+  else if(Array.isArray(p.setting_sources)){ssVal=p.setting_sources.join(',');}
+  else{ssVal='__null__';}
+  sss.value=ssVal;
+  sss.addEventListener('change',markDirty);
+  ssb.appendChild(sss);grid.appendChild(ssb);
 
   // THINKING / EFFORT は 2 カラム並び (3 列グリッド全幅を取る sub-grid)。
   // 横幅が select 1 つには十分すぎるが、左右に間延びさせず adjacent に保つために 1/2 ずつに分ける。
@@ -1154,6 +1191,14 @@ function setBare(v){
   markDirty();
 }
 
+function setCwdOverride(v){
+  const on=document.getElementById('cwd-ov-on');
+  const off=document.getElementById('cwd-ov-off');
+  if(on)on.className='tbtn'+(v?' active':'');
+  if(off)off.className='tbtn'+(!v?' active':'');
+  markDirty();
+}
+
 function addDeny(){
   const i=document.getElementById('deny-in');
   const v=(i.value||'').trim();
@@ -1289,6 +1334,15 @@ function collectPreset(){
   const budgetRaw=(document.getElementById('f-thinking-budget')||{}).value||'';
   const budgetParsed=budgetRaw.trim()?parseInt(budgetRaw,10):NaN;
   const effortVal=(document.getElementById('f-effort')||{}).value||'';
+  // setting_sources: select 値を Python 側の型に戻す
+  // "__null__" → null (既定: ["project"] へフォールバック)
+  // "__empty__" → [] (隔離モード)
+  // "user,project" → ["user","project"] など
+  const ssRaw=(document.getElementById('f-setting-sources')||{}).value||'__null__';
+  let ssVal;
+  if(ssRaw==='__null__'){ssVal=null;}
+  else if(ssRaw==='__empty__'){ssVal=[];}
+  else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
   return{
     model:document.getElementById('f-model').value.trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
@@ -1305,6 +1359,8 @@ function collectPreset(){
     thinking:thinkingVal||null,
     thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,
     effort:effortVal||null,
+    allow_cwd_override:!!(document.getElementById('cwd-ov-on')&&document.getElementById('cwd-ov-on').classList.contains('active')),
+    setting_sources:ssVal,
   };
 }
 

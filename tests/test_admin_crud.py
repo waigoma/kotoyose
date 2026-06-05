@@ -521,3 +521,124 @@ def test_browse_non_directory_returns_400(isolated_config, tmp_path):
     f.write_text("hello")
     res = client.get(f"/admin/browse?path={f}")
     assert res.status_code == 400
+
+
+# ── allow_cwd_override / setting_sources CRUD round-trip ───────────────────
+
+
+def test_create_model_with_allow_cwd_override(isolated_config):
+    """POST /admin/models で allow_cwd_override=True を保存・取得できる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "coding",
+        "preset": {
+            "model": "cc/claude-sonnet-4-6",
+            "bare": False,
+            "cwd": "/tmp",
+            "allow_cwd_override": True,
+            "setting_sources": ["user", "project"],
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["coding"]
+    assert saved["allow_cwd_override"] is True
+    assert saved["setting_sources"] == ["user", "project"]
+
+
+def test_create_model_allow_cwd_override_defaults_false(isolated_config):
+    """allow_cwd_override を省略すると False になる (既定値)。"""
+    res = client.post("/admin/models", json={
+        "model_id": "plain",
+        "preset": {
+            "bare": True,
+            "cwd": "/tmp",
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["plain"]
+    assert saved["allow_cwd_override"] is False
+
+
+def test_create_model_setting_sources_none_round_trips(isolated_config):
+    """setting_sources=None が round-trip で null として保持される。"""
+    res = client.post("/admin/models", json={
+        "model_id": "default-sources",
+        "preset": {
+            "bare": True,
+            "cwd": "/tmp",
+            "setting_sources": None,
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["default-sources"]
+    assert saved["setting_sources"] is None
+
+
+def test_create_model_setting_sources_empty_list_round_trips(isolated_config):
+    """setting_sources=[] (隔離モード) が round-trip で空リストとして保持される。"""
+    res = client.post("/admin/models", json={
+        "model_id": "isolated",
+        "preset": {
+            "bare": True,
+            "cwd": "/tmp",
+            "setting_sources": [],
+        },
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["isolated"]
+    assert saved["setting_sources"] == []
+
+
+def test_put_model_updates_cwd_override_fields(isolated_config):
+    """PUT /admin/models で allow_cwd_override / setting_sources が更新される。"""
+    # まず作成
+    client.post("/admin/models", json={
+        "model_id": "update-me",
+        "preset": {
+            "bare": True,
+            "cwd": "/tmp",
+            "allow_cwd_override": False,
+            "setting_sources": None,
+        },
+    })
+    # 更新
+    res = client.put("/admin/models/update-me", json={
+        "bare": False,
+        "cwd": "/tmp",
+        "allow_cwd_override": True,
+        "setting_sources": ["user", "project"],
+    })
+    assert res.status_code == 200
+    saved = client.get("/admin/config").json()["models"]["update-me"]
+    assert saved["allow_cwd_override"] is True
+    assert saved["setting_sources"] == ["user", "project"]
+
+
+def test_admin_ui_contains_cwd_override_toggle(isolated_config):
+    """admin UI HTML に CWD OVERRIDE トグルが含まれる。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # ラベル
+    assert "CWD OVERRIDE" in body
+    # トグル ID
+    assert "cwd-ov-on" in body
+    assert "cwd-ov-off" in body
+    # collectPreset での dump キー
+    assert "allow_cwd_override" in body
+
+
+def test_admin_ui_contains_setting_sources_select(isolated_config):
+    """admin UI HTML に SETTING SOURCES セレクトが含まれる。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    # ラベル
+    assert "SETTING SOURCES" in body
+    # select ID
+    assert "f-setting-sources" in body
+    # collectPreset での変換ロジック
+    assert "setting_sources" in body
+    # 選択肢文字列
+    assert "user,project" in body
+    assert "__null__" in body
+    assert "__empty__" in body
