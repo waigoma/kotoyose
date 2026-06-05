@@ -482,3 +482,42 @@ def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
         assert "Harness Admin" in ok.text
     finally:
         reload_config()
+
+
+# ── GET /admin/browse ───────────────────────────────────────────────────
+
+def test_browse_home(isolated_config, tmp_path):
+    """/admin/browse はホームディレクトリの内容を返す。"""
+    res = client.get("/admin/browse")
+    assert res.status_code == 200
+    data = res.json()
+    assert "current" in data
+    assert "entries" in data
+    assert isinstance(data["entries"], list)
+
+
+def test_browse_specific_path(isolated_config, tmp_path):
+    """/admin/browse?path=<dir> は指定ディレクトリの内容を返す。"""
+    subdir = tmp_path / "prompts"
+    subdir.mkdir()
+    (subdir / "identity.md").write_text("# identity")
+    (subdir / "sub").mkdir()
+    res = client.get(f"/admin/browse?path={subdir}")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["current"] == str(subdir)
+    names = [e["name"] for e in data["entries"]]
+    assert "sub" in names
+    assert "identity.md" in names
+    # dirs come first
+    dir_indices = [i for i, e in enumerate(data["entries"]) if e["is_dir"]]
+    file_indices = [i for i, e in enumerate(data["entries"]) if not e["is_dir"]]
+    assert all(d < f for d in dir_indices for f in file_indices)
+
+
+def test_browse_non_directory_returns_400(isolated_config, tmp_path):
+    """/admin/browse にファイルパスを渡すと 400 を返す。"""
+    f = tmp_path / "file.txt"
+    f.write_text("hello")
+    res = client.get(f"/admin/browse?path={f}")
+    assert res.status_code == 400

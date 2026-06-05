@@ -447,9 +447,147 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
   text-align:center;
   line-height:2;
 }
+
+/* ── File browser modal ──────────────────────────────── */
+.modal-overlay{
+  position:fixed;inset:0;background:rgba(0,0,0,.6);
+  display:flex;align-items:center;justify-content:center;
+  z-index:1000;
+}
+.modal-overlay.hidden{display:none}
+.browser-modal{
+  background:var(--bg-panel);
+  border:1px solid var(--border);
+  border-radius:10px;
+  width:560px;max-width:95vw;
+  max-height:80vh;
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  box-shadow:0 20px 60px rgba(0,0,0,.5);
+}
+.browser-header{
+  padding:14px 16px;
+  border-bottom:1px solid var(--border);
+  display:flex;align-items:center;gap:10px;
+}
+.browser-crumb{
+  flex:1;font-size:12px;color:var(--text-lo);
+  font-family:'Fira Code',monospace;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  direction:rtl;text-align:left;
+}
+.browser-close{
+  background:none;border:none;color:var(--text-lo);
+  font-size:18px;cursor:pointer;padding:0 4px;line-height:1;
+  flex-shrink:0;
+}
+.browser-close:hover{color:var(--text-hi)}
+.browser-entries{
+  flex:1;overflow-y:auto;padding:8px 0;
+}
+.browser-entry{
+  display:flex;align-items:center;gap:10px;
+  padding:7px 16px;
+  cursor:pointer;
+  font-size:13px;
+  border-left:2px solid transparent;
+  transition:background .1s,border-color .1s;
+}
+.browser-entry:hover{background:var(--bg-card);border-left-color:var(--border-hi)}
+.browser-entry.is-dir{color:var(--blue-hi)}
+.browser-entry.is-file{color:var(--text-md)}
+.browser-entry .be-icon{width:16px;flex-shrink:0;opacity:.7}
+.browser-up{
+  color:var(--text-lo);
+  font-size:12px;
+  font-family:'Fira Code',monospace;
+}
+.browser-empty{
+  padding:24px 16px;
+  color:var(--text-dim);
+  font-size:13px;
+  text-align:center;
+}
+.browser-footer{
+  padding:10px 16px;
+  border-top:1px solid var(--border);
+  display:flex;gap:8px;justify-content:flex-end;
+}
+.browser-footer button{
+  padding:7px 16px;border-radius:6px;
+  font-size:13px;font-family:'Fira Sans',sans-serif;
+  cursor:pointer;border:1px solid var(--border);
+  transition:background .1s,border-color .1s;
+}
+.browser-cancel{background:var(--bg-card);color:var(--text-md)}
+.browser-cancel:hover{border-color:var(--text-lo)}
+
+/* ── Deny tool picker ────────────────────────────────── */
+.tool-picker{
+  margin-top:6px;
+  border:1px solid var(--border);
+  border-radius:6px;
+  overflow:hidden;
+}
+.tool-picker-toggle{
+  display:flex;align-items:center;gap:6px;
+  padding:6px 10px;
+  background:var(--bg-card);
+  cursor:pointer;
+  font-size:12px;
+  color:var(--text-lo);
+  user-select:none;
+  border:none;width:100%;text-align:left;
+  font-family:'Fira Sans',sans-serif;
+  transition:color .1s;
+}
+.tool-picker-toggle:hover{color:var(--text-md)}
+.tool-picker-toggle .tp-arrow{font-size:10px;transition:transform .15s}
+.tool-picker-toggle.open .tp-arrow{transform:rotate(90deg)}
+.tool-picker-body{display:none;padding:10px}
+.tool-picker-body.open{display:block}
+.tp-section-label{
+  font-size:11px;color:var(--text-dim);
+  font-weight:500;letter-spacing:.04em;text-transform:uppercase;
+  margin-bottom:6px;margin-top:8px;
+}
+.tp-section-label:first-child{margin-top:0}
+.tp-chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:4px}
+.tp-chip{
+  background:var(--bg-input);
+  border:1px solid var(--border);
+  color:var(--text-md);
+  padding:3px 10px;
+  border-radius:4px;
+  font-size:12px;
+  font-family:'Fira Code',monospace;
+  cursor:pointer;
+  transition:border-color .1s,color .1s;
+}
+.tp-chip:hover{border-color:var(--border-hi);color:var(--text-hi)}
+.tp-bundle{
+  background:rgba(37,99,235,.12);
+  border:1px solid rgba(88,166,255,.25);
+  color:var(--blue-hi);
+}
+.tp-bundle:hover{border-color:var(--blue-hi);background:rgba(37,99,235,.2)}
 </style>
 </head>
 <body>
+<!-- File browser modal -->
+<div class="modal-overlay hidden" id="file-browser-overlay">
+  <div class="browser-modal">
+    <div class="browser-header">
+      <span style="font-size:14px;opacity:.7">📂</span>
+      <span class="browser-crumb" id="browser-crumb"></span>
+      <button class="browser-close" id="browser-close-btn" title="閉じる">&times;</button>
+    </div>
+    <div class="browser-entries" id="browser-entries"></div>
+    <div class="browser-footer">
+      <button class="browser-cancel" id="browser-cancel-btn">キャンセル</button>
+    </div>
+  </div>
+</div>
 <div class="obs-drawer-overlay" id="obs-drawer-overlay"></div>
 <div class="obs-drawer" id="obs-drawer">
   <div class="obs-drawer-header">
@@ -738,11 +876,86 @@ function renderForm(type,id,p,isNew){
   db.appendChild(dtags);
   const dar=document.createElement('div');dar.className='add-row';
   const di=document.createElement('input');
-  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力して Enter…';
+  di.className='field-input';di.type='text';di.id='deny-in';di.placeholder='ツール名を入力して Enter… (例: Bash(rm -rf*))';
   di.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addDeny();}});
   const dab=document.createElement('button');dab.className='add-btn';dab.textContent='+';
   dab.addEventListener('click',addDeny);
-  dar.appendChild(di);dar.appendChild(dab);db.appendChild(dar);grid.appendChild(db);
+  dar.appendChild(di);dar.appendChild(dab);db.appendChild(dar);
+
+  // Tool picker
+  const tp=document.createElement('div');tp.className='tool-picker';
+  const tpToggle=document.createElement('button');tpToggle.className='tool-picker-toggle';
+  const tpArrow=document.createElement('span');tpArrow.className='tp-arrow';tpArrow.textContent='►';
+  tpToggle.appendChild(tpArrow);tpToggle.appendChild(document.createTextNode(' ツール一覧から選ぶ'));
+  const tpBody=document.createElement('div');tpBody.className='tool-picker-body';
+  tpToggle.addEventListener('click',function(){
+    const open=tpBody.classList.toggle('open');
+    tpToggle.classList.toggle('open',open);
+  });
+
+  // Individual tools section
+  const tpLbl1=document.createElement('div');tpLbl1.className='tp-section-label';tpLbl1.textContent='ツール名';
+  tpBody.appendChild(tpLbl1);
+  const toolChips=[
+    ['Bash','シェルコマンド実行'],['Read','ファイル読み取り'],['Write','ファイル書き込み'],
+    ['Edit','ファイル編集'],['Glob','ファイルパターン検索'],['Grep','テキスト検索'],
+    ['LS','ディレクトリ一覧'],['Agent','サブエージェント起動'],
+    ['WebFetch','Web ページ取得'],['WebSearch','Web 検索'],
+    ['TodoWrite','タスク管理'],['NotebookEdit','Notebook 編集'],['LSP','LSP 操作'],
+  ];
+  const chips1=document.createElement('div');chips1.className='tp-chips';
+  toolChips.forEach(function(tc){
+    const chip=document.createElement('button');chip.className='tp-chip';chip.type='button';
+    chip.textContent=tc[0];chip.title=tc[1];
+    chip.addEventListener('click',function(){
+      const inp=document.getElementById('deny-in');
+      inp.value=tc[0];inp.focus();
+    });
+    chips1.appendChild(chip);
+  });
+  tpBody.appendChild(chips1);
+
+  // Pattern examples
+  const tpLbl2=document.createElement('div');tpLbl2.className='tp-section-label';tpLbl2.textContent='パターン例';
+  tpBody.appendChild(tpLbl2);
+  const patChips=[
+    'Bash(rm -rf*)','Bash(curl*)','Bash(wget*)','Bash(npm*)','Bash(*)',
+    'Write(/etc/*)','Write(*)','Read(/etc/*)','WebFetch(*)','WebSearch(*)',
+  ];
+  const chips2=document.createElement('div');chips2.className='tp-chips';
+  patChips.forEach(function(pat){
+    const chip=document.createElement('button');chip.className='tp-chip';chip.type='button';
+    chip.textContent=pat;
+    chip.addEventListener('click',function(){
+      if(!deny.includes(pat)){deny.push(pat);renderDeny();markDirty();}
+    });
+    chips2.appendChild(chip);
+  });
+  tpBody.appendChild(chips2);
+
+  // Template bundles
+  const tpLbl3=document.createElement('div');tpLbl3.className='tp-section-label';tpLbl3.textContent='テンプレートバンドル';
+  tpBody.appendChild(tpLbl3);
+  const bundles=[
+    {label:'外部通信禁止',items:['Bash(curl*)','Bash(wget*)','WebFetch(*)','WebSearch(*)']},
+    {label:'書き込み禁止',items:['Write(*)','Edit(*)','NotebookEdit(*)']},
+    {label:'システム保護',items:['Write(/etc/*)','Bash(rm -rf*)','Bash(sudo*)']},
+    {label:'完全ロック (Bash)',items:['Bash(*)']},
+  ];
+  const chips3=document.createElement('div');chips3.className='tp-chips';
+  bundles.forEach(function(b){
+    const chip=document.createElement('button');chip.className='tp-chip tp-bundle';chip.type='button';
+    chip.textContent='+ '+b.label;chip.title=b.items.join(', ');
+    chip.addEventListener('click',function(){
+      b.items.forEach(function(it){if(!deny.includes(it))deny.push(it);});
+      renderDeny();markDirty();
+    });
+    chips3.appendChild(chip);
+  });
+  tpBody.appendChild(chips3);
+
+  tp.appendChild(tpToggle);tp.appendChild(tpBody);db.appendChild(tp);
+  grid.appendChild(db);
 
   // SYSTEM PROMPT FILES (full)
   const pb=mkBlock(true);
@@ -753,9 +966,12 @@ function renderForm(type,id,p,isNew){
   const pi=document.createElement('input');
   pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='ファイルパスを入力して Enter…';
   pi.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addPf();}});
+  const pBrowse=document.createElement('button');pBrowse.className='add-btn';pBrowse.textContent='📂';
+  pBrowse.title='ファイルを参照';
+  pBrowse.addEventListener('click',function(){openFileBrowser(function(p){pfiles.push(p);renderPf();markDirty();});});
   const pab=document.createElement('button');pab.className='add-btn';pab.textContent='+';
   pab.addEventListener('click',addPf);
-  par.appendChild(pi);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
+  par.appendChild(pi);par.appendChild(pBrowse);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
 
   // MCP SERVERS (full)
   const mcb=mkBlock(true);
@@ -988,6 +1204,85 @@ function validateMcp(){
   try{JSON.parse(el.value);el.classList.remove('error');return true;}
   catch(e){el.classList.add('error');return false;}
 }
+
+// ── File browser ──────────────────────────────────────
+let _browserCallback=null;
+
+function openFileBrowser(callback){
+  _browserCallback=callback;
+  document.getElementById('file-browser-overlay').classList.remove('hidden');
+  // デフォルトは現在の cwd フィールド値、なければ '.'（サーバー起動ディレクトリ = リポジトリ）
+  const cwdVal=(document.getElementById('f-cwd')||{}).value||'.';
+  navigateBrowser(cwdVal);
+}
+function closeBrowser(){
+  document.getElementById('file-browser-overlay').classList.add('hidden');
+  _browserCallback=null;
+}
+async function navigateBrowser(path){
+  const crumb=document.getElementById('browser-crumb');
+  const entries=document.getElementById('browser-entries');
+  crumb.textContent='読み込み中…';
+  while(entries.firstChild)entries.removeChild(entries.firstChild);
+  try{
+    const res=await fetch('/admin/browse?path='+encodeURIComponent(path));
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    const data=await res.json();
+    crumb.textContent=data.current;
+
+    if(data.parent){
+      const up=document.createElement('div');up.className='browser-entry browser-up';
+      const icon=document.createElement('span');icon.className='be-icon';icon.textContent='↑';
+      const label=document.createElement('span');label.textContent='.. (上へ)';
+      up.appendChild(icon);up.appendChild(label);
+      up.addEventListener('click',function(){navigateBrowser(data.parent);});
+      entries.appendChild(up);
+    }
+
+    if(!data.entries.length){
+      const empty=document.createElement('div');empty.className='browser-empty';
+      empty.textContent='（空のディレクトリ）';entries.appendChild(empty);
+    }
+    data.entries.forEach(function(e){
+      const row=document.createElement('div');
+      row.className='browser-entry '+(e.is_dir?'is-dir':'is-file');
+      const icon=document.createElement('span');icon.className='be-icon';
+      icon.textContent=e.is_dir?'📁':'📄';
+      const label=document.createElement('span');label.textContent=e.name;
+      row.appendChild(icon);row.appendChild(label);
+      row.title=e.path;
+      if(e.is_dir){
+        row.addEventListener('click',function(){navigateBrowser(e.path);});
+      } else {
+        row.addEventListener('click',function(){
+          if(_browserCallback)_browserCallback(e.path);
+          closeBrowser();
+        });
+      }
+      entries.appendChild(row);
+    });
+  } catch(err){
+    const msg=document.createElement('div');msg.className='browser-empty';
+    msg.textContent='エラー: '+err.message;entries.appendChild(msg);
+  }
+}
+
+// modal のボタンにイベントリスナーを付ける（inline onclick は IIFE スコープ外になるため使用不可）
+(function(){
+  const closeBtn=document.getElementById('browser-close-btn');
+  const cancelBtn=document.getElementById('browser-cancel-btn');
+  if(closeBtn)closeBtn.addEventListener('click',closeBrowser);
+  if(cancelBtn)cancelBtn.addEventListener('click',closeBrowser);
+  const overlay=document.getElementById('file-browser-overlay');
+  if(overlay)overlay.addEventListener('click',function(e){if(e.target===overlay)closeBrowser();});
+})();
+
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'){
+    const overlay=document.getElementById('file-browser-overlay');
+    if(overlay&&!overlay.classList.contains('hidden'))closeBrowser();
+  }
+});
 
 function collectPreset(){
   const thinkingVal=(document.getElementById('f-thinking')||{}).value||'';

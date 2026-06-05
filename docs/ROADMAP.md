@@ -59,3 +59,9 @@ vision: |
 - [ ] Observability Layer (interactions ログの集計 / ダッシュボード)
 - [ ] Recent Requests UI のフィルタ強化 (preset / source / status)
 - [ ] エラー率 / token 消費の可視化
+
+## Phase 6: 管理 UI UX 改善
+- [x] system_prompt_files ファイルブラウザ (GET /admin/browse + modal UI) ✅ 2026-05-28
+  - related: docs/features/file-browser-and-deny-picker.md
+- [x] DENY ツールクイックピッカー (ツール名チップ / パターン例 / テンプレートバンドル) ✅ 2026-05-28
+  - related: docs/features/file-browser-and-deny-picker.md

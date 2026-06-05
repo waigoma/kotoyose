@@ -3,6 +3,7 @@
 
 - POST /admin/reload       : config.yml を再読み込み
 - GET  /admin/config       : 現在の設定を確認
+- GET  /admin/browse       : サーバー上のファイル/ディレクトリ一覧 (system_prompt_files 選択用)
 - POST /admin/models       : モデルを追加
 - PUT  /admin/models/{id}  : モデルを更新
 - DELETE /admin/models/{id}: モデルを削除
@@ -10,10 +11,11 @@
 """
 
 import os
+from pathlib import Path
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import require_basic_auth
@@ -93,6 +95,35 @@ async def reload_config_endpoint():
 )
 async def show_config():
     return _config_to_dict()
+
+
+@router.get(
+    "/browse",
+    summary="ファイルブラウザ",
+    description=(
+        "指定ディレクトリの内容を返します。\n"
+        "system_prompt_files の選択ダイアログで使用します。\n"
+        "path を省略すると HOME ディレクトリを返します。"
+    ),
+)
+async def browse_files(path: str = Query(default="~")):
+    target = Path(os.path.expanduser(path)).resolve()
+    if not target.is_dir():
+        raise HTTPException(status_code=400, detail=f"'{target}' はディレクトリではありません")
+
+    entries = []
+    try:
+        for entry in sorted(target.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower())):
+            entries.append({
+                "name": entry.name,
+                "path": str(entry),
+                "is_dir": entry.is_dir(),
+            })
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="アクセス権限がありません")
+
+    parent = str(target.parent) if target != target.parent else None
+    return {"current": str(target), "parent": parent, "entries": entries}
 
 
 class CreateModelRequest(BaseModel):
