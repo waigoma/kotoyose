@@ -703,3 +703,30 @@ def test_memory_source_accepts_arbitrary_string():
     for src in ("discord", "openwebui", "n8n", "manual", "slack", "custom-tag"):
         p = ModelPreset(memory_source=src)
         assert p.memory_source == src
+
+
+# ── task-hub-task-agent preset ─────────────────────────────────────────────
+
+
+def test_task_hub_task_agent_preset(tmp_path):
+    """task-hub-task-agent preset が正しく読み込まれる。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          task-hub-task-agent:
+            bare: true
+            cwd: ~/harness/taskhub-workspace
+            model: cc/claude-sonnet-4-6
+            allow_cwd_override: false
+            mcp_servers:
+              ai-task-hub:
+                type: http
+                url: http://localhost:8200/mcp
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("task-hub-task-agent")
+    assert preset.model == "cc/claude-sonnet-4-6"
+    assert "ai-task-hub" in preset.mcp_servers
+    assert preset.allow_cwd_override is False
+    assert preset.bare is True

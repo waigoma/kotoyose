@@ -170,6 +170,35 @@ models:
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/structurer.md
 
+  # task-hub-task-agent: 1 タスクに伴走するコパイロット。Task Hub から
+  # POST /v1/chat/completions + X-Conversation-Key: taskhub:task:<id>:chat で呼ばれる。
+  task-hub-task-agent:
+    allow_cwd_override: false
+    bare: true
+    cwd: ~/harness/taskhub-workspace
+    deny:
+    - Bash(rm -rf*)
+    - Write(/etc/*)
+    effort: null
+    fixed_conversation_key: null
+    mcp_servers:
+      ai-task-hub:
+        type: http
+        url: http://localhost:8200/mcp
+        headers:
+          Authorization: Bearer <ai-task-hub-mcp-token>
+    memory_channel: null
+    memory_enabled: false
+    memory_force: false
+    memory_sender: null
+    memory_source: null
+    model: cc/claude-sonnet-4-6
+    setting_sources: null
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
+    thinking: null
+    thinking_budget_tokens: null
+
   # ── coding preset (TaskHub 並列オーケストレーション用) ─────────────────────
   # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
   #
