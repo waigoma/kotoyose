@@ -402,6 +402,6 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         env=env,
         mcp_servers=p.mcp_servers,
         thinking=_build_thinking(p),
-        effort=p.effort,  # type: ignore[arg-type]  # SDK Literal に xhigh が未追加
+        effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作
     )
