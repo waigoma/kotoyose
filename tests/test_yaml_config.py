@@ -789,3 +789,65 @@ def test_plugins_missing_manifest_rejected(tmp_path):
     with pytest.raises(ValidationError) as exc:
         ModelPreset(plugins=[str(bundle)])
     assert "plugin.json" in str(exc.value)
+
+
+def test_plugins_passed_to_options(tmp_path):
+    """plugins が ClaudeAgentOptions.plugins に local 形式で渡る。"""
+    bundle = _make_bundle(tmp_path)
+    yaml_content = textwrap.dedent(f"""
+        models:
+          test-model:
+            plugins:
+              - "{bundle}"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("test-model")
+    assert opts.plugins == [{"type": "local", "path": str(bundle)}]
+
+
+def test_plugins_empty_when_not_configured(tmp_path):
+    """plugins 未設定なら ClaudeAgentOptions.plugins は空リスト。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        opts = build_options("any-model")
+    assert opts.plugins == []
+
+
+def test_skills_passed_to_options(tmp_path):
+    """skills (list / all) が ClaudeAgentOptions.skills へそのまま渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          list-model:
+            skills: ["systematic-debugging"]
+          all-model:
+            skills: "all"
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        assert build_options("list-model").skills == ["systematic-debugging"]
+        assert build_options("all-model").skills == "all"
+
+
+def test_skills_none_when_not_configured(tmp_path):
+    """skills 未設定なら ClaudeAgentOptions.skills は None。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        opts = build_options("any-model")
+    assert opts.skills is None

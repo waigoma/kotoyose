@@ -437,6 +437,10 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         extra_args=extra,
         env=env,
         mcp_servers=p.mcp_servers,
+        # plugins: 束を --plugin-dir で読み込む。setting_sources とは独立に効くため
+        # bare:true / setting_sources=["project"] のままでも skill が読まれる。
+        plugins=[{"type": "local", "path": pth} for pth in p.plugins],
+        skills=p.skills,
         thinking=_build_thinking(p),
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作
