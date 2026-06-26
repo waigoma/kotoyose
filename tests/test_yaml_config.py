@@ -730,3 +730,62 @@ def test_task_hub_task_agent_preset(tmp_path):
     assert "ai-task-hub" in preset.mcp_servers
     assert preset.allow_cwd_override is False
     assert preset.bare is True
+
+
+# ── plugins / skills フィールド ─────────────────────────────────────────
+
+
+def _make_bundle(base, name="example-bundle", with_manifest=True):
+    """テスト用の最小プラグイン束を作る。"""
+    bundle = base / name
+    (bundle / "skills" / "hello").mkdir(parents=True)
+    (bundle / "skills" / "hello" / "SKILL.md").write_text(
+        "---\nname: hello\ndescription: test skill\n---\nhi"
+    )
+    if with_manifest:
+        (bundle / ".claude-plugin").mkdir(parents=True)
+        (bundle / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": name, "version": "0.0.1"})
+        )
+    return bundle
+
+
+def test_plugins_default_empty():
+    """plugins の既定は空リスト。"""
+    assert ModelPreset().plugins == []
+
+
+def test_skills_default_none():
+    """skills の既定は None (SDK 自動構成なし)。"""
+    assert ModelPreset().skills is None
+
+
+def test_skills_accepts_all_list_and_empty():
+    """skills は "all" / [names] / [] を受容する。"""
+    assert ModelPreset(skills="all").skills == "all"
+    assert ModelPreset(skills=["a", "b"]).skills == ["a", "b"]
+    assert ModelPreset(skills=[]).skills == []
+
+
+def test_plugins_valid_bundle_accepted(tmp_path):
+    """存在し plugin.json を持つ束は受容され、パスは expanduser 済み。"""
+    bundle = _make_bundle(tmp_path)
+    preset = ModelPreset(plugins=[str(bundle)])
+    assert preset.plugins == [str(bundle)]
+
+
+def test_plugins_missing_dir_rejected():
+    """存在しないパスは ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(plugins=["/nonexistent/bundle"])
+    assert "存在しません" in str(exc.value)
+
+
+def test_plugins_missing_manifest_rejected(tmp_path):
+    """.claude-plugin/plugin.json が無い束は ValueError。"""
+    from pydantic import ValidationError
+    bundle = _make_bundle(tmp_path, with_manifest=False)
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(plugins=[str(bundle)])
+    assert "plugin.json" in str(exc.value)

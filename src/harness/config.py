@@ -113,6 +113,17 @@ class ModelPreset(BaseModel):
     #     []                  — 設定ファイルを一切読まない (隔離モード)
     setting_sources: list[Literal["user", "project", "local"]] | None = None
 
+    # プラグイン束のパス (--plugin-dir に転送)。skills/agents/commands 等を同梱した
+    # ディレクトリを指す。絶対パス or ~/ 展開 (system_prompt_files と同じ流儀)。
+    # _validate_plugins で存在と最小マニフェストを起動時に検証する。
+    plugins: list[str] = Field(default_factory=list)
+
+    # 有効化する skill の選別 (context filter)。
+    #   None=SDK 自動構成なし / "all"=発見した全 skill 有効 /
+    #   [names]=列挙のみ有効 (残りは隠す) / []=全 skill 消灯。
+    # plugins で読み込んだ束の中から名前で絞る。
+    skills: list[str] | Literal["all"] | None = None
+
     @field_validator("cwd")
     @classmethod
     def expand_cwd(cls, v: str) -> str:
@@ -162,6 +173,31 @@ class ModelPreset(BaseModel):
                     f"mcp_servers['{name}']: command (stdio) または url+type (http/sse) のいずれかが必要です"
                 )
         return v
+
+    @field_validator("plugins", mode="before")
+    @classmethod
+    def _validate_plugins(cls, v: list[str]) -> list[str]:
+        """各 plugin パスを expanduser し、存在と最小マニフェストを検証する。
+
+        plugins は明示指定の道具立てなので、欠落は silent ignore せず config
+        ロード時に ValueError で即座に気付かせる (system_prompt_files の任意
+        ファイルとは扱いを変え、loud に失敗させる)。
+        """
+        resolved: list[str] = []
+        for raw in v:
+            path = os.path.expanduser(raw)
+            p = Path(path)
+            if not p.is_dir():
+                raise ValueError(
+                    f"plugins: ディレクトリが存在しません: {raw} (展開後: {path})"
+                )
+            if not (p / ".claude-plugin" / "plugin.json").is_file():
+                raise ValueError(
+                    f"plugins['{raw}']: .claude-plugin/plugin.json が見つかりません "
+                    f"(プラグイン束の最小構成が必要)"
+                )
+            resolved.append(path)
+        return resolved
 
     @model_validator(mode="after")
     def _validate_thinking(self) -> "ModelPreset":
