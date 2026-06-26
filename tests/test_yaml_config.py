@@ -859,3 +859,25 @@ def test_committed_example_bundle_is_valid_plugin():
     bundle = repo_root / "skills" / "example-bundle"
     preset = ModelPreset(plugins=[str(bundle)])
     assert preset.plugins == [str(bundle)]
+
+
+def test_plugins_null_yaml_becomes_empty(tmp_path):
+    """plugins: (null) は空リスト扱い。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          test-model:
+            plugins:
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("test-model").plugins == []
+
+
+def test_plugins_non_list_rejected():
+    """plugins に非リスト (文字列) を渡すと明確な ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(plugins="some-path")
+    assert "文字列リスト" in str(exc.value)

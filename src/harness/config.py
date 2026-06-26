@@ -176,13 +176,19 @@ class ModelPreset(BaseModel):
 
     @field_validator("plugins", mode="before")
     @classmethod
-    def _validate_plugins(cls, v: list[str]) -> list[str]:
+    def _validate_plugins(cls, v: object) -> list[str]:
         """各 plugin パスを expanduser し、存在と最小マニフェストを検証する。
 
         plugins は明示指定の道具立てなので、欠落は silent ignore せず config
         ロード時に ValueError で即座に気付かせる (system_prompt_files の任意
         ファイルとは扱いを変え、loud に失敗させる)。
         """
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError(
+                f"plugins は文字列リストで指定してください (受け取った型: {type(v).__name__})"
+            )
         resolved: list[str] = []
         for raw in v:
             path = os.path.expanduser(raw)

@@ -1,6 +1,6 @@
 # skills/ — preset 別スキル束
 
-各サブディレクトリが 1 プラグイン束です。`config.yml` の preset から
+各サブディレクトリが 1 プラグイン束です。 `config.yml` の preset から
 `plugins` (パス) で読み込み、`skills` (名前) で有効化を選別します。
 
 ## 束の最小構造
