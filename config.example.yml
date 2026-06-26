@@ -199,6 +199,26 @@ models:
     thinking: null
     thinking_budget_tokens: null
 
+  # taskhub-decomposer: プロジェクト goal を子タスク群 (DAG) へ分解するエンジン (AI Task Hub Phase 4d)。
+  # Task Hub から POST /v1/chat/completions + X-Conversation-Key:
+  #   taskhub:project:<projectId>:decompose:<decompositionId> で呼ばれる (same-key で refine 継続)。
+  # JSON のみ返す厳格なフォーマッタ。MCP も memory も使わない。
+  # NOTE: response_format は中継層で無視されるため、JSON 強制はシステムプロンプトのみが担保する。
+  taskhub-decomposer:
+    allow_cwd_override: false
+    bare: true
+    cwd: ~/harness/taskhub-workspace
+    deny:
+    - Bash(rm -rf*)
+    - Bash(curl*)
+    - Bash(wget*)
+    - Write(/etc/*)
+    - Write(/var/*)
+    model: cc/claude-sonnet-4-6  # DAG 分解は推論が重い; sonnet で品質確保
+    thinking: null               # adaptive (推論向き)。haiku 系に下げる場合は disabled 必須
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
+
   # ── coding preset (TaskHub 並列オーケストレーション用) ─────────────────────
   # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
   #
