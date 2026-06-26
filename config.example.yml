@@ -278,3 +278,11 @@ models:
     - ~/harness/secretary-workspace/prompts/user.md
     - ~/harness/secretary-workspace/prompts/memory.md
     - ~/programming/agent-harness-server/prompts/task-hub/secretary-supplement.md
+
+  # --- skills 束の使用例 (plugins=パス読み込み / skills=名前フィルタ) ---
+  # dev-example:
+  #   bare: true
+  #   model: cc/claude-sonnet-4-6
+  #   plugins:
+  #     - /home/user/programming/agent-harness-server/skills/example-bundle
+  #   skills: ["hello-harness"]   # "all" で束の全 skill を有効化

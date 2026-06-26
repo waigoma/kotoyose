@@ -851,3 +851,11 @@ def test_skills_none_when_not_configured(tmp_path):
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.skills is None
+
+
+def test_committed_example_bundle_is_valid_plugin():
+    """repo にコミットした skills/example-bundle が plugin 検証を通る。"""
+    repo_root = Path(__file__).resolve().parents[1]
+    bundle = repo_root / "skills" / "example-bundle"
+    preset = ModelPreset(plugins=[str(bundle)])
+    assert preset.plugins == [str(bundle)]
