@@ -124,6 +124,28 @@ async def record_failed(interaction_id: int | None, error_message: str) -> None:
         log.warning("interactions.record_failed.failed", error=str(e))
 
 
+async def backfill_conversation_key(interaction_id: int | None, conversation_key: str) -> None:
+    """v2 ハッシュパス 1 ターン目: NULL だった conversation_key を storage_key で補完する。
+
+    COALESCE により既存値 (v1 ヘッダパス・2 ターン目以降) は上書きしない。
+    """
+    pool = _get_pool()
+    if pool is None or interaction_id is None:
+        return
+    try:
+        await pool.execute(
+            """
+            UPDATE harness.interactions
+            SET conversation_key = COALESCE(conversation_key, $2)
+            WHERE id = $1
+            """,
+            interaction_id,
+            conversation_key,
+        )
+    except Exception as e:
+        log.warning("interactions.backfill_conversation_key.failed", error=str(e))
+
+
 # ── クエリ系 (admin API 用) ─────────────────────────────────────
 
 

@@ -53,7 +53,11 @@ vision: |
   - Sessions タブ: active 行に「リセット」(履歴保持) / 全行に「削除」(soft-delete) の 2 ボタン構成
   - サイドバーフォーカス同期バグ修正 (obs 系の active class 残留)
 - [ ] airi 固定セッション運用での context 肥大ガイドライン整備
-- [ ] Open WebUI 履歴同梱クライアントとの v2 ハッシュパス整合性再確認
+- [x] Open WebUI 履歴同梱クライアントとの v2 ハッシュパス整合性再確認 ✅ 2026-06-28
+- [x] Open WebUI からの会話が Sessions タブに表示されないバグ修正 ✅ 2026-06-28
+  - related: docs/features/fix-openwebui-sessions-visibility.md
+  - lookup_key を record_received 前に計算し effective_conv_key を渡す
+  - backfill_conversation_key で 1 ターン目の NULL を storage_key で補完
 
 ## Phase 6: 監視・観測 (Subproject B)
 - [ ] Observability Layer (interactions ログの集計 / ダッシュボード)

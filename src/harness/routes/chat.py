@@ -22,7 +22,7 @@ from ..conversation_key import (
     derive_storage_key,
 )
 from ..db import upsert_session
-from ..interactions import record_completed, record_failed, record_received
+from ..interactions import backfill_conversation_key, record_completed, record_failed, record_received
 from ..memory_hook import (
     extract_memory_headers,
     post_log_fire_and_forget,
@@ -168,22 +168,17 @@ async def chat_completions(
     if memory_active:
         post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
 
-    # interactions 記録: 受付時 INSERT
-    interaction_id = await record_received(
-        request_id=request_id,
-        conversation_key=x_conversation_key,
-        model=req.model,
-        source=memory_ctx.source if memory_ctx else None,
-        prompt=latest_prompt,
-        streamed=req.stream,
-    )
-
+    # lookup_key は record_received より前に計算する。
+    # OW (x_conversation_key=None) でも 2 ターン目以降は hash key が record_received に渡る。
     # cache_hit 判定はセッション取得 *前* に行う必要がある
     # (get_or_resume_client が常に sessions に追加するため)
     if x_conversation_key:
         lookup_key: str | None = x_conversation_key
     else:
         lookup_key = derive_lookup_key(req.messages)
+
+    effective_conv_key = x_conversation_key or lookup_key  # OW 1 ターン目のみ None
+
     log.debug(
         "session.lookup",
         lookup_key=lookup_key,
@@ -192,6 +187,16 @@ async def chat_completions(
         first_msg_preview=req.messages[0].content[:80] if req.messages else "",
     )
     cache_hit = bool(lookup_key) and lookup_key in sessions
+
+    # interactions 記録: 受付時 INSERT
+    interaction_id = await record_received(
+        request_id=request_id,
+        conversation_key=effective_conv_key,
+        model=req.model,
+        source=memory_ctx.source if memory_ctx else None,
+        prompt=latest_prompt,
+        streamed=req.stream,
+    )
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
@@ -312,7 +317,9 @@ async def chat_completions(
             if x_conversation_key and claude_session_id:
                 await upsert_session(x_conversation_key, claude_session_id, req.model)
             if not x_conversation_key:
-                await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+                storage_key = await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+                if lookup_key is None:
+                    await backfill_conversation_key(interaction_id, storage_key)
 
             log.info("response.completed", answer_length=len(answer), streamed=True)
 
@@ -353,7 +360,9 @@ async def chat_completions(
 
     # v2 ハッシュパス: キー回転
     if not x_conversation_key:
-        await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+        storage_key = await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+        if lookup_key is None:
+            await backfill_conversation_key(interaction_id, storage_key)
 
     # assistant メッセージ記録 (同期パス)
     if memory_active:
@@ -379,13 +388,14 @@ async def _rotate_hash_key(
     model: str,
     claude_session_id: str | None,
     client=None,
-) -> None:
+) -> str:
     """
     v2 ハッシュパスのキー回転処理。
 
     今ターンの応答を含む storage_key を計算し、
     sessions / session_last_used / DB を更新する。
     古い lookup_key エントリはメモリから削除する。
+    storage_key を返す (1 ターン目の backfill に使用)。
     """
     storage_key = derive_storage_key(messages, answer)
     log.debug(
@@ -406,6 +416,7 @@ async def _rotate_hash_key(
 
     session_id = claude_session_id or storage_key
     await upsert_session(storage_key, session_id, model)
+    return storage_key
 
 
 def _extract_tokens(
