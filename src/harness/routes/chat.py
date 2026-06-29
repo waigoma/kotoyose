@@ -85,6 +85,7 @@ async def chat_completions(
 
     # preset 単位の memory ゲート + force 分岐
     preset = get_config().preset_for(req.model)
+    provider = preset.provider
 
     # ── per-request cwd バリデーション ───────────────────────────────
     # preset が allow_cwd_override=False の場合、cwd を含むリクエストを 400 で即時拒否する。
@@ -139,6 +140,7 @@ async def chat_completions(
     log.info(
         "request.received",
         model=req.model,
+        provider=provider,
         conversation_key_source="header" if x_conversation_key else "hash",
         msg_length=sum(len(m.content) for m in req.messages),
     )
@@ -192,6 +194,7 @@ async def chat_completions(
     interaction_id = await record_received(
         request_id=request_id,
         conversation_key=effective_conv_key,
+        provider=provider,
         model=req.model,
         source=memory_ctx.source if memory_ctx else None,
         prompt=latest_prompt,
@@ -250,11 +253,11 @@ async def chat_completions(
 
             full: list[str] = []
             usage: dict | None = None
-            claude_session_id: str | None = None
+            runtime_session_id: str | None = None
             try:
                 async for item in stream_claude(client, latest_prompt):
                     if isinstance(item, tuple):
-                        _, usage, claude_session_id = item
+                        _, usage, runtime_session_id = item
                         continue
                     text = item
                     full.append(text)
@@ -303,6 +306,7 @@ async def chat_completions(
 
             answer = "".join(full)
             tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+            claude_session_id = runtime_session_id if provider == "claude" else None
             await record_completed(
                 interaction_id=interaction_id,
                 response=answer,
@@ -311,13 +315,29 @@ async def chat_completions(
                 tokens_source=tokens_source,
                 session_event=session_event,
                 claude_session_id=claude_session_id,
+                provider=provider,
+                runtime_session_id=runtime_session_id,
             )
             if memory_active:
                 post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
-            if x_conversation_key and claude_session_id:
-                await upsert_session(x_conversation_key, claude_session_id, req.model)
+            if x_conversation_key and runtime_session_id:
+                await upsert_session(
+                    x_conversation_key,
+                    runtime_session_id,
+                    req.model,
+                    provider=provider,
+                    runtime_session_id=runtime_session_id,
+                )
             if not x_conversation_key:
-                storage_key = await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+                storage_key = await _rotate_hash_key(
+                    lookup_key,
+                    req.messages,
+                    answer,
+                    req.model,
+                    runtime_session_id,
+                    client,
+                    provider=provider,
+                )
                 if lookup_key is None:
                     await backfill_conversation_key(interaction_id, storage_key)
 
@@ -326,9 +346,9 @@ async def chat_completions(
         return StreamingResponse(_sse(), media_type="text/event-stream")
 
     # ── 同期レスポンス ──────────────────────────────────────────
-    claude_session_id: str | None = None
+    runtime_session_id: str | None = None
     try:
-        answer, usage, claude_session_id = await ask_claude(client, latest_prompt)
+        answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
         await record_failed(interaction_id, str(e))
@@ -344,6 +364,7 @@ async def chat_completions(
         )
 
     tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+    claude_session_id = runtime_session_id if provider == "claude" else None
     await record_completed(
         interaction_id=interaction_id,
         response=answer,
@@ -352,15 +373,31 @@ async def chat_completions(
         tokens_source=tokens_source,
         session_event=session_event,
         claude_session_id=claude_session_id,
+        provider=provider,
+        runtime_session_id=runtime_session_id,
     )
 
-    # v1: セッション DB を本物の claude_session_id で更新
-    if x_conversation_key and claude_session_id:
-        await upsert_session(x_conversation_key, claude_session_id, req.model)
+    # v1: セッション DB を provider 固有 session id で更新
+    if x_conversation_key and runtime_session_id:
+        await upsert_session(
+            x_conversation_key,
+            runtime_session_id,
+            req.model,
+            provider=provider,
+            runtime_session_id=runtime_session_id,
+        )
 
     # v2 ハッシュパス: キー回転
     if not x_conversation_key:
-        storage_key = await _rotate_hash_key(lookup_key, req.messages, answer, req.model, claude_session_id, client)
+        storage_key = await _rotate_hash_key(
+            lookup_key,
+            req.messages,
+            answer,
+            req.model,
+            runtime_session_id,
+            client,
+            provider=provider,
+        )
         if lookup_key is None:
             await backfill_conversation_key(interaction_id, storage_key)
 
@@ -386,8 +423,9 @@ async def _rotate_hash_key(
     messages: list[ChatMessage],
     answer: str,
     model: str,
-    claude_session_id: str | None,
+    runtime_session_id: str | None,
     client=None,
+    provider: str = "claude",
 ) -> str:
     """
     v2 ハッシュパスのキー回転処理。
@@ -414,8 +452,14 @@ async def _rotate_hash_key(
         sessions.pop(lookup_key)
         session_last_used.pop(lookup_key, None)
 
-    session_id = claude_session_id or storage_key
-    await upsert_session(storage_key, session_id, model)
+    session_id = runtime_session_id or storage_key
+    await upsert_session(
+        storage_key,
+        session_id,
+        model,
+        provider=provider,
+        runtime_session_id=session_id,
+    )
     return storage_key
 
 

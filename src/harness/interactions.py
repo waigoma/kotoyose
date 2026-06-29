@@ -30,6 +30,7 @@ async def record_received(
     source: str | None,
     prompt: str,
     streamed: bool,
+    provider: str = "claude",
 ) -> int | None:
     """
     リクエスト受付時に INSERT する。返り値は新規行の id (no-op 時は None)。
@@ -41,13 +42,14 @@ async def record_received(
         row = await pool.fetchrow(
             """
             INSERT INTO harness.interactions
-                (request_id, conversation_key, model, source,
+                (request_id, conversation_key, provider, model, source,
                  prompt, prompt_chars, streamed, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'in_progress')
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress')
             RETURNING id
             """,
             request_id,
             conversation_key,
+            provider,
             model,
             source,
             prompt,
@@ -68,6 +70,8 @@ async def record_completed(
     tokens_source: str,
     session_event: str | None,
     claude_session_id: str | None = None,
+    provider: str = "claude",
+    runtime_session_id: str | None = None,
 ) -> None:
     """完了時の UPDATE。duration は received_at との差で自動計算。"""
     pool = _get_pool()
@@ -85,6 +89,8 @@ async def record_completed(
                 tokens_source = $6,
                 session_event = $7,
                 claude_session_id = $8,
+                provider = $9,
+                runtime_session_id = $10,
                 completed_at = NOW(),
                 duration_ms = EXTRACT(EPOCH FROM (NOW() - received_at)) * 1000
             WHERE id = $1
@@ -97,6 +103,8 @@ async def record_completed(
             tokens_source,
             session_event,
             claude_session_id,
+            provider,
+            runtime_session_id or claude_session_id,
         )
     except Exception as e:
         log.warning("interactions.record_completed.failed", error=str(e))
@@ -150,7 +158,7 @@ async def backfill_conversation_key(interaction_id: int | None, conversation_key
 
 
 _LIST_BASE_COLS = """
-    id, request_id, conversation_key, model, source,
+    id, request_id, conversation_key, provider, runtime_session_id, claude_session_id, model, source,
     received_at, completed_at, duration_ms,
     prompt_chars, response_chars,
     tokens_in, tokens_out, tokens_source,
@@ -240,7 +248,7 @@ async def list_sessions(
     offset: int = 0,
     include_deleted: bool = False,
 ) -> dict:
-    """(conversation_key, claude_session_id) グルーピングで集計。
+    """(conversation_key, provider, runtime_session_id) グルーピングで集計。
     clear 後の新セッションは別行として表示されるよう、セッション ID も GROUP BY に含める。
     claude_session_id が NULL の旧行は NULL ごとにまとめる (後方互換)。
     include_deleted=False で soft-delete されたセッション (= 全ターンが deleted_at に印付き)
@@ -256,6 +264,8 @@ async def list_sessions(
         f"""
         SELECT
             conversation_key,
+            provider,
+            COALESCE(runtime_session_id, claude_session_id) AS runtime_session_id,
             claude_session_id,
             (ARRAY_AGG(model ORDER BY received_at DESC))[1] AS model,
             MIN(received_at) AS first_seen_at,
@@ -266,16 +276,18 @@ async def list_sessions(
             ARRAY(SELECT DISTINCT source FROM harness.interactions i2
                   WHERE i2.conversation_key = harness.interactions.conversation_key
                     AND i2.claude_session_id IS NOT DISTINCT FROM harness.interactions.claude_session_id
+                    AND i2.provider = harness.interactions.provider
                     AND i2.source IS NOT NULL
                     {deleted_filter.replace("deleted_at", "i2.deleted_at")}) AS sources,
             EXISTS(
                 SELECT 1 FROM harness.sessions s
                 WHERE s.conversation_key = harness.interactions.conversation_key
                   AND s.claude_session_id = harness.interactions.claude_session_id
+                  AND s.provider = harness.interactions.provider
             ) AS is_active
         FROM harness.interactions
         WHERE conversation_key IS NOT NULL{deleted_filter}
-        GROUP BY conversation_key, claude_session_id
+        GROUP BY conversation_key, provider, runtime_session_id, claude_session_id
         ORDER BY last_seen_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}
         """,
@@ -284,10 +296,10 @@ async def list_sessions(
         f"""
         SELECT COUNT(*)
         FROM (
-            SELECT conversation_key, claude_session_id
+            SELECT conversation_key, provider, runtime_session_id, claude_session_id
             FROM harness.interactions
             WHERE conversation_key IS NOT NULL{deleted_filter}
-            GROUP BY conversation_key, claude_session_id
+            GROUP BY conversation_key, provider, runtime_session_id, claude_session_id
         ) sub
         """
     )

@@ -20,6 +20,7 @@ def test_defaults_when_no_config(tmp_path):
     assert config.defaults.bare is True
     assert config.defaults.deny == []
     assert config.defaults.system_prompt_files == []
+    assert config.defaults.provider == "claude"
 
 
 def test_model_preset_override(tmp_path):
@@ -881,3 +882,55 @@ def test_plugins_non_list_rejected():
     with pytest.raises(ValidationError) as exc:
         ModelPreset(plugins="some-path")
     assert "文字列リスト" in str(exc.value)
+
+
+# ── runtime provider フィールド ───────────────────────────────────────
+
+
+def test_provider_defaults_to_claude():
+    """provider 未指定の既存 preset は claude として扱う。"""
+    assert ModelPreset().provider == "claude"
+
+
+def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
+    """provider 固有 config は YAML ロードで保持される。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          codex-coding:
+            provider: codex
+            model: gpt-5.1-codex
+            codex:
+              sandbox: workspace-write
+              reasoning_effort: high
+            cursor:
+              runtime: local
+            gemini:
+              mode: cli
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("codex-coding")
+    assert preset.provider == "codex"
+    assert preset.codex["sandbox"] == "workspace-write"
+    assert preset.cursor["runtime"] == "local"
+    assert preset.gemini["mode"] == "cli"
+
+
+def test_build_options_rejects_non_claude_provider(tmp_path):
+    """ClaudeAgentOptions factory は Claude provider 専用。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          codex-coding:
+            provider: codex
+            model: gpt-5.1-codex
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        with pytest.raises(ValueError) as exc:
+            build_options("codex-coding")
+    assert "provider='codex'" in str(exc.value)

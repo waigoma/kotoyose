@@ -1,6 +1,6 @@
 # Agent Harness Server
 
-Claude Agent SDK を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Claude Agent SDK / Codex CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ## エンドポイント一覧
@@ -97,9 +97,11 @@ bash dev.sh
 ## 設定 (config.yml)
 
 `config.yml` でモデルごとのプリセットを定義します。`/v1/models` が返すモデル一覧はこのファイルで決まります。
+`provider` で利用する runtime を選択できます。未指定の既存 preset は `claude` として扱われます。
 
 ```yaml
 defaults:
+  provider: claude
   bare: true                      # CLAUDE.md/MCP/skills の自動検出を無効化
   cwd: ~/harness-workspace        # Claude の作業ディレクトリ
   deny: []                        # 拒否するツールパターン
@@ -108,6 +110,7 @@ defaults:
 
 models:
   harness-chat:
+    provider: claude
     model: claude-sonnet-4-6      # Claude モデル ID
     cwd: ~/harness-workspace
     deny:
@@ -117,7 +120,19 @@ models:
       mem0:
         type: http
         url: "http://mem0-host:3001/mcp"
+
+  codex-coding:
+    provider: codex
+    model: gpt-5.1-codex
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    codex:
+      sandbox: workspace-write
+      skip_git_repo_check: false
 ```
+
+`provider: codex` はローカルの `codex exec --json` を subprocess で呼び出します。
+PATH 上に `codex` CLI があり、ChatGPT 認証済みであることが前提です。
 
 変更後はサーバーを再起動するか、`POST /admin/reload` で即時反映できます。
 

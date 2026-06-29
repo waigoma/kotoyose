@@ -48,6 +48,7 @@ async def test_chat_records_interaction_on_completion():
     assert resp.status_code == 200
     assert len(received_calls) == 1
     assert received_calls[0]["model"] == "harness-chat"
+    assert received_calls[0]["provider"] == "claude"
     assert received_calls[0]["prompt"] == "ごきげんよう"
     assert len(completed_calls) == 1
     assert completed_calls[0]["interaction_id"] == 42
@@ -55,6 +56,8 @@ async def test_chat_records_interaction_on_completion():
     assert completed_calls[0]["tokens_in"] == 11
     assert completed_calls[0]["tokens_out"] == 3
     assert completed_calls[0]["tokens_source"] == "sdk"
+    assert completed_calls[0]["provider"] == "claude"
+    assert completed_calls[0]["runtime_session_id"] == "sess_test_001"
     # session_event は "created" (mock_get で新規 mock client が AsyncMock になり sessions には事前にない)
     assert completed_calls[0]["session_event"] == "created"
 

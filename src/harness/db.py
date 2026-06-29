@@ -10,6 +10,8 @@ DATABASE_URL が未設定の場合は全操作が no-op になり、
     CREATE TABLE IF NOT EXISTS harness.sessions (
         conversation_key  TEXT PRIMARY KEY,
         claude_session_id TEXT NOT NULL,
+        provider          TEXT NOT NULL DEFAULT 'claude',
+        runtime_session_id TEXT,
         model             TEXT NOT NULL,
         created_at        TIMESTAMPTZ DEFAULT NOW(),
         last_used_at      TIMESTAMPTZ DEFAULT NOW(),
@@ -41,6 +43,8 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS harness.sessions (
                 conversation_key  TEXT PRIMARY KEY,
                 claude_session_id TEXT NOT NULL,
+                provider          TEXT NOT NULL DEFAULT 'claude',
+                runtime_session_id TEXT,
                 model             TEXT NOT NULL,
                 created_at        TIMESTAMPTZ DEFAULT NOW(),
                 last_used_at      TIMESTAMPTZ DEFAULT NOW(),
@@ -54,6 +58,8 @@ async def init_db() -> None:
                 request_id        TEXT NOT NULL UNIQUE,
                 conversation_key  TEXT,
                 claude_session_id TEXT,
+                provider          TEXT NOT NULL DEFAULT 'claude',
+                runtime_session_id TEXT,
                 model             TEXT NOT NULL,
                 source            TEXT,
                 received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -100,6 +106,33 @@ async def init_db() -> None:
             ALTER TABLE harness.interactions
             ADD COLUMN IF NOT EXISTS claude_session_id TEXT
         """)
+        await conn.execute("""
+            ALTER TABLE harness.sessions
+            ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'claude'
+        """)
+        await conn.execute("""
+            ALTER TABLE harness.sessions
+            ADD COLUMN IF NOT EXISTS runtime_session_id TEXT
+        """)
+        await conn.execute("""
+            ALTER TABLE harness.interactions
+            ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'claude'
+        """)
+        await conn.execute("""
+            ALTER TABLE harness.interactions
+            ADD COLUMN IF NOT EXISTS runtime_session_id TEXT
+        """)
+        await conn.execute("""
+            UPDATE harness.sessions
+            SET runtime_session_id = claude_session_id
+            WHERE runtime_session_id IS NULL
+        """)
+        await conn.execute("""
+            UPDATE harness.interactions
+            SET runtime_session_id = claude_session_id
+            WHERE runtime_session_id IS NULL
+              AND claude_session_id IS NOT NULL
+        """)
         # soft-delete 用 deleted_at + 部分インデックス
         await conn.execute("""
             ALTER TABLE harness.interactions
@@ -125,23 +158,30 @@ async def upsert_session(
     conversation_key: str,
     claude_session_id: str,
     model: str,
+    provider: str = "claude",
+    runtime_session_id: str | None = None,
 ) -> None:
     """セッション情報を upsert する。DB 未設定時は no-op。"""
     if _pool is None:
         return
+    effective_runtime_id = runtime_session_id or claude_session_id
     await _pool.execute(
         """
         INSERT INTO harness.sessions
-            (conversation_key, claude_session_id, model, last_used_at)
-        VALUES ($1, $2, $3, NOW())
+            (conversation_key, claude_session_id, provider, runtime_session_id, model, last_used_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
         ON CONFLICT (conversation_key)
         DO UPDATE SET
             claude_session_id = EXCLUDED.claude_session_id,
+            provider          = EXCLUDED.provider,
+            runtime_session_id = EXCLUDED.runtime_session_id,
             model             = EXCLUDED.model,
             last_used_at      = NOW()
         """,
         conversation_key,
         claude_session_id,
+        provider,
+        effective_runtime_id,
         model,
     )
 
@@ -179,3 +219,25 @@ async def lookup_session(conversation_key: str) -> str | None:
         conversation_key,
     )
     return row["claude_session_id"] if row else None
+
+
+async def lookup_runtime_session(conversation_key: str, provider: str = "claude") -> str | None:
+    """conversation_key / provider から provider 固有 session id を引く。
+
+    移行期間中は runtime_session_id が NULL の既存 Claude 行に対して
+    claude_session_id を fallback として返す。
+    """
+    if _pool is None:
+        return None
+    row = await _pool.fetchrow(
+        """
+        UPDATE harness.sessions
+        SET last_used_at = NOW()
+        WHERE conversation_key = $1
+          AND provider = $2
+        RETURNING COALESCE(runtime_session_id, claude_session_id) AS runtime_session_id
+        """,
+        conversation_key,
+        provider,
+    )
+    return row["runtime_session_id"] if row else None

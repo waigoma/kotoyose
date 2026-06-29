@@ -55,3 +55,30 @@ def test_save_config_overwrites_existing(tmp_path, monkeypatch):
         data = yaml.safe_load(f)
     assert "new-model" in data["models"]
     assert "old-model" not in data.get("models", {})
+
+
+def test_save_config_preserves_provider_nested_configs(tmp_path, monkeypatch):
+    """save_config() は provider 固有 config を YAML に保存し reload で復元する。"""
+    path = tmp_path / "cfg.yml"
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+
+    cfg = HarnessConfig(
+        models={
+            "codex-coding": ModelPreset(
+                provider="codex",
+                model="gpt-5.1-codex",
+                cwd="/tmp",
+                codex={"sandbox": "workspace-write"},
+                cursor={"runtime": "local"},
+                gemini={"mode": "cli"},
+            )
+        }
+    )
+    save_config(cfg)
+    reloaded = reload_config()
+
+    preset = reloaded.models["codex-coding"]
+    assert preset.provider == "codex"
+    assert preset.codex["sandbox"] == "workspace-write"
+    assert preset.cursor["runtime"] == "local"
+    assert preset.gemini["mode"] == "cli"

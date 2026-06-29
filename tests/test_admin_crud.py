@@ -38,6 +38,28 @@ def test_create_model(isolated_config):
     assert "new-chat" in data["models"]
 
 
+def test_create_model_with_provider_configs(isolated_config):
+    """POST /admin/models で provider と nested config を保存できる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "codex-coding",
+        "preset": {
+            "provider": "codex",
+            "model": "gpt-5.1-codex",
+            "cwd": "/tmp",
+            "codex": {"sandbox": "workspace-write", "reasoning_effort": "high"},
+            "cursor": {"runtime": "local"},
+            "gemini": {"mode": "cli"},
+        },
+    })
+    assert res.status_code == 200
+
+    saved = client.get("/admin/config").json()["models"]["codex-coding"]
+    assert saved["provider"] == "codex"
+    assert saved["codex"]["sandbox"] == "workspace-write"
+    assert saved["cursor"]["runtime"] == "local"
+    assert saved["gemini"]["mode"] == "cli"
+
+
 def test_create_model_duplicate_returns_409(isolated_config):
     payload = {"model_id": "dup", "preset": {"bare": True, "cwd": "/tmp",
                "deny": [], "system_prompt_files": [], "mcp_servers": {}}}
@@ -158,6 +180,23 @@ def test_admin_ui_contains_thinking_effort_fields(isolated_config):
     assert "xhigh" in body
     # enabled モード切替時に budget 表示制御を行う関数
     assert "applyThinkingBudgetVisibility" in body
+
+
+def test_admin_ui_contains_provider_round_trip_fields(isolated_config):
+    """admin UI が provider / nested config / plugins / skills を保存対象に含む。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    assert "f-provider" in body
+    assert "f-codex-config" in body
+    assert "f-cursor-config" in body
+    assert "f-gemini-config" in body
+    assert "f-plugins-config" in body
+    assert "f-skills-config" in body
+    assert "provider:" in body
+    assert "codex:" in body
+    assert "cursor:" in body
+    assert "gemini:" in body
 
 
 # ── memory_enabled / memory_force CRUD ─────────────────────────────────

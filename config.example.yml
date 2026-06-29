@@ -4,6 +4,7 @@
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
 defaults:
+  provider: claude                # claude | codex | cursor | gemini
   # どのモデルにも一致しない場合のデフォルト設定
   # bare: true がデフォルト → CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
   # 全てこの config.yml で明示的に制御する
@@ -31,6 +32,7 @@ defaults:
 
 models:
   harness-chat:
+    provider: claude
     model: claude-sonnet-4-6  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/harness-workspace
     # memory-service との連携設定:
@@ -66,9 +68,25 @@ models:
     #     url: "http://127.0.0.1:8100/mcp/"
 
   harness-dev:
+    provider: claude
     bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
     cwd: ~/dev-workspace
     deny: []                          # 開発用: 制限なし
+
+  # ── Codex プリセット ────────────────────────────────────────────────
+  # codex CLI (`codex exec --json`) を runtime provider として使う。
+  # ChatGPT 認証済みのローカル codex CLI が PATH 上に必要。
+  codex-coding:
+    provider: codex
+    model: gpt-5.1-codex
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    codex:
+      sandbox: workspace-write
+      skip_git_repo_check: false
+      # config:
+      #   reasoning.effort: high
+    deny: []  # Codex の tool 制御は codex 側 sandbox / config を使う
 
   # ── Secretary プリセット ──────────────────────────────────────────────
   # secretary-chat: 対話型 AI secretary。persona → 原則 → ユーザー情報 → 動的メモリの順に読み込む

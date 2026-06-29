@@ -75,3 +75,9 @@ vision: |
   - related: docs/features/coding-preset.md
   - 設計: bare=false + setting_sources [user, project] + allow_cwd_override gate (400 で明示拒否)
   - 成果: ModelPreset 2 フィールド追加、body cwd plumbing、admin UI round-trip 対応、テスト 231 pass (+27)
+
+## Phase 8: Multi Runtime Provider
+- [-] preset 単位で Claude / Codex / Cursor / Gemini の runtime provider を選択可能にする 🏗️ 2026-06-30
+  - related: docs/features/multi-runtime-provider.md
+  - spec: docs/superpowers/specs/2026-06-29-multi-runtime-provider-design.md
+  - 方針: OpenAI 互換 API と control plane は維持し、実行層だけ RuntimeProvider adapter 化する

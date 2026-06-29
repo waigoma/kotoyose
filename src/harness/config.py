@@ -59,6 +59,7 @@ MEMORY_SERVICE_TOKEN: str | None = os.environ.get("MEMORY_SERVICE_TOKEN") or Non
 
 
 class ModelPreset(BaseModel):
+    provider: Literal["claude", "codex", "cursor", "gemini"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     cwd: str = "~/harness-workspace"
@@ -123,6 +124,12 @@ class ModelPreset(BaseModel):
     #   [names]=列挙のみ有効 (残りは隠す) / []=全 skill 消灯。
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
+
+    # provider 固有設定。初期実装では codex を PoC 対象にし、cursor/gemini は
+    # admin round-trip で落とさないための保存領域として先に確保する。
+    codex: dict[str, object] = Field(default_factory=dict)
+    cursor: dict[str, object] = Field(default_factory=dict)
+    gemini: dict[str, object] = Field(default_factory=dict)
 
     @field_validator("cwd")
     @classmethod
@@ -414,6 +421,10 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
     from .session_store import get_default_store
 
     p = _config.preset_for(model)
+    if p.provider != "claude":
+        raise ValueError(
+            f"preset '{model}' は provider='{p.provider}' のため ClaudeAgentOptions を生成できません"
+        )
 
     # cwd_override gate: allow_cwd_override=False の preset への誤送信を検知する
     if cwd_override is not None and not p.allow_cwd_override:

@@ -39,6 +39,7 @@ def _config_to_dict() -> dict[str, Any]:
 
     def preset_dict(preset) -> dict[str, Any]:
         return {
+            "provider": preset.provider,
             "model": preset.model,
             "bare": preset.bare,
             "cwd": preset.cwd,
@@ -59,6 +60,11 @@ def _config_to_dict() -> dict[str, Any]:
             "effort": preset.effort,
             "allow_cwd_override": preset.allow_cwd_override,
             "setting_sources": preset.setting_sources,
+            "plugins": preset.plugins,
+            "skills": preset.skills,
+            "codex": preset.codex,
+            "cursor": preset.cursor,
+            "gemini": preset.gemini,
         }
 
     return {

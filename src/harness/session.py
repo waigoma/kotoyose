@@ -19,12 +19,15 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from .config import build_options
-from .db import lookup_session, upsert_session
+from .config import build_options, get_config
+from .db import lookup_runtime_session, lookup_session, upsert_session
 from .logging_setup import log
+from .runtime.base import RuntimeResult
+from .runtime.claude import ClaudeRuntimeSession
+from .runtime.codex import CodexRuntimeSession, build_codex_session
 
 # { 会話キー: 接続済みの ClaudeSDKClient }
-sessions: dict[str, ClaudeSDKClient] = {}
+sessions: dict[str, object] = {}
 
 # { 会話キー: 最終使用の Unix タイムスタンプ }
 session_last_used: dict[str, float] = {}
@@ -76,7 +79,7 @@ async def get_or_resume_client(
     model: str,
     cwd_override: str | None = None,
 ) -> tuple[ClaudeSDKClient, bool]:
-    """会話キーに対応する Claude クライアントを返す。
+    """会話キーに対応する runtime session を返す。
 
     v1 ヘッダパス (X-Conversation-Key 由来の固定キー) と
     v2 ハッシュパス (messages[:-1] のハッシュ) の両方の入口がこの関数を使う。
@@ -91,8 +94,8 @@ async def get_or_resume_client(
 
     Returns:
         (client, was_resumed):
-            was_resumed=True なら DB に既存 claude_session_id があり SDK の
-            resume= に渡された (= chat.py の session_event="resumed")。
+            was_resumed=True なら DB に既存 runtime session id があり provider の
+            resume 相当へ渡された (= chat.py の session_event="resumed")。
             False なら新規セッション (= "created" or "first")。
 
     フロー:
@@ -104,9 +107,45 @@ async def get_or_resume_client(
     なお、build_options() で session_store が ClaudeAgentOptions に注入されるため、
     過去の replay_messages による N 倍 Claude API 呼び出しは不要になっている。
     """
+    preset = get_config().preset_for(model)
+    provider = preset.provider
+
+    if lookup_key and lookup_key in sessions:
+        cached = sessions[lookup_key]
+        cached_provider = getattr(cached, "provider", "claude")
+        if cached_provider != provider:
+            log.warning(
+                "session.cache_provider_mismatch",
+                conversation_key=lookup_key,
+                cached_provider=cached_provider,
+                requested_provider=provider,
+            )
+        else:
+            _touch(lookup_key)
+            log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
+            return cached, False
+
+    if provider == "codex":
+        existing_session_id: str | None = None
+        if lookup_key:
+            existing_session_id = await lookup_runtime_session(lookup_key, provider="codex")
+        client = build_codex_session(preset, cwd_override, existing_session_id)
+        if lookup_key:
+            sessions[lookup_key] = client
+            _touch(lookup_key)
+        log.info(
+            "session.codex.created",
+            conversation_key=lookup_key or "first",
+            resumed=bool(existing_session_id),
+        )
+        return client, bool(existing_session_id)
+
+    if provider != "claude":
+        raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
+
     if lookup_key and lookup_key in sessions:
         _touch(lookup_key)
-        log.info("session.cache_hit", conversation_key=lookup_key)
+        log.info("session.cache_hit", conversation_key=lookup_key, provider="claude")
         return sessions[lookup_key], False
 
     existing_session_id: str | None = None
@@ -129,20 +168,25 @@ async def get_or_resume_client(
         await client.connect()
     except Exception as e:
         raise SDKConnectionError(str(e)) from e
+    runtime_client = ClaudeRuntimeSession(client=client)
 
     if lookup_key:
-        sessions[lookup_key] = client
+        sessions[lookup_key] = runtime_client
         _touch(lookup_key)
     # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
     # bool() を使うことで空文字列 ("") も False になり、if existing_session_id: 分岐と整合する。
-    return client, bool(existing_session_id)
+    return runtime_client, bool(existing_session_id)
 
 
 # ── Claude 呼び出し ────────────────────────────────────────────────
 
 
-async def ask_claude(client: ClaudeSDKClient, prompt: str) -> tuple[str, dict | None, str | None]:
-    """Claude に質問して (応答テキスト, usage_dict_or_None, claude_session_id) を返す。"""
+async def ask_claude(client, prompt: str) -> tuple[str, dict | None, str | None]:
+    """runtime に質問して (応答テキスト, usage_dict_or_None, session_id) を返す。"""
+    if isinstance(client, CodexRuntimeSession):
+        result = await client.ask(prompt)
+        return result.text, result.usage, result.runtime_session_id
+
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
 
@@ -161,11 +205,20 @@ async def ask_claude(client: ClaudeSDKClient, prompt: str) -> tuple[str, dict | 
     return "".join(parts), usage, claude_session_id
 
 
-async def stream_claude(client: ClaudeSDKClient, prompt: str):
+async def stream_claude(client, prompt: str):
     """
-    Claude の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
-    最後に (None, usage_dict_or_None, claude_session_id) のタプルを 1 回だけ yield する。
+    runtime の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
+    最後に (None, usage_dict_or_None, session_id) のタプルを 1 回だけ yield する。
     """
+    if isinstance(client, CodexRuntimeSession):
+        log.debug("codex.query.start", prompt_length=len(prompt))
+        async for item in client.stream(prompt):
+            if isinstance(item, RuntimeResult):
+                yield (None, item.usage, item.runtime_session_id)
+            else:
+                yield item
+        return
+
     log.debug("sdk.query.start", prompt_length=len(prompt))
     await client.query(prompt)
     usage: dict | None = None

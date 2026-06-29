@@ -714,7 +714,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{}},true);
   renderSidebar();
 }
 
@@ -801,12 +801,23 @@ function renderForm(type,id,p,isNew){
 
   // MODEL ID
   const mb=mkBlock(false);
-  mb.appendChild(mkLabel('MODEL ID（Claude モデル ID）'));
+  mb.appendChild(mkLabel('MODEL ID（provider 側モデル ID）'));
   const mi=document.createElement('input');
   mi.className='field-input';mi.type='text';mi.id='f-model';
-  mi.placeholder='例: claude-sonnet-4-5-20241022';
+  mi.placeholder='例: cc/claude-sonnet-4-6 / gpt-5.1-codex';
   mi.value=p.model||'';
   mb.appendChild(mi);grid.appendChild(mb);
+
+  // PROVIDER
+  const providerBlock=mkBlock(false);
+  providerBlock.appendChild(mkLabel('PROVIDER（runtime SDK）'));
+  const providerSelect=document.createElement('select');
+  providerSelect.className='field-input';providerSelect.id='f-provider';
+  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor SDK (planned)'],['gemini','Gemini (planned)']]
+    .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
+  providerSelect.value=p.provider||'claude';
+  providerSelect.addEventListener('change',markDirty);
+  providerBlock.appendChild(providerSelect);grid.appendChild(providerBlock);
 
   // CWD（行 1 の中央列。長いパスはホバーでフルを表示できる）
   const cb=mkBlock(false);
@@ -1026,6 +1037,23 @@ function renderForm(type,id,p,isNew){
   mct.addEventListener('input',function(){validateMcp();autoResizeTextarea(mct);});
   mcb.appendChild(mct);grid.appendChild(mcb);
 
+  // PROVIDER CONFIGS (full)
+  const pcb=mkBlock(true);
+  pcb.appendChild(mkLabel('PROVIDER / CLAUDE EXT CONFIGS（JSON / 保存保持用）'));
+  const pcGrid=document.createElement('div');
+  pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
+  [['plugins','f-plugins-config'],['skills','f-skills-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config']].forEach(function(pair){
+    const name=pair[0], id=pair[1];
+    const wrap=document.createElement('div');
+    const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=name.toUpperCase();
+    const ta=document.createElement('textarea');
+    ta.className='field-input';ta.id=id;
+    ta.value=JSON.stringify(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name],null,2);
+    ta.addEventListener('input',function(){autoResizeTextarea(ta);markDirty();});
+    wrap.appendChild(lbl);wrap.appendChild(ta);pcGrid.appendChild(wrap);
+  });
+  pcb.appendChild(pcGrid);grid.appendChild(pcb);
+
   // ── MEMORY section ────────────────────────────────────
   grid.appendChild(mkSection('Memory'));
 
@@ -1124,6 +1152,11 @@ function renderForm(type,id,p,isNew){
   renderDeny();renderPf();
   // MCP textarea を内容量に合わせて初期表示時に展開する (要素を panel に attach した後でないと scrollHeight が 0)
   autoResizeTextarea(document.getElementById('f-mcp'));
+  autoResizeTextarea(document.getElementById('f-plugins-config'));
+  autoResizeTextarea(document.getElementById('f-skills-config'));
+  autoResizeTextarea(document.getElementById('f-codex-config'));
+  autoResizeTextarea(document.getElementById('f-cursor-config'));
+  autoResizeTextarea(document.getElementById('f-gemini-config'));
   clearDirty();
 }
 
@@ -1330,6 +1363,13 @@ document.addEventListener('keydown',function(e){
 });
 
 function collectPreset(){
+  function parseJsonField(id,fallback){
+    const el=document.getElementById(id);
+    if(!el)return fallback;
+    const raw=(el.value||'').trim();
+    if(!raw)return fallback;
+    return JSON.parse(raw);
+  }
   const thinkingVal=(document.getElementById('f-thinking')||{}).value||'';
   const budgetRaw=(document.getElementById('f-thinking-budget')||{}).value||'';
   const budgetParsed=budgetRaw.trim()?parseInt(budgetRaw,10):NaN;
@@ -1344,6 +1384,7 @@ function collectPreset(){
   else if(ssRaw==='__empty__'){ssVal=[];}
   else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
   return{
+    provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
@@ -1361,12 +1402,19 @@ function collectPreset(){
     effort:effortVal||null,
     allow_cwd_override:!!(document.getElementById('cwd-ov-on')&&document.getElementById('cwd-ov-on').classList.contains('active')),
     setting_sources:ssVal,
+    plugins:parseJsonField('f-plugins-config',[]),
+    skills:parseJsonField('f-skills-config',null),
+    codex:parseJsonField('f-codex-config',{}),
+    cursor:parseJsonField('f-cursor-config',{}),
+    gemini:parseJsonField('f-gemini-config',{}),
   };
 }
 
 async function handleSave(){
   if(!validateMcp()){showErr('mcp_servers の JSON が不正です');return;}
-  const p=collectPreset();
+  let p;
+  try{p=collectPreset();}
+  catch(e){showErr('provider / plugins / skills 設定の JSON が不正です: '+e.message);return;}
   try{
     if(cur.type==='defaults'){
       await api('/admin/defaults',{method:'PUT',body:JSON.stringify(p)});
