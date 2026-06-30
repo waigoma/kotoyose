@@ -26,6 +26,7 @@ from .runtime.base import RuntimeResult
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.codex import CodexRuntimeSession, build_codex_session
 from .runtime.cursor import CursorRuntimeSession, build_cursor_session
+from .runtime.gemini import GeminiRuntimeSession, build_gemini_session
 
 # { 会話キー: 接続済みの RuntimeSession }
 sessions: dict[str, object] = {}
@@ -156,6 +157,21 @@ async def get_or_resume_client(
         )
         return client, bool(existing_session_id)
 
+    if provider == "gemini":
+        existing_session_id = None
+        if lookup_key:
+            existing_session_id = await lookup_runtime_session(lookup_key, provider="gemini")
+        client = build_gemini_session(preset, cwd_override, existing_session_id)
+        if lookup_key:
+            sessions[lookup_key] = client
+            _touch(lookup_key)
+        log.info(
+            "session.gemini.created",
+            conversation_key=lookup_key or "first",
+            resumed=bool(existing_session_id),
+        )
+        return client, bool(existing_session_id)
+
     if provider != "claude":
         raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
 
@@ -199,7 +215,7 @@ async def get_or_resume_client(
 
 async def ask_claude(client, prompt: str) -> tuple[str, dict | None, str | None]:
     """runtime に質問して (応答テキスト, usage_dict_or_None, session_id) を返す。"""
-    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession)):
+    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
         result = await client.ask(prompt)
         return result.text, result.usage, result.runtime_session_id
 
@@ -226,7 +242,7 @@ async def stream_claude(client, prompt: str):
     runtime の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
     最後に (None, usage_dict_or_None, session_id) のタプルを 1 回だけ yield する。
     """
-    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession)):
+    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
         log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
         async for item in client.stream(prompt):
             if isinstance(item, RuntimeResult):

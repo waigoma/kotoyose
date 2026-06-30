@@ -813,7 +813,7 @@ function renderForm(type,id,p,isNew){
   providerBlock.appendChild(mkLabel('PROVIDER（runtime SDK）'));
   const providerSelect=document.createElement('select');
   providerSelect.className='field-input';providerSelect.id='f-provider';
-  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini (planned)']]
+  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini CLI']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
   providerSelect.value=p.provider||'claude';
   providerSelect.addEventListener('change',markDirty);

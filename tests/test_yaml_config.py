@@ -918,7 +918,7 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
     assert preset.gemini["mode"] == "cli"
 
 
-@pytest.mark.parametrize("provider", ["codex", "cursor"])
+@pytest.mark.parametrize("provider", ["codex", "cursor", "gemini"])
 def test_build_options_rejects_non_claude_provider(tmp_path, provider):
     """ClaudeAgentOptions factory は Claude provider 専用。"""
     yaml_content = textwrap.dedent("""
