@@ -88,6 +88,24 @@ models:
       #   reasoning.effort: high
     deny: []  # Codex の tool 制御は codex 側 sandbox / config を使う
 
+  # ── Cursor プリセット ───────────────────────────────────────────────
+  # cursor-agent CLI (`cursor-agent -p --output-format stream-json`) を
+  # runtime provider として使う。Cursor にログイン済みのローカル CLI が PATH 上に必要。
+  cursor-coding:
+    provider: cursor
+    model: gpt-5.1
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cursor:
+      output_format: stream-json
+      stream_partial_output: true
+      force: false
+      # command: cursor-agent
+      # args: []
+      # options:
+      #   max-turns: 20
+    deny: []  # Cursor の tool 制御は cursor-agent 側の設定 / CLI option を使う
+
   # ── Secretary プリセット ──────────────────────────────────────────────
   # secretary-chat: 対話型 AI secretary。persona → 原則 → ユーザー情報 → 動的メモリの順に読み込む
   secretary-chat:

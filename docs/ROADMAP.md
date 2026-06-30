@@ -81,3 +81,4 @@ vision: |
   - related: docs/features/multi-runtime-provider.md
   - spec: docs/superpowers/specs/2026-06-29-multi-runtime-provider-design.md
   - 方針: OpenAI 互換 API と control plane は維持し、実行層だけ RuntimeProvider adapter 化する
+  - 進捗: Claude adapter / Codex CLI adapter / Cursor Agent CLI adapter を実装

@@ -125,7 +125,7 @@ class ModelPreset(BaseModel):
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
 
-    # provider 固有設定。初期実装では codex を PoC 対象にし、cursor/gemini は
+    # provider 固有設定。codex / cursor は CLI adapter が参照し、gemini は
     # admin round-trip で落とさないための保存領域として先に確保する。
     codex: dict[str, object] = Field(default_factory=dict)
     cursor: dict[str, object] = Field(default_factory=dict)

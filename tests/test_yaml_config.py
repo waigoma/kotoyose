@@ -918,19 +918,20 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
     assert preset.gemini["mode"] == "cli"
 
 
-def test_build_options_rejects_non_claude_provider(tmp_path):
+@pytest.mark.parametrize("provider", ["codex", "cursor"])
+def test_build_options_rejects_non_claude_provider(tmp_path, provider):
     """ClaudeAgentOptions factory は Claude provider 専用。"""
     yaml_content = textwrap.dedent("""
         models:
-          codex-coding:
-            provider: codex
-            model: gpt-5.1-codex
-    """)
+          runtime-model:
+            provider: {provider}
+            model: test-model
+    """).format(provider=provider)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config):
         with pytest.raises(ValueError) as exc:
-            build_options("codex-coding")
-    assert "provider='codex'" in str(exc.value)
+            build_options("runtime-model")
+    assert f"provider='{provider}'" in str(exc.value)

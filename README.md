@@ -1,6 +1,6 @@
 # Agent Harness Server
 
-Claude Agent SDK / Codex CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Claude Agent SDK / Codex CLI / Cursor Agent CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ## エンドポイント一覧
@@ -25,6 +25,8 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 - Python 3.11 以上
 - `claude` CLI が同じマシンに入っていて、Max サブスクにログイン済みであること  
   (SDK は CLI の認証情報をそのまま使うので API キーは不要)
+- `provider: codex` を使う場合は `codex` CLI が PATH 上にあり、ChatGPT 認証済みであること
+- `provider: cursor` を使う場合は `cursor-agent` CLI が PATH 上にあり、Cursor 認証済みであること
 
 ## セットアップ
 
@@ -129,10 +131,22 @@ models:
     codex:
       sandbox: workspace-write
       skip_git_repo_check: false
+
+  cursor-coding:
+    provider: cursor
+    model: gpt-5.1
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cursor:
+      output_format: stream-json
+      stream_partial_output: true
+      force: false
 ```
 
 `provider: codex` はローカルの `codex exec --json` を subprocess で呼び出します。
 PATH 上に `codex` CLI があり、ChatGPT 認証済みであることが前提です。
+`provider: cursor` はローカルの `cursor-agent -p --output-format stream-json --workspace <cwd>` を subprocess で呼び出します。
+PATH 上に `cursor-agent` CLI があり、Cursor 認証済みであることが前提です。
 
 変更後はサーバーを再起動するか、`POST /admin/reload` で即時反映できます。
 
