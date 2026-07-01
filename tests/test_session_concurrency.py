@@ -59,8 +59,8 @@ async def test_concurrent_same_key_creates_two_clients_documented_race():
         patch("harness.session.ClaudeSDKClient", side_effect=fake_ctor),
     ):
         results = await asyncio.gather(
-            get_or_resume_client("conv:race", "cc/claude-sonnet-4-6"),
-            get_or_resume_client("conv:race", "cc/claude-sonnet-4-6"),
+            get_or_resume_client("conv:race", "cc/claude-sonnet-5"),
+            get_or_resume_client("conv:race", "cc/claude-sonnet-5"),
         )
 
     # 二重生成: 現状の race の結果として SDK Client は 2 つ作られる
@@ -87,9 +87,9 @@ async def test_concurrent_after_first_lands_subsequent_is_cache_hit():
         patch("harness.session.ClaudeSDKClient", return_value=fake_client),
     ):
         # 1 件目 — sessions に登録される
-        c1, _ = await get_or_resume_client("conv:sequential", "cc/claude-sonnet-4-6")
+        c1, _ = await get_or_resume_client("conv:sequential", "cc/claude-sonnet-5")
         # 2 件目 — cache hit
-        c2, was_resumed = await get_or_resume_client("conv:sequential", "cc/claude-sonnet-4-6")
+        c2, was_resumed = await get_or_resume_client("conv:sequential", "cc/claude-sonnet-5")
 
     assert c1 is c2
     assert was_resumed is False  # cache hit

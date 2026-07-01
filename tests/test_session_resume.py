@@ -38,7 +38,7 @@ async def test_resume_option_injected_when_session_exists():
         patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
 
     assert len(captured_options) == 1
     assert getattr(captured_options[0], "resume", None) == "sess_xyz"
@@ -60,7 +60,7 @@ async def test_no_resume_when_no_existing_session():
         patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        client, was_resumed = await get_or_resume_client("brand-new:key", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("brand-new:key", "cc/claude-sonnet-5")
 
     assert len(captured_options) == 1
     assert getattr(captured_options[0], "resume", None) is None
@@ -78,7 +78,7 @@ async def test_no_lookup_when_lookup_key_is_none():
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
-        await get_or_resume_client(None, "cc/claude-sonnet-4-6")
+        await get_or_resume_client(None, "cc/claude-sonnet-5")
     lookup_mock.assert_not_awaited()
 
 
@@ -90,7 +90,7 @@ async def test_in_memory_cache_hit_skips_lookup():
 
     lookup_mock = AsyncMock(return_value="ignored")
     with patch("harness.session.lookup_session", new=lookup_mock):
-        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
 
     assert client is cached_client
     assert was_resumed is False  # cache hit は resumed ではない
@@ -109,7 +109,7 @@ async def test_does_not_upsert_session_at_connect():
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
-        await get_or_resume_client("airi:default", "cc/claude-sonnet-4-6")
+        await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
     upsert_mock.assert_not_awaited()
 
 
@@ -128,7 +128,7 @@ async def test_empty_string_session_id_treated_as_no_resume():
         patch("harness.session.lookup_session", new=AsyncMock(return_value="")),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        client, was_resumed = await get_or_resume_client("buggy:key", "cc/claude-sonnet-4-6")
+        client, was_resumed = await get_or_resume_client("buggy:key", "cc/claude-sonnet-5")
 
     assert getattr(captured_options[0], "resume", None) is None
     assert was_resumed is False

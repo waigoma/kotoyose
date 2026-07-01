@@ -19,13 +19,14 @@ defaults:
 
   # Thinking / effort 設定 (任意; 省略時は SDK のデフォルト):
   #   thinking:
-  #     adaptive  → Opus 4.6+ / Sonnet 4.6 推奨。Claude が思考量を自動決定。
-  #     enabled   → 旧形式の固定 budget。thinking_budget_tokens も指定要。
+  #     adaptive  → Opus 4.6+ / Sonnet 4.6+ 推奨。Claude が思考量を自動決定。
+  #     enabled   → 旧形式の固定 budget。Sonnet 5 では 400 になるため使用不可。
   #     disabled  → Haiku 4.5 など adaptive 非対応モデル向け。
   #   thinking_budget_tokens: thinking="enabled" のときのみ必須。
   #   effort:
   #     low | medium | high | xhigh | max
   #     xhigh は Opus 4.7 で追加 (high と max の間)。
+  #     Sonnet 5 / Opus 4.8 / Opus 4.7 / Opus 4.6 / Sonnet 4.6 で使用可能。
   #     Haiku 4.5 / Sonnet 4.5 は effort 非対応。
   # thinking: adaptive
   # effort: high
@@ -33,7 +34,7 @@ defaults:
 models:
   harness-chat:
     provider: claude
-    model: claude-sonnet-4-6  # Claude モデル ID (省略時は SDK デフォルト)
+    model: claude-sonnet-5  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/harness-workspace
     # memory-service との連携設定:
     # memory_enabled: true   # この preset で memory_hook を発火させたい場合は true
@@ -163,7 +164,7 @@ models:
       memory_retrieve:          # 構造化メモリ検索 (memory-service)
         type: http
         url: http://127.0.0.1:8100/mcp/
-    model: cc/claude-sonnet-4-6
+    model: cc/claude-sonnet-5
     # system_prompt_files の読み込み順:
     #   1. identity.md    → persona (immutable)
     #   2. principles.md  → 行動原則 (immutable)
@@ -197,7 +198,7 @@ models:
       memory_retrieve:          # 構造化メモリ検索 (memory-service)
         type: http
         url: http://127.0.0.1:8100/mcp/
-    model: cc/claude-sonnet-4-6  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
+    model: cc/claude-sonnet-5  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
     # system_prompt_files に refresh プロンプト自体をシステムプロンプトとして読み込む
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/memory/refresh.md
@@ -223,7 +224,7 @@ models:
       memory_retrieve:
         type: http
         url: http://127.0.0.1:8100/mcp/
-    model: cc/claude-sonnet-4-6
+    model: cc/claude-sonnet-5
     system_prompt_files:
     - ~/harness/secretary-workspace/prompts/identity.md
     - ~/harness/secretary-workspace/prompts/principles.md
@@ -266,7 +267,7 @@ models:
     memory_force: false
     memory_sender: null
     memory_source: null
-    model: cc/claude-sonnet-4-6
+    model: cc/claude-sonnet-5
     setting_sources: null
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
@@ -288,7 +289,7 @@ models:
     - Bash(wget*)
     - Write(/etc/*)
     - Write(/var/*)
-    model: cc/claude-sonnet-4-6  # DAG 分解は推論が重い; sonnet で品質確保
+    model: cc/claude-sonnet-5  # DAG 分解は推論が重い; sonnet で品質確保
     thinking: null               # adaptive (推論向き)。haiku 系に下げる場合は disabled 必須
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
@@ -306,7 +307,7 @@ models:
   #                    他 preset は false のまま (誤送信を 400 で検知)。
   #   cwd: ~/harness-workspace
   #                 — fallback (通常は request cwd で上書きされる)。
-  #   model: cc/claude-sonnet-4-6
+  #   model: cc/claude-sonnet-5
   #                 — 他 preset と統一。config.yml でいつでも変更可。
   #   deny           — 破壊的操作とシステムファイル書き込みのみ拒否。開発に必要な操作は通す。
   #
@@ -317,7 +318,7 @@ models:
     setting_sources: [user, project]
     allow_cwd_override: true
     cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
-    model: cc/claude-sonnet-4-6
+    model: cc/claude-sonnet-5
     deny:
     - "Bash(rm -rf*)"
     - "Write(/etc/*)"
@@ -345,7 +346,7 @@ models:
       # task_hub:                # AI Task Hub MCP server
       #   type: http             # Phase 0.3 で MCP server が立ち上がってから有効化
       #   url: http://127.0.0.1:8200/mcp/
-    model: cc/claude-sonnet-4-6
+    model: cc/claude-sonnet-5
     system_prompt_files:
     - ~/harness/secretary-workspace/prompts/identity.md
     - ~/harness/secretary-workspace/prompts/principles.md
@@ -356,7 +357,7 @@ models:
   # --- skills 束の使用例 (plugins=パス読み込み / skills=名前フィルタ) ---
   # dev-example:
   #   bare: true
-  #   model: cc/claude-sonnet-4-6
+  #   model: cc/claude-sonnet-5
   #   plugins:
   #     - /home/user/programming/agent-harness-server/skills/example-bundle
   #   skills: ["hello-harness"]   # "all" で束の全 skill を有効化

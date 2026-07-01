@@ -576,7 +576,7 @@ def test_thinking_none_omits_options(tmp_path):
     yaml_content = textwrap.dedent("""
         models:
           plain-model:
-            model: claude-sonnet-4-6
+            model: claude-sonnet-5
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
@@ -668,7 +668,7 @@ def test_yaml_load_auto_migrates_url_without_type(tmp_path, capfd):
         """
         models:
           legacy:
-            model: claude-sonnet-4-6
+            model: claude-sonnet-5
             mcp_servers:
               ai-task-hub:
                 url: http://localhost:8200/mcp
@@ -717,7 +717,7 @@ def test_task_hub_task_agent_preset(tmp_path):
           task-hub-task-agent:
             bare: true
             cwd: ~/harness/taskhub-workspace
-            model: cc/claude-sonnet-4-6
+            model: cc/claude-sonnet-5
             allow_cwd_override: false
             mcp_servers:
               ai-task-hub:
@@ -727,7 +727,7 @@ def test_task_hub_task_agent_preset(tmp_path):
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("task-hub-task-agent")
-    assert preset.model == "cc/claude-sonnet-4-6"
+    assert preset.model == "cc/claude-sonnet-5"
     assert "ai-task-hub" in preset.mcp_servers
     assert preset.allow_cwd_override is False
     assert preset.bare is True

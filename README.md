@@ -115,7 +115,7 @@ defaults:
 models:
   harness-chat:
     provider: claude
-    model: claude-sonnet-4-6      # Claude モデル ID
+    model: claude-sonnet-5        # Claude モデル ID
     cwd: ~/harness-workspace
     deny:
       - "Bash(rm -rf*)"

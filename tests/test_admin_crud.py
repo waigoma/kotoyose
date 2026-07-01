@@ -243,7 +243,7 @@ def test_create_model_rejects_url_without_type(isolated_config):
     res = client.post("/admin/models", json={
         "model_id": "broken",
         "preset": {
-            "model": "claude-sonnet-4-6",
+            "model": "claude-sonnet-5",
             "bare": True,
             "cwd": "/tmp",
             "mcp_servers": {
@@ -262,7 +262,7 @@ def test_create_model_with_memory_source(isolated_config):
     res = client.post("/admin/models", json={
         "model_id": "airi-preset",
         "preset": {
-            "model": "claude-sonnet-4-6",
+            "model": "claude-sonnet-5",
             "bare": True,
             "cwd": "/tmp",
             "memory_enabled": True,
@@ -280,7 +280,7 @@ def test_create_model_accepts_arbitrary_memory_source(isolated_config):
     res = client.post("/admin/models", json={
         "model_id": "custom-source",
         "preset": {
-            "model": "claude-sonnet-4-6",
+            "model": "claude-sonnet-5",
             "memory_source": "preset:airi",
         },
     })
@@ -574,7 +574,7 @@ def test_create_model_with_allow_cwd_override(isolated_config):
     res = client.post("/admin/models", json={
         "model_id": "coding",
         "preset": {
-            "model": "cc/claude-sonnet-4-6",
+            "model": "cc/claude-sonnet-5",
             "bare": False,
             "cwd": "/tmp",
             "allow_cwd_override": True,

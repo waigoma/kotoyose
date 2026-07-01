@@ -61,7 +61,7 @@ def test_coding_preset_loaded_from_yaml(tmp_path):
             allow_cwd_override: true
             setting_sources: [user, project]
             cwd: ~/harness-workspace
-            model: cc/claude-sonnet-4-6
+            model: cc/claude-sonnet-5
             deny:
               - "Bash(rm -rf*)"
               - "Write(/etc/*)"

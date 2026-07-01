@@ -82,3 +82,6 @@ vision: |
   - spec: docs/superpowers/specs/2026-06-29-multi-runtime-provider-design.md
   - 方針: OpenAI 互換 API と control plane は維持し、実行層だけ RuntimeProvider adapter 化する
   - 成果: Claude adapter / Codex CLI adapter / Cursor Agent CLI adapter / Gemini CLI adapter / Antigravity CLI adapter を実装
+- [x] Claude Sonnet 5 対応確認と設定例更新 ✅ 2026-07-01
+  - related: docs/features/claude-sonnet-5-update.md
+  - 成果: `claude-agent-sdk 0.2.110` と Claude Code `2.1.197` が最新要件を満たすことを確認し、設定例を `claude-sonnet-5` へ更新

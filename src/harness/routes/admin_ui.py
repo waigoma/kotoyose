@@ -804,7 +804,7 @@ function renderForm(type,id,p,isNew){
   mb.appendChild(mkLabel('MODEL ID（provider 側モデル ID）'));
   const mi=document.createElement('input');
   mi.className='field-input';mi.type='text';mi.id='f-model';
-  mi.placeholder='例: cc/claude-sonnet-4-6 / gpt-5.1-codex';
+  mi.placeholder='例: cc/claude-sonnet-5 / gpt-5.1-codex';
   mi.value=p.model||'';
   mb.appendChild(mi);grid.appendChild(mb);
 

@@ -401,7 +401,7 @@ def test_create_model_with_fixed_conversation_key(clean_admin):
         json={
             "model_id": "airi-test",
             "preset": {
-                "model": "claude-sonnet-4-6",
+                "model": "claude-sonnet-5",
                 "bare": True,
                 "cwd": "/tmp",
                 "deny": [],
