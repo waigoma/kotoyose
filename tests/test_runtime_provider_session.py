@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from harness.config import HarnessConfig, ModelPreset
+from harness.runtime.antigravity import AntigravityRuntimeSession
 from harness.runtime.cursor import CursorRuntimeSession
 from harness.runtime.gemini import GeminiRuntimeSession
 from harness.session import get_or_resume_client, session_last_used, sessions
@@ -76,3 +77,32 @@ async def test_get_or_resume_client_builds_gemini_runtime_session(tmp_path):
     assert was_resumed is True
     lookup.assert_awaited_once_with("conv:gemini", provider="gemini")
     assert sessions["conv:gemini"] is client
+
+
+@pytest.mark.asyncio
+async def test_get_or_resume_client_builds_antigravity_runtime_session(tmp_path):
+    """provider=antigravity は runtime_session_id を AntigravityRuntimeSession に resume する。"""
+    config = HarnessConfig(
+        models={
+            "antigravity-coding": ModelPreset(
+                provider="antigravity",
+                model="Gemini 3.5 Flash (High)",
+                cwd=str(tmp_path),
+                antigravity={"print_timeout": "30s"},
+            )
+        }
+    )
+
+    lookup = AsyncMock(return_value="conv_abc")
+    with (
+        patch("harness.session.get_config", return_value=config),
+        patch("harness.session.lookup_runtime_session", new=lookup),
+    ):
+        client, was_resumed = await get_or_resume_client("conv:antigravity", "antigravity-coding")
+
+    assert isinstance(client, AntigravityRuntimeSession)
+    assert client.provider == "antigravity"
+    assert client.session_id == "conv_abc"
+    assert was_resumed is True
+    lookup.assert_awaited_once_with("conv:antigravity", provider="antigravity")
+    assert sessions["conv:antigravity"] is client

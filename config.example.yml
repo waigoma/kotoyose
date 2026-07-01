@@ -4,7 +4,7 @@
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
 defaults:
-  provider: claude                # claude | codex | cursor | gemini
+  provider: claude                # claude | codex | cursor | gemini | antigravity
   # どのモデルにも一致しない場合のデフォルト設定
   # bare: true がデフォルト → CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
   # 全てこの config.yml で明示的に制御する
@@ -123,6 +123,26 @@ models:
       # options:
       #   raw-output: true
     deny: []  # Gemini の tool 制御は gemini 側 policy / approval-mode / sandbox を使う
+
+  # ── Antigravity プリセット ───────────────────────────────────────────
+  # Antigravity CLI (`agy --print`) を runtime provider として使う。
+  # Google AI Pro / Ultra など個人サブスク枠では Gemini CLI よりこちらを推奨。
+  antigravity-coding:
+    provider: antigravity
+    model: "Gemini 3.5 Flash (High)"
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    antigravity:
+      print_timeout: 5m0s
+      dangerously_skip_permissions: false
+      sandbox: false
+      # command: agy
+      # args: []
+      # project: <antigravity-project-id>
+      # conversation: <conversation-id>
+      # options:
+      #   log-file: /tmp/agy.log
+    deny: []  # Antigravity の tool 制御は agy 側 permission / sandbox を使う
 
   # ── Secretary プリセット ──────────────────────────────────────────────
   # secretary-chat: 対話型 AI secretary。persona → 原則 → ユーザー情報 → 動的メモリの順に読み込む

@@ -714,7 +714,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{}},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
 }
 
@@ -813,7 +813,7 @@ function renderForm(type,id,p,isNew){
   providerBlock.appendChild(mkLabel('PROVIDER（runtime SDK）'));
   const providerSelect=document.createElement('select');
   providerSelect.className='field-input';providerSelect.id='f-provider';
-  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini CLI']]
+  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
   providerSelect.value=p.provider||'claude';
   providerSelect.addEventListener('change',markDirty);
@@ -1042,7 +1042,7 @@ function renderForm(type,id,p,isNew){
   pcb.appendChild(mkLabel('PROVIDER / CLAUDE EXT CONFIGS（JSON / 保存保持用）'));
   const pcGrid=document.createElement('div');
   pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
-  [['plugins','f-plugins-config'],['skills','f-skills-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config']].forEach(function(pair){
+  [['plugins','f-plugins-config'],['skills','f-skills-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config'],['antigravity','f-antigravity-config']].forEach(function(pair){
     const name=pair[0], id=pair[1];
     const wrap=document.createElement('div');
     const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=name.toUpperCase();
@@ -1157,6 +1157,7 @@ function renderForm(type,id,p,isNew){
   autoResizeTextarea(document.getElementById('f-codex-config'));
   autoResizeTextarea(document.getElementById('f-cursor-config'));
   autoResizeTextarea(document.getElementById('f-gemini-config'));
+  autoResizeTextarea(document.getElementById('f-antigravity-config'));
   clearDirty();
 }
 
@@ -1407,6 +1408,7 @@ function collectPreset(){
     codex:parseJsonField('f-codex-config',{}),
     cursor:parseJsonField('f-cursor-config',{}),
     gemini:parseJsonField('f-gemini-config',{}),
+    antigravity:parseJsonField('f-antigravity-config',{}),
   };
 }
 

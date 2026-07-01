@@ -77,8 +77,8 @@ vision: |
   - 成果: ModelPreset 2 フィールド追加、body cwd plumbing、admin UI round-trip 対応、テスト 231 pass (+27)
 
 ## Phase 8: Multi Runtime Provider
-- [x] preset 単位で Claude / Codex / Cursor / Gemini の runtime provider を選択可能にする ✅ 2026-06-30
+- [x] preset 単位で Claude / Codex / Cursor / Gemini / Antigravity の runtime provider を選択可能にする ✅ 2026-07-01
   - related: docs/features/multi-runtime-provider.md
   - spec: docs/superpowers/specs/2026-06-29-multi-runtime-provider-design.md
   - 方針: OpenAI 互換 API と control plane は維持し、実行層だけ RuntimeProvider adapter 化する
-  - 成果: Claude adapter / Codex CLI adapter / Cursor Agent CLI adapter / Gemini CLI adapter を実装
+  - 成果: Claude adapter / Codex CLI adapter / Cursor Agent CLI adapter / Gemini CLI adapter / Antigravity CLI adapter を実装

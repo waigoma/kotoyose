@@ -906,6 +906,9 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
               runtime: local
             gemini:
               mode: cli
+            antigravity:
+              command: agy
+              print_timeout: 30s
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
@@ -916,9 +919,11 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
     assert preset.codex["sandbox"] == "workspace-write"
     assert preset.cursor["runtime"] == "local"
     assert preset.gemini["mode"] == "cli"
+    assert preset.antigravity["command"] == "agy"
+    assert preset.antigravity["print_timeout"] == "30s"
 
 
-@pytest.mark.parametrize("provider", ["codex", "cursor", "gemini"])
+@pytest.mark.parametrize("provider", ["codex", "cursor", "gemini", "antigravity"])
 def test_build_options_rejects_non_claude_provider(tmp_path, provider):
     """ClaudeAgentOptions factory は Claude provider 専用。"""
     yaml_content = textwrap.dedent("""

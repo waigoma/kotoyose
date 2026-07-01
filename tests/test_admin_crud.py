@@ -49,6 +49,7 @@ def test_create_model_with_provider_configs(isolated_config):
             "codex": {"sandbox": "workspace-write", "reasoning_effort": "high"},
             "cursor": {"runtime": "local"},
             "gemini": {"mode": "cli"},
+            "antigravity": {"command": "agy"},
         },
     })
     assert res.status_code == 200
@@ -58,6 +59,7 @@ def test_create_model_with_provider_configs(isolated_config):
     assert saved["codex"]["sandbox"] == "workspace-write"
     assert saved["cursor"]["runtime"] == "local"
     assert saved["gemini"]["mode"] == "cli"
+    assert saved["antigravity"]["command"] == "agy"
 
 
 def test_create_model_duplicate_returns_409(isolated_config):
@@ -191,12 +193,14 @@ def test_admin_ui_contains_provider_round_trip_fields(isolated_config):
     assert "f-codex-config" in body
     assert "f-cursor-config" in body
     assert "f-gemini-config" in body
+    assert "f-antigravity-config" in body
     assert "f-plugins-config" in body
     assert "f-skills-config" in body
     assert "provider:" in body
     assert "codex:" in body
     assert "cursor:" in body
     assert "gemini:" in body
+    assert "antigravity:" in body
 
 
 # ── memory_enabled / memory_force CRUD ─────────────────────────────────

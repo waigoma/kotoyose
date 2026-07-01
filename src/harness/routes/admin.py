@@ -65,6 +65,7 @@ def _config_to_dict() -> dict[str, Any]:
             "codex": preset.codex,
             "cursor": preset.cursor,
             "gemini": preset.gemini,
+            "antigravity": preset.antigravity,
         }
 
     return {

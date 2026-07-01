@@ -22,6 +22,7 @@ from claude_agent_sdk import (
 from .config import build_options, get_config
 from .db import lookup_runtime_session, lookup_session, upsert_session
 from .logging_setup import log
+from .runtime.antigravity import AntigravityRuntimeSession, build_antigravity_session
 from .runtime.base import RuntimeResult
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.codex import CodexRuntimeSession, build_codex_session
@@ -172,6 +173,21 @@ async def get_or_resume_client(
         )
         return client, bool(existing_session_id)
 
+    if provider == "antigravity":
+        existing_session_id = None
+        if lookup_key:
+            existing_session_id = await lookup_runtime_session(lookup_key, provider="antigravity")
+        client = build_antigravity_session(preset, cwd_override, existing_session_id)
+        if lookup_key:
+            sessions[lookup_key] = client
+            _touch(lookup_key)
+        log.info(
+            "session.antigravity.created",
+            conversation_key=lookup_key or "first",
+            resumed=bool(existing_session_id),
+        )
+        return client, bool(existing_session_id)
+
     if provider != "claude":
         raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
 
@@ -215,7 +231,7 @@ async def get_or_resume_client(
 
 async def ask_claude(client, prompt: str) -> tuple[str, dict | None, str | None]:
     """runtime に質問して (応答テキスト, usage_dict_or_None, session_id) を返す。"""
-    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
+    if isinstance(client, (AntigravityRuntimeSession, CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
         result = await client.ask(prompt)
         return result.text, result.usage, result.runtime_session_id
 
@@ -242,7 +258,7 @@ async def stream_claude(client, prompt: str):
     runtime の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
     最後に (None, usage_dict_or_None, session_id) のタプルを 1 回だけ yield する。
     """
-    if isinstance(client, (CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
+    if isinstance(client, (AntigravityRuntimeSession, CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
         log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
         async for item in client.stream(prompt):
             if isinstance(item, RuntimeResult):

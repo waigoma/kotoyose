@@ -1,6 +1,6 @@
 # Agent Harness Server
 
-Claude Agent SDK / Codex CLI / Cursor Agent CLI / Gemini CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Claude Agent SDK / Codex CLI / Cursor Agent CLI / Gemini CLI / Antigravity CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ## エンドポイント一覧
@@ -28,6 +28,7 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 - `provider: codex` を使う場合は `codex` CLI が PATH 上にあり、ChatGPT 認証済みであること
 - `provider: cursor` を使う場合は `cursor-agent` CLI が PATH 上にあり、Cursor 認証済みであること
 - `provider: gemini` を使う場合は `gemini` CLI が PATH 上にあり、Google / Gemini CLI 認証済みであること
+- `provider: antigravity` を使う場合は `agy` CLI が PATH 上にあり、Antigravity 認証済みであること
 
 ## セットアップ
 
@@ -152,6 +153,16 @@ models:
       output_format: stream-json
       skip_trust: true
       approval_mode: plan
+
+  antigravity-coding:
+    provider: antigravity
+    model: "Gemini 3.5 Flash (High)"
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    antigravity:
+      print_timeout: 5m0s
+      dangerously_skip_permissions: false
+      sandbox: false
 ```
 
 `provider: codex` はローカルの `codex exec --json` を subprocess で呼び出します。
@@ -161,6 +172,9 @@ PATH 上に `cursor-agent` CLI があり、Cursor 認証済みであることが
 `provider: gemini` はローカルの `gemini --prompt <prompt> --output-format stream-json` を subprocess で呼び出します。
 PATH 上に `gemini` CLI があり、Google / Gemini CLI 認証済みであることが前提です。
 headless 実行では workspace trust が必要なため、例では `gemini.skip_trust: true` を明示しています。
+`provider: antigravity` はローカルの `agy --print <prompt>` を subprocess で呼び出します。
+Google AI Pro / Ultra など個人サブスク枠では、Gemini CLI より Antigravity CLI の利用を推奨します。
+Antigravity CLI は現状 JSON stream 出力ではなく plain text 出力のため、streaming API では最終応答を 1 chunk として返します。
 
 変更後はサーバーを再起動するか、`POST /admin/reload` で即時反映できます。
 

@@ -59,7 +59,7 @@ MEMORY_SERVICE_TOKEN: str | None = os.environ.get("MEMORY_SERVICE_TOKEN") or Non
 
 
 class ModelPreset(BaseModel):
-    provider: Literal["claude", "codex", "cursor", "gemini"] = "claude"
+    provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     cwd: str = "~/harness-workspace"
@@ -125,10 +125,11 @@ class ModelPreset(BaseModel):
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
 
-    # provider 固有設定。codex / cursor / gemini の CLI adapter が参照する。
+    # provider 固有設定。codex / cursor / gemini / antigravity の CLI adapter が参照する。
     codex: dict[str, object] = Field(default_factory=dict)
     cursor: dict[str, object] = Field(default_factory=dict)
     gemini: dict[str, object] = Field(default_factory=dict)
+    antigravity: dict[str, object] = Field(default_factory=dict)
 
     @field_validator("cwd")
     @classmethod
