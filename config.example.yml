@@ -82,6 +82,9 @@ models:
     model: gpt-5.1-codex
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     codex:
       sandbox: workspace-write
       skip_git_repo_check: false
@@ -98,6 +101,9 @@ models:
     model: gpt-5.1
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     cursor:
       output_format: stream-json
       stream_partial_output: true
@@ -117,6 +123,9 @@ models:
     model: gemini-2.5-flash
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     gemini:
       output_format: stream-json
       skip_trust: true
@@ -136,6 +145,9 @@ models:
     model: "Gemini 3.5 Flash (High)"
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     antigravity:
       print_timeout: 5m0s
       dangerously_skip_permissions: false
@@ -324,6 +336,8 @@ models:
     bare: false
     setting_sources: [user, project]
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
     cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
     model: cc/claude-sonnet-5
     deny:

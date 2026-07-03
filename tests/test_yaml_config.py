@@ -940,3 +940,77 @@ def test_build_options_rejects_non_claude_provider(tmp_path, provider):
         with pytest.raises(ValueError) as exc:
             build_options("runtime-model")
     assert f"provider='{provider}'" in str(exc.value)
+
+
+# ── cwd_allowed_roots フィールド と検証 ─────────────────────────────────
+
+
+def test_cwd_allowed_roots_default_none():
+    """cwd_allowed_roots の既定値は None。"""
+    preset = ModelPreset()
+    assert preset.cwd_allowed_roots is None
+
+
+def test_cwd_allowed_roots_accepts_list():
+    """cwd_allowed_roots にリストを受け入れる。"""
+    preset = ModelPreset(cwd_allowed_roots=["~/harness-workspace", "/tmp"])
+    assert preset.cwd_allowed_roots == ["~/harness-workspace", "/tmp"]
+
+
+def test_allow_cwd_override_true_without_roots_raises_valueerror():
+    """allow_cwd_override=True かつ cwd_allowed_roots が None または空リストの場合は ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(allow_cwd_override=True, cwd_allowed_roots=None)
+    assert "cwd_allowed_roots" in str(exc.value)
+
+
+def test_allow_cwd_override_true_with_empty_roots_raises_valueerror():
+    """allow_cwd_override=True + cwd_allowed_roots=[] でも ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(allow_cwd_override=True, cwd_allowed_roots=[])
+    assert "cwd_allowed_roots" in str(exc.value)
+
+
+def test_allow_cwd_override_true_with_roots_ok():
+    """allow_cwd_override=True + cwd_allowed_roots=['path'] は valid。"""
+    preset = ModelPreset(allow_cwd_override=True, cwd_allowed_roots=["~/harness-workspace"])
+    assert preset.allow_cwd_override is True
+    assert preset.cwd_allowed_roots == ["~/harness-workspace"]
+
+
+def test_cwd_allowed_roots_loaded_from_yaml(tmp_path):
+    """cwd_allowed_roots が YAML から読み込まれる。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+            cwd_allowed_roots:
+              - ~/harness-workspace
+              - /tmp/worktrees
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("coding")
+    assert preset.cwd_allowed_roots == ["~/harness-workspace", "/tmp/worktrees"]
+
+
+def test_allow_cwd_override_true_without_roots_in_yaml_raises_valueerror(tmp_path):
+    """YAML で allow_cwd_override=True + cwd_allowed_roots なし → ロード時 ValueError。"""
+    from pydantic import ValidationError
+    yaml_content = textwrap.dedent("""
+        models:
+          coding:
+            bare: false
+            allow_cwd_override: true
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValidationError) as exc:
+            _load_yaml_config()
+    assert "cwd_allowed_roots" in str(exc.value)

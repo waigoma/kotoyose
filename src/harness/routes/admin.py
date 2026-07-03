@@ -43,6 +43,7 @@ def _config_to_dict() -> dict[str, Any]:
             "model": preset.model,
             "bare": preset.bare,
             "cwd": preset.cwd,
+            "cwd_allowed_roots": preset.cwd_allowed_roots,
             "deny": preset.deny,
             "system_prompt_files": preset.system_prompt_files,
             "mcp_servers": {

@@ -105,6 +105,12 @@ class ModelPreset(BaseModel):
     # 呼び出し元のみ True を設定し、他 preset への誤送信を loud に失敗させる。
     allow_cwd_override: bool = False
 
+    # allow_cwd_override=True の場合、per-request cwd の上書き先を制限するルートディレクトリ群。
+    # None (既定) または空リストの場合、allow_cwd_override=True は ValidationError で拒否される。
+    # リストの各要素は ~ 展開可能。chat.py で resolve() + is_relative_to() で検証される。
+    # シンボリックリンクと .. を使った迂回を拒否する目的 (resolve の使用意図をコメントに残す)。
+    cwd_allowed_roots: list[str] | None = None
+
     # Claude SDK に渡す --setting-sources の値。
     #   None (既定) → build_options で ["project"] にフォールバック (既存 preset 動作を維持)。
     #   明示指定    → 空リスト含めそのまま SDK へ渡す。
@@ -217,6 +223,23 @@ class ModelPreset(BaseModel):
         if self.thinking == "enabled" and self.thinking_budget_tokens is None:
             raise ValueError(
                 "thinking='enabled' のときは thinking_budget_tokens を指定してください"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cwd_allowed_roots(self) -> "ModelPreset":
+        """allow_cwd_override=True のときは cwd_allowed_roots が必須かつ非空。
+
+        silent ignore を禁止し、配置ミスを loud に検知する (coding-preset の前例に倣う)。
+        理由: worktree 指定予定の preset に roots 指定忘れ時に、任意ディレクトリ指定可能になる
+        セキュリティ問題を防ぐため。
+        """
+        if self.allow_cwd_override and (
+            self.cwd_allowed_roots is None or len(self.cwd_allowed_roots) == 0
+        ):
+            raise ValueError(
+                "allow_cwd_override=True のときは cwd_allowed_roots に 1 つ以上のパスを指定してください。\n"
+                "例: cwd_allowed_roots: [~/harness-workspace, /tmp/worktrees]"
             )
         return self
 

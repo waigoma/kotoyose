@@ -106,6 +106,7 @@ async def chat_completions(
         )
     # cwd が指定されている場合は展開後に存在確認する (worktree 未作成の検知)。
     if req.cwd is not None:
+        from pathlib import Path
         expanded_cwd = os.path.expanduser(req.cwd)
         if not os.path.isdir(expanded_cwd):
             return JSONResponse(
@@ -118,6 +119,33 @@ async def chat_completions(
                     )
                 ).model_dump(),
             )
+
+        # cwd_allowed_roots による許可ルート検証。
+        # resolve() でシンボリックリンクと .. による迂回を潰す (実パスへ正規化)。
+        if preset.cwd_allowed_roots:
+            resolved_cwd = Path(expanded_cwd).resolve()
+            allowed_roots = [
+                Path(os.path.expanduser(root)).resolve()
+                for root in preset.cwd_allowed_roots
+            ]
+            # resolved_cwd がいずれかの allowed root の配下にあるか確認
+            is_allowed = any(
+                resolved_cwd.is_relative_to(root) for root in allowed_roots
+            )
+            if not is_allowed:
+                return JSONResponse(
+                    status_code=400,
+                    content=ErrorResponse(
+                        error=ErrorDetail(
+                            message=(
+                                f"cwd {resolved_cwd} は許可ルート外です。"
+                                f" 許可ルート: {allowed_roots}"
+                            ),
+                            type="invalid_request_error",
+                            request_id=request_id,
+                        )
+                    ).model_dump(),
+                )
 
     # fixed_conversation_key: ヘッダ未指定時のみ preset 由来の固定キーを採用し、
     # v1 ヘッダパスに合流させる (airi など X-Conversation-Key を送れないクライアント用)
