@@ -410,8 +410,8 @@ def test_chat_400_when_cwd_outside_allowed_roots(chat_client_with_roots, tmp_pat
     assert res.status_code == 400
     body = res.json()
     assert body["error"]["type"] == "invalid_request_error"
-    # 許可ルート外であることと、resolved パスがメッセージに含まれること
-    assert "許可ルート外" in body["error"]["message"] or "allowed roots" in body["error"]["message"].lower()
+    # 許可ルート外であることがメッセージに含まれること
+    assert "許可ルート外" in body["error"]["message"]
 
 
 def test_chat_passes_when_cwd_inside_allowed_roots(chat_client_with_roots, tmp_path):
@@ -481,3 +481,80 @@ def test_chat_400_when_cwd_escapes_via_dotdot(chat_client_with_roots, tmp_path):
     assert res.status_code == 400
     body = res.json()
     assert body["error"]["type"] == "invalid_request_error"
+
+
+# ── Fail-closed テスト (validator 迂回対策) ────────────────────────────────
+
+def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
+    """
+    cwd_allowed_roots が None の場合、model_construct で validator を迂回されても
+    chat.py が fail-closed (拒否) すること。
+    """
+    from fastapi.testclient import TestClient
+    from harness.app import app
+    from harness.config import ModelPreset, reload_config
+    from unittest.mock import patch
+
+    # テスト用 config ファイル (cwd_allowed_roots なしで作成)
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(textwrap.dedent("""
+        models:
+          test-no-roots:
+            bare: false
+            model: claude-sonnet-5
+            cwd: ~/test-workspace
+            allow_cwd_override: false  # ここは false (validator を通す)
+    """))
+
+    monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    reload_config()
+
+    # model_construct で validator を迂回し、allow_cwd_override=True, cwd_allowed_roots=None を作成
+    dangerous_preset = ModelPreset.model_construct(
+        provider="claude",
+        model="claude-sonnet-5",
+        bare=False,
+        cwd="~/harness-workspace",
+        allow_cwd_override=True,
+        cwd_allowed_roots=None,  # validator が通常は禁止するが、model_construct で迂回
+        deny=[],
+        system_prompt_files=[],
+        mcp_servers={},
+        memory_enabled=False,
+        memory_force=False,
+        memory_source=None,
+        memory_channel=None,
+        memory_sender=None,
+        fixed_conversation_key=None,
+        thinking=None,
+        thinking_budget_tokens=None,
+        effort=None,
+    )
+
+    # config に動的に追加
+    import harness.config as config_module
+
+    original_config = config_module.get_config()
+    patched_config = original_config.model_copy(deep=True)
+    patched_config.models["dangerous"] = dangerous_preset
+
+    # ディレクトリ作成
+    worktree = tmp_path / "workspace"
+    worktree.mkdir(exist_ok=True)
+
+    # config とget_config をパッチ
+    with patch.object(config_module, "_config", patched_config):
+        client = TestClient(app)
+        res = client.post("/v1/chat/completions", json={
+            "model": "dangerous",
+            "messages": [{"role": "user", "content": "hello"}],
+            "cwd": str(worktree),
+        })
+
+        # cwd_allowed_roots が None でも fail-closed で 400 が返る
+        assert res.status_code == 400, f"Expected 400, got {res.status_code}: {res.json()}"
+        body = res.json()
+        assert body["error"]["type"] == "invalid_request_error"
+        # メッセージに「許可ルート外」と表示されるはず
+        assert "許可ルート外" in body["error"]["message"]

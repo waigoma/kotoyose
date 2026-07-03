@@ -229,18 +229,27 @@ class ModelPreset(BaseModel):
     @model_validator(mode="after")
     def _validate_cwd_allowed_roots(self) -> "ModelPreset":
         """allow_cwd_override=True のときは cwd_allowed_roots が必須かつ非空。
+        各要素も非空（空文字列・空白のみは不可）。
 
         silent ignore を禁止し、配置ミスを loud に検知する (coding-preset の前例に倣う)。
         理由: worktree 指定予定の preset に roots 指定忘れ時に、任意ディレクトリ指定可能になる
-        セキュリティ問題を防ぐため。
+        セキュリティ問題を防ぐため。また、空文字列要素は Path("").resolve() = cwd になり
+        許可範囲が黙って広がるため、各要素も必ずチェック。
         """
-        if self.allow_cwd_override and (
-            self.cwd_allowed_roots is None or len(self.cwd_allowed_roots) == 0
-        ):
-            raise ValueError(
-                "allow_cwd_override=True のときは cwd_allowed_roots に 1 つ以上のパスを指定してください。\n"
-                "例: cwd_allowed_roots: [~/harness-workspace, /tmp/worktrees]"
-            )
+        if self.allow_cwd_override:
+            # リスト全体の非空チェック
+            if self.cwd_allowed_roots is None or len(self.cwd_allowed_roots) == 0:
+                raise ValueError(
+                    "allow_cwd_override=True のときは cwd_allowed_roots に 1 つ以上のパスを指定してください。\n"
+                    "例: cwd_allowed_roots: [~/harness-workspace, /tmp/worktrees]"
+                )
+            # 各要素の非空チェック (空文字列・空白のみはNG)
+            for i, root in enumerate(self.cwd_allowed_roots):
+                if not root or not root.strip():
+                    raise ValueError(
+                        f"cwd_allowed_roots[{i}] が空または空白のみです。"
+                        f" 各要素は有効なパスでなければなりません。"
+                    )
         return self
 
 

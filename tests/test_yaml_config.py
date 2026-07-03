@@ -1014,3 +1014,38 @@ def test_allow_cwd_override_true_without_roots_in_yaml_raises_valueerror(tmp_pat
         with pytest.raises(ValidationError) as exc:
             _load_yaml_config()
     assert "cwd_allowed_roots" in str(exc.value)
+
+
+# ── Per-element validation tests (Fix 2) ────────────────────────────────────
+
+def test_cwd_allowed_roots_rejects_empty_string():
+    """cwd_allowed_roots に空文字列要素があると ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(
+            allow_cwd_override=True,
+            cwd_allowed_roots=[""],
+        )
+    assert "cwd_allowed_roots" in str(exc.value)
+
+
+def test_cwd_allowed_roots_rejects_whitespace_only():
+    """cwd_allowed_roots に空白のみ要素があると ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(
+            allow_cwd_override=True,
+            cwd_allowed_roots=["   "],
+        )
+    assert "cwd_allowed_roots" in str(exc.value)
+
+
+def test_cwd_allowed_roots_rejects_mixed_empty_and_valid():
+    """cwd_allowed_roots に空要素と有効要素が混在していると ValueError。"""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError) as exc:
+        ModelPreset(
+            allow_cwd_override=True,
+            cwd_allowed_roots=["", "/tmp/ok"],
+        )
+    assert "cwd_allowed_roots" in str(exc.value)

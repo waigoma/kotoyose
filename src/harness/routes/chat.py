@@ -120,13 +120,16 @@ async def chat_completions(
                 ).model_dump(),
             )
 
-        # cwd_allowed_roots による許可ルート検証。
+        # cwd_allowed_roots による許可ルート検証 (fail-closed)。
+        # allow_cwd_override=True の場合は、必ず cwd_allowed_roots で検証する。
+        # None や [] は is_allowed=False になり拒否される (fail-closed 設計)。
         # resolve() でシンボリックリンクと .. による迂回を潰す (実パスへ正規化)。
-        if preset.cwd_allowed_roots:
+        if preset.allow_cwd_override:
             resolved_cwd = Path(expanded_cwd).resolve()
+            # cwd_allowed_roots が None の場合は [] として扱う (必ず拒否される)
             allowed_roots = [
                 Path(os.path.expanduser(root)).resolve()
-                for root in preset.cwd_allowed_roots
+                for root in (preset.cwd_allowed_roots or [])
             ]
             # resolved_cwd がいずれかの allowed root の配下にあるか確認
             is_allowed = any(
@@ -139,7 +142,7 @@ async def chat_completions(
                         error=ErrorDetail(
                             message=(
                                 f"cwd {resolved_cwd} は許可ルート外です。"
-                                f" 許可ルート: {allowed_roots}"
+                                f" 許可ルート: {', '.join(str(r) for r in allowed_roots)}"
                             ),
                             type="invalid_request_error",
                             request_id=request_id,
