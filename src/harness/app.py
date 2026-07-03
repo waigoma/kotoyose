@@ -10,6 +10,7 @@ import asyncio
 import structlog
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .config import SESSION_TTL_SECONDS
@@ -109,6 +110,42 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         ).model_dump(),
         # WWW-Authenticate などの認証チャレンジヘッダを保持する
         headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Pydantic 検証失敗を OpenAI 互換エラー形式で返す。"""
+    request_id = getattr(request.state, "request_id", "unknown")
+
+    # exc.errors() の各エントリから loc と msg を抽出
+    # loc: ("body", "preset", "mcp_servers") → "body.preset.mcp_servers"
+    # msg: 検証エラーメッセージ (e.g., "Input should be a valid dictionary")
+    error_messages = []
+    for error in exc.errors():
+        loc_parts = [str(part) for part in error.get("loc", [])]
+        loc_str = ".".join(loc_parts) if loc_parts else "unknown"
+        msg = error.get("msg", "Validation error")
+        error_messages.append(f"{loc_str}: {msg}")
+
+    # 複数エラーは ; で繋ぐ
+    message = "; ".join(error_messages) if error_messages else "Validation error"
+
+    log.warning(
+        "validation.error",
+        status_code=422,
+        error_count=len(exc.errors()),
+        message=message,
+    )
+    return JSONResponse(
+        status_code=422,
+        content=ErrorResponse(
+            error=ErrorDetail(
+                message=message,
+                type="invalid_request_error",
+                request_id=request_id,
+            )
+        ).model_dump(),
     )
 
 

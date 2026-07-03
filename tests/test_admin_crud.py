@@ -253,8 +253,10 @@ def test_create_model_rejects_url_without_type(isolated_config):
     })
     assert res.status_code == 422
     body = res.json()
-    # FastAPI の Pydantic ValidationError 形式: detail に各 issue が並ぶ
-    assert any("type は 'http' または 'sse' を明示" in str(d) for d in body["detail"])
+    # RequestValidationError を OpenAI 互換形式で返すハンドラが適用
+    # body.error.message に検証エラー内容が含まれる
+    assert "error" in body
+    assert "type は 'http' または 'sse' を明示" in body["error"]["message"]
 
 
 def test_create_model_with_memory_source(isolated_config):
