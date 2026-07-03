@@ -714,7 +714,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{},antigravity:{}},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
 }
 
@@ -851,6 +851,17 @@ function renderForm(type,id,p,isNew){
   cwdOvOff.className='tbtn'+(!(p.allow_cwd_override)?' active':'');cwdOvOff.id='cwd-ov-off';cwdOvOff.textContent='OFF';
   cwdOvOff.addEventListener('click',function(){setCwdOverride(false);});
   cwdOvTg.appendChild(cwdOvOn);cwdOvTg.appendChild(cwdOvOff);cwdOvb.appendChild(cwdOvTg);grid.appendChild(cwdOvb);
+
+  // CWD ALLOWED ROOTS textarea (allow_cwd_override=true の場合のみ有効)
+  // 改行区切りで複数ルートを指定。null の場合は空欄で表示。
+  const cwdArb=mkBlock(true);
+  cwdArb.appendChild(mkLabel('CWD ALLOWED ROOTS（permit ディレクトリ; 改行区切り）'));
+  const cwdAri=document.createElement('textarea');
+  cwdAri.className='field-input';cwdAri.id='f-cwd-allowed-roots';
+  cwdAri.placeholder='例:\n~/harness-workspace\n/tmp/worktrees';
+  cwdAri.value=(p.cwd_allowed_roots?(p.cwd_allowed_roots.join('\n')):'');
+  cwdAri.addEventListener('input',function(){autoResizeTextarea(cwdAri);markDirty();});
+  cwdArb.appendChild(cwdAri);grid.appendChild(cwdArb);
 
   // SETTING SOURCES セレクト (null と明示リストの round-trip 保持が必要なため select + value 変換)
   // 選択肢: null=(既定: project) / ["project"] / ["user","project"] / ["user","project","local"] / []=(隔離)
@@ -1150,7 +1161,8 @@ function renderForm(type,id,p,isNew){
   applyThinkingBudgetVisibility();
 
   renderDeny();renderPf();
-  // MCP textarea を内容量に合わせて初期表示時に展開する (要素を panel に attach した後でないと scrollHeight が 0)
+  // textarea を内容量に合わせて初期表示時に展開する (要素を panel に attach した後でないと scrollHeight が 0)
+  autoResizeTextarea(document.getElementById('f-cwd-allowed-roots'));
   autoResizeTextarea(document.getElementById('f-mcp'));
   autoResizeTextarea(document.getElementById('f-plugins-config'));
   autoResizeTextarea(document.getElementById('f-skills-config'));
@@ -1402,6 +1414,15 @@ function collectPreset(){
     thinking_budget_tokens:Number.isFinite(budgetParsed)?budgetParsed:null,
     effort:effortVal||null,
     allow_cwd_override:!!(document.getElementById('cwd-ov-on')&&document.getElementById('cwd-ov-on').classList.contains('active')),
+    cwd_allowed_roots:(function(){
+      const el=document.getElementById('f-cwd-allowed-roots');
+      if(!el)return null;
+      const raw=(el.value||'').trim();
+      if(!raw)return null;
+      // 改行で split して trim した非空文字列のみフィルタ
+      const roots=raw.split('\n').map(function(s){return s.trim();}).filter(Boolean);
+      return roots.length>0?roots:null;
+    })(),
     setting_sources:ssVal,
     plugins:parseJsonField('f-plugins-config',[]),
     skills:parseJsonField('f-skills-config',null),

@@ -85,3 +85,17 @@ vision: |
 - [x] Claude Sonnet 5 対応確認と設定例更新 ✅ 2026-07-01
   - related: docs/features/claude-sonnet-5-update.md
   - 成果: `claude-agent-sdk 0.2.110` と Claude Code `2.1.197` が最新要件を満たすことを確認し、設定例を `claude-sonnet-5` へ更新
+
+## Phase 9: 品質強化 (2026-07-03 総合レビュー対応)
+- [x] Tier 1: session provider mismatch 実バグ修正 ✅ 2026-07-03
+  - related: docs/features/2026-07-03-review-tier1-fixes.md
+- [x] Tier 1: subprocess 4 provider 堅牢化 (timeout / kill / stderr 並行読み) ✅ 2026-07-03
+  - related: docs/features/2026-07-03-review-tier1-fixes.md
+- [x] Tier 1: cwd override 許可ルート検証 ✅ 2026-07-03
+  - related: docs/features/2026-07-03-review-tier1-fixes.md, docs/features/coding-preset.md
+- [x] Tier 1: OAuth リフレッシュのイベントループブロック解消 ✅ 2026-07-03
+  - related: docs/features/2026-07-03-review-tier1-fixes.md
+- [x] Tier 1: RequestValidationError ハンドラ追加 ✅ 2026-07-03
+  - related: docs/features/2026-07-03-review-tier1-fixes.md
+- [ ] Tier 2: RuntimeSession Protocol 定義と provider registry 化 (レビュー Tier 2)
+  - related: docs/reviews/2026-07-03-project-review.md

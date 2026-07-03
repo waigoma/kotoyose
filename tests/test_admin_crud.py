@@ -253,8 +253,10 @@ def test_create_model_rejects_url_without_type(isolated_config):
     })
     assert res.status_code == 422
     body = res.json()
-    # FastAPI の Pydantic ValidationError 形式: detail に各 issue が並ぶ
-    assert any("type は 'http' または 'sse' を明示" in str(d) for d in body["detail"])
+    # RequestValidationError を OpenAI 互換形式で返すハンドラが適用
+    # body.error.message に検証エラー内容が含まれる
+    assert "error" in body
+    assert "type は 'http' または 'sse' を明示" in body["error"]["message"]
 
 
 def test_create_model_with_memory_source(isolated_config):
@@ -578,12 +580,14 @@ def test_create_model_with_allow_cwd_override(isolated_config):
             "bare": False,
             "cwd": "/tmp",
             "allow_cwd_override": True,
+            "cwd_allowed_roots": ["/tmp"],
             "setting_sources": ["user", "project"],
         },
     })
     assert res.status_code == 200
     saved = client.get("/admin/config").json()["models"]["coding"]
     assert saved["allow_cwd_override"] is True
+    assert saved["cwd_allowed_roots"] == ["/tmp"]
     assert saved["setting_sources"] == ["user", "project"]
 
 
@@ -648,11 +652,13 @@ def test_put_model_updates_cwd_override_fields(isolated_config):
         "bare": False,
         "cwd": "/tmp",
         "allow_cwd_override": True,
+        "cwd_allowed_roots": ["/tmp"],
         "setting_sources": ["user", "project"],
     })
     assert res.status_code == 200
     saved = client.get("/admin/config").json()["models"]["update-me"]
     assert saved["allow_cwd_override"] is True
+    assert saved["cwd_allowed_roots"] == ["/tmp"]
     assert saved["setting_sources"] == ["user", "project"]
 
 
@@ -685,3 +691,60 @@ def test_admin_ui_contains_setting_sources_select(isolated_config):
     assert "user,project" in body
     assert "__null__" in body
     assert "__empty__" in body
+
+
+# ── cwd_allowed_roots round-trip テスト ────────────────────────────────
+
+
+def test_create_model_with_cwd_allowed_roots_round_trip(isolated_config):
+    """cwd_allowed_roots を含む preset の POST → GET でフィールドが保持される。"""
+    res = client.post("/admin/models", json={
+        "model_id": "coding-with-roots",
+        "preset": {
+            "model": "claude-sonnet-5",
+            "bare": False,
+            "cwd": "~/harness-workspace",
+            "allow_cwd_override": True,
+            "cwd_allowed_roots": [
+                "~/harness-workspace",
+                "/tmp/worktrees",
+            ],
+        },
+    })
+    assert res.status_code == 200
+
+    # GET で同じ値が返ってくることを確認
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["coding-with-roots"]
+    assert saved["allow_cwd_override"] is True
+    assert saved["cwd_allowed_roots"] == ["~/harness-workspace", "/tmp/worktrees"]
+
+
+def test_update_model_with_cwd_allowed_roots_preserved(isolated_config):
+    """PUT で cwd_allowed_roots が保持される (silent reset 防止)。"""
+    # 先に作成
+    client.post("/admin/models", json={
+        "model_id": "edit-roots",
+        "preset": {
+            "model": "claude-sonnet-5",
+            "bare": True,
+            "cwd": "~/ws",
+            "allow_cwd_override": True,
+            "cwd_allowed_roots": ["~/ws", "/var/tmp"],
+        },
+    })
+
+    # 他のフィールドを更新しても cwd_allowed_roots が消えないことを確認
+    client.put("/admin/models/edit-roots", json={
+        "model": "claude-opus-4-8",
+        "bare": False,
+        "cwd": "~/ws",
+        "allow_cwd_override": True,
+        "cwd_allowed_roots": ["~/ws", "/var/tmp"],
+    })
+
+    cfg = client.get("/admin/config").json()
+    saved = cfg["models"]["edit-roots"]
+    assert saved["model"] == "claude-opus-4-8"
+    assert saved["bare"] is False
+    assert saved["cwd_allowed_roots"] == ["~/ws", "/var/tmp"]

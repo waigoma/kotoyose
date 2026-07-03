@@ -15,9 +15,12 @@ from dotenv import load_dotenv
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import SystemPromptPreset, ThinkingConfig, ToolsPreset
 from pydantic import BaseModel, Field, field_validator, model_validator
+import structlog
 import yaml
 
 load_dotenv()
+
+log = structlog.get_logger()
 
 # 環境変数名を SPEC.md に合わせて HARNESS_TOKEN にする。
 # 後方互換として API_KEY も受け付ける。
@@ -104,6 +107,12 @@ class ModelPreset(BaseModel):
     # chat.py で 400 を返す。TaskHub の coding_run worker など worktree を指定する
     # 呼び出し元のみ True を設定し、他 preset への誤送信を loud に失敗させる。
     allow_cwd_override: bool = False
+
+    # allow_cwd_override=True の場合、per-request cwd の上書き先を制限するルートディレクトリ群。
+    # None (既定) または空リストの場合、allow_cwd_override=True は ValidationError で拒否される。
+    # リストの各要素は ~ 展開可能。chat.py で resolve() + is_relative_to() で検証される。
+    # シンボリックリンクと .. を使った迂回を拒否する目的 (resolve の使用意図をコメントに残す)。
+    cwd_allowed_roots: list[str] | None = None
 
     # Claude SDK に渡す --setting-sources の値。
     #   None (既定) → build_options で ["project"] にフォールバック (既存 preset 動作を維持)。
@@ -220,6 +229,32 @@ class ModelPreset(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _validate_cwd_allowed_roots(self) -> "ModelPreset":
+        """allow_cwd_override=True のときは cwd_allowed_roots が必須かつ非空。
+        各要素も非空（空文字列・空白のみは不可）。
+
+        silent ignore を禁止し、配置ミスを loud に検知する (coding-preset の前例に倣う)。
+        理由: worktree 指定予定の preset に roots 指定忘れ時に、任意ディレクトリ指定可能になる
+        セキュリティ問題を防ぐため。また、空文字列要素は Path("").resolve() = cwd になり
+        許可範囲が黙って広がるため、各要素も必ずチェック。
+        """
+        if self.allow_cwd_override:
+            # リスト全体の非空チェック
+            if self.cwd_allowed_roots is None or len(self.cwd_allowed_roots) == 0:
+                raise ValueError(
+                    "allow_cwd_override=True のときは cwd_allowed_roots に 1 つ以上のパスを指定してください。\n"
+                    "例: cwd_allowed_roots: [~/harness-workspace, /tmp/worktrees]"
+                )
+            # 各要素の非空チェック (空文字列・空白のみはNG)
+            for i, root in enumerate(self.cwd_allowed_roots):
+                if not root or not root.strip():
+                    raise ValueError(
+                        f"cwd_allowed_roots[{i}] が空または空白のみです。"
+                        f" 各要素は有効なパスでなければなりません。"
+                    )
+        return self
+
 
 class HarnessConfig(BaseModel):
     defaults: ModelPreset = ModelPreset()
@@ -329,6 +364,11 @@ def _get_oauth_token() -> str | None:
 
     期限切れの場合は refresh_token でトークンを更新して返す。
     認証情報がない・取得失敗の場合は None。
+
+    注記: OAuth トークン更新時のネットワーク I/O (urllib.request.urlopen, timeout=10)
+    は同期実行のため、session.py の async get_or_resume_client() から呼ばれる際に
+    イベントループをブロックする可能性がある。session.py の run_in_executor 退避により
+    worker thread へ転送される。
     """
     if not _CREDENTIALS_PATH.exists():
         return None
@@ -358,7 +398,9 @@ def _get_oauth_token() -> str | None:
         with urllib.request.urlopen(req, timeout=10) as resp:
             body = json.loads(resp.read())
         return body["access_token"]
-    except Exception:
+    except Exception as e:
+        # OAuth トークン更新失敗を warning ログで記録しつつ None を返す (フォールバック)
+        log.warning("oauth.token_refresh_failed", error=str(e))
         return None
 
 

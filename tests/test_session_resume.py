@@ -86,6 +86,9 @@ async def test_no_lookup_when_lookup_key_is_none():
 async def test_in_memory_cache_hit_skips_lookup():
     """インメモリキャッシュにあれば lookup_session は呼ばれない。"""
     cached_client = MagicMock()
+    # provider を明示しないと getattr の既定値 "claude" ではなく MagicMock の
+    # auto-attribute が返り、provider mismatch と誤判定されてしまう。
+    cached_client.provider = "claude"
     session_module.sessions["airi:default"] = cached_client
 
     lookup_mock = AsyncMock(return_value="ignored")
@@ -132,3 +135,15 @@ async def test_empty_string_session_id_treated_as_no_resume():
 
     assert getattr(captured_options[0], "resume", None) is None
     assert was_resumed is False
+
+
+@pytest.mark.asyncio
+async def test_build_options_exception_propagates():
+    """build_options が例外を投げた場合、run_in_executor を通して伝播する。"""
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("harness.session.build_options", side_effect=ValueError("Invalid preset")),
+    ):
+        with pytest.raises(ValueError, match="Invalid preset"):
+            await get_or_resume_client("test:key", "invalid-preset")
+

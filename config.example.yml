@@ -82,9 +82,13 @@ models:
     model: gpt-5.1-codex
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     codex:
       sandbox: workspace-write
       skip_git_repo_check: false
+      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
       # config:
       #   reasoning.effort: high
     deny: []  # Codex の tool 制御は codex 側 sandbox / config を使う
@@ -97,12 +101,16 @@ models:
     model: gpt-5.1
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     cursor:
       output_format: stream-json
       stream_partial_output: true
       force: false
       # command: cursor-agent
       # args: []
+      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
       # options:
       #   max-turns: 20
     deny: []  # Cursor の tool 制御は cursor-agent 側の設定 / CLI option を使う
@@ -115,12 +123,16 @@ models:
     model: gemini-2.5-flash
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     gemini:
       output_format: stream-json
       skip_trust: true
       approval_mode: plan
       # command: gemini
       # args: []
+      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
       # options:
       #   raw-output: true
     deny: []  # Gemini の tool 制御は gemini 側 policy / approval-mode / sandbox を使う
@@ -133,10 +145,17 @@ models:
     model: "Gemini 3.5 Flash (High)"
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
+      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     antigravity:
       print_timeout: 5m0s
       dangerously_skip_permissions: false
       sandbox: false
+      # timeout: 600            # harness 側の無出力タイムアウト (秒、省略時 600)。
+      #                         # print_timeout (agy 自体の --print-timeout 文字列) とは別物。
+      #                         # 数値ではなく文字列を渡すと警告ログが出て default に
+      #                         # フォールバックする (print_timeout 側で消費されるため)
       # command: agy
       # args: []
       # project: <antigravity-project-id>
@@ -317,6 +336,8 @@ models:
     bare: false
     setting_sources: [user, project]
     allow_cwd_override: true
+    cwd_allowed_roots:
+      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
     cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
     model: cc/claude-sonnet-5
     deny:
