@@ -1,11 +1,14 @@
 """runtime provider ごとの session routing を固定するテスト。"""
 
-from unittest.mock import AsyncMock, patch
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from harness.config import HarnessConfig, ModelPreset
 from harness.runtime.antigravity import AntigravityRuntimeSession
+from harness.runtime.claude import ClaudeRuntimeSession
+from harness.runtime.codex import CodexRuntimeSession
 from harness.runtime.cursor import CursorRuntimeSession
 from harness.runtime.gemini import GeminiRuntimeSession
 from harness.session import get_or_resume_client, session_last_used, sessions
@@ -106,3 +109,99 @@ async def test_get_or_resume_client_builds_antigravity_runtime_session(tmp_path)
     assert was_resumed is True
     lookup.assert_awaited_once_with("conv:antigravity", provider="antigravity")
     assert sessions["conv:antigravity"] is client
+
+
+# ── provider mismatch 時の後始末 (リーク修正 + 誤セッション返却修正) ──
+
+
+@pytest.mark.asyncio
+async def test_mismatch_disconnects_old_session_and_replaces_with_new_provider(tmp_path):
+    """claude セッションがキャッシュ済みの状態で codex preset に切り替えると、
+    旧 client を disconnect した上で新しい CodexRuntimeSession に置き換わる
+    (disconnect せず上書きしていたリークの回帰テスト)。"""
+    config = HarnessConfig(
+        models={
+            "codex-coding": ModelPreset(
+                provider="codex",
+                model="gpt-5-codex",
+                cwd=str(tmp_path),
+            )
+        }
+    )
+
+    old_client = MagicMock()
+    old_client.provider = "claude"
+    old_client.disconnect = AsyncMock()
+    sessions["conv:switch"] = old_client
+    session_last_used["conv:switch"] = time.time()
+
+    lookup = AsyncMock(return_value=None)
+    with (
+        patch("harness.session.get_config", return_value=config),
+        patch("harness.session.lookup_runtime_session", new=lookup),
+    ):
+        client, was_resumed = await get_or_resume_client("conv:switch", "codex-coding")
+
+    old_client.disconnect.assert_awaited_once()
+    assert isinstance(client, CodexRuntimeSession)
+    assert client.provider == "codex"
+    assert was_resumed is False
+    assert sessions["conv:switch"] is client
+    assert sessions["conv:switch"] is not old_client
+    assert "conv:switch" not in session_last_used or session_last_used["conv:switch"] is not None
+
+
+@pytest.mark.asyncio
+async def test_mismatch_does_not_return_stale_session_as_new_provider(tmp_path):
+    """codex セッションがキャッシュ済みの状態で claude preset に切り替えると、
+    誤って古い codex セッションを返さず新規の ClaudeRuntimeSession を返す
+    (session.py の重複 cache-hit チェックによる誤セッション返却の回帰テスト)。"""
+    stale_codex = CodexRuntimeSession(model="o1", cwd=str(tmp_path))
+    sessions["conv:back-to-claude"] = stale_codex
+    session_last_used["conv:back-to-claude"] = time.time()
+
+    fake_sdk_client = MagicMock()
+    fake_sdk_client.connect = AsyncMock()
+
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("harness.session.ClaudeSDKClient", return_value=fake_sdk_client),
+    ):
+        client, was_resumed = await get_or_resume_client("conv:back-to-claude", "cc/claude-sonnet-5")
+
+    assert isinstance(client, ClaudeRuntimeSession)
+    assert client is not stale_codex
+    assert was_resumed is False
+    assert sessions["conv:back-to-claude"] is client
+
+
+@pytest.mark.asyncio
+async def test_mismatch_disconnect_failure_does_not_block_new_session(tmp_path):
+    """mismatch 時に旧セッションの disconnect が例外を投げても、
+    新セッション生成は継続してリクエストが成功する (warning ログのみに留める)。"""
+    config = HarnessConfig(
+        models={
+            "codex-coding": ModelPreset(
+                provider="codex",
+                model="gpt-5-codex",
+                cwd=str(tmp_path),
+            )
+        }
+    )
+
+    old_client = MagicMock()
+    old_client.provider = "claude"
+    old_client.disconnect = AsyncMock(side_effect=RuntimeError("boom"))
+    sessions["conv:disconnect-fail"] = old_client
+    session_last_used["conv:disconnect-fail"] = time.time()
+
+    lookup = AsyncMock(return_value=None)
+    with (
+        patch("harness.session.get_config", return_value=config),
+        patch("harness.session.lookup_runtime_session", new=lookup),
+    ):
+        client, was_resumed = await get_or_resume_client("conv:disconnect-fail", "codex-coding")
+
+    old_client.disconnect.assert_awaited_once()
+    assert isinstance(client, CodexRuntimeSession)
+    assert sessions["conv:disconnect-fail"] is client

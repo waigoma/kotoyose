@@ -86,6 +86,9 @@ async def test_no_lookup_when_lookup_key_is_none():
 async def test_in_memory_cache_hit_skips_lookup():
     """インメモリキャッシュにあれば lookup_session は呼ばれない。"""
     cached_client = MagicMock()
+    # provider を明示しないと getattr の既定値 "claude" ではなく MagicMock の
+    # auto-attribute が返り、provider mismatch と誤判定されてしまう。
+    cached_client.provider = "claude"
     session_module.sessions["airi:default"] = cached_client
 
     lookup_mock = AsyncMock(return_value="ignored")

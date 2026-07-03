@@ -102,10 +102,16 @@ async def get_or_resume_client(
             False なら新規セッション (= "created" or "first")。
 
     フロー:
-        1. インメモリキャッシュにあればそれを返す (高速パス, was_resumed=False)
-        2. なければ DB を照会して claude_session_id があれば SDK の resume= に渡す
-        3. SDK は session_store (Postgres) から履歴を load し、最新発言だけを Claude へ
-        4. それもなければ新規セッションを作成
+        1. インメモリキャッシュにあり、provider が一致すればそれを返す (高速パス,
+           was_resumed=False)
+        2. キャッシュはあるが provider が異なる場合 (preset 切替で同じ会話キーに
+           別 provider が飛んできたケース) は、旧セッションを disconnect した上で
+           sessions / session_last_used から破棄し、「キャッシュなし」として
+           以下の新規生成/resume パスへ合流させる (誤って旧 provider のセッションを
+           返す・リークさせるのを防ぐため)
+        3. なければ DB を照会して claude_session_id があれば SDK の resume= に渡す
+        4. SDK は session_store (Postgres) から履歴を load し、最新発言だけを Claude へ
+        5. それもなければ新規セッションを作成
 
     なお、build_options() で session_store が ClaudeAgentOptions に注入されるため、
     過去の replay_messages による N 倍 Claude API 呼び出しは不要になっている。
@@ -123,6 +129,22 @@ async def get_or_resume_client(
                 cached_provider=cached_provider,
                 requested_provider=provider,
             )
+            # 旧 provider のセッションをそのまま上書き/返却すると接続リークや
+            # 誤セッション返却につながるため、後始末してから「キャッシュなし」
+            # として通常の新規生成/resume パスへ合流させる。
+            disconnect = getattr(cached, "disconnect", None)
+            if disconnect is not None:
+                try:
+                    await disconnect()
+                except Exception as e:
+                    log.warning(
+                        "session.mismatch.disconnect.failed",
+                        conversation_key=lookup_key,
+                        cached_provider=cached_provider,
+                        error=str(e),
+                    )
+            sessions.pop(lookup_key, None)
+            session_last_used.pop(lookup_key, None)
         else:
             _touch(lookup_key)
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
@@ -190,11 +212,6 @@ async def get_or_resume_client(
 
     if provider != "claude":
         raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
-
-    if lookup_key and lookup_key in sessions:
-        _touch(lookup_key)
-        log.info("session.cache_hit", conversation_key=lookup_key, provider="claude")
-        return sessions[lookup_key], False
 
     existing_session_id: str | None = None
     if lookup_key:
