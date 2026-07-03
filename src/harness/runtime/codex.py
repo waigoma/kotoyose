@@ -8,6 +8,7 @@ subprocess として呼ぶ。CLI の JSONL event 形式はバージョン差が�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -18,6 +19,8 @@ from typing import Any
 
 from ..logging_setup import log
 from .base import RuntimeResult
+
+_DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
 
 
 @dataclass(slots=True)
@@ -58,57 +61,83 @@ class CodexRuntimeSession:
             raise RuntimeError("codex CLI が見つかりません。PATH に codex を追加してください")
         cmd[0] = executable
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=self.cwd,
-        )
-        assert proc.stdin is not None
-        assert proc.stdout is not None
-        assert proc.stderr is not None
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
+        timeout = _resolve_timeout(self.config)
+        # proc / stderr_task は timeout 到達前に生成されないケースもあるため、
+        # finally での後始末に備えて try の外側で None 初期化しておく。
+        proc: asyncio.subprocess.Process | None = None
+        stderr_task: asyncio.Task[bytes] | None = None
+        try:
+            async with asyncio.timeout(timeout):
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=self.cwd,
+                )
+                assert proc.stdin is not None
+                assert proc.stdout is not None
+                assert proc.stderr is not None
+                # stdout を読み切ってから stderr を読むと、CLI が stderr を
+                # 大量出力した際にパイプが埋まって子プロセスがブロックする
+                # (デッドロック)。そのため stdout ループと並行して排水する。
+                stderr_task = asyncio.create_task(proc.stderr.read())
 
-        full_text: list[str] = []
-        session_id = self.session_id
-        usage: dict | None = None
-        async for raw in proc.stdout:
-            line = raw.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            event = _parse_json_line(line)
-            if event is None:
-                continue
-            if event.get("type") == "turn.failed":
-                raise RuntimeError(str(event.get("error") or event))
-            if event.get("type") == "item.completed":
-                item = event.get("item")
-                if isinstance(item, dict) and item.get("type") == "error":
-                    log.warning("codex.item.error", error=item)
-            session_id = _extract_session_id(event) or session_id
-            usage = _extract_usage(event) or usage
-            delta = _extract_text_delta(event)
-            if delta:
-                full_text.append(delta)
-                yield delta
+                proc.stdin.write(prompt.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
 
-        stderr = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-        code = await proc.wait()
-        if code != 0:
-            raise RuntimeError(stderr or f"codex exec failed with exit code {code}")
+                full_text: list[str] = []
+                session_id = self.session_id
+                usage: dict | None = None
+                async for raw in proc.stdout:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    event = _parse_json_line(line)
+                    if event is None:
+                        continue
+                    if event.get("type") == "turn.failed":
+                        raise RuntimeError(str(event.get("error") or event))
+                    if event.get("type") == "item.completed":
+                        item = event.get("item")
+                        if isinstance(item, dict) and item.get("type") == "error":
+                            log.warning("codex.item.error", error=item)
+                    session_id = _extract_session_id(event) or session_id
+                    usage = _extract_usage(event) or usage
+                    delta = _extract_text_delta(event)
+                    if delta:
+                        full_text.append(delta)
+                        yield delta
 
-        self.session_id = session_id
-        if not full_text:
-            log.warning("codex.no_text_events", session_id=session_id)
-        yield RuntimeResult(
-            text="".join(full_text),
-            usage=usage,
-            runtime_session_id=session_id,
-            provider=self.provider,
-        )
+                stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
+                code = await proc.wait()
+                if code != 0:
+                    raise RuntimeError(stderr or f"codex exec failed with exit code {code}")
+
+                self.session_id = session_id
+                if not full_text:
+                    log.warning("codex.no_text_events", session_id=session_id)
+                yield RuntimeResult(
+                    text="".join(full_text),
+                    usage=usage,
+                    runtime_session_id=session_id,
+                    provider=self.provider,
+                )
+        except TimeoutError:
+            raise RuntimeError(
+                f"{self.provider} が {timeout} 秒以内に応答しませんでした (timeout)"
+            ) from None
+        finally:
+            # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも
+            # 子プロセスを孤児化させない。
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stderr_task
 
     def _build_command(self) -> list[str]:
         cmd = ["codex", "exec"]
@@ -152,6 +181,14 @@ def build_codex_session(preset, cwd_override: str | None, session_id: str | None
         config=dict(preset.codex or {}),
         session_id=session_id or None,
     )
+
+
+def _resolve_timeout(config: dict[str, Any]) -> float:
+    """config の timeout (秒) を取得する。未指定/不正な型は default にフォールバックする。"""
+    timeout = config.get("timeout")
+    if isinstance(timeout, (int, float)) and timeout > 0:
+        return float(timeout)
+    return _DEFAULT_TIMEOUT_SECONDS
 
 
 def _parse_json_line(line: str) -> dict[str, Any] | None:

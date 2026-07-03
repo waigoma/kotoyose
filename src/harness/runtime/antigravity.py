@@ -7,6 +7,7 @@ subprocess 境界で harness の RuntimeSession として扱う。
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shlex
@@ -18,6 +19,8 @@ from typing import Any
 
 from ..logging_setup import log
 from .base import RuntimeResult
+
+_DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
 
 
 @dataclass(slots=True)
@@ -60,38 +63,65 @@ class AntigravityRuntimeSession:
             raise RuntimeError("agy CLI が見つかりません。PATH に agy を追加してください")
         cmd[0] = executable
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=self.cwd,
-        )
-        assert proc.stdout is not None
-        assert proc.stderr is not None
+        timeout = _resolve_timeout(self.config)
+        # proc / stderr_task は timeout 到達前に生成されないケースもあるため、
+        # finally での後始末に備えて try の外側で None 初期化しておく。
+        proc: asyncio.subprocess.Process | None = None
+        stderr_task: asyncio.Task[bytes] | None = None
+        try:
+            async with asyncio.timeout(timeout):
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=self.cwd,
+                )
+                assert proc.stdout is not None
+                assert proc.stderr is not None
+                # stdout を読み切ってから stderr を読むと、CLI が stderr を
+                # 大量出力した際にパイプが埋まって子プロセスがブロックする
+                # (デッドロック)。そのため stdout の全読みと並行して排水する。
+                stderr_task = asyncio.create_task(proc.stderr.read())
 
-        stdout = (await proc.stdout.read()).decode("utf-8", errors="replace").strip()
-        stderr = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-        code = await proc.wait()
-        if code != 0:
-            raise RuntimeError(stderr or stdout or f"agy failed with exit code {code}")
+                stdout = (await proc.stdout.read()).decode("utf-8", errors="replace").strip()
+                stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
+                code = await proc.wait()
+                if code != 0:
+                    raise RuntimeError(stderr or stdout or f"agy failed with exit code {code}")
 
-        event = _parse_json_text(stdout)
-        usage = _extract_usage(event) if event is not None else None
-        session_id = _extract_session_id(event) if event is not None else None
-        text = _extract_text_delta(event) if event is not None else stdout
-        final_session_id = session_id or self.session_id or _configured_session_id(self.config)
-        self.session_id = final_session_id
+                event = _parse_json_text(stdout)
+                usage = _extract_usage(event) if event is not None else None
+                session_id = _extract_session_id(event) if event is not None else None
+                text = _extract_text_delta(event) if event is not None else stdout
+                final_session_id = (
+                    session_id or self.session_id or _configured_session_id(self.config)
+                )
+                self.session_id = final_session_id
 
-        if text:
-            yield text
-        else:
-            log.warning("antigravity.no_text_output", session_id=final_session_id)
-        yield RuntimeResult(
-            text=text,
-            usage=usage,
-            runtime_session_id=final_session_id,
-            provider=self.provider,
-        )
+                if text:
+                    yield text
+                else:
+                    log.warning("antigravity.no_text_output", session_id=final_session_id)
+                yield RuntimeResult(
+                    text=text,
+                    usage=usage,
+                    runtime_session_id=final_session_id,
+                    provider=self.provider,
+                )
+        except TimeoutError:
+            raise RuntimeError(
+                f"{self.provider} が {timeout} 秒以内に応答しませんでした (timeout)"
+            ) from None
+        finally:
+            # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも
+            # 子プロセスを孤児化させない。
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stderr_task
 
     def _build_command(self, prompt: str) -> list[str]:
         command = self.config.get("command") or "agy"
@@ -104,6 +134,9 @@ class AntigravityRuntimeSession:
         if self.model:
             cmd.extend(["--model", self.model])
 
+        # NOTE: ここでの timeout は agy 自体の --print-timeout 引数 (例: "5m0s") に
+        # 渡す文字列で、stream() 側の harness watchdog timeout (秒数, float/int) とは
+        # 別物。型が異なるため _resolve_timeout() 側の数値チェックとは衝突しない。
         timeout = self.config.get("print_timeout") or self.config.get("timeout")
         if isinstance(timeout, str) and timeout:
             cmd.extend(["--print-timeout", timeout])
@@ -163,6 +196,14 @@ def _command_parts(command: object) -> list[str]:
 def _configured_session_id(config: dict[str, Any]) -> str | None:
     conversation = config.get("conversation")
     return conversation if isinstance(conversation, str) and conversation else None
+
+
+def _resolve_timeout(config: dict[str, Any]) -> float:
+    """config の timeout (秒) を取得する。未指定/不正な型は default にフォールバックする。"""
+    timeout = config.get("timeout")
+    if isinstance(timeout, (int, float)) and timeout > 0:
+        return float(timeout)
+    return _DEFAULT_TIMEOUT_SECONDS
 
 
 def _parse_json_text(text: str) -> dict[str, Any] | None:
