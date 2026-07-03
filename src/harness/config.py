@@ -15,9 +15,12 @@ from dotenv import load_dotenv
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import SystemPromptPreset, ThinkingConfig, ToolsPreset
 from pydantic import BaseModel, Field, field_validator, model_validator
+import structlog
 import yaml
 
 load_dotenv()
+
+log = structlog.get_logger()
 
 # 環境変数名を SPEC.md に合わせて HARNESS_TOKEN にする。
 # 後方互換として API_KEY も受け付ける。
@@ -361,6 +364,11 @@ def _get_oauth_token() -> str | None:
 
     期限切れの場合は refresh_token でトークンを更新して返す。
     認証情報がない・取得失敗の場合は None。
+
+    注記: OAuth トークン更新時のネットワーク I/O (urllib.request.urlopen, timeout=10)
+    は同期実行のため、session.py の async get_or_resume_client() から呼ばれる際に
+    イベントループをブロックする可能性がある。session.py の run_in_executor 退避により
+    worker thread へ転送される。
     """
     if not _CREDENTIALS_PATH.exists():
         return None
@@ -390,7 +398,9 @@ def _get_oauth_token() -> str | None:
         with urllib.request.urlopen(req, timeout=10) as resp:
             body = json.loads(resp.read())
         return body["access_token"]
-    except Exception:
+    except Exception as e:
+        # OAuth トークン更新失敗を warning ログで記録しつつ None を返す (フォールバック)
+        log.warning("oauth.token_refresh_failed", error=str(e))
         return None
 
 

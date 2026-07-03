@@ -10,7 +10,9 @@ v3 改修 (session_store 統合):
   stream_claude        — ストリーミング用の非同期ジェネレータ
 """
 
+import asyncio
 import dataclasses
+import functools
 import time
 
 from claude_agent_sdk import (
@@ -217,7 +219,14 @@ async def get_or_resume_client(
     if lookup_key:
         existing_session_id = await lookup_session(lookup_key)
 
-    options = build_options(model, cwd_override=cwd_override)
+    # build_options は _build_auth_env 経由で urllib による OAuth refresh を呼ぶため、
+    # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
+    # 同期 urlopen (timeout=10) がメインスレッドを塞ぐのを防ぐ目的。
+    loop = asyncio.get_running_loop()
+    options = await loop.run_in_executor(
+        None,
+        functools.partial(build_options, model, cwd_override=cwd_override),
+    )
     if existing_session_id:
         options = dataclasses.replace(options, resume=existing_session_id)
         log.info(

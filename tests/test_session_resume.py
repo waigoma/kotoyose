@@ -135,3 +135,15 @@ async def test_empty_string_session_id_treated_as_no_resume():
 
     assert getattr(captured_options[0], "resume", None) is None
     assert was_resumed is False
+
+
+@pytest.mark.asyncio
+async def test_build_options_exception_propagates():
+    """build_options が例外を投げた場合、run_in_executor を通して伝播する。"""
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("harness.session.build_options", side_effect=ValueError("Invalid preset")),
+    ):
+        with pytest.raises(ValueError, match="Invalid preset"):
+            await get_or_resume_client("test:key", "invalid-preset")
+

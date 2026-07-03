@@ -264,6 +264,35 @@ def test_get_oauth_token_no_credentials_file(tmp_path):
     assert token is None
 
 
+def test_get_oauth_token_failure_logs_warning(tmp_path):
+    """oauth トークン取得失敗時に warning ログが記録される。"""
+    from structlog.testing import capture_logs
+
+    creds = {
+        "claudeAiOauth": {
+            "accessToken": "valid-token",
+            "expiresAt": 0,  # 期限切れ
+            "refreshToken": "refresh-tok",
+        }
+    }
+    creds_path = tmp_path / ".credentials.json"
+    creds_path.write_text(json.dumps(creds))
+
+    with capture_logs() as cap:
+        with patch("harness.config._CREDENTIALS_PATH", creds_path):
+            # urlopen が例外を投げる mock に差し替え
+            with patch("harness.config.urllib.request.urlopen") as mock_urlopen:
+                mock_urlopen.side_effect = ValueError("Test error")
+                token = _get_oauth_token()
+
+    # None が返される (フォールバック動作)
+    assert token is None
+    # warning ログが記録されている
+    warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
+    assert len(warnings) == 1
+    assert "oauth.token_refresh_failed" in str(warnings[0])
+
+
 def test_system_prompt_files_appended(tmp_path):
     """system_prompt_files のファイル内容が system_prompt.append に結合される。"""
     md_file = tmp_path / "custom.md"
