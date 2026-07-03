@@ -69,7 +69,7 @@ class GeminiRuntimeSession:
         proc: asyncio.subprocess.Process | None = None
         stderr_task: asyncio.Task[bytes] | None = None
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as _timeout_cm:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -87,6 +87,11 @@ class GeminiRuntimeSession:
                 session_id = self.session_id
                 usage: dict | None = None
                 async for raw in proc.stdout:
+                    # 出力を受信するたびに idle timeout の期限を延長する。
+                    # 壁時計のハードキャップだと 10 分を超える健全な長時間
+                    # ストリームまで殺してしまうため、「最後の出力から
+                    # timeout 秒」の意味論にしている。
+                    _timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
@@ -121,7 +126,7 @@ class GeminiRuntimeSession:
                 )
         except TimeoutError:
             raise RuntimeError(
-                f"{self.provider} が {timeout} 秒以内に応答しませんでした (timeout)"
+                f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
             ) from None
         finally:
             # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも

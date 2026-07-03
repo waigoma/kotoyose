@@ -21,6 +21,7 @@ from ..logging_setup import log
 from .base import RuntimeResult
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
+_STDOUT_CHUNK_SIZE = 65536  # idle timeout を効かせるため全読みではなくチャンク単位で読む
 
 
 @dataclass(slots=True)
@@ -69,7 +70,7 @@ class AntigravityRuntimeSession:
         proc: asyncio.subprocess.Process | None = None
         stderr_task: asyncio.Task[bytes] | None = None
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as _timeout_cm:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
@@ -83,7 +84,20 @@ class AntigravityRuntimeSession:
                 # (デッドロック)。そのため stdout の全読みと並行して排水する。
                 stderr_task = asyncio.create_task(proc.stderr.read())
 
-                stdout = (await proc.stdout.read()).decode("utf-8", errors="replace").strip()
+                # 他 provider と同じく idle timeout の対象にするため、全読み
+                # ではなくチャンク単位で読み、受信の都度 idle timeout の期限を
+                # 延長する。壁時計のハードキャップだと 10 分を超える健全な
+                # 長時間実行まで殺してしまうため、「最後の出力から timeout 秒」
+                # の意味論にしている。
+                stdout_chunks: list[bytes] = []
+                while True:
+                    chunk = await proc.stdout.read(_STDOUT_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    _timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
+                    stdout_chunks.append(chunk)
+                stdout = b"".join(stdout_chunks).decode("utf-8", errors="replace").strip()
+
                 stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
                 code = await proc.wait()
                 if code != 0:
@@ -110,7 +124,7 @@ class AntigravityRuntimeSession:
                 )
         except TimeoutError:
             raise RuntimeError(
-                f"{self.provider} が {timeout} 秒以内に応答しませんでした (timeout)"
+                f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
             ) from None
         finally:
             # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも
@@ -203,6 +217,16 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
     timeout = config.get("timeout")
     if isinstance(timeout, (int, float)) and timeout > 0:
         return float(timeout)
+    if isinstance(timeout, str) and timeout:
+        # antigravity は timeout を --print-timeout (agy 自体の CLI 引数) の
+        # フォールバックとしても使うため、文字列を渡すと harness の idle
+        # timeout watchdog へは無警告で default (600 秒) にフォールバックして
+        # しまい、設定ミスに気づきにくい。明示的に warning を出す。
+        log.warning(
+            "antigravity.timeout_config_is_string",
+            value=timeout,
+            hint="timeout は数値で指定してください。文字列は --print-timeout フラグとして扱われます",
+        )
     return _DEFAULT_TIMEOUT_SECONDS
 
 

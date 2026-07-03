@@ -156,7 +156,8 @@ async def test_stream_raises_runtime_error_with_stderr_on_nonzero_exit(monkeypat
 
 
 async def test_stream_times_out_and_kills_process(monkeypatch, patch_which):
-    """timeout 超過時: プロセスを kill し、provider 名と timeout 秒数を含む RuntimeError を送出する。"""
+    """idle timeout 超過時 (一度も出力がないまま): プロセスを kill し、provider 名と
+    timeout 秒数を含む RuntimeError を送出する。"""
     stdout = _make_reader([], eof=False)  # 進まない stdout (CLI がハング)
     stderr = _make_reader([], eof=False)
     fake_proc = _FakeProcess(stdout, stderr)
@@ -176,3 +177,67 @@ async def test_stream_times_out_and_kills_process(monkeypatch, patch_which):
             pass
 
     assert fake_proc.kill_called is True
+
+
+async def _feed_over_time(reader: asyncio.StreamReader, chunks: list[bytes], interval: float) -> None:
+    """chunks を interval 秒間隔で feed_data し、最後に feed_eof する。
+
+    idle timeout の reschedule が効いていることを、chunk 間隔より長い timeout
+    では合計時間が timeout を超えてもタイムアウトしないことで証明するための
+    ヘルパー。
+    """
+    for chunk in chunks:
+        await asyncio.sleep(interval)
+        reader.feed_data(chunk)
+    reader.feed_eof()
+
+
+async def test_stream_reschedules_idle_timeout_on_each_chunk(monkeypatch, patch_which):
+    """出力が途切れない限り idle timeout がリセットされ、合計時間が timeout を
+    超えてもタイムアウトしないことを検証する (チャンク読みループでの
+    asyncio.timeout().reschedule() の証明)。"""
+    stdout = asyncio.StreamReader()
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    # 1 byte ずつ、0.01 秒間隔で計 27 byte (0.27 秒) 流す。timeout(0.05) より
+    # 各間隔は短いので reschedule が効いていればタイムアウトしないはず。
+    payload = b'{"response": "hello world"}'
+    chunks = [payload[i : i + 1] for i in range(len(payload))]
+    feeder = asyncio.create_task(_feed_over_time(stdout, chunks, 0.01))
+
+    session = AntigravityRuntimeSession(
+        model="Gemini 3.5 Flash (High)",
+        cwd="/tmp/work",
+        config={"timeout": 0.05},
+    )
+    result = None
+    async for item in session.stream("hi"):
+        if not isinstance(item, str):
+            result = item
+
+    await feeder
+    assert result is not None
+    assert result.text == "hello world"
+    assert fake_proc.kill_called is False
+
+
+async def test_resolve_timeout_warns_when_config_is_string():
+    """timeout が文字列指定の場合、--print-timeout 用フォールバックと衝突する
+    ことに気づけるよう log.warning を出す (値は default にフォールバックする)。"""
+    from structlog.testing import capture_logs
+
+    from harness.runtime.antigravity import _resolve_timeout
+
+    with capture_logs() as cap:
+        result = _resolve_timeout({"timeout": "600"})
+
+    assert result == 600.0  # default にフォールバック (仕様変更なし)
+    warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
+    assert len(warnings) == 1
+    assert warnings[0].get("value") == "600"

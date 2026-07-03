@@ -175,7 +175,8 @@ async def test_stream_raises_runtime_error_with_stderr_on_nonzero_exit(monkeypat
 
 
 async def test_stream_times_out_and_kills_process(monkeypatch, patch_which):
-    """timeout 超過時: プロセスを kill し、provider 名と timeout 秒数を含む RuntimeError を送出する。"""
+    """idle timeout 超過時 (一度も出力がないまま): プロセスを kill し、provider 名と
+    timeout 秒数を含む RuntimeError を送出する。"""
     stdout = _make_reader([], eof=False)  # 進まない stdout
     stderr = _make_reader([], eof=False)
     fake_proc = _FakeProcess(stdout, stderr)
