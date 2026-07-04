@@ -7,11 +7,36 @@ import pytest
 
 from harness.config import HarnessConfig, ModelPreset
 from harness.runtime.antigravity import AntigravityRuntimeSession
+from harness.runtime.base import RuntimeResult, RuntimeSession
 from harness.runtime.claude import ClaudeRuntimeSession
 from harness.runtime.codex import CodexRuntimeSession
 from harness.runtime.cursor import CursorRuntimeSession
 from harness.runtime.gemini import GeminiRuntimeSession
-from harness.session import get_or_resume_client, session_last_used, sessions
+from harness.session import (
+    RUNTIME_PROVIDER_REGISTRY,
+    RuntimeProviderSpec,
+    get_or_resume_client,
+    session_last_used,
+    sessions,
+)
+
+
+class _RegistryProbeSession:
+    """registry builder 経由で作られたことを観測するための最小 RuntimeSession。"""
+
+    provider = "codex"
+
+    def __init__(self, session_id: str | None):
+        self.session_id = session_id
+
+    async def disconnect(self) -> None:
+        return None
+
+    async def ask(self, prompt: str) -> RuntimeResult:
+        return RuntimeResult(text=prompt, runtime_session_id=self.session_id, provider=self.provider)
+
+    async def stream(self, prompt: str):
+        yield RuntimeResult(text=prompt, runtime_session_id=self.session_id, provider=self.provider)
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +76,47 @@ async def test_get_or_resume_client_builds_cursor_runtime_session(tmp_path):
     assert was_resumed is True
     lookup.assert_awaited_once_with("conv:cursor", provider="cursor")
     assert sessions["conv:cursor"] is client
+
+
+@pytest.mark.asyncio
+async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
+    """subprocess provider は registry の builder から生成される。"""
+    config = HarnessConfig(
+        models={
+            "codex-coding": ModelPreset(
+                provider="codex",
+                model="gpt-5-codex",
+                cwd=str(tmp_path),
+            )
+        }
+    )
+    built: list[tuple[ModelPreset, str | None, str | None]] = []
+
+    def probe_builder(preset, cwd_override, session_id):
+        built.append((preset, cwd_override, session_id))
+        return _RegistryProbeSession(session_id)
+
+    original = RUNTIME_PROVIDER_REGISTRY["codex"]
+    RUNTIME_PROVIDER_REGISTRY["codex"] = RuntimeProviderSpec(probe_builder, "codex")
+    try:
+        with (
+            patch("harness.session.get_config", return_value=config),
+            patch("harness.session.lookup_runtime_session", new=AsyncMock(return_value="thread_123")),
+        ):
+            client, was_resumed = await get_or_resume_client(
+                "conv:registry",
+                "codex-coding",
+                cwd_override=str(tmp_path),
+            )
+    finally:
+        RUNTIME_PROVIDER_REGISTRY["codex"] = original
+
+    assert isinstance(client, RuntimeSession)
+    assert isinstance(client, _RegistryProbeSession)
+    assert client.session_id == "thread_123"
+    assert was_resumed is True
+    assert built == [(config.models["codex-coding"], str(tmp_path), "thread_123")]
+    assert sessions["conv:registry"] is client
 
 
 @pytest.mark.asyncio

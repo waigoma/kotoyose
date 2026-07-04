@@ -14,25 +14,23 @@ import asyncio
 import dataclasses
 import functools
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeSDKClient,
-    TextBlock,
-)
+from claude_agent_sdk import ClaudeSDKClient
 
-from .config import build_options, get_config
-from .db import lookup_runtime_session, lookup_session, upsert_session
+from .config import ModelPreset, build_options, get_config
+from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
-from .runtime.antigravity import AntigravityRuntimeSession, build_antigravity_session
-from .runtime.base import RuntimeResult
+from .runtime.antigravity import build_antigravity_session
+from .runtime.base import RuntimeResult, RuntimeSession
 from .runtime.claude import ClaudeRuntimeSession
-from .runtime.codex import CodexRuntimeSession, build_codex_session
-from .runtime.cursor import CursorRuntimeSession, build_cursor_session
-from .runtime.gemini import GeminiRuntimeSession, build_gemini_session
+from .runtime.codex import build_codex_session
+from .runtime.cursor import build_cursor_session
+from .runtime.gemini import build_gemini_session
 
 # { 会話キー: 接続済みの RuntimeSession }
-sessions: dict[str, object] = {}
+sessions: dict[str, RuntimeSession] = {}
 
 # { 会話キー: 最終使用の Unix タイムスタンプ }
 session_last_used: dict[str, float] = {}
@@ -40,6 +38,25 @@ session_last_used: dict[str, float] = {}
 
 class SDKConnectionError(Exception):
     """Claude SDK の接続失敗を示す例外。503 を返すために使用する。"""
+
+
+RuntimeSessionBuilder = Callable[[ModelPreset, str | None, str | None], RuntimeSession]
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeProviderSpec:
+    """provider registry の 1 行分。生成関数と resume lookup 名を対応づける。"""
+
+    builder: RuntimeSessionBuilder
+    session_provider: str
+
+
+RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = {
+    "codex": RuntimeProviderSpec(build_codex_session, "codex"),
+    "cursor": RuntimeProviderSpec(build_cursor_session, "cursor"),
+    "gemini": RuntimeProviderSpec(build_gemini_session, "gemini"),
+    "antigravity": RuntimeProviderSpec(build_antigravity_session, "antigravity"),
+}
 
 
 # ── 共通ヘルパー ───────────────────────────────────────────────────
@@ -83,7 +100,7 @@ async def get_or_resume_client(
     lookup_key: str | None,
     model: str,
     cwd_override: str | None = None,
-) -> tuple[ClaudeSDKClient, bool]:
+) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
     v1 ヘッダパス (X-Conversation-Key 由来の固定キー) と
@@ -152,65 +169,14 @@ async def get_or_resume_client(
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
             return cached, False
 
-    if provider == "codex":
-        existing_session_id: str | None = None
-        if lookup_key:
-            existing_session_id = await lookup_runtime_session(lookup_key, provider="codex")
-        client = build_codex_session(preset, cwd_override, existing_session_id)
-        if lookup_key:
-            sessions[lookup_key] = client
-            _touch(lookup_key)
-        log.info(
-            "session.codex.created",
-            conversation_key=lookup_key or "first",
-            resumed=bool(existing_session_id),
+    if provider in RUNTIME_PROVIDER_REGISTRY:
+        client, was_resumed = await _build_registered_runtime_session(
+            provider=provider,
+            lookup_key=lookup_key,
+            preset=preset,
+            cwd_override=cwd_override,
         )
-        return client, bool(existing_session_id)
-
-    if provider == "cursor":
-        existing_session_id = None
-        if lookup_key:
-            existing_session_id = await lookup_runtime_session(lookup_key, provider="cursor")
-        client = build_cursor_session(preset, cwd_override, existing_session_id)
-        if lookup_key:
-            sessions[lookup_key] = client
-            _touch(lookup_key)
-        log.info(
-            "session.cursor.created",
-            conversation_key=lookup_key or "first",
-            resumed=bool(existing_session_id),
-        )
-        return client, bool(existing_session_id)
-
-    if provider == "gemini":
-        existing_session_id = None
-        if lookup_key:
-            existing_session_id = await lookup_runtime_session(lookup_key, provider="gemini")
-        client = build_gemini_session(preset, cwd_override, existing_session_id)
-        if lookup_key:
-            sessions[lookup_key] = client
-            _touch(lookup_key)
-        log.info(
-            "session.gemini.created",
-            conversation_key=lookup_key or "first",
-            resumed=bool(existing_session_id),
-        )
-        return client, bool(existing_session_id)
-
-    if provider == "antigravity":
-        existing_session_id = None
-        if lookup_key:
-            existing_session_id = await lookup_runtime_session(lookup_key, provider="antigravity")
-        client = build_antigravity_session(preset, cwd_override, existing_session_id)
-        if lookup_key:
-            sessions[lookup_key] = client
-            _touch(lookup_key)
-        log.info(
-            "session.antigravity.created",
-            conversation_key=lookup_key or "first",
-            resumed=bool(existing_session_id),
-        )
-        return client, bool(existing_session_id)
+        return client, was_resumed
 
     if provider != "claude":
         raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
@@ -252,77 +218,58 @@ async def get_or_resume_client(
     return runtime_client, bool(existing_session_id)
 
 
-# ── Claude 呼び出し ────────────────────────────────────────────────
+async def _build_registered_runtime_session(
+    provider: str,
+    lookup_key: str | None,
+    preset: ModelPreset,
+    cwd_override: str | None,
+) -> tuple[RuntimeSession, bool]:
+    """registry に登録済みの subprocess provider session を構築する。"""
+    spec = RUNTIME_PROVIDER_REGISTRY[provider]
+    existing_session_id: str | None = None
+    if lookup_key:
+        existing_session_id = await lookup_runtime_session(
+            lookup_key,
+            provider=spec.session_provider,
+        )
+    client = spec.builder(preset, cwd_override, existing_session_id)
+    if lookup_key:
+        sessions[lookup_key] = client
+        _touch(lookup_key)
+    log.info(
+        f"session.{provider}.created",
+        conversation_key=lookup_key or "first",
+        resumed=bool(existing_session_id),
+    )
+    return client, bool(existing_session_id)
 
 
-async def ask_claude(client, prompt: str) -> tuple[str, dict | None, str | None]:
+# ── runtime 呼び出し ────────────────────────────────────────────────
+
+
+async def ask_claude(client: RuntimeSession, prompt: str) -> tuple[str, dict | None, str | None]:
     """runtime に質問して (応答テキスト, usage_dict_or_None, session_id) を返す。"""
-    if isinstance(client, (AntigravityRuntimeSession, CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
-        result = await client.ask(prompt)
-        return result.text, result.usage, result.runtime_session_id
-
-    log.debug("sdk.query.start", prompt_length=len(prompt))
-    await client.query(prompt)
-
-    parts: list[str] = []
-    usage: dict | None = None
-    claude_session_id: str | None = None
-    async for message in client.receive_response():
-        if isinstance(message, AssistantMessage):
-            if claude_session_id is None:
-                claude_session_id = getattr(message, "session_id", None)
-            for block in message.content:
-                if isinstance(block, TextBlock):
-                    parts.append(block.text)
-        elif _is_result_message(message):
-            usage = _extract_usage(message)
-    return "".join(parts), usage, claude_session_id
+    _ensure_runtime_session(client)
+    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
+    result = await client.ask(prompt)
+    return result.text, result.usage, result.runtime_session_id
 
 
-async def stream_claude(client, prompt: str):
+async def stream_claude(client: RuntimeSession, prompt: str):
     """
     runtime の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
     最後に (None, usage_dict_or_None, session_id) のタプルを 1 回だけ yield する。
     """
-    if isinstance(client, (AntigravityRuntimeSession, CodexRuntimeSession, CursorRuntimeSession, GeminiRuntimeSession)):
-        log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
-        async for item in client.stream(prompt):
-            if isinstance(item, RuntimeResult):
-                yield (None, item.usage, item.runtime_session_id)
-            else:
-                yield item
-        return
-
-    log.debug("sdk.query.start", prompt_length=len(prompt))
-    await client.query(prompt)
-    usage: dict | None = None
-    claude_session_id: str | None = None
-    async for message in client.receive_response():
-        if isinstance(message, AssistantMessage):
-            if claude_session_id is None:
-                claude_session_id = getattr(message, "session_id", None)
-            for block in message.content:
-                if isinstance(block, TextBlock):
-                    yield block.text
-        elif _is_result_message(message):
-            usage = _extract_usage(message)
-    yield (None, usage, claude_session_id)
+    _ensure_runtime_session(client)
+    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
+    async for item in client.stream(prompt):
+        if isinstance(item, RuntimeResult):
+            yield (None, item.usage, item.runtime_session_id)
+        else:
+            yield item
 
 
-def _is_result_message(message) -> bool:
-    """ResultMessage 判定 (SDK バージョンに依存しすぎないよう duck typing)。"""
-    return hasattr(message, "usage") and not isinstance(message, AssistantMessage)
-
-
-def _extract_usage(message) -> dict | None:
-    """ResultMessage.usage を dict 化する (None / dict / オブジェクトに対応)。"""
-    u = getattr(message, "usage", None)
-    if u is None:
-        return None
-    if isinstance(u, dict):
-        return u
-    if hasattr(u, "model_dump"):
-        return u.model_dump()
-    if hasattr(u, "__dict__"):
-        return dict(u.__dict__)
-    return None
+def _ensure_runtime_session(client: object) -> None:
+    """Protocol 外の object が route 層へ漏れた場合に早期失敗させる。"""
+    if not isinstance(client, RuntimeSession):
+        raise TypeError("client must implement RuntimeSession Protocol")

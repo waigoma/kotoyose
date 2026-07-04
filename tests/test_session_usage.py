@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from claude_agent_sdk import AssistantMessage, TextBlock
 
+from harness.runtime.base import RuntimeSession
+from harness.runtime.claude import ClaudeRuntimeSession
 from harness.session import ask_claude, stream_claude
 
 
@@ -28,8 +30,10 @@ async def test_ask_claude_returns_text_usage_and_session_id():
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
 
-    text, usage, session_id = await ask_claude(fake_client, "hi")
+    assert isinstance(runtime, RuntimeSession)
+    text, usage, session_id = await ask_claude(runtime, "hi")
     assert text == "お答え"
     assert usage == {"input_tokens": 10, "output_tokens": 3}
     assert session_id == "sess_abc123"
@@ -44,8 +48,9 @@ async def test_ask_claude_returns_none_usage_and_none_session_id_when_missing():
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
 
-    text, usage, session_id = await ask_claude(fake_client, "hi")
+    text, usage, session_id = await ask_claude(runtime, "hi")
     assert text == "hi"
     assert usage is None
     assert session_id is None
@@ -61,8 +66,9 @@ async def test_ask_claude_captures_first_session_id_only():
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
 
-    _, _, session_id = await ask_claude(fake_client, "hi")
+    _, _, session_id = await ask_claude(runtime, "hi")
     assert session_id == "sess_first"
 
 
@@ -77,11 +83,12 @@ async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
     fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
 
     chunks = []
     final_usage = None
     final_session_id = None
-    async for item in stream_claude(fake_client, "hi"):
+    async for item in stream_claude(runtime, "hi"):
         if isinstance(item, tuple):
             _, final_usage, final_session_id = item
         else:

@@ -97,5 +97,6 @@ vision: |
   - related: docs/features/2026-07-03-review-tier1-fixes.md
 - [x] Tier 1: RequestValidationError ハンドラ追加 ✅ 2026-07-03
   - related: docs/features/2026-07-03-review-tier1-fixes.md
-- [ ] Tier 2: RuntimeSession Protocol 定義と provider registry 化 (レビュー Tier 2)
+- [x] Tier 2: RuntimeSession Protocol 定義と provider registry 化 (レビュー Tier 2) ✅ 2026-07-04
   - related: docs/reviews/2026-07-03-project-review.md
+  - related: docs/features/2026-07-04-runtime-session-registry.md

@@ -103,17 +103,15 @@ async def test_in_memory_cache_hit_skips_lookup():
 @pytest.mark.asyncio
 async def test_does_not_upsert_session_at_connect():
     """connect 時点では DB upsert は行われない (chat.py が真の session_id で行う)。"""
-    upsert_mock = AsyncMock()
+    assert not hasattr(session_module, "upsert_session")
     with (
         patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.upsert_session", new=upsert_mock),
         patch(
             "harness.session.ClaudeSDKClient",
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
         await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
-    upsert_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -146,4 +144,3 @@ async def test_build_options_exception_propagates():
     ):
         with pytest.raises(ValueError, match="Invalid preset"):
             await get_or_resume_client("test:key", "invalid-preset")
-

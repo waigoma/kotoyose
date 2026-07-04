@@ -5,7 +5,7 @@ OpenAI 互換 API の外面を保ちながら、Claude / Codex / Cursor / Gemini
 """
 
 from .antigravity import AntigravityRuntimeSession
-from .base import RuntimeResult
+from .base import RuntimeResult, RuntimeSession
 from .claude import ClaudeRuntimeSession
 from .codex import CodexRuntimeSession
 from .cursor import CursorRuntimeSession
@@ -13,6 +13,7 @@ from .gemini import GeminiRuntimeSession
 
 __all__ = [
     "RuntimeResult",
+    "RuntimeSession",
     "AntigravityRuntimeSession",
     "ClaudeRuntimeSession",
     "CodexRuntimeSession",
