@@ -63,6 +63,47 @@ async def test_chat_records_interaction_on_completion():
 
 
 @pytest.mark.asyncio
+async def test_chat_upsert_session_failure_does_not_break_response():
+    """応答後の session 永続化が失敗しても chat response は 200 のまま返る。"""
+    from harness.app import app
+
+    async def fake_received(**kw):
+        return 43
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch(
+            "harness.routes.chat.ask_claude",
+            new=AsyncMock(return_value=("お答え", None, "sess_upsert_fail")),
+        ),
+        patch("harness.routes.chat.record_received", new=fake_received),
+        patch("harness.routes.chat.record_completed", new=AsyncMock()),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch(
+            "harness.routes.chat.upsert_session",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ),
+    ):
+        mock_get.return_value = (AsyncMock(), False)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "ごきげんよう"}],
+                    "stream": False,
+                },
+                headers={"X-Conversation-Key": "channel:upsert-fail"},
+            )
+
+    assert resp.status_code == 200
+    assert resp.json()["choices"][0]["message"]["content"] == "お答え"
+
+
+@pytest.mark.asyncio
 async def test_chat_records_failed_on_sdk_error():
     """ask_claude が例外を上げると record_failed が呼ばれる。"""
     from harness.app import app

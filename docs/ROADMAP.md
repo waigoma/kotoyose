@@ -100,3 +100,6 @@ vision: |
 - [x] Tier 2: RuntimeSession Protocol 定義と provider registry 化 (レビュー Tier 2) ✅ 2026-07-04
   - related: docs/reviews/2026-07-03-project-review.md
   - related: docs/features/2026-07-04-runtime-session-registry.md
+- [x] Tier 3: Bearer compare_digest + upsert_session 例外方針統一 ✅ 2026-07-05
+  - related: docs/reviews/2026-07-03-project-review.md
+  - related: docs/features/2026-07-05-tier3-auth-session-hardening.md

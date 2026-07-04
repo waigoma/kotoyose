@@ -38,7 +38,19 @@ def require_api_key(
         # 環境変数未設定 = 認証なし (開発用)
         return
 
-    if credentials is None or credentials.credentials != API_KEY:
+    if credentials is None:
+        log.warning("auth.failed")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token_ok = secrets.compare_digest(
+        credentials.credentials.encode("utf-8"),
+        API_KEY.encode("utf-8"),
+    )
+    if not token_ok:
         log.warning("auth.failed")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

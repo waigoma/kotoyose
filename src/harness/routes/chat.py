@@ -352,7 +352,7 @@ async def chat_completions(
             if memory_active:
                 post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
             if x_conversation_key and runtime_session_id:
-                await upsert_session(
+                await _safe_upsert_session(
                     x_conversation_key,
                     runtime_session_id,
                     req.model,
@@ -410,7 +410,7 @@ async def chat_completions(
 
     # v1: セッション DB を provider 固有 session id で更新
     if x_conversation_key and runtime_session_id:
-        await upsert_session(
+        await _safe_upsert_session(
             x_conversation_key,
             runtime_session_id,
             req.model,
@@ -484,7 +484,7 @@ async def _rotate_hash_key(
         session_last_used.pop(lookup_key, None)
 
     session_id = runtime_session_id or storage_key
-    await upsert_session(
+    await _safe_upsert_session(
         storage_key,
         session_id,
         model,
@@ -492,6 +492,32 @@ async def _rotate_hash_key(
         runtime_session_id=session_id,
     )
     return storage_key
+
+
+async def _safe_upsert_session(
+    conversation_key: str,
+    claude_session_id: str,
+    model: str,
+    provider: str = "claude",
+    runtime_session_id: str | None = None,
+) -> None:
+    """session 永続化の失敗を response 成否から切り離す。"""
+    try:
+        await upsert_session(
+            conversation_key,
+            claude_session_id,
+            model,
+            provider=provider,
+            runtime_session_id=runtime_session_id,
+        )
+    except Exception as e:
+        log.warning(
+            "session.upsert.failed",
+            conversation_key=conversation_key,
+            provider=provider,
+            model=model,
+            error=str(e),
+        )
 
 
 def _extract_tokens(
