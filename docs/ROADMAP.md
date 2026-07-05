@@ -103,3 +103,7 @@ vision: |
 - [x] Tier 3: Bearer compare_digest + upsert_session 例外方針統一 ✅ 2026-07-05
   - related: docs/reviews/2026-07-03-project-review.md
   - related: docs/features/2026-07-05-tier3-auth-session-hardening.md
+- [x] Task Hub session-sized decomposition + researcher subagent 対応 ✅ 2026-07-06
+  - related: docs/features/taskhub-session-sized-decomposition-and-researcher.md
+  - request: docs/requests/2026-07-05-taskhub-researcher-subagent.md
+  - request: docs/requests/2026-07-05-taskhub-decomposer-session-sizing.md

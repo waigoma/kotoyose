@@ -63,6 +63,10 @@ def _config_to_dict() -> dict[str, Any]:
             "setting_sources": preset.setting_sources,
             "plugins": preset.plugins,
             "skills": preset.skills,
+            "agents": {
+                name: agent.model_dump()
+                for name, agent in preset.agents.items()
+            },
             "codex": preset.codex,
             "cursor": preset.cursor,
             "gemini": preset.gemini,

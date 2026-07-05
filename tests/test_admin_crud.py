@@ -185,7 +185,7 @@ def test_admin_ui_contains_thinking_effort_fields(isolated_config):
 
 
 def test_admin_ui_contains_provider_round_trip_fields(isolated_config):
-    """admin UI が provider / nested config / plugins / skills を保存対象に含む。"""
+    """admin UI が provider / nested config / plugins / skills / agents を保存対象に含む。"""
     res = client.get("/admin/ui")
     assert res.status_code == 200
     body = res.text
@@ -196,11 +196,13 @@ def test_admin_ui_contains_provider_round_trip_fields(isolated_config):
     assert "f-antigravity-config" in body
     assert "f-plugins-config" in body
     assert "f-skills-config" in body
+    assert "f-agents-config" in body
     assert "provider:" in body
     assert "codex:" in body
     assert "cursor:" in body
     assert "gemini:" in body
     assert "antigravity:" in body
+    assert "agents:" in body
 
 
 # ── memory_enabled / memory_force CRUD ─────────────────────────────────
@@ -236,6 +238,37 @@ def test_create_model_with_memory_fields(isolated_config):
     saved = cfg["models"]["airi-preset"]
     assert saved["memory_enabled"] is True
     assert saved["memory_force"] is True
+
+
+def test_create_model_with_agents_round_trip(isolated_config):
+    """POST /admin/models で agents を保存・取得できる。"""
+    res = client.post("/admin/models", json={
+        "model_id": "task-agent",
+        "preset": {
+            "model": "cc/claude-sonnet-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "agents": {
+                "researcher": {
+                    "description": "read-only research agent",
+                    "prompt": "summarize findings",
+                    "tools": ["Read", "Grep", "Glob", "WebFetch", "WebSearch"],
+                    "model": "haiku",
+                },
+            },
+        },
+    })
+    assert res.status_code == 200
+
+    saved = client.get("/admin/config").json()["models"]["task-agent"]
+    assert saved["agents"]["researcher"]["model"] == "haiku"
+    assert saved["agents"]["researcher"]["tools"] == [
+        "Read",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+    ]
 
 
 def test_create_model_rejects_url_without_type(isolated_config):

@@ -290,6 +290,20 @@ models:
     setting_sources: null
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
+    agents:
+      researcher:
+        description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
+        prompt: |-
+          あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
+          ファイルの作成・変更・削除、状態を変える操作は行わない。
+          Bash は使わず、許可された読み取り系ツールだけで調査する。
+        tools:
+        - Read
+        - Grep
+        - Glob
+        - WebFetch
+        - WebSearch
+        model: haiku
     thinking: null
     thinking_budget_tokens: null
 

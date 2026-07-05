@@ -13,7 +13,12 @@ from typing import Literal
 
 from dotenv import load_dotenv
 from claude_agent_sdk import ClaudeAgentOptions
-from claude_agent_sdk.types import SystemPromptPreset, ThinkingConfig, ToolsPreset
+from claude_agent_sdk.types import (
+    AgentDefinition,
+    SystemPromptPreset,
+    ThinkingConfig,
+    ToolsPreset,
+)
 from pydantic import BaseModel, Field, field_validator, model_validator
 import structlog
 import yaml
@@ -59,6 +64,15 @@ SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 # 未設定なら hook は完全無効 (開発環境/テスト用)
 MEMORY_SERVICE_URL: str | None = os.environ.get("MEMORY_SERVICE_URL") or None
 MEMORY_SERVICE_TOKEN: str | None = os.environ.get("MEMORY_SERVICE_TOKEN") or None
+
+
+class AgentPreset(BaseModel):
+    """Claude SDK の AgentDefinition へ変換する設定上の subagent 定義。"""
+
+    description: str
+    prompt: str
+    tools: list[str] = Field(default_factory=list)
+    model: Literal["haiku", "sonnet", "opus", "inherit"] = "inherit"
 
 
 class ModelPreset(BaseModel):
@@ -133,6 +147,11 @@ class ModelPreset(BaseModel):
     #   [names]=列挙のみ有効 (残りは隠す) / []=全 skill 消灯。
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
+
+    # Claude SDK にプログラマティック定義として渡す subagent 群。
+    # bare:true でもファイル自動検出に頼らず明示的に注入できるため、
+    # 信頼境界を保ったまま preset ごとの補助 agent を構成できる。
+    agents: dict[str, AgentPreset] = Field(default_factory=dict)
 
     # provider 固有設定。codex / cursor / gemini / antigravity の CLI adapter が参照する。
     codex: dict[str, object] = Field(default_factory=dict)
@@ -451,6 +470,21 @@ def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
     return None
 
 
+def _build_agents(p: ModelPreset) -> dict[str, AgentDefinition] | None:
+    """ModelPreset の subagent 設定を SDK の AgentDefinition へ変換する。"""
+    if not p.agents:
+        return None
+    return {
+        name: AgentDefinition(
+            description=agent.description,
+            prompt=agent.prompt,
+            tools=agent.tools,
+            model=agent.model,
+        )
+        for name, agent in p.agents.items()
+    }
+
+
 def build_options(model: str = "harness-chat", cwd_override: str | None = None) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
@@ -500,6 +534,7 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         # bare:true / setting_sources=["project"] のままでも skill が読まれる。
         plugins=[{"type": "local", "path": pth} for pth in p.plugins],
         skills=p.skills,
+        agents=_build_agents(p),
         thinking=_build_thinking(p),
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作

@@ -790,6 +790,11 @@ def test_skills_default_none():
     assert ModelPreset().skills is None
 
 
+def test_agents_default_empty():
+    """agents の既定は空 dict。"""
+    assert ModelPreset().agents == {}
+
+
 def test_skills_accepts_all_list_and_empty():
     """skills は "all" / [names] / [] を受容する。"""
     assert ModelPreset(skills="all").skills == "all"
@@ -881,6 +886,46 @@ def test_skills_none_when_not_configured(tmp_path):
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.skills is None
+
+
+def test_agents_passed_to_options(tmp_path):
+    """agents が ClaudeAgentOptions.agents に AgentDefinition として渡る。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          task-model:
+            agents:
+              researcher:
+                description: read-only research agent
+                prompt: summarize findings with evidence
+                tools: [Read, Grep, Glob, WebFetch, WebSearch]
+                model: haiku
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("task-model")
+
+    assert opts.agents is not None
+    researcher = opts.agents["researcher"]
+    assert researcher.description == "read-only research agent"
+    assert researcher.prompt == "summarize findings with evidence"
+    assert researcher.tools == ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]
+    assert researcher.model == "haiku"
+
+
+def test_agents_none_when_not_configured(tmp_path):
+    """agents 未設定なら ClaudeAgentOptions.agents は None。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("defaults:\n  bare: true\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        opts = build_options("any-model")
+    assert opts.agents is None
 
 
 def test_committed_example_bundle_is_valid_plugin():

@@ -714,7 +714,7 @@ function selectItem(type,id){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,codex:{},cursor:{},gemini:{},antigravity:{}},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
 }
 
@@ -1053,7 +1053,7 @@ function renderForm(type,id,p,isNew){
   pcb.appendChild(mkLabel('PROVIDER / CLAUDE EXT CONFIGS（JSON / 保存保持用）'));
   const pcGrid=document.createElement('div');
   pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
-  [['plugins','f-plugins-config'],['skills','f-skills-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config'],['antigravity','f-antigravity-config']].forEach(function(pair){
+  [['plugins','f-plugins-config'],['skills','f-skills-config'],['agents','f-agents-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config'],['antigravity','f-antigravity-config']].forEach(function(pair){
     const name=pair[0], id=pair[1];
     const wrap=document.createElement('div');
     const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=name.toUpperCase();
@@ -1426,6 +1426,7 @@ function collectPreset(){
     setting_sources:ssVal,
     plugins:parseJsonField('f-plugins-config',[]),
     skills:parseJsonField('f-skills-config',null),
+    agents:parseJsonField('f-agents-config',{}),
     codex:parseJsonField('f-codex-config',{}),
     cursor:parseJsonField('f-cursor-config',{}),
     gemini:parseJsonField('f-gemini-config',{}),
