@@ -264,9 +264,9 @@ models:
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-structurer.md
 
-  # task-hub-task-agent: 1 タスクに伴走するコパイロット。Task Hub から
+  # taskhub-task-agent: 1 タスクに伴走するコパイロット。Task Hub から
   # POST /v1/chat/completions + X-Conversation-Key: taskhub:task:<id>:chat で呼ばれる。
-  task-hub-task-agent:
+  taskhub-task-agent:
     allow_cwd_override: false
     bare: true
     cwd: ~/harness/taskhub-workspace
@@ -297,6 +297,7 @@ models:
           あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
           ファイルの作成・変更・削除、状態を変える操作は行わない。
           Bash は使わず、許可された読み取り系ツールだけで調査する。
+        # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
         tools:
         - Read
         - Grep
@@ -327,14 +328,12 @@ models:
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
 
-  # ── coding preset (TaskHub 並列オーケストレーション用) ─────────────────────
+  # ── TaskHub coding preset (並列オーケストレーション用) ─────────────────────
   # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
   #
   # 設計判断:
-  #   bare: false   — plugin sync / skills / hooks / CLAUDE.md 自動探索を有効化。
-  #                    coding agent に ~/.claude の skills や各 worktree の CLAUDE.md を読ませる。
-  #   setting_sources: [user, project]
-  #                 — user 設定 (plugins / skills) と worktree にコミットされた CLAUDE.md を両方読む。
+  #   bare: true    — run worktree 側の CLAUDE.md / .claude/agents 自動検出を無効化し、
+  #                    TaskHub の brief / gate / prompt だけを信頼する。
   #   allow_cwd_override: true
   #                 — TaskHub worker が worktree パスを request body の cwd で指定できるようにする。
   #                    他 preset は false のまま (誤送信を 400 で検知)。
@@ -344,19 +343,38 @@ models:
   #                 — 他 preset と統一。config.yml でいつでも変更可。
   #   deny           — 破壊的操作とシステムファイル書き込みのみ拒否。開発に必要な操作は通す。
   #
-  # NOTE: bare=false のため _build_auth_env の注入は行われない。
-  #       CLI 標準の OAuth (~/.claude/.credentials.json) で認証される (harness-dev と同じ経路)。
-  coding:
-    bare: false
-    setting_sources: [user, project]
+  # NOTE: bare=true 下では subagent 定義は agents= で明示注入する。
+  #       現行 Claude Code / SDK では Agent tool が露出せず実委譲不可の既知 blocker がある。
+  taskhub-coding:
+    bare: true
+    setting_sources: null
     allow_cwd_override: true
     cwd_allowed_roots:
       - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
     cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
     model: cc/claude-sonnet-5
+    thinking: null
+    thinking_budget_tokens: null
     deny:
     - "Bash(rm -rf*)"
     - "Write(/etc/*)"
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
+    agents:
+      researcher:
+        description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
+        prompt: |-
+          あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
+          ファイルの作成・変更・削除、状態を変える操作は行わない。
+          Bash は使わず、許可された読み取り系ツールだけで調査する。
+        # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
+        tools:
+        - Read
+        - Grep
+        - Glob
+        - WebFetch
+        - WebSearch
+        model: haiku
 
   # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
   # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に

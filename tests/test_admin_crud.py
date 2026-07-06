@@ -271,6 +271,57 @@ def test_create_model_with_agents_round_trip(isolated_config):
     ]
 
 
+def test_update_model_with_agents_round_trip(isolated_config):
+    """PUT /admin/models/{model_id} で agents を更新できる。"""
+    client.post("/admin/models", json={
+        "model_id": "task-agent",
+        "preset": {
+            "model": "cc/claude-sonnet-5",
+            "bare": True,
+            "cwd": "/tmp",
+        },
+    })
+
+    res = client.put("/admin/models/task-agent", json={
+        "model": "cc/claude-sonnet-5",
+        "bare": True,
+        "cwd": "/tmp",
+        "agents": {
+            "researcher": {
+                "description": "read-only research agent",
+                "prompt": "summarize findings",
+                "model": "haiku",
+            },
+        },
+    })
+    assert res.status_code == 200
+
+    saved = client.get("/admin/config").json()["models"]["task-agent"]
+    assert saved["agents"]["researcher"]["model"] == "haiku"
+    assert saved["agents"]["researcher"]["tools"] is None
+
+
+def test_create_model_rejects_invalid_agent_model(isolated_config):
+    """agents.*.model の不正値は admin POST で 422 にする。"""
+    res = client.post("/admin/models", json={
+        "model_id": "broken-agent",
+        "preset": {
+            "model": "cc/claude-sonnet-5",
+            "bare": True,
+            "cwd": "/tmp",
+            "agents": {
+                "researcher": {
+                    "description": "bad model",
+                    "prompt": "noop",
+                    "model": "banana",
+                },
+            },
+        },
+    })
+    assert res.status_code == 422
+    assert "researcher" in res.json()["error"]["message"]
+
+
 def test_create_model_rejects_url_without_type(isolated_config):
     """admin POST: mcp_servers に url-only エントリがあれば 422 で拒否される。"""
     res = client.post("/admin/models", json={

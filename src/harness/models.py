@@ -45,7 +45,7 @@ class ChatCompletionRequest(BaseModel):
                 "stream": True,
             },
             {
-                "model": "coding",
+                "model": "taskhub-coding",
                 "messages": [
                     {"role": "user", "content": "src/main.py にバグがある。修正してください。"}
                 ],

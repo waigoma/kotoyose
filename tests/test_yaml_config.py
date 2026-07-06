@@ -735,15 +735,15 @@ def test_memory_source_accepts_arbitrary_string():
         assert p.memory_source == src
 
 
-# ── task-hub-task-agent preset ─────────────────────────────────────────────
+# ── taskhub-task-agent preset ─────────────────────────────────────────────
 
 
 def test_task_hub_task_agent_preset(tmp_path):
-    """task-hub-task-agent preset が正しく読み込まれる。"""
+    """taskhub-task-agent preset が正しく読み込まれる。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(textwrap.dedent("""
         models:
-          task-hub-task-agent:
+          taskhub-task-agent:
             bare: true
             cwd: ~/harness/taskhub-workspace
             model: cc/claude-sonnet-5
@@ -755,7 +755,7 @@ def test_task_hub_task_agent_preset(tmp_path):
     """))
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    preset = config.preset_for("task-hub-task-agent")
+    preset = config.preset_for("taskhub-task-agent")
     assert preset.model == "cc/claude-sonnet-5"
     assert "ai-task-hub" in preset.mcp_servers
     assert preset.allow_cwd_override is False
@@ -915,6 +915,65 @@ def test_agents_passed_to_options(tmp_path):
     assert researcher.model == "haiku"
 
 
+def test_agent_tools_omitted_inherits_sdk_default(tmp_path):
+    """agent.tools 省略時は None を渡し、SDK 側の継承挙動を保つ。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          task-model:
+            agents:
+              researcher:
+                description: read-only research agent
+                prompt: summarize findings with evidence
+                model: haiku
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("task-model")
+
+    assert opts.agents is not None
+    assert opts.agents["researcher"].tools is None
+
+
+def test_agent_tools_empty_list_disables_tools_explicitly(tmp_path):
+    """agent.tools: [] は None と区別し、ツールなし固定として渡す。"""
+    yaml_content = textwrap.dedent("""
+        models:
+          task-model:
+            agents:
+              researcher:
+                description: no-tool agent
+                prompt: answer without tools
+                tools: []
+                model: haiku
+    """)
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(yaml_content)
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("task-model")
+
+    assert opts.agents is not None
+    assert opts.agents["researcher"].tools == []
+
+
+def test_agent_model_invalid_value_rejected():
+    """agents.*.model は SDK が受け付ける tier alias だけを許可する。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ModelPreset(agents={
+            "researcher": {
+                "description": "bad model",
+                "prompt": "noop",
+                "model": "banana",
+            },
+        })
+
+
 def test_agents_none_when_not_configured(tmp_path):
     """agents 未設定なら ClaudeAgentOptions.agents は None。"""
     yaml_file = tmp_path / "config.yml"
@@ -926,6 +985,19 @@ def test_agents_none_when_not_configured(tmp_path):
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.agents is None
+
+
+def test_config_example_loads_and_validates():
+    """コミット済み config.example.yml が HarnessConfig として検証を通る。"""
+    repo_root = Path(__file__).resolve().parents[1]
+    example = repo_root / "config.example.yml"
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(example)}):
+        config = _load_yaml_config()
+    assert "taskhub-coding" in config.models
+    assert config.models["taskhub-coding"].agents["researcher"].model == "haiku"
+    # researcher はリクエスト doc の対象 2 preset 両方に配線されている必要がある
+    assert "taskhub-task-agent" in config.models
+    assert config.models["taskhub-task-agent"].agents["researcher"].model == "haiku"
 
 
 def test_committed_example_bundle_is_valid_plugin():

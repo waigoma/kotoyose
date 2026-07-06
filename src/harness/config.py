@@ -71,7 +71,7 @@ class AgentPreset(BaseModel):
 
     description: str
     prompt: str
-    tools: list[str] = Field(default_factory=list)
+    tools: list[str] | None = None
     model: Literal["haiku", "sonnet", "opus", "inherit"] = "inherit"
 
 

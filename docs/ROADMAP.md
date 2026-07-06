@@ -107,3 +107,4 @@ vision: |
   - related: docs/features/taskhub-session-sized-decomposition-and-researcher.md
   - request: docs/requests/2026-07-05-taskhub-researcher-subagent.md
   - request: docs/requests/2026-07-05-taskhub-decomposer-session-sizing.md
+  - known blocker: `bare:true` 下では `agents=` の定義注入は成功するが Agent tool が露出せず、researcher 実委譲は不可。`bare:false` への変更は禁止。
