@@ -268,11 +268,27 @@ models:
   # POST /v1/chat/completions + X-Conversation-Key: taskhub:task:<id>:chat で呼ばれる。
   taskhub-task-agent:
     allow_cwd_override: false
-    bare: true
+    bare: false
+    require_isolation: true  # bare:false + setting_sources:[] の手戻り (null/省略) を拒否する
     cwd: ~/harness/taskhub-workspace
-    deny:
+    deny: &taskhub_deny
     - Bash(rm -rf*)
     - Write(/etc/*)
+    - RemoteTrigger
+    - CronCreate
+    - CronDelete
+    - CronList
+    - ScheduleWakeup
+    - Monitor
+    - EnterWorktree
+    - ExitWorktree
+    - SendMessage
+    - TaskOutput
+    - TaskStop
+    - Workflow
+    - Skill
+    - PushNotification
+    - DesignSync
     effort: null
     fixed_conversation_key: null
     mcp_servers:
@@ -287,7 +303,7 @@ models:
     memory_sender: null
     memory_source: null
     model: cc/claude-sonnet-5
-    setting_sources: null
+    setting_sources: []
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
     agents:
@@ -332,8 +348,10 @@ models:
   # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
   #
   # 設計判断:
-  #   bare: true    — run worktree 側の CLAUDE.md / .claude/agents 自動検出を無効化し、
-  #                    TaskHub の brief / gate / prompt だけを信頼する。
+  #   bare: false + setting_sources: []
+  #                 — Agent tool を露出させて researcher 委譲を有効化しつつ、
+  #                    run worktree 側の CLAUDE.md / .claude/agents / .claude/commands
+  #                    (project スコープ、未信頼 worktree 由来) の自動検出を無効化する。
   #   allow_cwd_override: true
   #                 — TaskHub worker が worktree パスを request body の cwd で指定できるようにする。
   #                    他 preset は false のまま (誤送信を 400 で検知)。
@@ -343,11 +361,13 @@ models:
   #                 — 他 preset と統一。config.yml でいつでも変更可。
   #   deny           — 破壊的操作とシステムファイル書き込みのみ拒否。開発に必要な操作は通す。
   #
-  # NOTE: bare=true 下では subagent 定義は agents= で明示注入する。
-  #       現行 Claude Code / SDK では Agent tool が露出せず実委譲不可の既知 blocker がある。
+  # NOTE: setting_sources: [] は隔離の要。null に戻すと project (未信頼 worktree スコープ) 設定が
+  #       読み込まれるため禁止。require_isolation: true により、この不変条件は ModelPreset
+  #       バリデータで (admin API 経由の更新も含めて) 強制される。
   taskhub-coding:
-    bare: true
-    setting_sources: null
+    bare: false
+    setting_sources: []
+    require_isolation: true  # bare:false + setting_sources:[] の手戻り (null/省略) を拒否する
     allow_cwd_override: true
     cwd_allowed_roots:
       - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
@@ -355,9 +375,7 @@ models:
     model: cc/claude-sonnet-5
     thinking: null
     thinking_budget_tokens: null
-    deny:
-    - "Bash(rm -rf*)"
-    - "Write(/etc/*)"
+    deny: *taskhub_deny
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
     agents:

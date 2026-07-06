@@ -762,6 +762,115 @@ def test_task_hub_task_agent_preset(tmp_path):
     assert preset.bare is True
 
 
+def test_taskhub_bare_false_requires_empty_setting_sources(tmp_path):
+    """require_isolation: true の preset は bare:false のとき setting_sources: [] だけを許可する。
+
+    判定は preset 名ではなく require_isolation フラグで行われる (ModelPreset レベルの
+    不変条件) ため、preset 名は taskhub-coding である必然性はない。
+    """
+    from pydantic import ValidationError
+
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          taskhub-coding:
+            require_isolation: true
+            bare: false
+            setting_sources: null
+            allow_cwd_override: true
+            cwd_allowed_roots:
+              - ~/harness-workspace
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValidationError, match="setting_sources: \\[\\]"):
+            _load_yaml_config()
+
+
+def test_taskhub_bare_false_rejects_omitted_setting_sources(tmp_path):
+    """setting_sources 省略は None と同義なので require_isolation:true では拒否する。"""
+    from pydantic import ValidationError
+
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          taskhub-task-agent:
+            require_isolation: true
+            bare: false
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValidationError, match="setting_sources: \\[\\]"):
+            _load_yaml_config()
+
+
+def test_taskhub_bare_false_allows_empty_setting_sources(tmp_path):
+    """setting_sources: [] 明示なら require_isolation:true + bare:false を受け入れる。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          taskhub-task-agent:
+            require_isolation: true
+            bare: false
+            setting_sources: []
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    preset = config.preset_for("taskhub-task-agent")
+    assert preset.bare is False
+    assert preset.setting_sources == []
+
+
+def test_non_taskhub_bare_false_can_keep_existing_setting_sources():
+    """require_isolation を付けない (既定 False) preset はこのガードの対象外。"""
+    config = HarnessConfig(models={
+        "harness-dev": ModelPreset(bare=False, setting_sources=None),
+    })
+    assert config.preset_for("harness-dev").setting_sources is None
+
+
+def test_require_isolation_bare_true_is_exempt():
+    """require_isolation: true でも bare: true なら setting_sources: null を許容する。
+
+    --bare は自動検出そのものを無効化するため、setting_sources の値に関わらず
+    project/user 設定は読み込まれない。
+    """
+    preset = ModelPreset(require_isolation=True, bare=True, setting_sources=None)
+    assert preset.bare is True
+    assert preset.setting_sources is None
+
+
+def test_save_config_revalidates_isolation_invariant(tmp_path, monkeypatch):
+    """admin 経路 (model_copy + dict 代入) を模し、save_config の関所が発火することを確認する。
+
+    ModelPreset の @model_validator は属性への直接代入では再実行されないため、
+    admin の update_model 的な経路 (model_copy(deep=True) → dict 代入 → save_config) を
+    経由すると、一度妥当だった preset を不変条件違反な状態に改変できてしまう。
+    save_config 側の再検証がその永続化を阻止することを確認する。
+    """
+    from harness.config import save_config
+
+    yaml_file = tmp_path / "config.yml"
+    monkeypatch.setenv("HARNESS_CONFIG", str(yaml_file))
+
+    cfg = HarnessConfig(models={
+        "taskhub-coding": ModelPreset(
+            require_isolation=True,
+            bare=False,
+            setting_sources=[],
+        ),
+    })
+
+    # admin API 経路の模倣: model_copy + 属性直接代入 (バリデータは再実行されない)
+    broken_cfg = cfg.model_copy(deep=True)
+    broken_cfg.models["taskhub-coding"].setting_sources = None
+
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="setting_sources: \\[\\]"):
+        save_config(broken_cfg)
+
+    # 不正な内容がファイルに書き込まれていないこと (存在しない、または空のまま)
+    assert not yaml_file.exists()
+
+
 # ── plugins / skills フィールド ─────────────────────────────────────────
 
 
@@ -994,10 +1103,26 @@ def test_config_example_loads_and_validates():
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(example)}):
         config = _load_yaml_config()
     assert "taskhub-coding" in config.models
-    assert config.models["taskhub-coding"].agents["researcher"].model == "haiku"
+    coding = config.models["taskhub-coding"]
+    assert coding.bare is False
+    assert coding.setting_sources == []
+    assert coding.require_isolation is True
+    assert "CronCreate" in coding.deny
+    assert "RemoteTrigger" in coding.deny
+    assert "WebFetch(*)" not in coding.deny
+    assert "WebSearch(*)" not in coding.deny
+    assert coding.agents["researcher"].model == "haiku"
     # researcher はリクエスト doc の対象 2 preset 両方に配線されている必要がある
     assert "taskhub-task-agent" in config.models
-    assert config.models["taskhub-task-agent"].agents["researcher"].model == "haiku"
+    task_agent = config.models["taskhub-task-agent"]
+    assert task_agent.bare is False
+    assert task_agent.setting_sources == []
+    assert task_agent.require_isolation is True
+    assert "CronCreate" in task_agent.deny
+    assert "RemoteTrigger" in task_agent.deny
+    assert "WebFetch(*)" not in task_agent.deny
+    assert "WebSearch(*)" not in task_agent.deny
+    assert task_agent.agents["researcher"].model == "haiku"
 
 
 def test_committed_example_bundle_is_valid_plugin():

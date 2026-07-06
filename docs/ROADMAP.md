@@ -107,4 +107,4 @@ vision: |
   - related: docs/features/taskhub-session-sized-decomposition-and-researcher.md
   - request: docs/requests/2026-07-05-taskhub-researcher-subagent.md
   - request: docs/requests/2026-07-05-taskhub-decomposer-session-sizing.md
-  - known blocker: `bare:true` 下では `agents=` の定義注入は成功するが Agent tool が露出せず、researcher 実委譲は不可。`bare:false` への変更は禁止。
+  - follow-up resolved: `taskhub-coding` / `taskhub-task-agent` を `bare:false + setting_sources:[]` へ移行し、cwd / project (未信頼 worktree スコープ) 設定の遮断を維持したまま researcher 実委譲を解禁。`setting_sources:null` への手戻りは `ModelPreset.require_isolation` バリデータ (admin API 経由も含む) で拒否。

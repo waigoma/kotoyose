@@ -137,6 +137,13 @@ class ModelPreset(BaseModel):
     #     []                  — 設定ファイルを一切読まない (隔離モード)
     setting_sources: list[Literal["user", "project", "local"]] | None = None
 
+    # require_isolation=True の preset は「設定ソースを一切読まない」ことを不変条件として要求する。
+    # 未信頼 cwd で Agent tool を露出する (bare:false) Task Hub 実行系のような preset に付与し、
+    # setting_sources:null/省略への手戻りを ModelPreset レベルで拒否する。ModelPreset バリデータ
+    # ゆえ admin API 経由 (update_model 等) の更新でも発火する — HarnessConfig 階層のガードは
+    # model_copy + dict 代入経路を素通りするため、この階層に置くのが要。
+    require_isolation: bool = False
+
     # プラグイン束のパス (--plugin-dir に転送)。skills/agents/commands 等を同梱した
     # ディレクトリを指す。絶対パス or ~/ 展開 (system_prompt_files と同じ流儀)。
     # _validate_plugins で存在と最小マニフェストを起動時に検証する。
@@ -274,6 +281,21 @@ class ModelPreset(BaseModel):
                     )
         return self
 
+    @model_validator(mode="after")
+    def _validate_isolation(self) -> "ModelPreset":
+        """require_isolation preset は bare:false 時に setting_sources: [] を必須とする。
+
+        setting_sources の None/省略は build_options で ['project'] にフォールバックし、
+        未信頼 cwd の project スコープ設定 (CLAUDE.md / .claude/agents / project MCP) を
+        読み込むため禁止。bare:true 下では --bare が自動検出を無効化するため対象外とする。
+        """
+        if self.require_isolation and not self.bare and self.setting_sources != []:
+            raise ValueError(
+                "require_isolation=True の preset は bare=false のとき setting_sources: [] を"
+                " 明示してください。None/省略は project スコープ設定を読み込むため禁止です"
+            )
+        return self
+
 
 class HarnessConfig(BaseModel):
     defaults: ModelPreset = ModelPreset()
@@ -344,12 +366,18 @@ def reload_config() -> HarnessConfig:
 
 
 def save_config(cfg: HarnessConfig) -> None:
-    """HarnessConfig を config.yml に書き込み、in-memory を同期する。"""
+    """HarnessConfig を config.yml に書き込み、in-memory を同期する。
+
+    admin API 経由の更新 (model_copy + dict 代入) は ModelPreset 単体しか検証せず、
+    渡された cfg が不変条件を破っている可能性がある。書き込み前にここで全体を
+    model_validate し直し、不正な設定の永続化 (次回リロードでの起動失敗) を防ぐ関所とする。
+    """
     global _config
+    validated = HarnessConfig.model_validate(cfg.model_dump())
     path = os.environ.get("HARNESS_CONFIG", "config.yml")
     with open(path, "w", encoding="utf-8") as f:
-        yaml.dump(cfg.model_dump(), f, allow_unicode=True, default_flow_style=False)
-    _config = cfg
+        yaml.dump(validated.model_dump(), f, allow_unicode=True, default_flow_style=False)
+    _config = validated
 
 
 def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
