@@ -452,7 +452,7 @@ def _get_oauth_token() -> str | None:
 
 
 def _build_auth_env() -> dict[str, str]:
-    """--bare モード用の認証・エンドポイント環境変数を組み立てる。
+    """Claude サブプロセスへ渡す認証・エンドポイント環境変数を組み立てる。
 
     優先順位:
       1. ANTHROPIC_AUTH_TOKEN 環境変数
@@ -543,10 +543,13 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
     effective_sources = p.setting_sources if p.setting_sources is not None else ["project"]
 
     extra: dict[str, str | None] = {}
-    env: dict[str, str] = {}
     if p.bare:
         extra["bare"] = None  # --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
-        env = _build_auth_env()  # 認証・エンドポイント env を Claude サブプロセスに注入
+    # 認証・エンドポイント env (ANTHROPIC_BASE_URL / token) は bare の有無に依らず常に注入する。
+    # 以前は if p.bare の内側にあり、taskhub の bare:false 移行で ANTHROPIC_BASE_URL と
+    # 認証トークンが欠落する想定外バグを生んでいた。bare は設定自動検出のフラグであり、
+    # サブプロセスの認証注入とは独立した関心事なので分離する。
+    env = _build_auth_env()
     return ClaudeAgentOptions(
         tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=effective_sources,

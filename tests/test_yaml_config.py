@@ -204,6 +204,37 @@ def test_auth_token_from_oauth_credentials(tmp_path):
     assert opts.env.get("ANTHROPIC_API_KEY") == "oauth-access-token"
 
 
+def test_auth_env_injected_even_when_bare_false(tmp_path):
+    """bare: false の preset でも認証・エンドポイント env が注入される (回帰ガード)。
+
+    taskhub の bare:false 移行時、_build_auth_env() が if p.bare の内側にあったため
+    ANTHROPIC_BASE_URL / 認証トークンが欠落するバグがあった。bare の有無に依らず注入
+    されることを固定する。
+    """
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          taskhub-coding:
+            bare: false
+            setting_sources: []
+            require_isolation: true
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {
+             "ANTHROPIC_AUTH_TOKEN": "tok-bare-false",
+             "ANTHROPIC_API_KEY": "",
+             "ANTHROPIC_BASE_URL": "https://proxy.example/v1",
+         }):
+        opts = build_options("taskhub-coding")
+    assert opts.env.get("ANTHROPIC_API_KEY") == "tok-bare-false"
+    assert opts.env.get("ANTHROPIC_BASE_URL") == "https://proxy.example/v1"
+    # bare:false なので --bare フラグは付かないまま
+    assert "bare" not in (opts.extra_args or {})
+
+
 def test_anthropic_base_url_forwarded(tmp_path):
     """ANTHROPIC_BASE_URL が設定されていれば env に転送される。"""
     yaml_file = tmp_path / "config.yml"
@@ -221,8 +252,14 @@ def test_anthropic_base_url_forwarded(tmp_path):
     assert opts.env.get("ANTHROPIC_BASE_URL") == "https://proxy.example.com"
 
 
-def test_bare_false_skips_auth_env(tmp_path):
-    """bare: false のモデルは認証 env を注入しない。"""
+def test_bare_false_still_injects_auth_env(tmp_path):
+    """bare: false のモデルでも認証・エンドポイント env は注入される。
+
+    以前は if p.bare の内側で env 注入していたため bare: false だと env={} になる
+    バグがあった。bare はあくまで
+    --bare フラグ (設定自動検出の無効化) の制御であり、認証 env 注入とは独立した
+    関心事のため、bare の値に関わらず注入されるべきが正しい挙動。
+    """
     yaml_content = textwrap.dedent("""
         models:
           harness-dev:
@@ -232,9 +269,12 @@ def test_bare_false_skips_auth_env(tmp_path):
     yaml_file.write_text(yaml_content)
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-harness-dev", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("harness-dev")
-    assert opts.env == {}
+    assert opts.env.get("ANTHROPIC_API_KEY") == "tok-harness-dev"
+    assert "bare" not in (opts.extra_args or {})
 
 
 # ── _get_oauth_token テスト ────────────────────────────────────────

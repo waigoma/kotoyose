@@ -189,8 +189,8 @@ Antigravity CLI は現状 JSON stream 出力ではなく plain text 出力のた
 | `POSTGRES_USER` | Postgres ユーザー | なし |
 | `POSTGRES_PASSWORD` | Postgres パスワード | なし |
 | `POSTGRES_DB` | Postgres DB 名 | なし |
-| `ANTHROPIC_AUTH_TOKEN` | OAuth アクセストークン (--bare 用) | なし |
-| `ANTHROPIC_API_KEY` | Anthropic API キー (--bare 用) | なし |
+| `ANTHROPIC_AUTH_TOKEN` | Claude サブプロセスへ渡す OAuth アクセストークン | なし |
+| `ANTHROPIC_API_KEY` | Claude サブプロセスへ渡す Anthropic API キー | なし |
 | `ANTHROPIC_BASE_URL` | エンドポイント上書き (プロキシ用) | なし |
 | `LOG_LEVEL` | ログレベル | `INFO` |
 | `SESSION_TTL_SECONDS` | セッション TTL (秒) | `1800` |
