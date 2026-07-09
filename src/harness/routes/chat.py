@@ -23,11 +23,6 @@ from ..conversation_key import (
 )
 from ..db import upsert_session
 from ..interactions import backfill_conversation_key, record_completed, record_failed, record_received
-from ..memory_hook import (
-    extract_memory_headers,
-    post_log_fire_and_forget,
-    synthesize_fallback_ctx,
-)
 from ..models import (
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -79,11 +74,6 @@ async def chat_completions(
 ):
     request_id = getattr(request.state, "request_id", "unknown")
 
-    # memory-service hook 用コンテキスト抽出。
-    # X-Memory-Source 未指定なら memory_ctx=None で完全 skip される。
-    memory_ctx = extract_memory_headers(request)
-
-    # preset 単位の memory ゲート + force 分岐
     preset = get_config().preset_for(req.model)
     provider = preset.provider
 
@@ -155,19 +145,6 @@ async def chat_completions(
     if not x_conversation_key and preset.fixed_conversation_key:
         x_conversation_key = preset.fixed_conversation_key
 
-    if preset.memory_enabled:
-        if memory_ctx is None and preset.memory_force:
-            memory_ctx = synthesize_fallback_ctx(
-                req.model,
-                request,
-                memory_source=preset.memory_source,
-                memory_channel=preset.memory_channel,
-                memory_sender=preset.memory_sender,
-            )
-        memory_active = memory_ctx is not None
-    else:
-        memory_active = False
-
     log.info(
         "request.received",
         model=req.model,
@@ -197,9 +174,6 @@ async def chat_completions(
         )
 
     latest_prompt = user_messages[-1].content
-    # user メッセージを fire-and-forget で記録 (Claude 呼び出し前)
-    if memory_active:
-        post_log_fire_and_forget(memory_ctx, "user", latest_prompt, req.model)
 
     # lookup_key は record_received より前に計算する。
     # OW (x_conversation_key=None) でも 2 ターン目以降は hash key が record_received に渡る。
@@ -227,7 +201,7 @@ async def chat_completions(
         conversation_key=effective_conv_key,
         provider=provider,
         model=req.model,
-        source=memory_ctx.source if memory_ctx else None,
+        source=request.headers.get("x-memory-source"),
         prompt=latest_prompt,
         streamed=req.stream,
     )
@@ -349,8 +323,6 @@ async def chat_completions(
                 provider=provider,
                 runtime_session_id=runtime_session_id,
             )
-            if memory_active:
-                post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
             if x_conversation_key and runtime_session_id:
                 await _safe_upsert_session(
                     x_conversation_key,
@@ -432,9 +404,6 @@ async def chat_completions(
         if lookup_key is None:
             await backfill_conversation_key(interaction_id, storage_key)
 
-    # assistant メッセージ記録 (同期パス)
-    if memory_active:
-        post_log_fire_and_forget(memory_ctx, "assistant", answer, req.model)
     log.info("response.completed", answer_length=len(answer), streamed=False)
 
     return ChatCompletionResponse(

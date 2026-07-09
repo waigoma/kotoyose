@@ -60,11 +60,6 @@ LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO").upper()
 
 SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 
-# memory-service hook (M2.5)
-# 未設定なら hook は完全無効 (開発環境/テスト用)
-MEMORY_SERVICE_URL: str | None = os.environ.get("MEMORY_SERVICE_URL") or None
-MEMORY_SERVICE_TOKEN: str | None = os.environ.get("MEMORY_SERVICE_TOKEN") or None
-
 
 class AgentPreset(BaseModel):
     """Claude SDK の AgentDefinition へ変換する設定上の subagent 定義。"""
