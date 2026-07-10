@@ -15,6 +15,7 @@ def isolated_config(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setenv("HARNESS_BROWSE_ROOTS", str(tmp_path))
     # HARNESS_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
@@ -134,6 +135,95 @@ def test_update_defaults(isolated_config):
     assert data["defaults"]["bare"] is False
 
 
+# ── Skills / MCP profile CRUD ──────────────────────────────────
+
+
+def test_skill_profile_crud_and_config_serialization(isolated_config):
+    """Skills profile を作成・取得・更新・削除できる。"""
+    created = client.post(
+        "/admin/skill-profiles/development",
+        json={"skills": ["debugging"]},
+    )
+    assert created.status_code == 200
+    assert client.post(
+        "/admin/skill-profiles/development", json={"skills": []}
+    ).status_code == 409
+
+    config = client.get("/admin/config").json()
+    assert config["skill_profiles"]["development"]["skills"] == ["debugging"]
+
+    updated = client.put(
+        "/admin/skill-profiles/development",
+        json={"skills": ["reviewing"]},
+    )
+    assert updated.status_code == 200
+    assert client.get("/admin/config").json()["skill_profiles"]["development"][
+        "skills"
+    ] == ["reviewing"]
+    assert client.delete("/admin/skill-profiles/development").status_code == 200
+
+
+def test_mcp_profile_crud_and_validation(isolated_config):
+    """MCP profile は inline MCP と同じ検証で CRUD できる。"""
+    body = {"memory": {"type": "http", "url": "http://localhost:8101/mcp/"}}
+    assert client.post("/admin/mcp-profiles/memory", json=body).status_code == 200
+    assert client.post("/admin/mcp-profiles/memory", json=body).status_code == 409
+    assert client.get("/admin/config").json()["mcp_profiles"]["memory"] == body
+
+    updated = {"memory": {"command": "memory-mcp"}}
+    assert client.put("/admin/mcp-profiles/memory", json=updated).status_code == 200
+    assert client.get("/admin/config").json()["mcp_profiles"]["memory"] == updated
+
+    invalid = {"broken": {"url": "http://localhost/mcp"}}
+    assert client.put("/admin/mcp-profiles/memory", json=invalid).status_code == 422
+    assert client.delete("/admin/mcp-profiles/memory").status_code == 200
+
+
+@pytest.mark.parametrize("kind", ["skill-profiles", "mcp-profiles"])
+def test_profile_update_and_delete_unknown_return_404(isolated_config, kind):
+    """unknown profile の更新と削除は 404 を返す。"""
+    body = {"skills": []} if kind == "skill-profiles" else {}
+    assert client.put(f"/admin/{kind}/missing", json=body).status_code == 404
+    assert client.delete(f"/admin/{kind}/missing").status_code == 404
+
+
+@pytest.mark.parametrize("kind", ["skill", "mcp"])
+def test_referenced_profile_cannot_be_deleted(isolated_config, kind):
+    """defaults または Model から参照中の profile 削除は 409 にする。"""
+    if kind == "skill":
+        assert client.post(
+            "/admin/skill-profiles/shared", json={"skills": ["debugging"]}
+        ).status_code == 200
+        model_body = {"skill_profiles": ["shared"]}
+        delete_path = "/admin/skill-profiles/shared"
+    else:
+        assert client.post(
+            "/admin/mcp-profiles/shared", json={"tool": {"command": "tool-mcp"}}
+        ).status_code == 200
+        model_body = {"mcp_profiles": ["shared"]}
+        delete_path = "/admin/mcp-profiles/shared"
+
+    assert client.post(
+        "/admin/models", json={"model_id": "profiled", "preset": model_body}
+    ).status_code == 200
+    assert client.delete(delete_path).status_code == 409
+    assert "shared" in client.get("/admin/config").json()[f"{kind}_profiles"]
+
+
+def test_model_with_unknown_profile_is_rejected_without_saving(isolated_config):
+    """unknown profile 参照は 422 とし、不正な Model を保存しない。"""
+    response = client.post(
+        "/admin/models",
+        json={
+            "model_id": "broken",
+            "preset": {"skill_profiles": ["missing"]},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "broken" not in client.get("/admin/config").json()["models"]
+
+
 # ── GET /admin/ui ────────────────────────────────────────────────────────
 
 def test_admin_ui_returns_html(isolated_config):
@@ -142,6 +232,40 @@ def test_admin_ui_returns_html(isolated_config):
     assert "text/html" in res.headers["content-type"]
     assert "Harness Admin" in res.text
     assert "loadConfig" in res.text
+
+
+def test_admin_ui_contains_reusable_profile_management(isolated_config):
+    """admin UI が named Skill / MCP profile の管理と Model 参照選択を提供する。"""
+    res = client.get("/admin/ui")
+    assert res.status_code == 200
+    body = res.text
+    assert "Skill profile 追加" in body
+    assert "MCP profile 追加" in body
+    assert "/admin/skill-profiles" in body
+    assert "/admin/mcp-profiles" in body
+    assert "skill-profile-choices" in body
+    assert "mcp-profile-choices" in body
+    assert "skill_profiles:collectCheckedProfiles" in body
+    assert "mcp_profiles:collectCheckedProfiles" in body
+
+
+def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
+    """inline MCP JSON は Advanced を開くまで通常フォームへ露出しない。"""
+    body = client.get("/admin/ui").text
+
+    assert "mcb.classList.add('advanced-card','advanced-collapsed')" in body
+    assert "Advanced 設定を表示" in body
+
+
+def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
+    """Provider 切替時に古い discovery 応答を捨て、Claude 専用項目を識別する。"""
+    body = client.get("/admin/ui").text
+    assert "modelDiscoveryGeneration" in body
+    assert "generation!==modelDiscoveryGeneration" in body
+    assert "currentProvider!==provider" in body
+    assert "PROVIDER_CAPABILITIES" in body
+    assert "data-capability" in body
+    assert "FIELD_HELP" in body
 
 
 def test_admin_ui_contains_memory_toggles(isolated_config):
@@ -650,6 +774,37 @@ def test_browse_non_directory_returns_400(isolated_config, tmp_path):
     f.write_text("hello")
     res = client.get(f"/admin/browse?path={f}")
     assert res.status_code == 400
+
+
+def test_browse_allowed_root_has_no_parent(isolated_config, tmp_path):
+    """許可 root 自体を開いた場合は上位へ移動できない。"""
+    response = client.get("/admin/browse", params={"path": str(tmp_path)})
+
+    assert response.status_code == 200
+    assert response.json()["current"] == str(tmp_path.resolve())
+    assert response.json()["parent"] is None
+
+
+def test_browse_rejects_path_outside_allowed_roots(isolated_config, tmp_path):
+    """許可 root 外のディレクトリは 403 で拒否する。"""
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+
+    response = client.get("/admin/browse", params={"path": str(outside)})
+
+    assert response.status_code == 403
+
+
+def test_browse_rejects_symlink_escape(isolated_config, tmp_path):
+    """許可 root 内の symlink が root 外を指す場合も 403 で拒否する。"""
+    outside = tmp_path.parent / f"{tmp_path.name}-symlink-target"
+    outside.mkdir()
+    escape = tmp_path / "escape"
+    escape.symlink_to(outside, target_is_directory=True)
+
+    response = client.get("/admin/browse", params={"path": str(escape)})
+
+    assert response.status_code == 403
 
 
 # ── allow_cwd_override / setting_sources CRUD round-trip ───────────────────

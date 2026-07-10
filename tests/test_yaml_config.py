@@ -1037,6 +1037,120 @@ def test_skills_none_when_not_configured(tmp_path):
     assert opts.skills is None
 
 
+# ── Skills / MCP named profile ───────────────────────────────────
+
+
+def test_named_profiles_resolve_in_order_and_inline_wins(tmp_path):
+    """profile を記載順で合成し、同名 MCP と inline skills は inline を優先する。"""
+    first_bundle = _make_bundle(tmp_path, "first")
+    second_bundle = _make_bundle(tmp_path, "second")
+    inline_bundle = _make_bundle(tmp_path, "inline")
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        skill_profiles:
+          base:
+            plugins: ["{first_bundle}"]
+            skills: ["base-skill", "shared-skill"]
+          extra:
+            plugins: ["{second_bundle}"]
+            skills: ["extra-skill"]
+        mcp_profiles:
+          base:
+            shared:
+              type: http
+              url: http://profile-base/mcp
+          extra:
+            shared:
+              type: http
+              url: http://profile-extra/mcp
+            extra:
+              command: extra-mcp
+        models:
+          profiled:
+            skill_profiles: [base, extra]
+            mcp_profiles: [base, extra]
+            plugins: ["{inline_bundle}"]
+            skills: ["inline-skill"]
+            mcp_servers:
+              shared:
+                type: http
+                url: http://inline/mcp
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("profiled")
+
+    assert opts.plugins == [
+        {"type": "local", "path": str(first_bundle)},
+        {"type": "local", "path": str(second_bundle)},
+        {"type": "local", "path": str(inline_bundle)},
+    ]
+    assert opts.skills == ["base-skill", "shared-skill", "extra-skill", "inline-skill"]
+    assert opts.mcp_servers == {
+        "shared": {"type": "http", "url": "http://inline/mcp"},
+        "extra": {"command": "extra-mcp"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("profile_field", "profile_section"),
+    [
+        ("skill_profiles", "skill_profiles: {}"),
+        ("mcp_profiles", "mcp_profiles: {}"),
+    ],
+)
+def test_unknown_profile_reference_rejected_at_config_load(
+    tmp_path, profile_field, profile_section
+):
+    """Model が不明な profile を参照した場合は config load 時に失敗する。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        {profile_section}
+        models:
+          broken:
+            {profile_field}: [missing]
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValueError, match="missing"):
+            _load_yaml_config()
+
+
+def test_inline_skills_and_mcp_remain_backward_compatible(tmp_path):
+    """named profile が無い旧 YAML の inline 設定をそのまま runtime へ渡す。"""
+    bundle = _make_bundle(tmp_path, "legacy")
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        models:
+          legacy:
+            plugins: ["{bundle}"]
+            skills: [legacy-skill]
+            mcp_servers:
+              legacy:
+                command: legacy-mcp
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("legacy")
+
+    assert opts.plugins == [{"type": "local", "path": str(bundle)}]
+    assert opts.skills == ["legacy-skill"]
+    assert opts.mcp_servers == {"legacy": {"command": "legacy-mcp"}}
+
+
+@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
+def test_duplicate_profile_references_rejected(field):
+    """同じ profile の二重参照は設定時に拒否する。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="重複指定"):
+        ModelPreset(**{field: ["base", "base"]})
+
+
 def test_agents_passed_to_options(tmp_path):
     """agents が ClaudeAgentOptions.agents に AgentDefinition として渡る。"""
     yaml_content = textwrap.dedent("""

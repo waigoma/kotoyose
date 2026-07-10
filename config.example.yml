@@ -3,6 +3,24 @@
 # HARNESS_CONFIG 環境変数でパスを変更できます
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
+# Skills と MCP は named profile として定義し、複数の model から再利用できます。
+# 複数 profile は記載順で合成され、model 内の inline 設定が最後に優先されます。
+skill_profiles:
+  development:
+    plugins:
+      - ./skills/example-bundle
+    skills:
+      - hello-harness
+
+mcp_profiles:
+  memory:
+    memory_gateway:
+      type: http
+      url: "http://127.0.0.1:8101/mcp/"
+      # リモート接続時: https://memory.waigoma.net/mcp/
+      headers:
+        Authorization: "Bearer <MEMORY_GATEWAY_TOKEN>"
+
 defaults:
   provider: claude                # claude | codex | cursor | gemini | antigravity
   # どのモデルにも一致しない場合のデフォルト設定
@@ -13,8 +31,6 @@ defaults:
   deny: []                       # 拒否するツールパターン (空 = 制限なし)
   system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
   mcp_servers: {}                # MCP サーバー設定 (空 = なし)
-  memory_enabled: false          # 既定: memory hook を無効化 (明示 opt-in)
-  memory_force: false            # 既定: X-Memory-Source ヘッダ必須
   fixed_conversation_key: null   # 既定: ヘッダなしは v2 ハッシュパス。固定したい場合のみ指定
 
   # Thinking / effort 設定 (任意; 省略時は SDK のデフォルト):
@@ -36,9 +52,8 @@ models:
     provider: claude
     model: claude-sonnet-5  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/harness-workspace
-    # memory-service との連携設定:
-    # memory_enabled: true   # この preset で memory_hook を発火させたい場合は true
-    # memory_force: true     # X-Memory-Source ヘッダを送れないクライアント (例: airi) 用
+    skill_profiles: [development]  # 上で定義した Skills profile を注入
+    mcp_profiles: [memory]          # 上で定義した MCP profile を注入
     # system_prompt_files で任意の CLAUDE.md を読み込める
     # system_prompt_files:
     #   - ~/.claude-myspace/CLAUDE.md
@@ -62,11 +77,13 @@ models:
     #     env:
     #       API_KEY: "xxx"
 
-    # 例: memory-service (127.0.0.1:8100/mcp) を secretary-chat に登録
+    # 例: Memory Gateway (127.0.0.1:8101/mcp/) を登録
     # mcp_servers:
-    #   memory_retrieve:
+    #   memory_gateway:
     #     type: http
-    #     url: "http://127.0.0.1:8100/mcp/"
+    #     url: "http://127.0.0.1:8101/mcp/"
+    #     headers:
+    #       Authorization: "Bearer ${MEMORY_GATEWAY_TOKEN}"
 
   harness-dev:
     provider: claude
@@ -169,20 +186,16 @@ models:
   secretary-chat:
     bare: true
     cwd: ~/harness/secretary-workspace
+    mcp_profiles: [memory]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
     - Bash(wget*)
     - Write(/etc/*)
-    memory_enabled: true   # secretary-chat は memory-service に会話を記録する
-    memory_force: false    # ヘッダ駆動 (n8n / Discord はヘッダを送る)
     mcp_servers:
       mem0:                     # 長期記憶ストア (mem0 MCP)
         type: http
         url: http://mem0-host:3001/mcp
-      memory_retrieve:          # 構造化メモリ検索 (memory-service)
-        type: http
-        url: http://127.0.0.1:8100/mcp/
     model: cc/claude-sonnet-5
     # system_prompt_files の読み込み順:
     #   1. identity.md    → persona (immutable)
@@ -202,6 +215,7 @@ models:
   secretary-cron:
     bare: true
     cwd: ~/harness/secretary-workspace  # memory/, prompts/memory.md, memo/ へのアクセスに必要
+    mcp_profiles: [memory]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
@@ -214,9 +228,6 @@ models:
       mem0:                     # refresh.md が mem0 から記憶を読み込む
         type: http
         url: http://mem0-host:3001/mcp
-      memory_retrieve:          # 構造化メモリ検索 (memory-service)
-        type: http
-        url: http://127.0.0.1:8100/mcp/
     model: cc/claude-sonnet-5  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
     # system_prompt_files に refresh プロンプト自体をシステムプロンプトとして読み込む
     system_prompt_files:
@@ -224,25 +235,21 @@ models:
 
   # ── airi 用 preset (カスタムヘッダを送れないクライアント) ─────────────────
   # secretary-airi: airi など、X-Memory-Source ヘッダを送れないクライアント向け。
-  # memory_force: true により preset 名から fallback context を合成して記録する。
+  # 会話ログは harness.interactions を session sync が索引する。remember への自動転送は行わない。
   secretary-airi:
     bare: true
     cwd: ~/harness/secretary-workspace
+    mcp_profiles: [memory]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
     - Bash(wget*)
     - Write(/etc/*)
-    memory_enabled: true   # 記録する
-    memory_force: true     # ヘッダなしでも fallback context (source="preset:secretary-airi") で記録
     fixed_conversation_key: airi:default  # ヘッダなしでも v1 固定パスに合流させ SDK セッションを永続化
     mcp_servers:
       mem0:
         type: http
         url: http://mem0-host:3001/mcp
-      memory_retrieve:
-        type: http
-        url: http://127.0.0.1:8100/mcp/
     model: cc/claude-sonnet-5
     system_prompt_files:
     - ~/harness/secretary-workspace/prompts/identity.md
@@ -298,8 +305,6 @@ models:
         headers:
           Authorization: Bearer <ai-task-hub-mcp-token>
     memory_channel: null
-    memory_enabled: false
-    memory_force: false
     memory_sender: null
     memory_source: null
     model: cc/claude-sonnet-5
@@ -400,20 +405,16 @@ models:
   task-hub-secretary:
     bare: true
     cwd: ~/harness/secretary-workspace
+    mcp_profiles: [memory]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
     - Bash(wget*)
     - Write(/etc/*)
-    memory_enabled: true
-    memory_force: false
     mcp_servers:
       mem0:
         type: http
         url: http://mem0-host:3001/mcp
-      memory_retrieve:
-        type: http
-        url: http://127.0.0.1:8100/mcp/
       # task_hub:                # AI Task Hub MCP server
       #   type: http             # Phase 0.3 で MCP server が立ち上がってから有効化
       #   url: http://127.0.0.1:8200/mcp/
