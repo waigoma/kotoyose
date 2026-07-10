@@ -16,12 +16,13 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel, ValidationError, model_validator
 
 from ..auth import require_basic_auth
-from ..config import ModelPreset, get_config, reload_config, save_config
+from ..config import ModelPreset, SkillProfile, get_config, reload_config, save_config
 from ..db import delete_session, lookup_session
 from ..interactions import soft_delete_session
+from ..model_discovery import discover_models
 from ..session import session_last_used, sessions
 
 log = structlog.get_logger()
@@ -31,6 +32,14 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Depends(require_basic_auth)],
 )
+
+
+def _save_config_or_422(config) -> None:
+    """複数階層にまたがる config 不変条件の違反を 422 として返す。"""
+    try:
+        save_config(config)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _config_to_dict() -> dict[str, Any]:
@@ -50,6 +59,7 @@ def _config_to_dict() -> dict[str, Any]:
                 name: {k: v for k, v in srv.items()}
                 for name, srv in preset.mcp_servers.items()
             },
+            "mcp_profiles": preset.mcp_profiles,
             "memory_enabled": preset.memory_enabled,
             "memory_force": preset.memory_force,
             "memory_source": preset.memory_source,
@@ -62,6 +72,7 @@ def _config_to_dict() -> dict[str, Any]:
             "allow_cwd_override": preset.allow_cwd_override,
             "setting_sources": preset.setting_sources,
             "plugins": preset.plugins,
+            "skill_profiles": preset.skill_profiles,
             "skills": preset.skills,
             "agents": {
                 name: agent.model_dump()
@@ -77,6 +88,14 @@ def _config_to_dict() -> dict[str, Any]:
         "config_file": os.environ.get("HARNESS_CONFIG", "config.yml"),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
+        "skill_profiles": {
+            name: profile.model_dump()
+            for name, profile in cfg.skill_profiles.items()
+        },
+        "mcp_profiles": {
+            name: {server: dict(settings) for server, settings in profile.items()}
+            for name, profile in cfg.mcp_profiles.items()
+        },
     }
 
 
@@ -122,6 +141,20 @@ async def show_config():
 )
 async def browse_files(path: str = Query(default="~")):
     target = Path(os.path.expanduser(path)).resolve()
+    cfg = get_config()
+    root_candidates = [Path.home()]
+    for preset in [cfg.defaults, *cfg.models.values()]:
+        root_candidates.append(Path(preset.cwd))
+        root_candidates.extend(Path(root) for root in (preset.cwd_allowed_roots or []))
+    root_candidates.extend(
+        Path(root)
+        for root in os.environ.get("HARNESS_BROWSE_ROOTS", "").split(os.pathsep)
+        if root
+    )
+    # target と root の両方を resolve し、symlink 経由の root 外逃逸も同じ境界判定で拒否する。
+    allowed_roots = [root.expanduser().resolve() for root in root_candidates]
+    if not any(target.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=403, detail="許可されたディレクトリの範囲外です")
     if not target.is_dir():
         raise HTTPException(status_code=400, detail=f"'{target}' はディレクトリではありません")
 
@@ -136,8 +169,27 @@ async def browse_files(path: str = Query(default="~")):
     except PermissionError:
         raise HTTPException(status_code=403, detail="アクセス権限がありません")
 
-    parent = str(target.parent) if target != target.parent else None
+    parent = None if target in allowed_roots else str(target.parent)
     return {"current": str(target), "parent": parent, "entries": entries}
+
+
+@router.get("/providers/{provider}/models", summary="Provider のモデル候補取得")
+async def provider_models(provider: str):
+    """Provider で利用可能な model ID 候補を取得する。
+
+    Args:
+        provider: 対象 Provider ID。
+
+    Returns:
+        候補、取得元、取得日時、警告を含む discovery 結果。
+
+    Raises:
+        HTTPException: 未対応 Provider が指定された場合。
+    """
+    try:
+        return await discover_models(provider.lower())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 class CreateModelRequest(BaseModel):
@@ -152,7 +204,7 @@ async def create_model(body: CreateModelRequest):
         raise HTTPException(status_code=409, detail=f"Model '{body.model_id}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.models[body.model_id] = body.preset
-    save_config(new_cfg)
+    _save_config_or_422(new_cfg)
     log.info("admin.model.created", model_id=body.model_id)
     return {"status": "ok", "model_id": body.model_id}
 
@@ -164,7 +216,7 @@ async def update_model(model_id: str, preset: ModelPreset):
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.models[model_id] = preset
-    save_config(new_cfg)
+    _save_config_or_422(new_cfg)
     log.info("admin.model.updated", model_id=model_id)
     return {"status": "ok", "model_id": model_id}
 
@@ -176,7 +228,7 @@ async def delete_model(model_id: str):
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.models[model_id]
-    save_config(new_cfg)
+    _save_config_or_422(new_cfg)
     log.info("admin.model.deleted", model_id=model_id)
     return {"status": "ok", "model_id": model_id}
 
@@ -185,9 +237,126 @@ async def delete_model(model_id: str):
 async def update_defaults(preset: ModelPreset):
     new_cfg = get_config().model_copy(deep=True)
     new_cfg.defaults = preset
-    save_config(new_cfg)
+    _save_config_or_422(new_cfg)
     log.info("admin.defaults.updated")
     return {"status": "ok"}
+
+
+class McpProfileRequest(RootModel[dict[str, dict]]):
+    """inline MCP server 設定と同じスキーマの named profile request。"""
+
+    @model_validator(mode="after")
+    def _validate_servers(self) -> "McpProfileRequest":
+        """ModelPreset の MCP 検証を profile API にも適用する。"""
+        ModelPreset(mcp_servers=self.root)
+        return self
+
+
+def _profile_references(profile_type: str, profile_name: str) -> list[str]:
+    """指定 profile を参照している defaults / Model 名を返す。"""
+    cfg = get_config()
+    references: list[str] = []
+    for preset_name, preset in {"defaults": cfg.defaults, **cfg.models}.items():
+        profile_names = getattr(preset, profile_type)
+        if profile_name in profile_names:
+            references.append(preset_name)
+    return references
+
+
+@router.post("/skill-profiles/{profile_name}", summary="Skills profile 追加")
+async def create_skill_profile(profile_name: str, profile: SkillProfile):
+    cfg = get_config()
+    if profile_name in cfg.skill_profiles:
+        raise HTTPException(
+            status_code=409, detail=f"Skill profile '{profile_name}' already exists"
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.skill_profiles[profile_name] = profile
+    _save_config_or_422(new_cfg)
+    log.info("admin.skill_profile.created", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
+
+
+@router.put("/skill-profiles/{profile_name}", summary="Skills profile 更新")
+async def update_skill_profile(profile_name: str, profile: SkillProfile):
+    cfg = get_config()
+    if profile_name not in cfg.skill_profiles:
+        raise HTTPException(
+            status_code=404, detail=f"Skill profile '{profile_name}' not found"
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.skill_profiles[profile_name] = profile
+    _save_config_or_422(new_cfg)
+    log.info("admin.skill_profile.updated", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
+
+
+@router.delete("/skill-profiles/{profile_name}", summary="Skills profile 削除")
+async def delete_skill_profile(profile_name: str):
+    cfg = get_config()
+    if profile_name not in cfg.skill_profiles:
+        raise HTTPException(
+            status_code=404, detail=f"Skill profile '{profile_name}' not found"
+        )
+    references = _profile_references("skill_profiles", profile_name)
+    if references:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Skill profile '{profile_name}' is referenced by: {', '.join(references)}",
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.skill_profiles[profile_name]
+    _save_config_or_422(new_cfg)
+    log.info("admin.skill_profile.deleted", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
+
+
+@router.post("/mcp-profiles/{profile_name}", summary="MCP profile 追加")
+async def create_mcp_profile(profile_name: str, profile: McpProfileRequest):
+    cfg = get_config()
+    if profile_name in cfg.mcp_profiles:
+        raise HTTPException(
+            status_code=409, detail=f"MCP profile '{profile_name}' already exists"
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.mcp_profiles[profile_name] = profile.root
+    _save_config_or_422(new_cfg)
+    log.info("admin.mcp_profile.created", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
+
+
+@router.put("/mcp-profiles/{profile_name}", summary="MCP profile 更新")
+async def update_mcp_profile(profile_name: str, profile: McpProfileRequest):
+    cfg = get_config()
+    if profile_name not in cfg.mcp_profiles:
+        raise HTTPException(
+            status_code=404, detail=f"MCP profile '{profile_name}' not found"
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    new_cfg.mcp_profiles[profile_name] = profile.root
+    _save_config_or_422(new_cfg)
+    log.info("admin.mcp_profile.updated", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
+
+
+@router.delete("/mcp-profiles/{profile_name}", summary="MCP profile 削除")
+async def delete_mcp_profile(profile_name: str):
+    cfg = get_config()
+    if profile_name not in cfg.mcp_profiles:
+        raise HTTPException(
+            status_code=404, detail=f"MCP profile '{profile_name}' not found"
+        )
+    references = _profile_references("mcp_profiles", profile_name)
+    if references:
+        raise HTTPException(
+            status_code=409,
+            detail=f"MCP profile '{profile_name}' is referenced by: {', '.join(references)}",
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.mcp_profiles[profile_name]
+    _save_config_or_422(new_cfg)
+    log.info("admin.mcp_profile.deleted", profile_name=profile_name)
+    return {"status": "ok", "profile_name": profile_name}
 
 
 class ClearSessionRequest(BaseModel):

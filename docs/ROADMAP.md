@@ -108,3 +108,16 @@ vision: |
   - request: docs/requests/2026-07-05-taskhub-researcher-subagent.md
   - request: docs/requests/2026-07-05-taskhub-decomposer-session-sizing.md
   - follow-up resolved: `taskhub-coding` / `taskhub-task-agent` を `bare:false + setting_sources:[]` へ移行し、cwd / project (未信頼 worktree スコープ) 設定の遮断を維持したまま researcher 実委譲を解禁。`setting_sources:null` への手戻りは `ModelPreset.require_isolation` バリデータ (admin API 経由も含む) で拒否。
+
+## Phase 10: 管理 UI と Provider 設定の再設計
+- [x] Provider-first UI と自己説明的な設定メタデータ ✅ 2026-07-11
+- [x] Provider ごとの利用可能 Model discovery と手入力 fallback ✅ 2026-07-11
+- [x] Skills / MCP の named profile 化と Model からの参照 ✅ 2026-07-11
+- [x] CWD directory picker と browse root 制限 ✅ 2026-07-11
+- [x] Model 画面の responsive layout と Advanced 分離 ✅ 2026-07-11
+- [x] Memory Gateway (`127.0.0.1:8101` / `memory.waigoma.net`) 追随調査と example 更新 ✅ 2026-07-11
+  - AHS は `harness.interactions` と named MCP injection を担当し、Gateway readiness / session-sync は別サービスの運用責務と確定
+  - `memory-gateway-session-sync.timer` 未導入は別 repo の運用課題として継続
+- [x] SDK / CLI 依存監査と Claude Agent SDK 0.2.115 更新 ✅ 2026-07-11
+  - Gemini CLI 0.50.0 は更新あり。global CLI は repo 外のため適用せず監査結果へ記録
+- [x] Terra review と Sol final audit ✅ 2026-07-11

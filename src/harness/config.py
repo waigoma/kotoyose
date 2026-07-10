@@ -78,9 +78,13 @@ class ModelPreset(BaseModel):
     deny: list[str] = Field(default_factory=list)
     system_prompt_files: list[str] = Field(default_factory=list)  # 追記するファイルのパス
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
-    memory_enabled: bool = False  # ゲート: True で memory-service への記録を許可
-    memory_force: bool = False  # ヘッダなしでも fallback context で発火させる
+    mcp_profiles: list[str] = Field(default_factory=list)  # HarnessConfig.mcp_profiles の参照名
+    # 旧 memory-service hook の後方互換フィールド。hook は commit d1e51c5 で撤去済み。
+    # 既存 YAML の round-trip だけを維持し、新 Memory Gateway の制御には使用しない。
+    memory_enabled: bool = False
+    memory_force: bool = False
     fixed_conversation_key: str | None = None  # ヘッダなしでも v1 パスに固定する key (airi など)
+    # 以下 3 項目も旧 hook の後方互換値。新規設定では使用しない。
     # memory_force=True かつ X-Memory-Source ヘッダなし時の fallback source 値。
     # 任意文字列を許容 (中継地点で型を絞らず、判定は memory-service 側に委ねる)。
     # 推奨値は memory-service が現在受け付けている 'discord' / 'openwebui' / 'n8n' / 'manual'。
@@ -144,6 +148,9 @@ class ModelPreset(BaseModel):
     # _validate_plugins で存在と最小マニフェストを起動時に検証する。
     plugins: list[str] = Field(default_factory=list)
 
+    # HarnessConfig.skill_profiles の参照名。複数指定時は記載順で合成する。
+    skill_profiles: list[str] = Field(default_factory=list)
+
     # 有効化する skill の選別 (context filter)。
     #   None=SDK 自動構成なし / "all"=発見した全 skill 有効 /
     #   [names]=列挙のみ有効 (残りは隠す) / []=全 skill 消灯。
@@ -165,6 +172,20 @@ class ModelPreset(BaseModel):
     @classmethod
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
+
+    @field_validator("skill_profiles", "mcp_profiles")
+    @classmethod
+    def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
+        """同じ profile の二重注入による plugin / skill の重複を拒否する。"""
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for name in value:
+            if name in seen and name not in duplicates:
+                duplicates.append(name)
+            seen.add(name)
+        if duplicates:
+            raise ValueError(f"profile を重複指定できません: {', '.join(duplicates)}")
+        return value
 
     @field_validator("system_prompt_files", mode="before")
     @classmethod
@@ -293,12 +314,82 @@ class ModelPreset(BaseModel):
 
 
 class HarnessConfig(BaseModel):
+    """Model preset と再利用可能な Skills / MCP profile を保持する。"""
+
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
+    skill_profiles: dict[str, "SkillProfile"] = Field(default_factory=dict)
+    mcp_profiles: dict[str, dict[str, dict]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_profile_references(self) -> "HarnessConfig":
+        """全 preset の profile 参照が定義済みであることを検証する。"""
+        for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
+            for profile_name in preset.skill_profiles:
+                if profile_name not in self.skill_profiles:
+                    raise ValueError(
+                        f"{preset_name}.skill_profiles: 不明な profile '{profile_name}' です"
+                    )
+            for profile_name in preset.mcp_profiles:
+                if profile_name not in self.mcp_profiles:
+                    raise ValueError(
+                        f"{preset_name}.mcp_profiles: 不明な profile '{profile_name}' です"
+                    )
+        return self
+
+    @field_validator("mcp_profiles")
+    @classmethod
+    def _validate_mcp_profiles(
+        cls, profiles: dict[str, dict[str, dict]]
+    ) -> dict[str, dict[str, dict]]:
+        """profile 内の MCP 設定にも inline と同じ検証を適用する。"""
+        for servers in profiles.values():
+            ModelPreset(mcp_servers=servers)
+        return profiles
 
     def preset_for(self, model: str) -> ModelPreset:
         """モデル名に対応する preset を返す。なければ defaults を使う。"""
         return self.models.get(model, self.defaults)
+
+    def resolve_profiles(
+        self, preset: ModelPreset
+    ) -> tuple[list[str], list[str] | Literal["all"] | None, dict[str, dict]]:
+        """profile を記載順で合成し、最後に inline 設定を適用する。"""
+        plugins: list[str] = []
+        skills: list[str] | Literal["all"] | None = None
+        mcp_servers: dict[str, dict] = {}
+
+        for profile_name in preset.skill_profiles:
+            profile = self.skill_profiles[profile_name]
+            plugins.extend(profile.plugins)
+            if profile.skills == "all":
+                skills = "all"
+            elif profile.skills is not None and skills != "all":
+                skills = [*(skills or []), *profile.skills]
+
+        for profile_name in preset.mcp_profiles:
+            mcp_servers.update(self.mcp_profiles[profile_name])
+
+        plugins.extend(preset.plugins)
+        if preset.skills == "all" or preset.skills == []:
+            skills = preset.skills
+        elif preset.skills is not None:
+            skills = [*(skills if isinstance(skills, list) else []), *preset.skills]
+        mcp_servers.update(preset.mcp_servers)
+        return plugins, skills, mcp_servers
+
+
+class SkillProfile(BaseModel):
+    """Claude SDK へ注入する plugin 束と skill filter の再利用定義。"""
+
+    plugins: list[str] = Field(default_factory=list)
+    skills: list[str] | Literal["all"] | None = None
+
+    @field_validator("plugins", mode="before")
+    @classmethod
+    def _validate_plugins(cls, value: object) -> list[str]:
+        """ModelPreset と同じ plugin パス検証を適用する。"""
+        return ModelPreset._validate_plugins(value)
 
 
 def _migrate_legacy_mcp_servers(data: dict) -> None:
@@ -545,6 +636,7 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
     # 認証トークンが欠落する想定外バグを生んでいた。bare は設定自動検出のフラグであり、
     # サブプロセスの認証注入とは独立した関心事なので分離する。
     env = _build_auth_env()
+    plugins, skills, mcp_servers = _config.resolve_profiles(p)
     return ClaudeAgentOptions(
         tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=effective_sources,
@@ -555,11 +647,11 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         system_prompt=_build_system_prompt(p.system_prompt_files),
         extra_args=extra,
         env=env,
-        mcp_servers=p.mcp_servers,
+        mcp_servers=mcp_servers,
         # plugins: 束を --plugin-dir で読み込む。setting_sources とは独立に効くため
         # bare:true / setting_sources=["project"] のままでも skill が読まれる。
-        plugins=[{"type": "local", "path": pth} for pth in p.plugins],
-        skills=p.skills,
+        plugins=[{"type": "local", "path": pth} for pth in plugins],
+        skills=skills,
         agents=_build_agents(p),
         thinking=_build_thinking(p),
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された

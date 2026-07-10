@@ -201,7 +201,7 @@ body{
 .btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
 
 /* ── Fields grid ─────────────────────────────────────── */
-.fields-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:12px}
+.fields-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:72px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -210,6 +210,14 @@ body{
 }
 .field-block.full{grid-column:1/-1}
 .field-block.col-3{grid-column:3}
+.field-help{color:var(--text-dim);font-size:12px;line-height:1.55;margin-top:8px}
+.field-inline{display:flex;gap:8px;align-items:center}
+.field-inline .field-input{min-width:0;flex:1}
+.model-source{color:var(--text-dim);font-size:11px;margin-top:7px;min-height:17px}
+.provider-card{border-color:rgba(88,166,255,.45);background:linear-gradient(135deg,rgba(37,99,235,.12),var(--bg-card))}
+.advanced-card{border-style:dashed}
+.advanced-card.advanced-collapsed{display:none}
+@media (max-width:900px){.fields-grid{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
 /* セクション見出し: 竹割りバー (─── LABEL ──────────) */
 .section-header{
   grid-column:1/-1;
@@ -248,6 +256,7 @@ body{
 .field-input::placeholder{color:var(--text-dim)}
 .field-input:focus{outline:none;border-color:var(--border-hi);box-shadow:0 0 0 3px rgba(88,166,255,.12)}
 .field-input.error{border-color:var(--red-hi);box-shadow:0 0 0 3px rgba(248,81,73,.12)}
+.hidden{display:none!important}
 
 /* ── Bare toggle ─────────────────────────────────────── */
 .toggle-group{display:flex;gap:6px}
@@ -584,6 +593,7 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
     </div>
     <div class="browser-entries" id="browser-entries"></div>
     <div class="browser-footer">
+      <button class="browser-cancel hidden" id="browser-select-btn">このフォルダを選択</button>
       <button class="browser-cancel" id="browser-cancel-btn">キャンセル</button>
     </div>
   </div>
@@ -610,10 +620,20 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
     <div class="sidebar-item" id="item-defaults">defaults</div>
     <div class="section-label">Models</div>
     <div id="models-list"></div>
-    <div class="sidebar-spacer"></div>
     <button class="add-model-btn" id="add-model-btn">
       &#xFF0B; モデル追加
     </button>
+    <div class="section-label">Skills</div>
+    <div id="skill-profiles-list"></div>
+    <button class="add-model-btn" id="add-skill-profile-btn">
+      &#xFF0B; Skill profile 追加
+    </button>
+    <div class="section-label">MCP</div>
+    <div id="mcp-profiles-list"></div>
+    <button class="add-model-btn" id="add-mcp-profile-btn">
+      &#xFF0B; MCP profile 追加
+    </button>
+    <div class="sidebar-spacer"></div>
     <div class="section-label">OBSERVABILITY</div>
     <div class="sidebar-item" id="obs-recent">Recent Requests</div>
     <div class="sidebar-item" id="obs-sessions">Sessions</div>
@@ -638,6 +658,45 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML;}
 
 let cfg=null,cur=null,deny=[],pfiles=[];
+let browserMode='file',browserCurrent=null;
+let modelDiscoveryGeneration=0;
+
+// 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
+const PROVIDER_CAPABILITIES={
+  claude:new Set(['claude']),codex:new Set(['codex']),cursor:new Set(['cursor']),
+  gemini:new Set(['gemini']),antigravity:new Set(['antigravity']),
+};
+const FIELD_HELP={
+  'PROVIDER':'用途: 実行する SDK / CLI を選択。既定: claude。適用: 全 Provider。注意: 選択により表示項目と Model 候補が切り替わります。',
+  'MODEL ID':'用途: Provider へ渡すモデル識別子。既定: Provider 既定値。適用: 全 Provider。注意: 候補外の ID も手入力できます。',
+  'CWD':'用途: agent の作業ディレクトリ。既定: ~/harness-workspace。適用: 全 Provider。注意: サーバー側のパスです。',
+  'BARE':'用途: Claude の設定自動読込を抑制。既定: ON。適用: Claude。注意: 他 Provider では使用されません。',
+  'CWD OVERRIDE':'用途: request ごとの cwd 上書きを許可。既定: OFF。適用: 全 Provider。注意: allowed roots と併用してください。',
+  'CWD ALLOWED ROOTS':'用途: cwd override の許可範囲。既定: 未指定。適用: 全 Provider。注意: 1 行に 1 path を指定します。',
+  'SETTING SOURCES':'用途: Claude 設定の読込元。既定: project。適用: Claude。注意: 空配列は隔離モードです。',
+  'THINKING':'用途: Claude の思考モード。既定: SDK 任せ。適用: Claude。注意: enabled は budget が必要です。',
+  'EFFORT':'用途: Claude の思考量。既定: model 既定値。適用: Claude。注意: model 非対応値は実行時に拒否されます。',
+  'THINKING BUDGET TOKENS':'用途: enabled thinking の token 上限。既定: 未指定。適用: Claude。注意: enabled 時のみ有効です。',
+  'DENY':'用途: Claude tool の拒否規則。既定: 空。適用: Claude。注意: pattern は SDK の tool 名に一致させます。',
+  'SYSTEM PROMPT FILES':'用途: system prompt に加える file。既定: 空。適用: Claude。注意: サーバー側 path です。',
+  'SKILL PROFILES':'用途: 再利用する plugin / skill 束。既定: 空。適用: Claude。注意: 左側で先に定義します。',
+  'MCP PROFILES':'用途: 再利用する MCP server 束。既定: 空。適用: Claude。注意: 左側で先に定義します。',
+  'MCP SERVERS':'用途: preset 内の inline MCP 定義。既定: 空 object。適用: Claude。注意: named profile を推奨します。',
+  'ADVANCED PROVIDER CONFIG':'用途: Provider 固有の詳細設定。既定: 空。適用: 選択 Provider。注意: JSON schema を維持してください。',
+  'MEMORY HOOK':'用途: 廃止済み memory hook の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
+  'MEMORY FORCE':'用途: 廃止済み強制記録の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
+  'MEMORY SOURCE':'用途: 廃止済み記録元の互換値。既定: manual。適用: Claude legacy。注意: 読み取り専用です。',
+  'MEMORY CHANNEL':'用途: 廃止済み channel の互換値。既定: preset 名。適用: Claude legacy。注意: 読み取り専用です。',
+  'MEMORY SENDER':'用途: 廃止済み sender の互換値。既定: default。適用: Claude legacy。注意: 読み取り専用です。',
+  'FIXED CONVERSATION KEY':'用途: header 未指定時の会話 key。既定: 未指定。適用: 全 Provider。注意: 同じ key は同じ session に集約されます。',
+  'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: named profile を推奨します。',
+  'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: named profile を推奨します。',
+  'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: JSON object で指定します。',
+  'CODEX':'用途: Codex CLI 固有設定。既定: 空。適用: Codex。注意: CLI の対応 key のみ指定します。',
+  'CURSOR':'用途: Cursor CLI 固有設定。既定: 空。適用: Cursor。注意: CLI の対応 key のみ指定します。',
+  'GEMINI':'用途: Gemini CLI 固有設定。既定: 空。適用: Gemini。注意: CLI の対応 key のみ指定します。',
+  'ANTIGRAVITY':'用途: Antigravity CLI 固有設定。既定: 空。適用: Antigravity。注意: CLI の対応 key のみ指定します。',
+};
 
 // ── Dirty state (未保存変更の追跡) ──────────────────────
 let isDirty=false;
@@ -661,7 +720,11 @@ async function api(path,opts){
   const r=await fetch(path,Object.assign({},opts,{headers:headers}));
   if(!r.ok){
     let msg=r.statusText;
-    try{const e=await r.json();if(e&&e.error&&e.error.message)msg=e.error.message;}catch(e2){}
+    try{
+      const e=await r.json();
+      if(e&&e.error&&e.error.message)msg=e.error.message;
+      else if(e&&e.detail)msg=typeof e.detail==='string'?e.detail:JSON.stringify(e.detail);
+    }catch(e2){}
     throw new Error(msg);
   }
   return r.json();
@@ -691,6 +754,8 @@ function renderSidebar(){
     el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem('model',id);});
     list.appendChild(el);
   });
+  renderProfileSidebar('skill_profile','skill-profiles-list',cfg.skill_profiles||{});
+  renderProfileSidebar('mcp_profile','mcp-profiles-list',cfg.mcp_profiles||{});
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
   // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
@@ -703,12 +768,66 @@ function renderSidebar(){
   });
 }
 
+function renderProfileSidebar(type,listId,profiles){
+  const list=document.getElementById(listId);
+  while(list.firstChild)list.removeChild(list.firstChild);
+  Object.keys(profiles).forEach(function(id){
+    const el=document.createElement('div');
+    el.className='sidebar-item'+(cur&&cur.id===id&&cur.type===type?' active':'');
+    el.textContent=id;
+    el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem(type,id);});
+    list.appendChild(el);
+  });
+}
+
 function selectItem(type,id){
   stopObsPoll();
   cur={type:type,id:id};
-  const p=type==='defaults'?cfg.defaults:cfg.models[id];
-  renderForm(type,id,p,false);
+  if(type==='skill_profile'||type==='mcp_profile'){
+    const profiles=type==='skill_profile'?cfg.skill_profiles:cfg.mcp_profiles;
+    renderProfileForm(type,id,profiles[id],false);
+  }else{
+    const p=type==='defaults'?cfg.defaults:cfg.models[id];
+    renderForm(type,id,p,false);
+  }
   renderSidebar();
+}
+
+function handleNewProfile(type){
+  if(!confirmDiscardChanges())return;
+  cur={type:type,id:'__new__'};
+  renderProfileForm(type,'',type==='skill_profile'?{plugins:[],skills:null}:{},true);
+  renderSidebar();
+}
+
+function renderProfileForm(type,id,profile,isNew){
+  const panel=document.getElementById('panel');
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('input');
+  title.className='panel-title-input';title.id='profile-name';title.type='text';
+  title.value=isNew?'':id;title.placeholder=type==='skill_profile'?'Skill profile 名':'MCP profile 名';
+  title.readOnly=!isNew;
+  title.addEventListener('input',markDirty);
+  header.appendChild(title);
+  const buttons=document.createElement('div');buttons.className='btn-group';
+  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
+  const save=document.createElement('button');save.className='btn btn-save';save.textContent='保存';save.addEventListener('click',handleProfileSave);buttons.appendChild(save);
+  if(!isNew){
+    const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',handleProfileDelete);buttons.appendChild(del);
+  }
+  header.appendChild(buttons);
+  const grid=document.createElement('div');grid.className='fields-grid';
+  grid.appendChild(mkSection(type==='skill_profile'?'Skill profile':'MCP profile'));
+  const block=mkBlock(true);
+  block.appendChild(mkLabel(type==='skill_profile'?'PLUGINS / SKILLS (JSON)':'MCP SERVERS (JSON)'));
+  const editor=document.createElement('textarea');editor.className='field-input';editor.id='profile-json';editor.value=JSON.stringify(profile||{},null,2);
+  editor.addEventListener('input',function(){autoResizeTextarea(editor);markDirty();});
+  block.appendChild(editor);
+  block.appendChild(mkHelp(type==='skill_profile'?'plugins と skills をまとめ、複数の Model から再利用できます。':'MCP server 定義をまとめ、複数の Model から再利用できます。'));
+  grid.appendChild(block);
+  while(panel.firstChild)panel.removeChild(panel.firstChild);
+  panel.appendChild(header);panel.appendChild(grid);
+  autoResizeTextarea(editor);clearDirty();
 }
 
 function handleNewModel(){
@@ -796,40 +915,59 @@ function renderForm(type,id,p,isNew){
   const grid=document.createElement('div');
   grid.className='fields-grid';
 
-  // ── MODEL section ─────────────────────────────────────
-  grid.appendChild(mkSection('Model'));
-
-  // MODEL ID
-  const mb=mkBlock(false);
-  mb.appendChild(mkLabel('MODEL ID（provider 側モデル ID）'));
-  const mi=document.createElement('input');
-  mi.className='field-input';mi.type='text';mi.id='f-model';
-  mi.placeholder='例: cc/claude-sonnet-5 / gpt-5.1-codex';
-  mi.value=p.model||'';
-  mb.appendChild(mi);grid.appendChild(mb);
-
-  // PROVIDER
+  // Provider を先に確定すると、後続の候補と設定項目を runtime に合わせて絞り込める。
+  grid.appendChild(mkSection('Provider & Model'));
   const providerBlock=mkBlock(false);
-  providerBlock.appendChild(mkLabel('PROVIDER（runtime SDK）'));
+  providerBlock.classList.add('provider-card');
+  providerBlock.appendChild(mkLabel('PROVIDER'));
   const providerSelect=document.createElement('select');
   providerSelect.className='field-input';providerSelect.id='f-provider';
   [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
   providerSelect.value=p.provider||'claude';
-  providerSelect.addEventListener('change',markDirty);
+  providerSelect.addEventListener('change',function(){markDirty();loadProviderModels(providerSelect.value);applyProviderVisibility(providerSelect.value);});
   providerBlock.appendChild(providerSelect);grid.appendChild(providerBlock);
+  providerBlock.appendChild(mkHelp('最初に実行基盤を選びます。以降は、この Provider で有効な設定だけを表示します。'));
+
+  // 候補取得に失敗しても任意 ID を入力できる editable combobox とする。
+  const mb=mkBlock(false);
+  mb.classList.add('provider-card');
+  mb.appendChild(mkLabel('MODEL ID'));
+  const modelRow=document.createElement('div');modelRow.className='field-inline';
+  const mi=document.createElement('input');
+  mi.className='field-input';mi.type='text';mi.id='f-model';mi.setAttribute('list','provider-model-options');
+  mi.placeholder='候補から選択、または Model ID を手入力';
+  mi.value=p.model||'';
+  const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';
+  refreshModels.addEventListener('click',function(){loadProviderModels(providerSelect.value,true);});
+  const modelOptions=document.createElement('datalist');modelOptions.id='provider-model-options';
+  modelRow.appendChild(mi);modelRow.appendChild(refreshModels);mb.appendChild(modelRow);mb.appendChild(modelOptions);
+  const modelMode=document.createElement('div');modelMode.className='toggle-group';modelMode.style.marginTop='8px';
+  const modelPick=document.createElement('button');modelPick.className='tbtn active';modelPick.id='model-mode-pick';modelPick.textContent='候補から選択';
+  const modelManual=document.createElement('button');modelManual.className='tbtn';modelManual.id='model-mode-manual';modelManual.textContent='手入力';
+  modelPick.addEventListener('click',function(){setModelInputMode('pick');});
+  modelManual.addEventListener('click',function(){setModelInputMode('manual');});
+  modelMode.appendChild(modelPick);modelMode.appendChild(modelManual);mb.appendChild(modelMode);
+  const modelSource=document.createElement('div');modelSource.className='model-source';modelSource.id='model-source';modelSource.textContent='候補を取得しています…';mb.appendChild(modelSource);
+  mb.appendChild(mkHelp('候補にない ID も入力できます。候補取得の失敗は保存を妨げません。'));
+  grid.appendChild(mb);
 
   // CWD（行 1 の中央列。長いパスはホバーでフルを表示できる）
   const cb=mkBlock(false);
   cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
+  const cwdRow=document.createElement('div');cwdRow.className='field-inline';
   const ci=document.createElement('input');
   ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
   ci.title=ci.value;
   ci.addEventListener('input',function(){ci.title=ci.value;markDirty();});
-  cb.appendChild(ci);grid.appendChild(cb);
+  const cwdBrowse=document.createElement('button');cwdBrowse.className='add-btn';cwdBrowse.textContent='📂';cwdBrowse.title='サーバー上の作業ディレクトリを選択';
+  cwdBrowse.addEventListener('click',function(){openDirectoryBrowser(function(path){ci.value=path;ci.title=path;markDirty();});});
+  cwdRow.appendChild(ci);cwdRow.appendChild(cwdBrowse);cb.appendChild(cwdRow);
+  cb.appendChild(mkHelp('ハーネスサーバー側の作業ディレクトリです。ブラウザを開いている端末のフォルダではありません。'));grid.appendChild(cb);
 
   // BARE トグル
   const bb=mkBlock(false);
+  requireCapability(bb,'claude');
   bb.appendChild(mkLabel('BARE モード（--bare フラグ）'));
   const tg=document.createElement('div');tg.className='toggle-group';
   const onBtn=document.createElement('button');
@@ -866,6 +1004,7 @@ function renderForm(type,id,p,isNew){
   // SETTING SOURCES セレクト (null と明示リストの round-trip 保持が必要なため select + value 変換)
   // 選択肢: null=(既定: project) / ["project"] / ["user","project"] / ["user","project","local"] / []=(隔離)
   const ssb=mkBlock(false);
+  requireCapability(ssb,'claude');
   ssb.appendChild(mkLabel('SETTING SOURCES（設定ファイル読み込み元）'));
   const sss=document.createElement('select');
   sss.className='field-input';sss.id='f-setting-sources';
@@ -891,6 +1030,7 @@ function renderForm(type,id,p,isNew){
   // THINKING / EFFORT は 2 カラム並び (3 列グリッド全幅を取る sub-grid)。
   // 横幅が select 1 つには十分すぎるが、左右に間延びさせず adjacent に保つために 1/2 ずつに分ける。
   const teRow=document.createElement('div');
+  requireCapability(teRow,'claude');
   teRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
 
   // THINKING セレクト
@@ -919,6 +1059,7 @@ function renderForm(type,id,p,isNew){
 
   // THINKING BUDGET TOKENS（thinking=enabled のときのみ全幅表示。THINKING/EFFORT 行とは独立）
   const tbb=mkBlock(true);
+  requireCapability(tbb,'claude');
   tbb.id='thinking-budget-block';
   tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
   const tbi=document.createElement('input');
@@ -930,6 +1071,7 @@ function renderForm(type,id,p,isNew){
 
   // DENY (full)
   const db=mkBlock(true);
+  requireCapability(db,'claude');
   db.appendChild(mkLabel('DENY（拒否ツール）'));
   const dtags=document.createElement('div');dtags.className='tags';dtags.id='deny-tags';
   db.appendChild(dtags);
@@ -1018,6 +1160,7 @@ function renderForm(type,id,p,isNew){
 
   // SYSTEM PROMPT FILES (full)
   const pb=mkBlock(true);
+  requireCapability(pb,'claude');
   pb.appendChild(mkLabel('SYSTEM PROMPT FILES'));
   const plist=document.createElement('div');plist.className='list-items';plist.id='pf-list';
   pb.appendChild(plist);
@@ -1032,8 +1175,16 @@ function renderForm(type,id,p,isNew){
   pab.addEventListener('click',addPf);
   par.appendChild(pi);par.appendChild(pBrowse);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
 
-  // MCP SERVERS (full)
+  // 再利用 profile は参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
+  const profilesSection=requireCapability(mkSection('Skills & MCP profiles'),'claude');
+  grid.appendChild(profilesSection);
+  grid.appendChild(mkProfileChoices('SKILL PROFILES','skill-profile-choices',cfg.skill_profiles||{},p.skill_profiles||[]));
+  grid.appendChild(mkProfileChoices('MCP PROFILES','mcp-profile-choices',cfg.mcp_profiles||{},p.mcp_profiles||[]));
+
+  // 既存 preset との互換性を保つため、inline 定義は Advanced として残す。
   const mcb=mkBlock(true);
+  requireCapability(mcb,'claude');
+  mcb.classList.add('advanced-card','advanced-collapsed');
   const mcHead=document.createElement('div');
   mcHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
   const mcLbl=mkLabel('MCP SERVERS（JSON）');
@@ -1048,15 +1199,28 @@ function renderForm(type,id,p,isNew){
   mct.addEventListener('input',function(){validateMcp();autoResizeTextarea(mct);});
   mcb.appendChild(mct);grid.appendChild(mcb);
 
-  // PROVIDER CONFIGS (full)
+  // Advanced は通常の設定から分離し、必要な場合だけ展開する。
+  const advancedToggle=document.createElement('button');advancedToggle.className='btn btn-cancel';advancedToggle.id='advanced-toggle';advancedToggle.textContent='Advanced 設定を表示';
+  advancedToggle.style.cssText='grid-column:1/-1;justify-content:center';
+  advancedToggle.addEventListener('click',function(){
+    const collapsed=document.querySelector('.advanced-card.advanced-collapsed')!==null;
+    document.querySelectorAll('.advanced-card').forEach(function(card){card.classList.toggle('advanced-collapsed',!collapsed);});
+    advancedToggle.textContent=collapsed?'Advanced 設定を隠す':'Advanced 設定を表示';
+  });
+  grid.appendChild(advancedToggle);
+
+  // Provider 固有設定は選択中の runtime だけを表示し、他 Provider の値は保存時まで保持する。
   const pcb=mkBlock(true);
-  pcb.appendChild(mkLabel('PROVIDER / CLAUDE EXT CONFIGS（JSON / 保存保持用）'));
+  pcb.classList.add('advanced-card','advanced-collapsed');pcb.id='provider-config-card';
+  pcb.appendChild(mkLabel('ADVANCED PROVIDER CONFIG'));
   const pcGrid=document.createElement('div');
   pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
-  [['plugins','f-plugins-config'],['skills','f-skills-config'],['agents','f-agents-config'],['codex','f-codex-config'],['cursor','f-cursor-config'],['gemini','f-gemini-config'],['antigravity','f-antigravity-config']].forEach(function(pair){
+  [['plugins','f-plugins-config','claude'],['skills','f-skills-config','claude'],['agents','f-agents-config','claude'],['codex','f-codex-config','codex'],['cursor','f-cursor-config','cursor'],['gemini','f-gemini-config','gemini'],['antigravity','f-antigravity-config','antigravity']].forEach(function(pair){
     const name=pair[0], id=pair[1];
     const wrap=document.createElement('div');
-    const lbl=document.createElement('div');lbl.className='field-label';lbl.textContent=name.toUpperCase();
+    wrap.setAttribute('data-provider-config',pair[2]);
+    requireCapability(wrap,pair[2]);
+    const lbl=mkLabel(name.toUpperCase());
     const ta=document.createElement('textarea');
     ta.className='field-input';ta.id=id;
     ta.value=JSON.stringify(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name],null,2);
@@ -1066,41 +1230,55 @@ function renderForm(type,id,p,isNew){
   pcb.appendChild(pcGrid);grid.appendChild(pcb);
 
   // ── MEMORY section ────────────────────────────────────
-  grid.appendChild(mkSection('Memory'));
+  const legacyMemorySection=requireCapability(mkSection('Legacy Memory Hook (廃止済み)'),'claude');
+  grid.appendChild(legacyMemorySection);
 
   // MEMORY HOOK トグル
   const memb=mkBlock(false);
-  memb.appendChild(mkLabel('MEMORY HOOK（memory-service への記録）'));
+  requireCapability(memb,'claude');
+  memb.classList.add('advanced-card','advanced-collapsed');
+  memb.appendChild(mkLabel('MEMORY HOOK（廃止済み / 読み取り専用）'));
   const memTg=document.createElement('div');memTg.className='toggle-group';
   const memOnBtn=document.createElement('button');
   memOnBtn.className='tbtn'+(p.memory_enabled?' active':'');memOnBtn.id='mem-on';memOnBtn.textContent='ON';
+  memOnBtn.disabled=true;
   memOnBtn.addEventListener('click',function(){setMemEnabled(true);});
   const memOffBtn=document.createElement('button');
   memOffBtn.className='tbtn'+(!p.memory_enabled?' active':'');memOffBtn.id='mem-off';memOffBtn.textContent='OFF';
+  memOffBtn.disabled=true;
   memOffBtn.addEventListener('click',function(){setMemEnabled(false);});
-  memTg.appendChild(memOnBtn);memTg.appendChild(memOffBtn);memb.appendChild(memTg);grid.appendChild(memb);
+  memTg.appendChild(memOnBtn);memTg.appendChild(memOffBtn);memb.appendChild(memTg);
+  memb.appendChild(mkHelp('旧 /memory/log hook は撤去済みです。会話は harness.interactions を Memory Gateway の session sync が索引します。長期記憶は MCP profile から注入してください。'));
+  grid.appendChild(memb);
 
   // MEMORY FORCE トグル
   const fcb=mkBlock(false);
-  fcb.appendChild(mkLabel('MEMORY FORCE（ヘッダなしでも記録）'));
+  requireCapability(fcb,'claude');
+  fcb.classList.add('advanced-card','advanced-collapsed');
+  fcb.appendChild(mkLabel('MEMORY FORCE（廃止済み / 読み取り専用）'));
   const fcTg=document.createElement('div');fcTg.className='toggle-group';
   const fcOnBtn=document.createElement('button');
   fcOnBtn.className='tbtn'+(p.memory_force?' active':'');fcOnBtn.id='force-on';fcOnBtn.textContent='ON';
+  fcOnBtn.disabled=true;
   fcOnBtn.addEventListener('click',function(){if(!fcOnBtn.hasAttribute('disabled'))setMemForce(true);});
   const fcOffBtn=document.createElement('button');
   fcOffBtn.className='tbtn'+(!p.memory_force?' active':'');fcOffBtn.id='force-off';fcOffBtn.textContent='OFF';
+  fcOffBtn.disabled=true;
   fcOffBtn.addEventListener('click',function(){if(!fcOffBtn.hasAttribute('disabled'))setMemForce(false);});
   fcTg.appendChild(fcOnBtn);fcTg.appendChild(fcOffBtn);fcb.appendChild(fcTg);grid.appendChild(fcb);
 
   // MEMORY SOURCE 入力（fallback context の source 値。任意文字列。memory-service が受理する値を入れる）
   // datalist で代表値を候補表示するが、その他の文字列も入力可能。
   const msb=mkBlock(false);
+  msb.classList.add('advanced-card','advanced-collapsed');
+  requireCapability(msb,'claude');
   msb.appendChild(mkLabel('MEMORY SOURCE（fallback 時の source 値; 空欄で manual）'));
   const mss=document.createElement('input');
   mss.className='field-input';mss.id='f-memory-source';mss.type='text';
   mss.setAttribute('list','memory-source-suggestions');
   mss.placeholder='例: openwebui (airi) / discord / n8n / manual / 任意の文字列';
   mss.value=p.memory_source||'';
+  mss.disabled=true;
   mss.addEventListener('input',markDirty);
   const dl=document.createElement('datalist');dl.id='memory-source-suggestions';
   ['discord','openwebui','n8n','manual'].forEach(function(v){
@@ -1110,25 +1288,30 @@ function renderForm(type,id,p,isNew){
 
   // MEMORY CHANNEL / MEMORY SENDER は 2 カラム並び (3 列グリッド全幅を取る sub-grid)
   const memCsRow=document.createElement('div');
+  requireCapability(memCsRow,'claude');
   memCsRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
 
   // MEMORY CHANNEL（fallback 時の channel 値。空欄で f"preset:{model}"）
   const memoryChannelBlock=mkBlock(false);
+  memoryChannelBlock.classList.add('advanced-card','advanced-collapsed');
   memoryChannelBlock.appendChild(mkLabel('MEMORY CHANNEL（fallback 時の channel; 空欄で preset:<model>）'));
   const memoryChannelInput=document.createElement('input');
   memoryChannelInput.className='field-input';memoryChannelInput.id='f-memory-channel';memoryChannelInput.type='text';
   memoryChannelInput.placeholder='例: airi:default / discord:#general';
   memoryChannelInput.value=p.memory_channel||'';
+  memoryChannelInput.disabled=true;
   memoryChannelInput.addEventListener('input',markDirty);
   memoryChannelBlock.appendChild(memoryChannelInput);memCsRow.appendChild(memoryChannelBlock);
 
   // MEMORY SENDER（fallback 時の sender 値。空欄で "default"）
   const memorySenderBlock=mkBlock(false);
+  memorySenderBlock.classList.add('advanced-card','advanced-collapsed');
   memorySenderBlock.appendChild(mkLabel('MEMORY SENDER（fallback 時の sender; 空欄で default）'));
   const memorySenderInput=document.createElement('input');
   memorySenderInput.className='field-input';memorySenderInput.id='f-memory-sender';memorySenderInput.type='text';
   memorySenderInput.placeholder='例: <username> / airi-default';
   memorySenderInput.value=p.memory_sender||'';
+  memorySenderInput.disabled=true;
   memorySenderInput.addEventListener('input',markDirty);
   memorySenderBlock.appendChild(memorySenderInput);memCsRow.appendChild(memorySenderBlock);
 
@@ -1171,6 +1354,8 @@ function renderForm(type,id,p,isNew){
   autoResizeTextarea(document.getElementById('f-gemini-config'));
   autoResizeTextarea(document.getElementById('f-antigravity-config'));
   clearDirty();
+  applyProviderVisibility(providerSelect.value);
+  loadProviderModels(providerSelect.value);
 }
 
 // textarea を内容量に合わせて auto-resize する。
@@ -1197,11 +1382,39 @@ function mkBlock(full){
   return d;
 }
 function mkLabel(text){
-  const d=document.createElement('div');d.className='field-label';d.textContent=text;return d;
+  const d=document.createElement('div');d.className='field-label';d.textContent=text;
+  const key=Object.keys(FIELD_HELP).find(function(candidate){return text===candidate||text.startsWith(candidate+'（')||text.startsWith(candidate+' ');});
+  d.title=key?FIELD_HELP[key]:'用途: Model preset の設定値。既定: 未指定。適用: 表示中の Provider。注意: 保存前に値を確認してください。';
+  return d;
+}
+function mkHelp(text){
+  const d=document.createElement('div');d.className='field-help';d.textContent=text;return d;
 }
 function mkSection(text){
   // セクション見出し: 竹割りバー (横線) + 大文字ラベル。grid 全幅を取る
   const d=document.createElement('div');d.className='section-header';d.textContent=text;return d;
+}
+function requireCapability(el,capability){
+  el.setAttribute('data-capability',capability);return el;
+}
+function mkProfileChoices(label,id,profiles,selected){
+  const block=requireCapability(mkBlock(false),'claude');block.appendChild(mkLabel(label));
+  const choices=document.createElement('div');choices.id=id;choices.className='list-items';
+  const names=Object.keys(profiles);
+  if(!names.length){
+    const empty=document.createElement('div');empty.className='field-help';empty.textContent='定義済み profile はありません。左側のセクションから追加できます。';choices.appendChild(empty);
+  }
+  names.forEach(function(name){
+    const row=document.createElement('label');row.className='list-item-row';
+    const input=document.createElement('input');input.type='checkbox';input.value=name;input.checked=selected.includes(name);input.addEventListener('change',markDirty);
+    const text=document.createElement('span');text.textContent=name;
+    row.appendChild(input);row.appendChild(text);choices.appendChild(row);
+  });
+  block.appendChild(choices);block.appendChild(mkHelp('選択した named profile を実行時に注入します。'));return block;
+}
+
+function collectCheckedProfiles(id){
+  return Array.from(document.querySelectorAll('#'+id+' input[type="checkbox"]:checked')).map(function(input){return input.value;});
 }
 
 function setMemEnabled(v){
@@ -1296,19 +1509,77 @@ function validateMcp(){
   catch(e){el.classList.add('error');return false;}
 }
 
+async function loadProviderModels(provider,force){
+  const generation=++modelDiscoveryGeneration;
+  const list=document.getElementById('provider-model-options');
+  const status=document.getElementById('model-source');
+  if(!list||!status)return;
+  status.textContent='候補を取得しています…';
+  try{
+    const data=await api('/admin/providers/'+encodeURIComponent(provider)+'/models'+(force?'?refresh=true':''));
+    const currentProvider=(document.getElementById('f-provider')||{}).value;
+    if(generation!==modelDiscoveryGeneration||currentProvider!==provider)return;
+    while(list.firstChild)list.removeChild(list.firstChild);
+    (data.models||[]).forEach(function(item){
+      const opt=document.createElement('option');
+      opt.value=typeof item==='string'?item:item.id;
+      if(item.label)opt.label=item.label;
+      list.appendChild(opt);
+    });
+    status.textContent=(data.warning?'⚠ '+data.warning:'取得元: '+(data.source||'unknown'));
+  }catch(err){
+    const currentProvider=(document.getElementById('f-provider')||{}).value;
+    if(generation!==modelDiscoveryGeneration||currentProvider!==provider)return;
+    status.textContent='⚠ 候補を取得できません: '+err.message+'。手入力は利用できます。';
+  }
+}
+
+function applyProviderVisibility(provider){
+  const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
+  document.querySelectorAll('[data-capability]').forEach(function(el){
+    el.classList.toggle('hidden',!capabilities.has(el.getAttribute('data-capability')));
+  });
+  document.querySelectorAll('[data-provider-config]').forEach(function(el){
+    el.classList.toggle('hidden',el.getAttribute('data-provider-config')!==provider);
+  });
+}
+
+function setModelInputMode(mode){
+  const input=document.getElementById('f-model');
+  const pick=document.getElementById('model-mode-pick');
+  const manual=document.getElementById('model-mode-manual');
+  if(!input||!pick||!manual)return;
+  const usePicker=mode==='pick';
+  if(usePicker)input.setAttribute('list','provider-model-options');
+  else input.removeAttribute('list');
+  input.placeholder=usePicker?'候補から選択、または候補を検索':'Model ID を直接入力';
+  pick.classList.toggle('active',usePicker);
+  manual.classList.toggle('active',!usePicker);
+  input.focus();
+}
+
 // ── File browser ──────────────────────────────────────
 let _browserCallback=null;
 
 function openFileBrowser(callback){
+  browserMode='file';
   _browserCallback=callback;
   document.getElementById('file-browser-overlay').classList.remove('hidden');
   // デフォルトは現在の cwd フィールド値、なければ '.'（サーバー起動ディレクトリ = リポジトリ）
   const cwdVal=(document.getElementById('f-cwd')||{}).value||'.';
   navigateBrowser(cwdVal);
 }
+function openDirectoryBrowser(callback){
+  browserMode='directory';
+  _browserCallback=callback;
+  document.getElementById('file-browser-overlay').classList.remove('hidden');
+  const cwdVal=(document.getElementById('f-cwd')||{}).value||'~';
+  navigateBrowser(cwdVal);
+}
 function closeBrowser(){
   document.getElementById('file-browser-overlay').classList.add('hidden');
   _browserCallback=null;
+  browserCurrent=null;
 }
 async function navigateBrowser(path){
   const crumb=document.getElementById('browser-crumb');
@@ -1319,7 +1590,10 @@ async function navigateBrowser(path){
     const res=await fetch('/admin/browse?path='+encodeURIComponent(path));
     if(!res.ok)throw new Error('HTTP '+res.status);
     const data=await res.json();
+    browserCurrent=data.current;
     crumb.textContent=data.current;
+    const selectBtn=document.getElementById('browser-select-btn');
+    if(selectBtn)selectBtn.classList.toggle('hidden',browserMode!=='directory');
 
     if(data.parent){
       const up=document.createElement('div');up.className='browser-entry browser-up';
@@ -1344,7 +1618,7 @@ async function navigateBrowser(path){
       row.title=e.path;
       if(e.is_dir){
         row.addEventListener('click',function(){navigateBrowser(e.path);});
-      } else {
+      } else if(browserMode==='file') {
         row.addEventListener('click',function(){
           if(_browserCallback)_browserCallback(e.path);
           closeBrowser();
@@ -1362,8 +1636,10 @@ async function navigateBrowser(path){
 (function(){
   const closeBtn=document.getElementById('browser-close-btn');
   const cancelBtn=document.getElementById('browser-cancel-btn');
+  const selectBtn=document.getElementById('browser-select-btn');
   if(closeBtn)closeBtn.addEventListener('click',closeBrowser);
   if(cancelBtn)cancelBtn.addEventListener('click',closeBrowser);
+  if(selectBtn)selectBtn.addEventListener('click',function(){if(_browserCallback&&browserCurrent)_browserCallback(browserCurrent);closeBrowser();});
   const overlay=document.getElementById('file-browser-overlay');
   if(overlay)overlay.addEventListener('click',function(e){if(e.target===overlay)closeBrowser();});
 })();
@@ -1403,6 +1679,8 @@ function collectPreset(){
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
     deny:deny.slice(),
     system_prompt_files:pfiles.slice(),
+    skill_profiles:collectCheckedProfiles('skill-profile-choices'),
+    mcp_profiles:collectCheckedProfiles('mcp-profile-choices'),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
@@ -1470,6 +1748,42 @@ async function handleSave(){
   }catch(e){showErr(e.message);}
 }
 
+async function handleProfileSave(){
+  const nameEl=document.getElementById('profile-name');
+  const name=nameEl?nameEl.value.trim():'';
+  if(!name){showErr('profile 名を入力してください');return;}
+  let profile;
+  try{profile=JSON.parse(document.getElementById('profile-json').value||'{}');}
+  catch(e){showErr('profile の JSON が不正です: '+e.message);return;}
+  const isSkill=cur.type==='skill_profile';
+  const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
+  if(isSkill&&!cfg.skill_profiles)cfg.skill_profiles={};
+  if(!isSkill&&!cfg.mcp_profiles)cfg.mcp_profiles={};
+  const profiles=isSkill?cfg.skill_profiles:cfg.mcp_profiles;
+  try{
+    if(cur.id==='__new__'){
+      await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(profile)});
+      profiles[name]=profile;cur={type:isSkill?'skill_profile':'mcp_profile',id:name};
+    }else{
+      await api(base+'/'+encodeURIComponent(cur.id),{method:'PUT',body:JSON.stringify(profile)});
+      profiles[cur.id]=profile;
+    }
+    clearDirty();renderSidebar();
+  }catch(e){showErr(e.message);}
+}
+
+async function handleProfileDelete(){
+  if(!confirm('"'+cur.id+'" を削除しますか？'))return;
+  const isSkill=cur.type==='skill_profile';
+  const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
+  try{
+    await api(base+'/'+encodeURIComponent(cur.id),{method:'DELETE'});
+    delete (isSkill?cfg.skill_profiles:cfg.mcp_profiles)[cur.id];cur=null;clearDirty();renderSidebar();
+    const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);
+    const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);
+  }catch(e){showErr(e.message);}
+}
+
 async function handleDelete(){
   if(!confirm('"'+cur.id+'" を削除しますか？'))return;
   try{
@@ -1486,7 +1800,7 @@ async function handleDelete(){
 
 function handleCancel(){
   clearDirty();
-  if(cur&&cur.type!=='new'){
+  if(cur&&cur.type!=='new'&&cur.id!=='__new__'){
     selectItem(cur.type,cur.id);
   }else{
     cur=null;
@@ -1504,7 +1818,7 @@ async function handleReload(){
     await api('/admin/reload',{method:'POST'});
     document.getElementById('last-reload').textContent='\u25CF 最終 reload: '+new Date().toLocaleString('ja-JP');
     await loadConfig();
-    if(cur&&cur.type!=='new')selectItem(cur.type,cur.id);
+    if(cur&&cur.type!=='new'&&cur.id!=='__new__')selectItem(cur.type,cur.id);
     clearDirty();
   }catch(e){showErr(e.message);}
 }
@@ -1515,6 +1829,8 @@ document.getElementById('item-defaults').addEventListener('click',function(){
   stopObsPoll();selectItem('defaults','defaults');
 });
 document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
+document.getElementById('add-skill-profile-btn').addEventListener('click',function(){handleNewProfile('skill_profile');});
+document.getElementById('add-mcp-profile-btn').addEventListener('click',function(){handleNewProfile('mcp_profile');});
 
 // ── Observability handlers (textContent + createElement only) ──
 let obsPollHandle=null;
