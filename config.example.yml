@@ -411,8 +411,32 @@ models:
     require_isolation: true
     model: cc/claude-opus-4-6
     cwd: ~/harness/taskhub-workspace
-    deny: *taskhub_deny
-    permission_mode: plan
+    # permission_mode: plan は使わない — SDK 上「no tool execution」の意味であり、
+    # PM 自身の /mcp/pm ツール (apply_decomposition 等) の呼び出しまで塞いでしまう。
+    # 会話専任 (filesystem 不要) という制約は deny リストの側 (Bash/Write/Edit の
+    # 全面禁止) で表現する。taskhub_deny の内容をここでは共有せず全展開している
+    # (YAML の sequence merge は無いため、アンカー参照 + 追加要素の混在はネストした
+    # リストになり pydantic の list[str] 検証で壊れる)。
+    deny:
+    - Bash(*)   # PM はシェルを直接使わない。実作業は run/MCP 経由。
+    - Write(*)  # PM は自らファイルを書かない。
+    - Edit(*)   # 同上。
+    - RemoteTrigger
+    - CronCreate
+    - CronDelete
+    - CronList
+    - ScheduleWakeup
+    - Monitor
+    - EnterWorktree
+    - ExitWorktree
+    - SendMessage
+    - TaskOutput
+    - TaskStop
+    - Workflow
+    - Skill
+    - PushNotification
+    - DesignSync
+    permission_mode: bypassPermissions
     required_request_headers: [X-Pm-Mcp-Token]
     mcp_servers:
       ai-task-hub-pm:
