@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -61,6 +62,10 @@ LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO").upper()
 SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 
 
+# _inject_mcp_request_headers() と同じ構文だけを起動時に検証する。
+_MCP_REQUEST_HEADER_TEMPLATE = re.compile(r"\{\{header:([A-Za-z0-9-]+)\}\}")
+
+
 class AgentPreset(BaseModel):
     """Claude SDK の AgentDefinition へ変換する設定上の subagent 定義。"""
 
@@ -77,8 +82,13 @@ class ModelPreset(BaseModel):
     cwd: str = "~/harness-workspace"
     deny: list[str] = Field(default_factory=list)
     system_prompt_files: list[str] = Field(default_factory=list)  # 追記するファイルのパス
+    prompt_file_refs: list[str] = Field(default_factory=list)  # HarnessConfig.prompt_files の参照名
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
     mcp_profiles: list[str] = Field(default_factory=list)  # HarnessConfig.mcp_profiles の参照名
+    mcp_refs: list[str] = Field(default_factory=list)  # HarnessConfig.mcps の参照名
+    # MCP header の `{{header:...}}` テンプレートへ渡すため、HTTP request に必須な header 名。
+    # 認証値は config に保存せず、リクエストごとに build_options() へ受け渡す。
+    required_request_headers: list[str] = Field(default_factory=list)
     # 旧 memory-service hook の後方互換フィールド。hook は commit d1e51c5 で撤去済み。
     # 既存 YAML の round-trip だけを維持し、新 Memory Gateway の制御には使用しない。
     memory_enabled: bool = False
@@ -114,6 +124,10 @@ class ModelPreset(BaseModel):
     thinking: Literal["adaptive", "enabled", "disabled"] | None = None
     thinking_budget_tokens: int | None = None
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    # Claude の idle timeout。CLI provider は各 provider 設定の timeout を優先する。
+    timeout_seconds: float | None = Field(default=None, gt=0)
+    # Claude SDK の権限ポリシー。既定値は既存互換の bypassPermissions。
+    permission_mode: Literal["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk"] = "bypassPermissions"
 
     # per-request cwd 上書きの opt-in ゲート。
     # False (既定) の preset に cwd を含むリクエストが来ると build_options で ValueError、
@@ -150,6 +164,7 @@ class ModelPreset(BaseModel):
 
     # HarnessConfig.skill_profiles の参照名。複数指定時は記載順で合成する。
     skill_profiles: list[str] = Field(default_factory=list)
+    skill_refs: list[str] = Field(default_factory=list)  # HarnessConfig.skill_definitions の参照名
 
     # 有効化する skill の選別 (context filter)。
     #   None=SDK 自動構成なし / "all"=発見した全 skill 有効 /
@@ -173,7 +188,7 @@ class ModelPreset(BaseModel):
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
 
-    @field_validator("skill_profiles", "mcp_profiles")
+    @field_validator("skill_profiles", "mcp_profiles", "skill_refs", "mcp_refs", "prompt_file_refs")
     @classmethod
     def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
         """同じ profile の二重注入による plugin / skill の重複を拒否する。"""
@@ -312,18 +327,81 @@ class ModelPreset(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _validate_individual_skill_filter(self) -> "ModelPreset":
+        """個別 Skill 選択と全 Skill 無効化の矛盾を保存前に拒否する。"""
+        if self.skill_refs and self.skills == []:
+            raise ValueError(
+                "skill_refs と skills: [] は同時に指定できません。"
+                "個別 Skill を使う場合は skills を null または有効な Skill 名リストにしてください"
+            )
+        return self
+
+
+class SkillDefinition(BaseModel):
+    """Model から個別に選択できる Claude Skill の定義。"""
+
+    description: str = ""
+    plugin: str
+    skill: str
+
+    @field_validator("plugin")
+    @classmethod
+    def _validate_plugin(cls, value: str) -> str:
+        """Skill を含む plugin directory の存在と manifest を検証する。"""
+        return ModelPreset._validate_plugins([value])[0]
+
+    @field_validator("skill")
+    @classmethod
+    def _validate_skill(cls, value: str) -> str:
+        """空白だけの Skill 名は実行時に意味を持たないため拒否する。"""
+        if not value.strip():
+            raise ValueError("skill は空白だけにできません")
+        return value
+
+
+class McpDefinition(BaseModel):
+    """Model から個別に選択できる MCP server の定義。"""
+
+    description: str = ""
+    server: dict[str, object]
+
+    @field_validator("server")
+    @classmethod
+    def _validate_server(cls, value: dict[str, object]) -> dict[str, object]:
+        """inline MCP と同一のスキーマを適用する。"""
+        return ModelPreset(mcp_servers={"resource": value}).mcp_servers["resource"]
+
+
+class PromptFileDefinition(BaseModel):
+    """説明付きで再利用する system prompt file の定義。"""
+
+    description: str = ""
+    path: str
+
+    @field_validator("path")
+    @classmethod
+    def _expand_path(cls, value: str) -> str:
+        """保存時に home shorthand を実パスへ正規化する。"""
+        if not value.strip():
+            raise ValueError("path は空白だけにできません")
+        return os.path.expanduser(value)
+
 
 class HarnessConfig(BaseModel):
-    """Model preset と再利用可能な Skills / MCP profile を保持する。"""
+    """Model preset と再利用可能な個別リソース・旧 profile を保持する。"""
 
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
     skill_profiles: dict[str, "SkillProfile"] = Field(default_factory=dict)
     mcp_profiles: dict[str, dict[str, dict]] = Field(default_factory=dict)
+    skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
+    mcps: dict[str, McpDefinition] = Field(default_factory=dict)
+    prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
-        """全 preset の profile 参照が定義済みであることを検証する。"""
+        """全 preset の参照と request header template 契約を起動時に検証する。"""
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
             for profile_name in preset.skill_profiles:
                 if profile_name not in self.skill_profiles:
@@ -335,6 +413,36 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}.mcp_profiles: 不明な profile '{profile_name}' です"
                     )
+            for resource_name in preset.skill_refs:
+                if resource_name not in self.skill_definitions:
+                    raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
+            for resource_name in preset.mcp_refs:
+                if resource_name not in self.mcps:
+                    raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
+            for resource_name in preset.prompt_file_refs:
+                if resource_name not in self.prompt_files:
+                    raise ValueError(f"{preset_name}.prompt_file_refs: 不明な prompt file '{resource_name}' です")
+
+            # profile / individual resource / inline の優先順位を反映した後の MCP 設定を
+            # 検査する。実行時にはここで見つかる template だけが request header を参照する。
+            _, _, mcp_servers = self.resolve_profiles(preset)
+            declared_headers = {
+                header_name.lower() for header_name in preset.required_request_headers
+            }
+            for server in mcp_servers.values():
+                headers = server.get("headers")
+                if not isinstance(headers, dict):
+                    continue
+                for value in headers.values():
+                    if not isinstance(value, str):
+                        continue
+                    for header_name in _MCP_REQUEST_HEADER_TEMPLATE.findall(value):
+                        if header_name.lower() not in declared_headers:
+                            raise ValueError(
+                                f"{preset_name}: MCP request header template "
+                                f"'{{{{header:{header_name}}}}}' requires "
+                                f"required_request_headers entry '{header_name}'"
+                            )
         return self
 
     @field_validator("mcp_profiles")
@@ -370,6 +478,14 @@ class HarnessConfig(BaseModel):
         for profile_name in preset.mcp_profiles:
             mcp_servers.update(self.mcp_profiles[profile_name])
 
+        for resource_name in preset.skill_refs:
+            resource = self.skill_definitions[resource_name]
+            plugins.append(resource.plugin)
+            if skills != "all":
+                skills = [*(skills or []), resource.skill]
+        for resource_name in preset.mcp_refs:
+            mcp_servers[resource_name] = dict(self.mcps[resource_name].server)
+
         plugins.extend(preset.plugins)
         if preset.skills == "all" or preset.skills == []:
             skills = preset.skills
@@ -377,6 +493,10 @@ class HarnessConfig(BaseModel):
             skills = [*(skills if isinstance(skills, list) else []), *preset.skills]
         mcp_servers.update(preset.mcp_servers)
         return plugins, skills, mcp_servers
+
+    def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
+        """個別 prompt file を選択順で解決し、旧形式の path を最後に追加する。"""
+        return [*(self.prompt_files[name].path for name in preset.prompt_file_refs), *preset.system_prompt_files]
 
 
 class SkillProfile(BaseModel):
@@ -599,7 +719,11 @@ def _build_agents(p: ModelPreset) -> dict[str, AgentDefinition] | None:
     }
 
 
-def build_options(model: str = "harness-chat", cwd_override: str | None = None) -> ClaudeAgentOptions:
+def build_options(
+    model: str = "harness-chat",
+    cwd_override: str | None = None,
+    request_headers: dict[str, str] | None = None,
+) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
     Args:
@@ -637,14 +761,15 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
     # サブプロセスの認証注入とは独立した関心事なので分離する。
     env = _build_auth_env()
     plugins, skills, mcp_servers = _config.resolve_profiles(p)
+    mcp_servers = _inject_mcp_request_headers(mcp_servers, request_headers or {})
     return ClaudeAgentOptions(
         tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=effective_sources,
         model=p.model,
         cwd=effective_cwd,
-        permission_mode="bypassPermissions",
+        permission_mode=p.permission_mode,
         disallowed_tools=p.deny,
-        system_prompt=_build_system_prompt(p.system_prompt_files),
+        system_prompt=_build_system_prompt(_config.resolve_prompt_files(p)),
         extra_args=extra,
         env=env,
         mcp_servers=mcp_servers,
@@ -657,3 +782,35 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作
     )
+
+
+def _inject_mcp_request_headers(
+    mcp_servers: dict[str, dict], request_headers: dict[str, str],
+) -> dict[str, dict]:
+    """MCP 設定中の request header テンプレートを接続時にだけ解決する。
+
+    `{{header:x-pm-mcp-token}}` のような完全一致テンプレートを HTTP request header
+    の値で置換する。認証情報を YAML やログへ残さないため、ここでのみ扱う。
+    """
+    import copy
+    resolved = copy.deepcopy(mcp_servers)
+    normalized_headers = {key.lower(): value for key, value in request_headers.items()}
+
+    def replace(value: object) -> object:
+        if not isinstance(value, str):
+            return value
+
+        def lookup(match: re.Match[str]) -> str:
+            header_name = match.group(1).lower()
+            header_value = normalized_headers.get(header_name)
+            if not header_value:
+                raise ValueError(f"必須 request header がありません: {match.group(1)}")
+            return header_value
+
+        return _MCP_REQUEST_HEADER_TEMPLATE.sub(lookup, value)
+
+    for server in resolved.values():
+        headers = server.get("headers")
+        if isinstance(headers, dict):
+            server["headers"] = {key: replace(value) for key, value in headers.items()}
+    return resolved

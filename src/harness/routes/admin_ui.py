@@ -201,7 +201,7 @@ body{
 .btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
 
 /* ── Fields grid ─────────────────────────────────────── */
-.fields-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:72px}
+.fields-grid{display:grid;grid-template-columns:minmax(0,820px);gap:14px;margin:0 auto 72px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -624,11 +624,20 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
       &#xFF0B; モデル追加
     </button>
     <div class="section-label">Skills</div>
+    <div id="skills-list"></div>
+    <button class="add-model-btn" id="add-skill-btn">&#xFF0B; Skill 追加</button>
+    <div class="section-label">MCPs</div>
+    <div id="mcps-list"></div>
+    <button class="add-model-btn" id="add-mcp-btn">&#xFF0B; MCP 追加</button>
+    <div class="section-label">Prompt files</div>
+    <div id="prompt-files-list"></div>
+    <button class="add-model-btn" id="add-prompt-file-btn">&#xFF0B; prompt file 追加</button>
+    <div class="section-label">Legacy Skill profiles</div>
     <div id="skill-profiles-list"></div>
     <button class="add-model-btn" id="add-skill-profile-btn">
       &#xFF0B; Skill profile 追加
     </button>
-    <div class="section-label">MCP</div>
+    <div class="section-label">Legacy MCP profiles</div>
     <div id="mcp-profiles-list"></div>
     <button class="add-model-btn" id="add-mcp-profile-btn">
       &#xFF0B; MCP profile 追加
@@ -689,8 +698,8 @@ const FIELD_HELP={
   'MEMORY CHANNEL':'用途: 廃止済み channel の互換値。既定: preset 名。適用: Claude legacy。注意: 読み取り専用です。',
   'MEMORY SENDER':'用途: 廃止済み sender の互換値。既定: default。適用: Claude legacy。注意: 読み取り専用です。',
   'FIXED CONVERSATION KEY':'用途: header 未指定時の会話 key。既定: 未指定。適用: 全 Provider。注意: 同じ key は同じ session に集約されます。',
-  'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: named profile を推奨します。',
-  'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: named profile を推奨します。',
+  'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: 個別 Skill resource を推奨します。',
+  'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: JSON object で指定します。',
   'CODEX':'用途: Codex CLI 固有設定。既定: 空。適用: Codex。注意: CLI の対応 key のみ指定します。',
   'CURSOR':'用途: Cursor CLI 固有設定。既定: 空。適用: Cursor。注意: CLI の対応 key のみ指定します。',
@@ -700,12 +709,26 @@ const FIELD_HELP={
 
 // ── Dirty state (未保存変更の追跡) ──────────────────────
 let isDirty=false;
+let promptDefinitionDirty=false;
+let promptContentDirty=false;
+let promptDefinitionEditRevision=0;
+let promptContentEditRevision=0;
+let promptContentRequestToken=0;
+let promptContentSaveRequestToken=0;
+let promptContentSaveInFlight=false;
+let promptContentStale=false;
 function markDirty(){isDirty=true;}
-function clearDirty(){isDirty=false;}
+function markPromptDefinitionDirty(){promptDefinitionDirty=true;promptDefinitionEditRevision+=1;}
+function markPromptContentDirty(){promptContentDirty=true;promptContentEditRevision+=1;}
+function clearPromptDefinitionDirty(){promptDefinitionDirty=false;}
+function clearPromptContentDirty(){promptContentDirty=false;}
+function clearDirty(){isDirty=false;clearPromptDefinitionDirty();clearPromptContentDirty();}
+function hasUnsavedChanges(){return isDirty||promptDefinitionDirty||promptContentDirty;}
+function isCurrentItem(type,id){return !!cur&&cur.type===type&&cur.id===id;}
 function confirmDiscardChanges(){
-  if(!isDirty)return true;
+  if(!hasUnsavedChanges())return true;
   if(confirm('未保存の変更があります。破棄してよろしいですか？')){
-    isDirty=false;
+    clearDirty();
     return true;
   }
   return false;
@@ -756,6 +779,9 @@ function renderSidebar(){
   });
   renderProfileSidebar('skill_profile','skill-profiles-list',cfg.skill_profiles||{});
   renderProfileSidebar('mcp_profile','mcp-profiles-list',cfg.mcp_profiles||{});
+  renderResourceSidebar('skill','skills-list',cfg.skill_definitions||{});
+  renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
+  renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
   // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
@@ -765,6 +791,18 @@ function renderSidebar(){
     if(!el)return;
     const isActive=cur&&cur.type==='obs'&&cur.id===obsId;
     el.classList.toggle('active',isActive);
+  });
+}
+
+function renderResourceSidebar(type,listId,resources){
+  const list=document.getElementById(listId);
+  while(list.firstChild)list.removeChild(list.firstChild);
+  Object.keys(resources).forEach(function(id){
+    const el=document.createElement('div');
+    el.className='sidebar-item'+(cur&&cur.id===id&&cur.type===type?' active':'');
+    el.textContent=id;
+    el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem(type,id);});
+    list.appendChild(el);
   });
 }
 
@@ -786,11 +824,89 @@ function selectItem(type,id){
   if(type==='skill_profile'||type==='mcp_profile'){
     const profiles=type==='skill_profile'?cfg.skill_profiles:cfg.mcp_profiles;
     renderProfileForm(type,id,profiles[id],false);
+  }else if(type==='skill'||type==='mcp'||type==='prompt_file'){
+    const resources=type==='skill'?cfg.skill_definitions:type==='mcp'?cfg.mcps:cfg.prompt_files;
+    renderResourceForm(type,id,resources[id],false);
   }else{
     const p=type==='defaults'?cfg.defaults:cfg.models[id];
     renderForm(type,id,p,false);
   }
   renderSidebar();
+}
+
+function handleNewResource(type){
+  if(!confirmDiscardChanges())return;
+  cur={type:type,id:'__new__'};
+  const blank=type==='skill'?{description:'',plugin:'',skill:''}:type==='mcp'?{description:'',server:{}}:{description:'',path:'',content:''};
+  renderResourceForm(type,'',blank,true);
+  renderSidebar();
+}
+
+function promptDefaultPath(name){
+  if(cfg&&cfg.prompt_root)return cfg.prompt_root.replace(/\/$/,'')+'/'+name+'.md';
+  const configPath=(cfg&&cfg.config_file)||'config.yml';
+  const slash=Math.max(configPath.lastIndexOf('/'),configPath.lastIndexOf('\\'));
+  const dir=slash>=0?configPath.slice(0,slash):'.';
+  return (dir==='.'?'':dir+'/')+'prompts/'+name+'.md';
+}
+
+function resourceBase(type){return type==='skill'?'/admin/skills':type==='mcp'?'/admin/mcps':'/admin/prompt-files';}
+function resourceLabel(type){return type==='skill'?'Skill':type==='mcp'?'MCP':'prompt file';}
+
+function renderResourceForm(type,id,resource,isNew){
+  promptContentRequestToken+=1;
+  promptContentSaveRequestToken+=1;
+  promptContentStale=type==='prompt_file'&&!isNew;
+  promptDefinitionEditRevision=0;
+  promptContentEditRevision=0;
+  const panel=document.getElementById('panel');
+  const data=JSON.parse(JSON.stringify(resource||{}));
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('input');title.className='panel-title-input';title.id='resource-name';title.type='text';
+  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew;title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
+  header.appendChild(title);
+  const buttons=document.createElement('div');buttons.className='btn-group';
+  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
+  const save=document.createElement('button');save.className='btn btn-save';save.textContent=type==='prompt_file'?'定義を保存':'保存';save.addEventListener('click',function(){handleResourceSave(type);});buttons.appendChild(save);
+  if(type==='prompt_file'){
+    const contentSave=document.createElement('button');contentSave.className='btn btn-save';contentSave.textContent='本文を保存';contentSave.addEventListener('click',handlePromptContentSave);buttons.appendChild(contentSave);
+  }
+  if(!isNew){const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',function(){handleResourceDelete(type);});buttons.appendChild(del);}
+  header.appendChild(buttons);
+  const grid=document.createElement('div');grid.className='fields-grid';grid.appendChild(mkSection(resourceLabel(type)));
+  const descBlock=mkBlock(true);descBlock.appendChild(mkLabel('DESCRIPTION'));const desc=document.createElement('input');desc.className='field-input';desc.id='resource-description';desc.value=data.description||'';desc.addEventListener('input',type==='prompt_file'?markPromptDefinitionDirty:markDirty);descBlock.appendChild(desc);grid.appendChild(descBlock);
+  if(type==='skill'){
+    [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(true);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
+  }else if(type==='mcp'){
+    const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){autoResizeTextarea(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);autoResizeTextarea(editor);
+  }else{
+    const pathBlock=mkBlock(true);pathBlock.appendChild(mkLabel('MANAGED PATH'));const path=document.createElement('input');path.className='field-input';path.id='resource-path';path.value=data.path||promptDefaultPath(isNew?'':id);path.dataset.edited=isNew?'':'true';path.addEventListener('input',function(){path.dataset.edited='true';markPromptDefinitionDirty();});pathBlock.appendChild(path);pathBlock.appendChild(mkHelp('本文保存先。外部 path は backend が拒否します。'));grid.appendChild(pathBlock);
+    const contentBlock=mkBlock(true);contentBlock.appendChild(mkLabel('CONTENT'));const content=document.createElement('textarea');content.className='field-input';content.id='resource-content';content.placeholder='prompt の本文';content.value=data.content||'';content.addEventListener('input',function(){autoResizeTextarea(content);markPromptContentDirty();promptContentStale=false;});contentBlock.appendChild(content);const status=document.createElement('div');status.className='field-help';status.id='prompt-content-status';status.textContent='本文を保存すると backend の managed path へ送信します。外部 path は backend に拒否されます。';contentBlock.appendChild(status);grid.appendChild(contentBlock);autoResizeTextarea(content);
+  }
+  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);clearDirty();
+  if(type==='prompt_file'&&!isNew)loadPromptContent(id);
+}
+
+async function loadPromptContent(name){
+  const requestToken=++promptContentRequestToken;
+  const editRevision=promptContentEditRevision;
+  const status=document.getElementById('prompt-content-status');
+  if(status)status.textContent='本文を読み込んでいます…';
+  try{
+    const result=await api('/admin/prompt-files/'+encodeURIComponent(name)+'/content');
+    // 選択変更後に遅延レスポンスで別フォームを上書きしない。
+    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentRequestToken||editRevision!==promptContentEditRevision)return;
+    const content=document.getElementById('resource-content');
+    if(content){content.value=result.content||'';autoResizeTextarea(content);}
+    promptContentStale=false;
+    const currentStatus=document.getElementById('prompt-content-status');
+    if(currentStatus)currentStatus.textContent='本文を読み込みました。';
+  }catch(e){
+    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentRequestToken||editRevision!==promptContentEditRevision)return;
+    const currentStatus=document.getElementById('prompt-content-status');
+    if(currentStatus)currentStatus.textContent='本文を読み込めませんでした: '+e.message;
+    showErr(e.message);
+  }
 }
 
 function handleNewProfile(type){
@@ -847,7 +963,7 @@ function handleClone(){
   let newKey=baseName;
   let n=2;
   while(cfg.models[newKey]){newKey=baseName+n;n++;}
-  cur={type:'new',id:'__new__'};
+  cur={type:'new',id:'__new__',clonePreset:cloned};
   renderForm('model','',cloned,true);
   const keyEl=document.getElementById('f-key');
   if(keyEl)keyEl.value=newKey;
@@ -1175,8 +1291,13 @@ function renderForm(type,id,p,isNew){
   pab.addEventListener('click',addPf);
   par.appendChild(pi);par.appendChild(pBrowse);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
 
+  // 個別リソースを既定の選択肢にし、旧 profile は既存設定の互換用として残す。
+  grid.appendChild(requireCapability(mkSection('Individual resources (推奨)'),'claude'));
+  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},p.skill_refs||[],'individual Skill'));
+  grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},p.mcp_refs||[],'individual MCP'));
+  grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},p.prompt_file_refs||[],'individual prompt file'));
   // 再利用 profile は参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
-  const profilesSection=requireCapability(mkSection('Skills & MCP profiles'),'claude');
+  const profilesSection=requireCapability(mkSection('Legacy Skills & MCP profiles (互換用)'),'claude');
   grid.appendChild(profilesSection);
   grid.appendChild(mkProfileChoices('SKILL PROFILES','skill-profile-choices',cfg.skill_profiles||{},p.skill_profiles||[]));
   grid.appendChild(mkProfileChoices('MCP PROFILES','mcp-profile-choices',cfg.mcp_profiles||{},p.mcp_profiles||[]));
@@ -1411,6 +1532,23 @@ function mkProfileChoices(label,id,profiles,selected){
     row.appendChild(input);row.appendChild(text);choices.appendChild(row);
   });
   block.appendChild(choices);block.appendChild(mkHelp('選択した named profile を実行時に注入します。'));return block;
+}
+
+function mkResourceChoices(label,id,resources,selected,kind){
+  const block=requireCapability(mkBlock(true),'claude');block.appendChild(mkLabel(label));
+  const choices=document.createElement('div');choices.id=id;choices.className='list-items';
+  const names=Object.keys(resources);
+  if(!names.length){
+    const empty=document.createElement('div');empty.className='field-help';empty.textContent='定義済み '+kind+' はありません。config.yml の個別リソースを追加してください。';choices.appendChild(empty);
+  }
+  names.forEach(function(name){
+    const resource=resources[name]||{};
+    const row=document.createElement('label');row.className='list-item-row';
+    const input=document.createElement('input');input.type='checkbox';input.value=name;input.checked=selected.includes(name);input.addEventListener('change',markDirty);
+    const text=document.createElement('span');text.textContent=name+(resource.description?' — '+resource.description:'');
+    row.appendChild(input);row.appendChild(text);choices.appendChild(row);
+  });
+  block.appendChild(choices);block.appendChild(mkHelp('個別に選択した '+kind+' だけをこの Model へ注入します。'));return block;
 }
 
 function collectCheckedProfiles(id){
@@ -1672,15 +1810,18 @@ function collectPreset(){
   if(ssRaw==='__null__'){ssVal=null;}
   else if(ssRaw==='__empty__'){ssVal=[];}
   else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
-  return{
+  const preset={
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
     deny:deny.slice(),
     system_prompt_files:pfiles.slice(),
+    prompt_file_refs:collectCheckedProfiles('prompt-file-ref-choices'),
     skill_profiles:collectCheckedProfiles('skill-profile-choices'),
     mcp_profiles:collectCheckedProfiles('mcp-profile-choices'),
+    skill_refs:collectCheckedProfiles('skill-ref-choices'),
+    mcp_refs:collectCheckedProfiles('mcp-ref-choices'),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),
@@ -1710,6 +1851,15 @@ function collectPreset(){
     gemini:parseJsonField('f-gemini-config',{}),
     antigravity:parseJsonField('f-antigravity-config',{}),
   };
+  // UI 未提供の advanced field も、既存 preset の編集で消さないよう保持する。
+  // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。
+  const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
+  if(existing){
+    ['timeout_seconds','permission_mode','required_request_headers'].forEach(function(key){
+      if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
+    });
+  }
+  return preset;
 }
 
 async function handleSave(){
@@ -1717,33 +1867,37 @@ async function handleSave(){
   let p;
   try{p=collectPreset();}
   catch(e){showErr('provider / plugins / skills 設定の JSON が不正です: '+e.message);return;}
+  const sourceType=cur.type;
+  const sourceId=cur.id;
+  let shouldClear=false;
   try{
-    if(cur.type==='defaults'){
+    if(sourceType==='defaults'){
       await api('/admin/defaults',{method:'PUT',body:JSON.stringify(p)});
-      cfg.defaults=p;
-    }else if(cur.type==='new'){
+      cfg.defaults=p;shouldClear=isCurrentItem(sourceType,sourceId);
+    }else if(sourceType==='new'){
       const keyEl=document.getElementById('f-key');
       const key=keyEl?keyEl.value.trim():'';
       if(!key){showErr('モデルキーを入力してください');return;}
       await api('/admin/models',{method:'POST',body:JSON.stringify({model_id:key,preset:p})});
-      cfg.models[key]=p;cur={type:'model',id:key};
+      cfg.models[key]=p;
+      shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:'model',id:key};
     }else{
       const keyEl=document.getElementById('f-key');
       const newKey=keyEl?keyEl.value.trim():'';
       if(!newKey){showErr('モデルキーを入力してください');return;}
-      if(newKey!==cur.id){
+      if(newKey!==sourceId){
         if(cfg.models[newKey]){showErr('キー "'+newKey+'" は既に存在します');return;}
         await api('/admin/models',{method:'POST',body:JSON.stringify({model_id:newKey,preset:p})});
-        await api('/admin/models/'+encodeURIComponent(cur.id),{method:'DELETE'});
-        delete cfg.models[cur.id];
+        await api('/admin/models/'+encodeURIComponent(sourceId),{method:'DELETE'});
+        delete cfg.models[sourceId];
         cfg.models[newKey]=p;
-        cur={type:'model',id:newKey};
+        shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:'model',id:newKey};
       }else{
-        await api('/admin/models/'+encodeURIComponent(cur.id),{method:'PUT',body:JSON.stringify(p)});
-        cfg.models[cur.id]=p;
+        await api('/admin/models/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(p)});
+        cfg.models[sourceId]=p;shouldClear=isCurrentItem(sourceType,sourceId);
       }
     }
-    clearDirty();
+    if(shouldClear)clearDirty();
     renderSidebar();
   }catch(e){showErr(e.message);}
 }
@@ -1756,39 +1910,127 @@ async function handleProfileSave(){
   try{profile=JSON.parse(document.getElementById('profile-json').value||'{}');}
   catch(e){showErr('profile の JSON が不正です: '+e.message);return;}
   const isSkill=cur.type==='skill_profile';
+  const sourceType=cur.type;
+  const sourceId=cur.id;
   const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
   if(isSkill&&!cfg.skill_profiles)cfg.skill_profiles={};
   if(!isSkill&&!cfg.mcp_profiles)cfg.mcp_profiles={};
   const profiles=isSkill?cfg.skill_profiles:cfg.mcp_profiles;
+  let shouldClear=false;
   try{
-    if(cur.id==='__new__'){
+    if(sourceId==='__new__'){
       await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(profile)});
-      profiles[name]=profile;cur={type:isSkill?'skill_profile':'mcp_profile',id:name};
+      profiles[name]=profile;
+      shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:isSkill?'skill_profile':'mcp_profile',id:name};
     }else{
-      await api(base+'/'+encodeURIComponent(cur.id),{method:'PUT',body:JSON.stringify(profile)});
-      profiles[cur.id]=profile;
+      await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(profile)});
+      profiles[sourceId]=profile;shouldClear=isCurrentItem(sourceType,sourceId);
     }
-    clearDirty();renderSidebar();
+    if(shouldClear)clearDirty();renderSidebar();
   }catch(e){showErr(e.message);}
 }
 
 async function handleProfileDelete(){
   if(!confirm('"'+cur.id+'" を削除しますか？'))return;
   const isSkill=cur.type==='skill_profile';
+  const sourceType=cur.type;
+  const sourceId=cur.id;
   const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
   try{
-    await api(base+'/'+encodeURIComponent(cur.id),{method:'DELETE'});
-    delete (isSkill?cfg.skill_profiles:cfg.mcp_profiles)[cur.id];cur=null;clearDirty();renderSidebar();
-    const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);
-    const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);
+    await api(base+'/'+encodeURIComponent(sourceId),{method:'DELETE'});
+    delete (isSkill?cfg.skill_profiles:cfg.mcp_profiles)[sourceId];
+    if(isCurrentItem(sourceType,sourceId)){cur=null;clearDirty();const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);}
+    renderSidebar();
+  }catch(e){showErr(e.message);}
+}
+
+async function handleResourceSave(type){
+  const name=(document.getElementById('resource-name')||{}).value.trim();
+  if(!name){showErr(resourceLabel(type)+' name を入力してください');return;}
+  // 本文 PUT が参照する path を途中で切り替えないよう、prompt 定義は保存完了後に更新する。
+  if(type==='prompt_file'&&promptContentSaveInFlight){showErr('prompt の本文を保存中です。完了後に定義を保存してください');return;}
+  let definition={description:((document.getElementById('resource-description')||{}).value||'').trim()};
+  try{
+    if(type==='skill'){
+      definition.plugin=document.getElementById('resource-plugin').value.trim();
+      definition.skill=document.getElementById('resource-skill').value.trim();
+    }else if(type==='mcp'){
+      definition.server=JSON.parse(document.getElementById('resource-server').value||'{}');
+    }else{
+      definition.path=document.getElementById('resource-path').value.trim()||promptDefaultPath(name);
+    }
+  }catch(e){showErr(type==='mcp'?'MCP server の JSON が不正です: '+e.message:e.message);return;}
+  const base=resourceBase(type);
+  const sourceId=cur.id;
+  const definitionRevision=promptDefinitionEditRevision;
+  const previousPath=type==='prompt_file'&&sourceId!=='__new__'?(cfg.prompt_files[sourceId]||{}).path:null;
+  let stillCurrent=false;
+  try{
+    if(!cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files'])cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files']={};
+    const resources=cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files'];
+    if(sourceId==='__new__'){
+      await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(definition)});
+      resources[name]=definition;stillCurrent=isCurrentItem(type,sourceId);if(stillCurrent)cur={type:type,id:name};
+    }else{
+      await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(definition)});
+      resources[sourceId]=definition;stillCurrent=isCurrentItem(type,sourceId);
+    }
+    if(stillCurrent&&type==='prompt_file'&&definitionRevision===promptDefinitionEditRevision){
+      clearPromptDefinitionDirty();
+      // 旧 path の未編集本文を、新 path へ誤って保存しないよう再読込する。
+      if(previousPath!==null&&previousPath!==definition.path&&!promptContentDirty){
+        const content=document.getElementById('resource-content');if(content){content.value='';autoResizeTextarea(content);}
+        promptContentStale=true;
+        loadPromptContent(sourceId);
+      }
+    }else if(stillCurrent&&type!=='prompt_file')clearDirty();renderSidebar();
+  }catch(e){showErr(e.message);}
+}
+
+async function handlePromptContentSave(){
+  if(!cur||cur.type!=='prompt_file'||cur.id==='__new__'){showErr('先に prompt file の定義を保存してください');return;}
+  // path の未保存変更がある間は、本文を旧 path へ書き込まない。
+  if(promptDefinitionDirty){showErr('path を変更した場合は、先に prompt file の定義を保存してください');return;}
+  if(promptContentStale){showErr('prompt の本文を読み込み中です。読み込み完了後に保存してください');return;}
+  // 同じ本文 file への PUT が到着順で逆転しないよう、保存は 1 件ずつにする。
+  if(promptContentSaveInFlight){showErr('prompt の本文を保存中です。完了後にもう一度保存してください');return;}
+  const name=cur.id;
+  const requestToken=++promptContentSaveRequestToken;
+  const contentRevision=promptContentEditRevision;
+  const definitionRevision=promptDefinitionEditRevision;
+  promptContentSaveInFlight=true;
+  try{
+    await api('/admin/prompt-files/'+encodeURIComponent(name)+'/content',{method:'PUT',body:JSON.stringify({content:document.getElementById('resource-content').value})});
+    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentSaveRequestToken||contentRevision!==promptContentEditRevision||definitionRevision!==promptDefinitionEditRevision)return;
+    const status=document.getElementById('prompt-content-status');if(status)status.textContent='本文を保存しました。';
+    clearPromptContentDirty();
+  }catch(e){
+    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentSaveRequestToken||contentRevision!==promptContentEditRevision||definitionRevision!==promptDefinitionEditRevision)return;
+    const status=document.getElementById('prompt-content-status');if(status)status.textContent='本文保存を backend が拒否しました: '+e.message;showErr(e.message);
+  }finally{
+    promptContentSaveInFlight=false;
+  }
+}
+
+async function handleResourceDelete(type){
+  if(!confirm('"'+cur.id+'" を削除しますか？'))return;
+  const sourceId=cur.id;
+  try{
+    await api(resourceBase(type)+'/'+encodeURIComponent(sourceId),{method:'DELETE'});
+    const resources=cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files'];delete resources[sourceId];
+    if(isCurrentItem(type,sourceId)){cur=null;clearDirty();const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);}
+    renderSidebar();
   }catch(e){showErr(e.message);}
 }
 
 async function handleDelete(){
   if(!confirm('"'+cur.id+'" を削除しますか？'))return;
+  const sourceId=cur.id;
   try{
-    await api('/admin/models/'+encodeURIComponent(cur.id),{method:'DELETE'});
-    delete cfg.models[cur.id];cur=null;
+    await api('/admin/models/'+encodeURIComponent(sourceId),{method:'DELETE'});
+    delete cfg.models[sourceId];
+    if(!isCurrentItem('model',sourceId)){renderSidebar();return;}
+    cur=null;
     const panel=document.getElementById('panel');
     while(panel.firstChild)panel.removeChild(panel.firstChild);
     const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';
@@ -1831,6 +2073,9 @@ document.getElementById('item-defaults').addEventListener('click',function(){
 document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
 document.getElementById('add-skill-profile-btn').addEventListener('click',function(){handleNewProfile('skill_profile');});
 document.getElementById('add-mcp-profile-btn').addEventListener('click',function(){handleNewProfile('mcp_profile');});
+document.getElementById('add-skill-btn').addEventListener('click',function(){handleNewResource('skill');});
+document.getElementById('add-mcp-btn').addEventListener('click',function(){handleNewResource('mcp');});
+document.getElementById('add-prompt-file-btn').addEventListener('click',function(){handleNewResource('prompt_file');});
 
 // ── Observability handlers (textContent + createElement only) ──
 let obsPollHandle=null;
@@ -2016,15 +2261,15 @@ function renderSessions(items){
   const body=document.createElement('tbody');
   items.forEach(function(s){
     const tr=document.createElement('tr');
-    tr.addEventListener('click',function(){openSessionView(s.conversation_key,s.claude_session_id||null);});
+    tr.addEventListener('click',function(){openSessionView(s.conversation_key,s.runtime_session_id||null,s.provider||null);});
 
     const tdKey=document.createElement('td');tdKey.className='obs-cell-mono';
     tdKey.textContent=s.conversation_key||'';tr.appendChild(tdKey);
 
     const tdSid=document.createElement('td');tdSid.className='obs-cell-mono';
     tdSid.style.color='#888';tdSid.style.fontSize='11px';
-    tdSid.textContent=s.claude_session_id?(s.claude_session_id.slice(0,12)+'…'):'—';
-    tdSid.title=s.claude_session_id||'(legacy / unknown)';
+    tdSid.textContent=s.runtime_session_id?(s.runtime_session_id.slice(0,12)+'…'):'—';
+    tdSid.title=s.runtime_session_id||'(legacy / unknown)';
     tr.appendChild(tdSid);
 
     const tdModel=document.createElement('td');tdModel.className='obs-cell-mono';
@@ -2069,7 +2314,7 @@ function renderSessions(items){
     delBtn.title='このセッションを admin 表示から非表示にします (audit log は保全)';
     delBtn.addEventListener('click',function(ev){
       ev.stopPropagation();
-      handleDeleteSession(s.conversation_key,s.claude_session_id||null);
+      handleDeleteSession(s.conversation_key,s.runtime_session_id||null,s.provider||null);
     });
     tdAct.appendChild(delBtn);tr.appendChild(tdAct);
 
@@ -2098,13 +2343,14 @@ async function handleResetSession(key){
   }catch(e){showErr(e.message);}
 }
 
-async function handleDeleteSession(key,sessionId){
+async function handleDeleteSession(key,sessionId,provider){
   const sidLabel=sessionId?sessionId.slice(0,12)+'…':'(legacy)';
   if(!confirm('セッションを削除しますか？\n\nconversation_key: '+key+'\nsession_id: '+sidLabel+'\n\n会話ログは soft-delete (admin 表示から除外) で保全されます。\nこのセッションが現在 active な場合、SDK クライアントも切断されます。'))return;
   try{
     const r=await api('/admin/sessions/delete',{method:'POST',body:JSON.stringify({
       conversation_key:key,
-      claude_session_id:sessionId
+      runtime_session_id:sessionId,
+      provider:provider
     })});
     const memo=[];
     memo.push(r.interactions_marked_deleted+' 行を soft-delete');
@@ -2115,11 +2361,12 @@ async function handleDeleteSession(key,sessionId){
   }catch(e){showErr(e.message);}
 }
 
-async function openSessionView(key,sessionId){
+async function openSessionView(key,sessionId,provider){
   stopObsPoll();
   try{
     let url='/admin/sessions/'+encodeURIComponent(key);
-    if(sessionId)url+='?claude_session_id='+encodeURIComponent(sessionId);
+    if(sessionId)url+='?runtime_session_id='+encodeURIComponent(sessionId);
+    if(provider)url+=(sessionId?'&':'?')+'provider='+encodeURIComponent(provider);
     const data=await api(url);
     const panel=document.getElementById('panel');
     while(panel.firstChild)panel.removeChild(panel.firstChild);
@@ -2268,7 +2515,7 @@ _panelEl.addEventListener('change',_maybeMarkDirty);
 
 // ブラウザ離脱時の警告 (未保存があるとき)
 window.addEventListener('beforeunload',function(e){
-  if(isDirty){e.preventDefault();e.returnValue='';}
+  if(hasUnsavedChanges()){e.preventDefault();e.returnValue='';}
 });
 
 loadConfig();

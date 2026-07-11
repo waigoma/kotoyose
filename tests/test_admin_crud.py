@@ -249,6 +249,199 @@ def test_admin_ui_contains_reusable_profile_management(isolated_config):
     assert "mcp_profiles:collectCheckedProfiles" in body
 
 
+def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
+    """PM の認証・timeout・権限設定は API/UI round-trip で失われない。"""
+    assert client.post("/admin/models", json={
+        "model_id": "taskhub-pm",
+        "preset": {
+            "required_request_headers": ["X-Pm-Mcp-Token"],
+            "timeout_seconds": 300,
+            "permission_mode": "plan",
+        },
+    }).status_code == 200
+    preset = client.get("/admin/config").json()["models"]["taskhub-pm"]
+    assert preset["required_request_headers"] == ["X-Pm-Mcp-Token"]
+    assert preset["timeout_seconds"] == 300
+    assert preset["permission_mode"] == "plan"
+    body = client.get("/admin/ui").text
+    assert "required_request_headers" in body
+    assert "timeout_seconds" in body
+    assert "permission_mode" in body
+    assert "clonePreset:cloned" in body
+
+
+def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(isolated_config):
+    """個別リソースは profile を作らずに保存・Model 選択できる。"""
+    mcp = {"description": "memory", "server": {"type": "http", "url": "http://localhost:8101/mcp/"}}
+    prompt = {"description": "assistant identity", "path": "/tmp/identity.md"}
+    assert client.post("/admin/mcps/memory", json=mcp).status_code == 200
+    assert client.post("/admin/prompt-files/identity", json=prompt).status_code == 200
+    response = client.post("/admin/models", json={
+        "model_id": "individual",
+        "preset": {"mcp_refs": ["memory"], "prompt_file_refs": ["identity"]},
+    })
+    assert response.status_code == 200
+    config = client.get("/admin/config").json()
+    assert config["mcps"]["memory"] == mcp
+    assert config["models"]["individual"]["prompt_file_refs"] == ["identity"]
+    assert client.delete("/admin/mcps/memory").status_code == 409
+    assert client.delete("/admin/prompt-files/identity").status_code == 409
+
+
+def test_individual_skill_crud_and_model_selection(isolated_config, tmp_path):
+    """個別 Skill は plugin 検証付きで CRUD でき、Model から参照できる。"""
+    plugin = tmp_path / "plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name":"demo"}')
+    payload = {"description": "debug helper", "plugin": str(plugin), "skill": "debugging"}
+    assert client.post("/admin/skills/debug", json=payload).status_code == 200
+    assert client.put("/admin/skills/debug", json={**payload, "description": "updated"}).status_code == 200
+    assert client.post("/admin/models", json={
+        "model_id": "skill-model", "preset": {"skill_refs": ["debug"]},
+    }).status_code == 200
+    assert client.get("/admin/config").json()["skill_definitions"]["debug"]["description"] == "updated"
+    assert client.delete("/admin/skills/debug").status_code == 409
+    assert client.delete("/admin/models/skill-model").status_code == 200
+    assert client.delete("/admin/skills/debug").status_code == 200
+
+
+def test_prompt_file_content_is_created_only_below_managed_root(isolated_config, tmp_path):
+    """新規 prompt は config と同階層の prompts directory に安全に作成する。"""
+    managed = tmp_path / "prompts" / "identity.md"
+    assert client.post("/admin/prompt-files/identity", json={
+        "description": "assistant identity", "path": str(managed),
+    }).status_code == 200
+    response = client.put("/admin/prompt-files/identity/content", json={"content": "Be concise."})
+    assert response.status_code == 200
+    assert managed.read_text(encoding="utf-8") == "Be concise."
+    assert client.get("/admin/prompt-files/identity/content").json()["content"] == "Be concise."
+
+
+def test_prompt_file_without_path_uses_managed_default(isolated_config, tmp_path):
+    """Admin API の path 省略は config directory 配下の既定 path へ補完する。"""
+    assert client.post("/admin/prompt-files/default", json={"description": "default"}).status_code == 200
+    saved = client.get("/admin/config").json()["prompt_files"]["default"]
+    assert saved["path"] == str(tmp_path / "prompts" / "default.md")
+
+
+def test_prompt_file_content_rejects_external_path(isolated_config, tmp_path):
+    """本文の読み書きは config directory の prompts 配下だけに限定する。"""
+    assert client.post("/admin/prompt-files/external", json={
+        "description": "external", "path": str(tmp_path / "external.md"),
+    }).status_code == 200
+    assert client.put("/admin/prompt-files/external/content", json={"content": "blocked"}).status_code == 403
+    assert client.get("/admin/prompt-files/external/content").status_code == 403
+
+
+def test_prompt_file_content_rejects_symlinked_components_and_target(isolated_config, tmp_path):
+    """descriptor ベースの保存は root 内の symlink component / file を辿らない。"""
+    root = tmp_path / "prompts"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root.mkdir()
+    (root / "linked-directory").symlink_to(outside, target_is_directory=True)
+    (root / "linked-file.md").symlink_to(outside / "escaped.md")
+
+    for name, path in {
+        "directory": root / "linked-directory" / "prompt.md",
+        "file": root / "linked-file.md",
+    }.items():
+        assert client.post("/admin/prompt-files/" + name, json={"path": str(path)}).status_code == 200
+        response = client.put("/admin/prompt-files/" + name + "/content", json={"content": "blocked"})
+        assert response.status_code == 403
+
+    assert not (outside / "prompt.md").exists()
+    assert not (outside / "escaped.md").exists()
+
+
+def test_prompt_file_content_rejects_symlinked_prompt_root(isolated_config, monkeypatch, tmp_path):
+    """設定された prompt root 自体も symlink なら保存先として受け入れない。"""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root_link = tmp_path / "prompts-link"
+    root_link.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("HARNESS_PROMPT_ROOT", str(root_link))
+    target = root_link / "identity.md"
+    assert client.post("/admin/prompt-files/identity", json={"path": str(target)}).status_code == 200
+    response = client.put("/admin/prompt-files/identity/content", json={"content": "blocked"})
+    assert response.status_code == 403
+    assert not (outside / "identity.md").exists()
+
+
+def test_prompt_file_content_keeps_utf8_behavior(isolated_config, tmp_path):
+    """安全な descriptor 書き込みでも UTF-8 の本文を round-trip できる。"""
+    path = tmp_path / "prompts" / "日本語.md"
+    assert client.post("/admin/prompt-files/japanese", json={"path": str(path)}).status_code == 200
+    text = "こんにちは、世界 🌏"
+    assert client.put("/admin/prompt-files/japanese/content", json={"content": text}).status_code == 200
+    assert path.read_text(encoding="utf-8") == text
+    assert client.get("/admin/prompt-files/japanese/content").json()["content"] == text
+
+
+def test_admin_ui_contains_individual_resource_choices(isolated_config):
+    """個別リソース管理 UI が制御要素と API 契約を埋め込む。"""
+    body = client.get("/admin/ui").text
+    assert "skill-ref-choices" in body
+    assert "mcp-ref-choices" in body
+    assert "prompt-file-ref-choices" in body
+    assert "skill_refs:collectCheckedProfiles" in body
+    assert "Individual resources (推奨)" in body
+    assert "Legacy Skills & MCP profiles (互換用)" in body
+    assert body.index("Individual resources (推奨)") < body.index("Legacy Skills & MCP profiles (互換用)")
+    assert "skills-list" in body
+    assert "mcps-list" in body
+    assert "prompt-files-list" in body
+    assert "add-skill-btn" in body
+    assert "add-mcp-btn" in body
+    assert "add-prompt-file-btn" in body
+    assert "resource-content" in body
+    assert "resource-plugin" in body
+    assert "resource-skill" in body
+    assert "resource-server" in body
+    assert "本文を保存" in body
+    assert "定義を保存" in body
+    assert "promptDefaultPath" in body
+    assert "loadPromptContent" in body
+    assert "promptDefinitionDirty" in body
+    assert "promptContentDirty" in body
+    assert "promptDefinitionEditRevision" in body
+    assert "clearPromptDefinitionDirty()" in body
+    assert "clearPromptContentDirty()" in body
+    assert "promptContentEditRevision" in body
+    assert "promptContentStale" in body
+    assert "promptContentSaveRequestToken" in body
+    assert "promptContentSaveInFlight" in body
+    assert "requestToken!==promptContentRequestToken" in body
+    assert "editRevision!==promptContentEditRevision" in body
+    resource_save = body[body.index("async function handleResourceSave"):body.index("async function handlePromptContentSave")]
+    content_save = body[body.index("async function handlePromptContentSave"):body.index("async function handleResourceDelete")]
+    assert "definitionRevision===promptDefinitionEditRevision" in resource_save
+    assert "type==='prompt_file'&&promptContentSaveInFlight" in resource_save
+    assert "本文を保存中です。完了後に定義を保存してください" in resource_save
+    assert "contentRevision!==promptContentEditRevision" in content_save
+    assert "if(promptDefinitionDirty)" in content_save
+    assert "if(promptContentStale)" in content_save
+    assert "if(promptContentSaveInFlight)" in content_save
+    assert "promptContentSaveInFlight=true;" in content_save
+    assert "promptContentSaveInFlight=false;" in content_save
+    assert "本文を保存中です。完了後にもう一度保存してください" in content_save
+    assert "requestToken!==promptContentSaveRequestToken" in content_save
+    assert "definitionRevision!==promptDefinitionEditRevision" in content_save
+    assert "先に prompt file の定義を保存してください" in content_save
+    assert "clearPromptContentDirty();" in content_save
+    assert "clearDirty();" not in content_save
+    assert "'/content'" in body
+    assert "本文を読み込めませんでした:" in body
+    assert "本文保存を backend が拒否しました:" in body
+    assert "resourceBase(type)+'/'+encodeURIComponent(sourceId)" in body
+    assert "/admin/prompt-files/" in body
+    load_content = body[body.index("async function loadPromptContent"):body.index("function handleNewProfile")]
+    assert load_content.count("requestToken!==promptContentRequestToken") == 2
+    assert "promptContentStale=false;" in load_content
+    assert "loadPromptContent(sourceId);" in resource_save
+    assert "promptContentSaveRequestToken+=1;" in body
+
+
 def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
     """inline MCP JSON は Advanced を開くまで通常フォームへ露出しない。"""
     body = client.get("/admin/ui").text
@@ -594,6 +787,15 @@ def test_admin_ui_has_sessions_tab(isolated_config):
     assert "loadSessions" in body
     assert "/admin/sessions" in body
     assert "openSessionView" in body
+
+
+def test_admin_ui_uses_runtime_session_id_for_non_claude_sessions(isolated_config):
+    """Sessions UI は provider 固有 runtime session ID を詳細・削除 API へ渡す。"""
+    body = client.get("/admin/ui").text
+
+    assert "s.runtime_session_id||null,s.provider||null" in body
+    assert "runtime_session_id:sessionId" in body
+    assert "?runtime_session_id=" in body
 
 
 def test_admin_ui_has_stats_tab(isolated_config):

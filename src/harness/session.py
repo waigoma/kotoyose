@@ -13,6 +13,8 @@ v3 改修 (session_store 統合):
 import asyncio
 import dataclasses
 import functools
+import hashlib
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +36,10 @@ sessions: dict[str, RuntimeSession] = {}
 
 # { 会話キー: 最終使用の Unix タイムスタンプ }
 session_last_used: dict[str, float] = {}
+
+# { 会話キー: (provider, preset 名, runtime 設定の digest) }
+# 認証 header の生値を保持せず、実 model を含む runtime 設定の違う接続を共有しない。
+session_cache_identities: dict[str, tuple[str, str, str]] = {}
 
 
 class SDKConnectionError(Exception):
@@ -81,6 +87,7 @@ async def evict_expired_sessions(ttl_seconds: int) -> None:
     for key in expired:
         client = sessions.pop(key, None)
         session_last_used.pop(key, None)
+        session_cache_identities.pop(key, None)
         if client:
             try:
                 await client.disconnect()
@@ -100,6 +107,7 @@ async def get_or_resume_client(
     lookup_key: str | None,
     model: str,
     cwd_override: str | None = None,
+    request_headers: dict[str, str] | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -137,13 +145,23 @@ async def get_or_resume_client(
     """
     preset = get_config().preset_for(model)
     provider = preset.provider
+    requested_identity = _cache_identity(
+        provider, model, preset.model, preset.required_request_headers, request_headers
+    )
+    identity_mismatch = False
 
     if lookup_key and lookup_key in sessions:
         cached = sessions[lookup_key]
         cached_provider = getattr(cached, "provider", "claude")
-        if cached_provider != provider:
+        cached_identity = session_cache_identities.get(lookup_key)
+        if (
+            cached_provider != provider
+            or cached_identity != requested_identity
+            or getattr(cached, "invalidated", False) is True
+        ):
+            identity_mismatch = True
             log.warning(
-                "session.cache_provider_mismatch",
+                "session.cache_identity_mismatch",
                 conversation_key=lookup_key,
                 cached_provider=cached_provider,
                 requested_provider=provider,
@@ -164,6 +182,7 @@ async def get_or_resume_client(
                     )
             sessions.pop(lookup_key, None)
             session_last_used.pop(lookup_key, None)
+            session_cache_identities.pop(lookup_key, None)
         else:
             _touch(lookup_key)
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
@@ -173,17 +192,30 @@ async def get_or_resume_client(
         client, was_resumed = await _build_registered_runtime_session(
             provider=provider,
             lookup_key=lookup_key,
+            model=model,
             preset=preset,
             cwd_override=cwd_override,
+            allow_persisted_resume=not identity_mismatch,
+            session_identity=requested_identity[2],
         )
+        if lookup_key:
+            session_cache_identities[lookup_key] = requested_identity
         return client, was_resumed
 
     if provider != "claude":
         raise SDKConnectionError(f"provider '{provider}' はまだ実装されていません")
 
     existing_session_id: str | None = None
-    if lookup_key:
-        existing_session_id = await lookup_session(lookup_key)
+    # identity mismatch 後は同じ conversation key でも別の権限境界なので resume しない。
+    # token digest は DB metadata に保存され、再起動後も一致した project だけを復帰できる。
+    can_resume_persisted_session = not identity_mismatch
+    if lookup_key and can_resume_persisted_session:
+        existing_session_id = await lookup_session(
+            lookup_key,
+            provider=provider,
+            model=model,
+            session_identity=requested_identity[2],
+        )
 
     # build_options は _build_auth_env 経由で urllib による OAuth refresh を呼ぶため、
     # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
@@ -191,7 +223,12 @@ async def get_or_resume_client(
     loop = asyncio.get_running_loop()
     options = await loop.run_in_executor(
         None,
-        functools.partial(build_options, model, cwd_override=cwd_override),
+        functools.partial(
+            build_options,
+            model,
+            cwd_override=cwd_override,
+            request_headers=request_headers,
+        ),
     )
     if existing_session_id:
         options = dataclasses.replace(options, resume=existing_session_id)
@@ -208,29 +245,61 @@ async def get_or_resume_client(
         await client.connect()
     except Exception as e:
         raise SDKConnectionError(str(e)) from e
-    runtime_client = ClaudeRuntimeSession(client=client)
+    runtime_client = ClaudeRuntimeSession(client=client, timeout_seconds=preset.timeout_seconds)
 
     if lookup_key:
         sessions[lookup_key] = runtime_client
         _touch(lookup_key)
+        session_cache_identities[lookup_key] = requested_identity
     # DB upsert は chat.py のレスポンス取得後に行う (本物の AssistantMessage.session_id を使うため)。
     # bool() を使うことで空文字列 ("") も False になり、if existing_session_id: 分岐と整合する。
     return runtime_client, bool(existing_session_id)
 
 
+def _cache_identity(
+    provider: str,
+    preset_key: str,
+    runtime_model: str | None,
+    required_headers: list[str],
+    request_headers: dict[str, str] | None,
+) -> tuple[str, str, str]:
+    """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
+    normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
+    digest_source = json.dumps(
+        {
+            "provider": provider,
+            "preset_key": preset_key,
+            "runtime_model": runtime_model or "",
+            "required_headers": [
+                (name.lower(), normalized.get(name.lower(), ""))
+                for name in sorted(required_headers, key=str.lower)
+            ],
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return provider, preset_key, hashlib.sha256(digest_source.encode("utf-8")).hexdigest()
+
+
 async def _build_registered_runtime_session(
     provider: str,
     lookup_key: str | None,
+    model: str,
     preset: ModelPreset,
     cwd_override: str | None,
+    allow_persisted_resume: bool,
+    session_identity: str | None,
 ) -> tuple[RuntimeSession, bool]:
     """registry に登録済みの subprocess provider session を構築する。"""
     spec = RUNTIME_PROVIDER_REGISTRY[provider]
     existing_session_id: str | None = None
-    if lookup_key:
+    if lookup_key and allow_persisted_resume:
         existing_session_id = await lookup_runtime_session(
             lookup_key,
             provider=spec.session_provider,
+            model=model,
+            session_identity=session_identity,
         )
     client = spec.builder(preset, cwd_override, existing_session_id)
     if lookup_key:

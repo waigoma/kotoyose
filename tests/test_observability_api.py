@@ -79,7 +79,29 @@ def test_get_session_detail():
     assert res.status_code == 200
     body = res.json()
     assert body["conversation_key"] == "channel:42"
+    assert body["claude_session_id"] is None
     assert len(body["turns"]) == 2
+
+
+def test_get_session_detail_preserves_legacy_response_field():
+    """旧 query parameter を使う client は response からも同じ field を読める。"""
+    with patch("harness.routes.observability.get_session_turns", new=AsyncMock(return_value=[])):
+        res = client.get("/admin/sessions/channel:42?claude_session_id=sess_legacy")
+
+    assert res.status_code == 200
+    assert res.json()["claude_session_id"] == "sess_legacy"
+
+
+def test_get_session_detail_accepts_runtime_session_and_provider():
+    """Sessions UI は非 Claude の provider 固有 runtime ID で詳細を取得できる。"""
+    get_turns = AsyncMock(return_value=[])
+    with patch("harness.routes.observability.get_session_turns", new=get_turns):
+        res = client.get("/admin/sessions/task:42?runtime_session_id=thread_codex&provider=codex")
+
+    assert res.status_code == 200
+    get_turns.assert_awaited_once_with(
+        "task:42", runtime_session_id="thread_codex", provider="codex"
+    )
 
 
 def test_get_stats():

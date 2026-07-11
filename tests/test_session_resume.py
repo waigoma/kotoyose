@@ -11,16 +11,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import harness.session as session_module
-from harness.session import get_or_resume_client
+from harness.config import ModelPreset
+from harness.session import _cache_identity, get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
 def reset_session_state():
     session_module.sessions.clear()
     session_module.session_last_used.clear()
+    session_module.session_cache_identities.clear()
     yield
     session_module.sessions.clear()
     session_module.session_last_used.clear()
+    session_module.session_cache_identities.clear()
 
 
 @pytest.mark.asyncio
@@ -90,6 +93,10 @@ async def test_in_memory_cache_hit_skips_lookup():
     # auto-attribute が返り、provider mismatch と誤判定されてしまう。
     cached_client.provider = "claude"
     session_module.sessions["airi:default"] = cached_client
+    preset = session_module.get_config().preset_for("cc/claude-sonnet-5")
+    session_module.session_cache_identities["airi:default"] = _cache_identity(
+        "claude", "cc/claude-sonnet-5", preset.model, preset.required_request_headers, None
+    )
 
     lookup_mock = AsyncMock(return_value="ignored")
     with patch("harness.session.lookup_session", new=lookup_mock):
@@ -98,6 +105,80 @@ async def test_in_memory_cache_hit_skips_lookup():
     assert client is cached_client
     assert was_resumed is False  # cache hit は resumed ではない
     lookup_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cache_rebuilds_when_required_request_header_changes():
+    """同一 conversation key でも PM token が異なれば MCP client を再生成する。"""
+    old_client = MagicMock(provider="claude", disconnect=AsyncMock())
+    session_module.sessions["pm:conversation"] = old_client
+    old_headers = {"x-pm-mcp-token": "old-token"}
+    session_module.session_cache_identities["pm:conversation"] = _cache_identity(
+        "claude", "taskhub-pm", None, ["X-Pm-Mcp-Token"], old_headers
+    )
+    preset = ModelPreset(model="claude-sonnet", required_request_headers=["X-Pm-Mcp-Token"])
+    new_sdk_client = MagicMock(connect=AsyncMock())
+    lookup_mock = AsyncMock(return_value="old-session-id")
+
+    with (
+        patch("harness.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
+        patch("harness.session.lookup_session", new=lookup_mock),
+        patch("harness.session.build_options", return_value=MagicMock()),
+        patch("harness.session.ClaudeSDKClient", return_value=new_sdk_client),
+    ):
+        client, _ = await get_or_resume_client(
+            "pm:conversation", "taskhub-pm", request_headers={"x-pm-mcp-token": "new-token"}
+        )
+
+    old_client.disconnect.assert_awaited_once()
+    assert client.client is new_sdk_client
+    lookup_mock.assert_not_awaited()
+    assert session_module.session_cache_identities["pm:conversation"] != _cache_identity(
+        "claude", "taskhub-pm", None, ["X-Pm-Mcp-Token"], old_headers
+    )
+
+
+@pytest.mark.asyncio
+async def test_required_header_preset_resumes_when_persisted_identity_matches():
+    """同じ PM token digest を保存済みなら再起動後も安全に Claude session を resume する。"""
+    preset = ModelPreset(model="claude-sonnet", required_request_headers=["X-Pm-Mcp-Token"])
+    headers = {"x-pm-mcp-token": "stable-token"}
+    expected_identity = _cache_identity(
+        "claude", "taskhub-pm", "claude-sonnet", ["X-Pm-Mcp-Token"], headers
+    )[2]
+    lookup_mock = AsyncMock(return_value="pm-session-id")
+    captured_options: list = []
+
+    def fake_sdk_client_ctor(options=None):
+        captured_options.append(options)
+        return MagicMock(connect=AsyncMock())
+
+    with (
+        patch("harness.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
+        patch("harness.session.lookup_session", new=lookup_mock),
+        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+    ):
+        _, was_resumed = await get_or_resume_client(
+            "pm:conversation", "taskhub-pm", request_headers=headers
+        )
+
+    lookup_mock.assert_awaited_once_with(
+        "pm:conversation",
+        provider="claude",
+        model="taskhub-pm",
+        session_identity=expected_identity,
+    )
+    assert captured_options[0].resume == "pm-session-id"
+    assert was_resumed is True
+
+
+def test_cache_identity_changes_when_preset_runtime_model_changes():
+    """同じ preset 名でも実 model の変更後は永続 session を再利用しない。"""
+    sonnet_identity = _cache_identity("claude", "taskhub-pm", "claude-sonnet", [], None)
+    opus_identity = _cache_identity("claude", "taskhub-pm", "claude-opus", [], None)
+
+    assert sonnet_identity[:2] == opus_identity[:2]
+    assert sonnet_identity[2] != opus_identity[2]
 
 
 @pytest.mark.asyncio

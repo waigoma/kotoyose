@@ -15,7 +15,9 @@ from harness.runtime.gemini import GeminiRuntimeSession
 from harness.session import (
     RUNTIME_PROVIDER_REGISTRY,
     RuntimeProviderSpec,
+    _cache_identity,
     get_or_resume_client,
+    session_cache_identities,
     session_last_used,
     sessions,
 )
@@ -44,9 +46,11 @@ def clear_runtime_session_cache():
     """グローバル session cache が provider routing テストへ漏れないようにする。"""
     sessions.clear()
     session_last_used.clear()
+    session_cache_identities.clear()
     yield
     sessions.clear()
     session_last_used.clear()
+    session_cache_identities.clear()
 
 
 @pytest.mark.asyncio
@@ -74,7 +78,12 @@ async def test_get_or_resume_client_builds_cursor_runtime_session(tmp_path):
     assert client.provider == "cursor"
     assert client.session_id == "chat_abc"
     assert was_resumed is True
-    lookup.assert_awaited_once_with("conv:cursor", provider="cursor")
+    lookup.assert_awaited_once_with(
+        "conv:cursor",
+        provider="cursor",
+        model="cursor-coding",
+        session_identity=_cache_identity("cursor", "cursor-coding", "gpt-5.1", [], None)[2],
+    )
     assert sessions["conv:cursor"] is client
 
 
@@ -144,7 +153,12 @@ async def test_get_or_resume_client_builds_gemini_runtime_session(tmp_path):
     assert client.provider == "gemini"
     assert client.session_id == "sess_abc"
     assert was_resumed is True
-    lookup.assert_awaited_once_with("conv:gemini", provider="gemini")
+    lookup.assert_awaited_once_with(
+        "conv:gemini",
+        provider="gemini",
+        model="gemini-coding",
+        session_identity=_cache_identity("gemini", "gemini-coding", "gemini-2.5-flash", [], None)[2],
+    )
     assert sessions["conv:gemini"] is client
 
 
@@ -173,7 +187,14 @@ async def test_get_or_resume_client_builds_antigravity_runtime_session(tmp_path)
     assert client.provider == "antigravity"
     assert client.session_id == "conv_abc"
     assert was_resumed is True
-    lookup.assert_awaited_once_with("conv:antigravity", provider="antigravity")
+    lookup.assert_awaited_once_with(
+        "conv:antigravity",
+        provider="antigravity",
+        model="antigravity-coding",
+        session_identity=_cache_identity(
+            "antigravity", "antigravity-coding", "Gemini 3.5 Flash (High)", [], None
+        )[2],
+    )
     assert sessions["conv:antigravity"] is client
 
 
@@ -215,6 +236,33 @@ async def test_mismatch_disconnects_old_session_and_replaces_with_new_provider(t
     assert sessions["conv:switch"] is client
     assert sessions["conv:switch"] is not old_client
     assert "conv:switch" not in session_last_used or session_last_used["conv:switch"] is not None
+
+
+@pytest.mark.asyncio
+async def test_same_provider_preset_mismatch_does_not_resume_old_runtime_session(tmp_path):
+    """同じ provider でも preset が異なれば古い runtime session を resume しない。"""
+    config = HarnessConfig(models={
+        "codex-a": ModelPreset(provider="codex", model="gpt-5.1", cwd=str(tmp_path)),
+        "codex-b": ModelPreset(provider="codex", model="gpt-5.2", cwd=str(tmp_path)),
+    })
+    old_client = MagicMock(provider="codex", disconnect=AsyncMock())
+    sessions["conv:codex"] = old_client
+    session_last_used["conv:codex"] = time.time()
+    session_cache_identities["conv:codex"] = _cache_identity(
+        "codex", "codex-a", "gpt-5.1", [], None
+    )
+    lookup = AsyncMock(return_value="old-thread")
+
+    with (
+        patch("harness.session.get_config", return_value=config),
+        patch("harness.session.lookup_runtime_session", new=lookup),
+    ):
+        client, was_resumed = await get_or_resume_client("conv:codex", "codex-b")
+
+    old_client.disconnect.assert_awaited_once()
+    lookup.assert_not_awaited()
+    assert client.session_id is None
+    assert was_resumed is False
 
 
 @pytest.mark.asyncio

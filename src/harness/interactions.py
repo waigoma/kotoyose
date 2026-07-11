@@ -250,7 +250,7 @@ async def list_sessions(
 ) -> dict:
     """(conversation_key, provider, runtime_session_id) グルーピングで集計。
     clear 後の新セッションは別行として表示されるよう、セッション ID も GROUP BY に含める。
-    claude_session_id が NULL の旧行は NULL ごとにまとめる (後方互換)。
+    runtime_session_id が NULL の旧行は claude_session_id を fallback とする。
     include_deleted=False で soft-delete されたセッション (= 全ターンが deleted_at に印付き)
     を除外する。
     """
@@ -275,15 +275,23 @@ async def list_sessions(
             COALESCE(SUM(tokens_out), 0) AS total_tokens_out,
             ARRAY(SELECT DISTINCT source FROM harness.interactions i2
                   WHERE i2.conversation_key = harness.interactions.conversation_key
-                    AND i2.claude_session_id IS NOT DISTINCT FROM harness.interactions.claude_session_id
                     AND i2.provider = harness.interactions.provider
+                    AND COALESCE(i2.runtime_session_id, i2.claude_session_id)
+                        IS NOT DISTINCT FROM COALESCE(
+                            harness.interactions.runtime_session_id,
+                            harness.interactions.claude_session_id
+                        )
                     AND i2.source IS NOT NULL
                     {deleted_filter.replace("deleted_at", "i2.deleted_at")}) AS sources,
             EXISTS(
                 SELECT 1 FROM harness.sessions s
                 WHERE s.conversation_key = harness.interactions.conversation_key
-                  AND s.claude_session_id = harness.interactions.claude_session_id
                   AND s.provider = harness.interactions.provider
+                  AND COALESCE(s.runtime_session_id, s.claude_session_id)
+                      IS NOT DISTINCT FROM COALESCE(
+                          harness.interactions.runtime_session_id,
+                          harness.interactions.claude_session_id
+                      )
             ) AS is_active
         FROM harness.interactions
         WHERE conversation_key IS NOT NULL{deleted_filter}
@@ -313,28 +321,34 @@ async def list_sessions(
 
 async def get_session_turns(
     conversation_key: str,
-    claude_session_id: str | None = None,
+    runtime_session_id: str | None = None,
+    provider: str | None = None,
     include_deleted: bool = False,
 ) -> list[dict]:
     """1 セッションの全ターンを時系列昇順で。
-    claude_session_id を指定すると、そのセッション分のみ返す。
+    runtime_session_id を指定すると、その provider 固有 session 分のみ返す。
+    runtime_session_id が NULL の旧行は claude_session_id を fallback とする。
     include_deleted=False で soft-delete された行を除外する。
     """
     pool = _get_pool()
     if pool is None:
         return []
     deleted_filter = "" if include_deleted else " AND deleted_at IS NULL"
-    if claude_session_id is not None:
+    # provider だけが来る legacy UI 行も、ID 未記録の同一 provider に絞る。
+    # 両方未指定の従来 API 呼び出しだけは conversation 全体を返す。
+    if runtime_session_id is not None or provider is not None:
         rows = await pool.fetch(
             f"""
             SELECT *
             FROM harness.interactions
             WHERE conversation_key = $1
-              AND claude_session_id = $2{deleted_filter}
+              AND COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $2
+              AND ($3::text IS NULL OR provider = $3){deleted_filter}
             ORDER BY received_at ASC
             """,
             conversation_key,
-            claude_session_id,
+            runtime_session_id,
+            provider,
         )
     else:
         rows = await pool.fetch(
@@ -351,12 +365,13 @@ async def get_session_turns(
 
 async def soft_delete_session(
     conversation_key: str,
-    claude_session_id: str | None,
+    runtime_session_id: str | None,
+    provider: str | None = None,
 ) -> int:
-    """指定 (conversation_key, claude_session_id) の interactions を soft-delete する。
+    """指定 (conversation_key, provider, runtime_session_id) の interactions を soft-delete する。
 
     deleted_at を NOW() で印付けし、対象行数を返す。冪等 (再実行で 0 を返す)。
-    claude_session_id=None の場合は IS NOT DISTINCT FROM で NULL も対象にする。
+    runtime_session_id=None の場合は legacy の ID 未記録行だけを対象にする。
     """
     pool = _get_pool()
     if pool is None:
@@ -366,11 +381,13 @@ async def soft_delete_session(
         UPDATE harness.interactions
         SET deleted_at = NOW()
         WHERE conversation_key = $1
-          AND claude_session_id IS NOT DISTINCT FROM $2
+          AND COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $2
+          AND ($3::text IS NULL OR provider = $3)
           AND deleted_at IS NULL
         """,
         conversation_key,
-        claude_session_id,
+        runtime_session_id,
+        provider,
     )
     # asyncpg returns "UPDATE N"
     parts = result.split()

@@ -381,6 +381,12 @@ models:
     thinking: null
     thinking_budget_tokens: null
     deny: *taskhub_deny
+    mcp_servers:
+      ai-task-hub:
+        type: http
+        url: http://localhost:8200/mcp
+        headers:
+          Authorization: Bearer <ai-task-hub-mcp-token>
     system_prompt_files:
     - ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
     agents:
@@ -398,6 +404,99 @@ models:
         - WebFetch
         - WebSearch
         model: haiku
+
+  taskhub-pm:
+    bare: false
+    setting_sources: []
+    require_isolation: true
+    model: cc/claude-opus-4-6
+    cwd: ~/harness/taskhub-workspace
+    # permission_mode: plan は使わない — SDK 上「no tool execution」の意味であり、
+    # PM 自身の /mcp/pm ツール (apply_decomposition 等) の呼び出しまで塞いでしまう。
+    # 会話専任 (filesystem 不要) という制約は deny リストの側 (Bash/Write/Edit の
+    # 全面禁止) で表現する。taskhub_deny の内容をここでは共有せず全展開している
+    # (YAML の sequence merge は無いため、アンカー参照 + 追加要素の混在はネストした
+    # リストになり pydantic の list[str] 検証で壊れる)。
+    deny:
+    - Bash(*)   # PM はシェルを直接使わない。実作業は run/MCP 経由。
+    - Write(*)  # PM は自らファイルを書かない。
+    - Edit(*)   # 同上。
+    - RemoteTrigger
+    - CronCreate
+    - CronDelete
+    - CronList
+    - ScheduleWakeup
+    - Monitor
+    - EnterWorktree
+    - ExitWorktree
+    - SendMessage
+    - TaskOutput
+    - TaskStop
+    - Workflow
+    - Skill
+    - PushNotification
+    - DesignSync
+    permission_mode: bypassPermissions
+    required_request_headers: [X-Pm-Mcp-Token]
+    mcp_servers:
+      ai-task-hub-pm:
+        type: http
+        url: http://localhost:8200/mcp/pm
+        headers:
+          Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
+    system_prompt_files:
+    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-pm.md
+
+  taskhub-sidecar-research-gemini:
+    provider: gemini
+    model: gemini-2.5-flash
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]
+    gemini:
+      approval_mode: plan
+      skip_trust: true
+      timeout: 600
+
+  taskhub-sidecar-prepare-sonnet:
+    model: cc/claude-sonnet-5
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]
+    timeout_seconds: 600
+    permission_mode: bypassPermissions
+    deny: *taskhub_deny
+
+  taskhub-sidecar-review-sonnet:
+    model: cc/claude-sonnet-5
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]
+    timeout_seconds: 300
+    permission_mode: plan
+    deny: *taskhub_deny
+
+  taskhub-sidecar-risk-sonnet:
+    model: cc/claude-sonnet-5
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]
+    timeout_seconds: 300
+    permission_mode: plan
+    deny: *taskhub_deny
+
+  taskhub-sidecar-consult-gpt56:
+    provider: codex
+    model: gpt-5.6
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]
+    codex:
+      sandbox: read-only
+      timeout: 300
 
   # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
   # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に

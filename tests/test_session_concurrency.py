@@ -50,7 +50,7 @@ async def test_concurrent_same_key_creates_two_clients_documented_race():
 
     # lookup_session も少し yield してから返すことで、ふたつの呼び出しが
     # cache-check 通過 → lookup_session 完了 → SDK 生成 の race window に揃う
-    async def fake_lookup(_):
+    async def fake_lookup(_, **_kwargs):
         await asyncio.sleep(0)
         return None
 

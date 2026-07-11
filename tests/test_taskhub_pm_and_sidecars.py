@@ -1,0 +1,168 @@
+"""Task Hub の PM MCP 認証・usage と sidecar preset の回帰テスト。"""
+
+from pathlib import Path
+import textwrap
+from unittest.mock import AsyncMock
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+import harness.session as session_module
+from harness.app import app
+import harness.config as config_module
+from harness.config import _inject_mcp_request_headers, _load_yaml_config, reload_config
+from harness.models import ChatMessage
+from harness.routes.chat import _build_response_usage, _rotate_hash_key
+
+client = TestClient(app)
+
+
+@pytest.fixture
+def restore_global_config():
+    """reload_config() による process-global 設定の汚染を test 後に戻す。"""
+    original_config = config_module.get_config()
+    yield
+    config_module._config = original_config
+
+
+def test_mcp_header_template_injects_request_secret_without_mutating_source():
+    """PM token は接続時だけ差し込み、元の設定へ残さない。"""
+    servers = {
+        "pm": {
+            "type": "http",
+            "url": "http://localhost:8200/mcp/pm",
+            "headers": {"Authorization": "Bearer {{header:X-Pm-Mcp-Token}}"},
+        }
+    }
+
+    resolved = _inject_mcp_request_headers(servers, {"x-pm-mcp-token": "token-value"})
+
+    assert resolved["pm"]["headers"]["Authorization"] == "Bearer token-value"
+    assert servers["pm"]["headers"]["Authorization"] == "Bearer {{header:X-Pm-Mcp-Token}}"
+
+
+def test_mcp_header_template_rejects_missing_secret():
+    """必須 token が無い接続は MCP client を作る前に失敗する。"""
+    with pytest.raises(ValueError, match="X-Pm-Mcp-Token"):
+        _inject_mcp_request_headers(
+            {"pm": {"headers": {"Authorization": "Bearer {{header:X-Pm-Mcp-Token}}"}}},
+            {},
+        )
+
+
+def test_response_usage_normalizes_provider_and_cache_fields():
+    """provider 固有 usage を Hub が読む OpenAI 互換の形へ揃える。"""
+    usage = _build_response_usage(
+        {
+            "input_tokens": 10,
+            "output_tokens": 4,
+            "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 2,
+            "cost_usd": 0.0123,
+        },
+        tokens_in=1,
+        tokens_out=1,
+    )
+
+    assert usage.model_dump() == {
+        "prompt_tokens": 10,
+        "completion_tokens": 4,
+        "cache_read_tokens": 3,
+        "cache_write_tokens": 2,
+        "cost_usd": 0.0123,
+    }
+
+
+def test_response_usage_preserves_zero_reported_by_provider():
+    """有効な 0 token を推定値へ置き換えない。"""
+    usage = _build_response_usage({"input_tokens": 0, "output_tokens": 0}, 10, 5)
+    assert usage.prompt_tokens == 0
+    assert usage.completion_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_v2_key_rotation_preserves_session_identity(monkeypatch):
+    """header 無しの初回 turn でも回転後 key へ cache identity を移送する。"""
+    session_module.sessions.clear()
+    session_module.session_cache_identities.clear()
+    client = object()
+    identity = ("claude", "harness-chat", "identity-digest")
+    monkeypatch.setattr("harness.routes.chat._safe_upsert_session", AsyncMock())
+
+    storage_key = await _rotate_hash_key(
+        lookup_key=None,
+        messages=[ChatMessage(role="user", content="hello")],
+        answer="world",
+        model="harness-chat",
+        runtime_session_id=None,
+        client=client,
+        session_identity=identity,
+    )
+
+    assert session_module.sessions[storage_key] is client
+    assert session_module.session_cache_identities[storage_key] == identity
+
+
+def test_pm_request_without_mcp_token_is_rejected_before_runtime(
+    tmp_path, monkeypatch, restore_global_config,
+):
+    """PM endpoint は token を欠く request を 400 で拒否する。"""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(textwrap.dedent("""
+        models:
+          taskhub-pm:
+            required_request_headers: [X-Pm-Mcp-Token]
+    """))
+    monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    reload_config()
+
+    response = client.post("/v1/chat/completions", json={
+        "model": "taskhub-pm",
+        "messages": [{"role": "user", "content": "status"}],
+    })
+
+    assert response.status_code == 400
+    assert "X-Pm-Mcp-Token" in response.json()["error"]["message"]
+
+
+def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
+    """PM の filesystem 操作は deny で全面禁止し (plan は MCP tool call も塞ぐため
+    不採用)、coding MCP の認証例も task-agent と揃える。"""
+    example_path = Path(__file__).parents[1] / "config.example.yml"
+    models = yaml.safe_load(example_path.read_text())["models"]
+
+    pm = models["taskhub-pm"]
+    # plan は「no tool execution」— PM 自身の /mcp/pm ツール呼び出しまで塞いでしまうため使わない。
+    assert pm["permission_mode"] == "bypassPermissions"
+    assert "Bash(*)" in pm["deny"]
+    assert "Write(*)" in pm["deny"]
+    assert "Edit(*)" in pm["deny"]
+    assert models["taskhub-coding"]["mcp_servers"]["ai-task-hub"]["headers"] == {
+        "Authorization": "Bearer <ai-task-hub-mcp-token>",
+    }
+
+
+def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
+    """各 sidecar は cwd override と許可ルートを明示し、consult は短時間 read-only。"""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(textwrap.dedent("""
+        models:
+          research:
+            provider: gemini
+            allow_cwd_override: true
+            cwd_allowed_roots: [/workspace]
+          consult:
+            provider: codex
+            allow_cwd_override: true
+            cwd_allowed_roots: [/workspace]
+            codex: {sandbox: read-only, timeout: 300}
+    """))
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
+        config = _load_yaml_config()
+
+    assert config.preset_for("research").allow_cwd_override is True
+    consult = config.preset_for("consult")
+    assert consult.codex == {"sandbox": "read-only", "timeout": 300}

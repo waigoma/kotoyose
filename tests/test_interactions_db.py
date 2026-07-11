@@ -197,6 +197,42 @@ async def test_get_session_turns_returns_ordered_list():
 
 
 @pytest.mark.asyncio
+async def test_get_session_turns_filters_by_runtime_session_and_provider():
+    """非 Claude の詳細表示は runtime session ID と provider で 1 行群に絞る。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.get_session_turns(
+            "task:42", runtime_session_id="thread_codex", provider="codex"
+        )
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $2" in sql
+    assert "($3::text IS NULL OR provider = $3)" in sql
+    assert args == ["task:42", "thread_codex", "codex"]
+
+
+@pytest.mark.asyncio
+async def test_get_session_turns_filters_legacy_rows_by_provider():
+    """ID 未記録の legacy 行でも provider を指定した詳細表示は混在しない。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.get_session_turns("task:42", provider="claude")
+
+    sql, *args = fake_pool.fetch.await_args.args
+    assert "COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $2" in sql
+    assert "($3::text IS NULL OR provider = $3)" in sql
+    assert args == ["task:42", None, "claude"]
+
+
+@pytest.mark.asyncio
 async def test_soft_delete_session_marks_rows():
     """soft_delete_session は UPDATE で deleted_at を設定し件数を返す。"""
     fake_pool = MagicMock()
@@ -218,8 +254,25 @@ async def test_soft_delete_session_marks_rows():
 
 
 @pytest.mark.asyncio
+async def test_soft_delete_session_uses_runtime_session_and_provider():
+    """非 Claude 削除は NULL の Claude ID 群ではなく対象 runtime session だけを選ぶ。"""
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(return_value="UPDATE 1")
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.soft_delete_session("task:42", "thread_codex", provider="codex")
+
+    sql, *args = fake_pool.execute.await_args.args
+    assert "COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $2" in sql
+    assert "($3::text IS NULL OR provider = $3)" in sql
+    assert args == ["task:42", "thread_codex", "codex"]
+
+
+@pytest.mark.asyncio
 async def test_soft_delete_session_with_null_session_id():
-    """claude_session_id=None なら IS NOT DISTINCT FROM で NULL 行も対象にできる。"""
+    """session_id=None なら legacy の ID 未記録行を対象にできる。"""
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 1")
 
@@ -273,9 +326,10 @@ async def test_list_sessions_includes_is_active_subquery():
     sql, *args = fake_pool.fetch.await_args.args
     assert "is_active" in sql
     assert "FROM harness.sessions s" in sql
-    # 同じ conversation_key + 同じ claude_session_id のみ active 扱い
+    # 同じ conversation_key + provider + runtime session ID のみ active 扱い
     assert "s.conversation_key = harness.interactions.conversation_key" in sql
-    assert "s.claude_session_id = harness.interactions.claude_session_id" in sql
+    assert "s.provider = harness.interactions.provider" in sql
+    assert "COALESCE(s.runtime_session_id, s.claude_session_id)" in sql
 
 
 @pytest.mark.asyncio

@@ -80,16 +80,25 @@ async def get_sessions(
     summary="セッション詳細 (全ターン)",
     description=(
         "該当 conversation_key の全ターンを時系列昇順で返す。\n"
-        "`claude_session_id` クエリパラメータを指定すると特定のセッション分のみ返す。"
+        "`runtime_session_id` と `provider` を指定すると特定のセッション分のみ返す。"
     ),
 )
 async def get_session_detail(
     conversation_key: str,
+    runtime_session_id: str | None = Query(default=None),
+    provider: str | None = Query(default=None),
     claude_session_id: str | None = Query(default=None),
 ) -> dict:
-    turns = await get_session_turns(conversation_key, claude_session_id=claude_session_id)
+    # claude_session_id は旧 UI / 外部 client の query parameter との後方互換。
+    session_id = runtime_session_id or claude_session_id
+    turns = await get_session_turns(
+        conversation_key, runtime_session_id=session_id, provider=provider
+    )
     return {
         "conversation_key": conversation_key,
+        "runtime_session_id": session_id,
+        "provider": provider,
+        # 旧 query parameter を指定した client は従来どおり response からも読める。
         "claude_session_id": claude_session_id,
         "turns": turns,
     }
