@@ -30,6 +30,7 @@ from ..models import (
     ChatCompletionChunkDelta,
     ChatCompletionRequest,
     ChatCompletionResponse,
+    ChatCompletionUsage,
     ChatMessage,
     ErrorDetail,
     ErrorResponse,
@@ -38,7 +39,9 @@ from ..session import (
     SDKConnectionError,
     ask_claude,
     get_or_resume_client,
+    _cache_identity,
     session_last_used,
+    session_cache_identities,
     sessions,
     stream_claude,
 )
@@ -76,6 +79,23 @@ async def chat_completions(
 
     preset = get_config().preset_for(req.model)
     provider = preset.provider
+
+    # PM MCP token など、preset が宣言した request header は接続を始める前に検証する。
+    # 値そのものはログ・DB・レスポンスへ保存せず、MCP の接続設定解決時だけ使用する。
+    missing_headers = [
+        name for name in preset.required_request_headers if not request.headers.get(name)
+    ]
+    if missing_headers:
+        return JSONResponse(
+            status_code=400,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    message=f"missing required request header(s): {', '.join(missing_headers)}",
+                    type="invalid_request_error",
+                    request_id=request_id,
+                )
+            ).model_dump(),
+        )
 
     # ── per-request cwd バリデーション ───────────────────────────────
     # preset が allow_cwd_override=False の場合、cwd を含むリクエストを 400 で即時拒否する。
@@ -193,7 +213,19 @@ async def chat_completions(
         history_count=len(req.messages) - 1 if len(req.messages) > 1 else 0,
         first_msg_preview=req.messages[0].content[:80] if req.messages else "",
     )
-    cache_hit = bool(lookup_key) and lookup_key in sessions
+    requested_session_identity = _cache_identity(
+        provider,
+        req.model,
+        preset.model,
+        preset.required_request_headers,
+        dict(request.headers),
+    )
+    cached_client = sessions.get(lookup_key) if lookup_key else None
+    cache_hit = (
+        cached_client is not None
+        and session_cache_identities.get(lookup_key) == requested_session_identity
+        and getattr(cached_client, "invalidated", False) is not True
+    )
 
     # interactions 記録: 受付時 INSERT
     interaction_id = await record_received(
@@ -208,7 +240,12 @@ async def chat_completions(
 
     # ── セッション取得 ──────────────────────────────────────────
     try:
-        client, was_resumed = await get_or_resume_client(lookup_key, req.model, cwd_override=req.cwd)
+        client_kwargs: dict[str, object] = {"cwd_override": req.cwd}
+        # 既存 preset の session 生成 API は変えず、MCP request header を宣言した
+        # preset だけに接続設定の解決値を渡す。
+        if preset.required_request_headers:
+            client_kwargs["request_headers"] = dict(request.headers)
+        client, was_resumed = await get_or_resume_client(lookup_key, req.model, **client_kwargs)
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
         await record_failed(interaction_id, str(e))
@@ -330,6 +367,7 @@ async def chat_completions(
                     req.model,
                     provider=provider,
                     runtime_session_id=runtime_session_id,
+                    session_identity=requested_session_identity[2],
                 )
             if not x_conversation_key:
                 storage_key = await _rotate_hash_key(
@@ -340,6 +378,7 @@ async def chat_completions(
                     runtime_session_id,
                     client,
                     provider=provider,
+                    session_identity=requested_session_identity,
                 )
                 if lookup_key is None:
                     await backfill_conversation_key(interaction_id, storage_key)
@@ -388,6 +427,7 @@ async def chat_completions(
             req.model,
             provider=provider,
             runtime_session_id=runtime_session_id,
+            session_identity=requested_session_identity[2],
         )
 
     # v2 ハッシュパス: キー回転
@@ -400,6 +440,7 @@ async def chat_completions(
             runtime_session_id,
             client,
             provider=provider,
+            session_identity=requested_session_identity,
         )
         if lookup_key is None:
             await backfill_conversation_key(interaction_id, storage_key)
@@ -415,6 +456,7 @@ async def chat_completions(
                 message=ChatMessage(role="assistant", content=answer),
             )
         ],
+        usage=_build_response_usage(usage, tokens_in, tokens_out),
     )
 
 
@@ -426,6 +468,7 @@ async def _rotate_hash_key(
     runtime_session_id: str | None,
     client=None,
     provider: str = "claude",
+    session_identity: tuple[str, str, str] | None = None,
 ) -> str:
     """
     v2 ハッシュパスのキー回転処理。
@@ -446,11 +489,16 @@ async def _rotate_hash_key(
         client = sessions.get(lookup_key)
     if client:
         sessions[storage_key] = client
+        if session_identity is not None:
+            session_cache_identities[storage_key] = session_identity
+        elif lookup_key and lookup_key in session_cache_identities:
+            session_cache_identities[storage_key] = session_cache_identities[lookup_key]
     session_last_used[storage_key] = time.time()
 
     if lookup_key and lookup_key != storage_key and lookup_key in sessions:
         sessions.pop(lookup_key)
         session_last_used.pop(lookup_key, None)
+        session_cache_identities.pop(lookup_key, None)
 
     session_id = runtime_session_id or storage_key
     await _safe_upsert_session(
@@ -459,6 +507,7 @@ async def _rotate_hash_key(
         model,
         provider=provider,
         runtime_session_id=session_id,
+        session_identity=session_identity[2] if session_identity is not None else None,
     )
     return storage_key
 
@@ -469,6 +518,7 @@ async def _safe_upsert_session(
     model: str,
     provider: str = "claude",
     runtime_session_id: str | None = None,
+    session_identity: str | None = None,
 ) -> None:
     """session 永続化の失敗を response 成否から切り離す。"""
     try:
@@ -478,6 +528,7 @@ async def _safe_upsert_session(
             model,
             provider=provider,
             runtime_session_id=runtime_session_id,
+            session_identity=session_identity,
         )
     except Exception as e:
         log.warning(
@@ -505,4 +556,32 @@ def _extract_tokens(
         max(1, len(prompt) // 4),
         max(1, len(response) // 4),
         "estimated",
+    )
+
+
+def _build_response_usage(
+    usage: dict | None,
+    tokens_in: int,
+    tokens_out: int,
+) -> ChatCompletionUsage:
+    """provider ごとの差を OpenAI 互換 usage フィールドへ正規化する。"""
+    usage = usage or {}
+
+    def integer(*keys: str) -> int | None:
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return max(0, int(value))
+        return None
+
+    cost = usage.get("cost_usd")
+    cost_usd = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    prompt_tokens = integer("prompt_tokens", "input_tokens")
+    completion_tokens = integer("completion_tokens", "output_tokens")
+    return ChatCompletionUsage(
+        prompt_tokens=tokens_in if prompt_tokens is None else prompt_tokens,
+        completion_tokens=tokens_out if completion_tokens is None else completion_tokens,
+        cache_read_tokens=integer("cache_read_tokens", "cache_read_input_tokens") or 0,
+        cache_write_tokens=integer("cache_write_tokens", "cache_creation_input_tokens") or 0,
+        cost_usd=cost_usd,
     )

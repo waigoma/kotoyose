@@ -1,5 +1,6 @@
 """ask_claude / stream_claude が usage 情報と claude_session_id を返すことを確認するテスト。"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -12,8 +13,9 @@ from harness.session import ask_claude, stream_claude
 
 class _FakeResultMessage:
     """ResultMessage の最小モック (usage 属性のみ持つ)。"""
-    def __init__(self, usage):
+    def __init__(self, usage, total_cost_usd=None):
         self.usage = usage
+        self.total_cost_usd = total_cost_usd
 
 
 @pytest.mark.asyncio
@@ -96,3 +98,77 @@ async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
     assert chunks == ["お", "答え"]
     assert final_usage == {"input_tokens": 5, "output_tokens": 2}
     assert final_session_id == "sess_xyz"
+
+
+@pytest.mark.asyncio
+async def test_ask_claude_includes_sdk_total_cost_in_usage():
+    """Claude SDK の total_cost_usd を OpenAI 互換 response 用に渡す。"""
+    async def fake_receive():
+        yield _FakeResultMessage({"input_tokens": 5, "output_tokens": 2}, total_cost_usd=0.0123)
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+
+    _, usage, _ = await ask_claude(ClaudeRuntimeSession(client=fake_client), "hi")
+
+    assert usage == {"input_tokens": 5, "output_tokens": 2, "cost_usd": 0.0123}
+
+
+@pytest.mark.asyncio
+async def test_claude_idle_timeout_is_extended_by_each_message():
+    """継続して message を受信する Claude 応答は idle timeout を超過しない。"""
+    async def fake_receive():
+        for text in ("A", "B", "C"):
+            await asyncio.sleep(0.01)
+            yield AssistantMessage(content=[TextBlock(text=text)], model="haiku")
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+
+    result = await ClaudeRuntimeSession(client=fake_client, timeout_seconds=0.02).ask("hi")
+
+    assert result.text == "ABC"
+
+
+@pytest.mark.asyncio
+async def test_claude_idle_timeout_invalidates_and_disconnects_client():
+    """無応答 timeout の client は次ターンで再利用できないよう無効化する。"""
+    async def fake_receive():
+        await asyncio.sleep(0.05)
+        if False:
+            yield None
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.disconnect = AsyncMock()
+    fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client, timeout_seconds=0.01)
+
+    with pytest.raises(RuntimeError, match="idle timeout"):
+        await runtime.ask("hi")
+
+    assert runtime.invalidated is True
+    fake_client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_claude_stream_does_not_timeout_while_sse_client_is_slow():
+    """SSE consumer の送信待ちは Claude の idle timeout として扱わない。"""
+    async def fake_receive():
+        yield AssistantMessage(content=[TextBlock(text="A")], model="haiku")
+        yield AssistantMessage(content=[TextBlock(text="B")], model="haiku")
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.disconnect = AsyncMock()
+    fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client, timeout_seconds=0.01)
+    response = runtime.stream("hi")
+
+    assert await anext(response) == "A"
+    await asyncio.sleep(0.02)
+    assert await anext(response) == "B"
+    assert runtime.invalidated is False
+    fake_client.disconnect.assert_not_awaited()

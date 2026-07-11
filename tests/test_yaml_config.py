@@ -1103,6 +1103,89 @@ def test_named_profiles_resolve_in_order_and_inline_wins(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("mcp_configuration", "model_configuration", "expected_header"),
+    [
+        (
+            """
+            mcp_profiles:
+              shared:
+                remote:
+                  type: http
+                  url: http://profile/mcp
+                  headers:
+                    Authorization: "Bearer {{header:X-Profile-Token}}"
+            """,
+            "mcp_profiles: [shared]",
+            "X-Profile-Token",
+        ),
+        (
+            """
+            mcps:
+              remote:
+                server:
+                  type: http
+                  url: http://resource/mcp
+                  headers:
+                    Authorization: "Bearer {{header:X-Resource-Token}}"
+            """,
+            "mcp_refs: [remote]",
+            "X-Resource-Token",
+        ),
+        (
+            "",
+            """
+            mcp_servers:
+              remote:
+                type: http
+                url: http://inline/mcp
+                headers:
+                  Authorization: "Bearer {{header:X-Inline-Token}}"
+            """,
+            "X-Inline-Token",
+        ),
+    ],
+)
+def test_mcp_header_template_requires_declared_request_header_at_config_load(
+    tmp_path, mcp_configuration, model_configuration, expected_header
+):
+    """解決後の MCP template は preset ごとの request header 契約を必須にする。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(
+        f"{textwrap.dedent(mcp_configuration).strip()}\n"
+        "models:\n"
+        "  taskhub-pm:\n"
+        f"{textwrap.indent(textwrap.dedent(model_configuration).strip(), '    ')}\n"
+    )
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValueError, match=r"taskhub-pm.*required_request_headers") as exc_info:
+            _load_yaml_config()
+
+    assert expected_header in str(exc_info.value)
+
+
+def test_mcp_header_template_accepts_case_insensitive_declared_request_header(tmp_path):
+    """HTTP header 名は大文字小文字を区別せず、設定時にも同じ規則で照合する。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          taskhub-pm:
+            required_request_headers: [x-pm-mcp-token]
+            mcp_servers:
+              pm:
+                type: http
+                url: http://localhost:8200/mcp/pm
+                headers:
+                  Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+
+    assert config.models["taskhub-pm"].required_request_headers == ["x-pm-mcp-token"]
+
+
+@pytest.mark.parametrize(
     ("profile_field", "profile_section"),
     [
         ("skill_profiles", "skill_profiles: {}"),

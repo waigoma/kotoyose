@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -61,6 +62,10 @@ LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO").upper()
 SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 
 
+# _inject_mcp_request_headers() と同じ構文だけを起動時に検証する。
+_MCP_REQUEST_HEADER_TEMPLATE = re.compile(r"\{\{header:([A-Za-z0-9-]+)\}\}")
+
+
 class AgentPreset(BaseModel):
     """Claude SDK の AgentDefinition へ変換する設定上の subagent 定義。"""
 
@@ -81,6 +86,9 @@ class ModelPreset(BaseModel):
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
     mcp_profiles: list[str] = Field(default_factory=list)  # HarnessConfig.mcp_profiles の参照名
     mcp_refs: list[str] = Field(default_factory=list)  # HarnessConfig.mcps の参照名
+    # MCP header の `{{header:...}}` テンプレートへ渡すため、HTTP request に必須な header 名。
+    # 認証値は config に保存せず、リクエストごとに build_options() へ受け渡す。
+    required_request_headers: list[str] = Field(default_factory=list)
     # 旧 memory-service hook の後方互換フィールド。hook は commit d1e51c5 で撤去済み。
     # 既存 YAML の round-trip だけを維持し、新 Memory Gateway の制御には使用しない。
     memory_enabled: bool = False
@@ -116,6 +124,10 @@ class ModelPreset(BaseModel):
     thinking: Literal["adaptive", "enabled", "disabled"] | None = None
     thinking_budget_tokens: int | None = None
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    # Claude の idle timeout。CLI provider は各 provider 設定の timeout を優先する。
+    timeout_seconds: float | None = Field(default=None, gt=0)
+    # Claude SDK の権限ポリシー。既定値は既存互換の bypassPermissions。
+    permission_mode: Literal["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk"] = "bypassPermissions"
 
     # per-request cwd 上書きの opt-in ゲート。
     # False (既定) の preset に cwd を含むリクエストが来ると build_options で ValueError、
@@ -389,7 +401,7 @@ class HarnessConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
-        """全 preset の profile 参照が定義済みであることを検証する。"""
+        """全 preset の参照と request header template 契約を起動時に検証する。"""
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
             for profile_name in preset.skill_profiles:
                 if profile_name not in self.skill_profiles:
@@ -410,6 +422,27 @@ class HarnessConfig(BaseModel):
             for resource_name in preset.prompt_file_refs:
                 if resource_name not in self.prompt_files:
                     raise ValueError(f"{preset_name}.prompt_file_refs: 不明な prompt file '{resource_name}' です")
+
+            # profile / individual resource / inline の優先順位を反映した後の MCP 設定を
+            # 検査する。実行時にはここで見つかる template だけが request header を参照する。
+            _, _, mcp_servers = self.resolve_profiles(preset)
+            declared_headers = {
+                header_name.lower() for header_name in preset.required_request_headers
+            }
+            for server in mcp_servers.values():
+                headers = server.get("headers")
+                if not isinstance(headers, dict):
+                    continue
+                for value in headers.values():
+                    if not isinstance(value, str):
+                        continue
+                    for header_name in _MCP_REQUEST_HEADER_TEMPLATE.findall(value):
+                        if header_name.lower() not in declared_headers:
+                            raise ValueError(
+                                f"{preset_name}: MCP request header template "
+                                f"'{{{{header:{header_name}}}}}' requires "
+                                f"required_request_headers entry '{header_name}'"
+                            )
         return self
 
     @field_validator("mcp_profiles")
@@ -686,7 +719,11 @@ def _build_agents(p: ModelPreset) -> dict[str, AgentDefinition] | None:
     }
 
 
-def build_options(model: str = "harness-chat", cwd_override: str | None = None) -> ClaudeAgentOptions:
+def build_options(
+    model: str = "harness-chat",
+    cwd_override: str | None = None,
+    request_headers: dict[str, str] | None = None,
+) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
     Args:
@@ -724,12 +761,13 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
     # サブプロセスの認証注入とは独立した関心事なので分離する。
     env = _build_auth_env()
     plugins, skills, mcp_servers = _config.resolve_profiles(p)
+    mcp_servers = _inject_mcp_request_headers(mcp_servers, request_headers or {})
     return ClaudeAgentOptions(
         tools=ToolsPreset(type="preset", preset="claude_code"),
         setting_sources=effective_sources,
         model=p.model,
         cwd=effective_cwd,
-        permission_mode="bypassPermissions",
+        permission_mode=p.permission_mode,
         disallowed_tools=p.deny,
         system_prompt=_build_system_prompt(_config.resolve_prompt_files(p)),
         extra_args=extra,
@@ -744,3 +782,35 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作
     )
+
+
+def _inject_mcp_request_headers(
+    mcp_servers: dict[str, dict], request_headers: dict[str, str],
+) -> dict[str, dict]:
+    """MCP 設定中の request header テンプレートを接続時にだけ解決する。
+
+    `{{header:x-pm-mcp-token}}` のような完全一致テンプレートを HTTP request header
+    の値で置換する。認証情報を YAML やログへ残さないため、ここでのみ扱う。
+    """
+    import copy
+    resolved = copy.deepcopy(mcp_servers)
+    normalized_headers = {key.lower(): value for key, value in request_headers.items()}
+
+    def replace(value: object) -> object:
+        if not isinstance(value, str):
+            return value
+
+        def lookup(match: re.Match[str]) -> str:
+            header_name = match.group(1).lower()
+            header_value = normalized_headers.get(header_name)
+            if not header_value:
+                raise ValueError(f"必須 request header がありません: {match.group(1)}")
+            return header_value
+
+        return _MCP_REQUEST_HEADER_TEMPLATE.sub(lookup, value)
+
+    for server in resolved.values():
+        headers = server.get("headers")
+        if isinstance(headers, dict):
+            server["headers"] = {key: replace(value) for key, value in headers.items()}
+    return resolved

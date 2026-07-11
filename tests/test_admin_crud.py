@@ -249,6 +249,27 @@ def test_admin_ui_contains_reusable_profile_management(isolated_config):
     assert "mcp_profiles:collectCheckedProfiles" in body
 
 
+def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
+    """PM の認証・timeout・権限設定は API/UI round-trip で失われない。"""
+    assert client.post("/admin/models", json={
+        "model_id": "taskhub-pm",
+        "preset": {
+            "required_request_headers": ["X-Pm-Mcp-Token"],
+            "timeout_seconds": 300,
+            "permission_mode": "plan",
+        },
+    }).status_code == 200
+    preset = client.get("/admin/config").json()["models"]["taskhub-pm"]
+    assert preset["required_request_headers"] == ["X-Pm-Mcp-Token"]
+    assert preset["timeout_seconds"] == 300
+    assert preset["permission_mode"] == "plan"
+    body = client.get("/admin/ui").text
+    assert "required_request_headers" in body
+    assert "timeout_seconds" in body
+    assert "permission_mode" in body
+    assert "clonePreset:cloned" in body
+
+
 def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(isolated_config):
     """個別リソースは profile を作らずに保存・Model 選択できる。"""
     mcp = {"description": "memory", "server": {"type": "http", "url": "http://localhost:8101/mcp/"}}
@@ -766,6 +787,15 @@ def test_admin_ui_has_sessions_tab(isolated_config):
     assert "loadSessions" in body
     assert "/admin/sessions" in body
     assert "openSessionView" in body
+
+
+def test_admin_ui_uses_runtime_session_id_for_non_claude_sessions(isolated_config):
+    """Sessions UI は provider 固有 runtime session ID を詳細・削除 API へ渡す。"""
+    body = client.get("/admin/ui").text
+
+    assert "s.runtime_session_id||null,s.provider||null" in body
+    assert "runtime_session_id:sessionId" in body
+    assert "?runtime_session_id=" in body
 
 
 def test_admin_ui_has_stats_tab(isolated_config):

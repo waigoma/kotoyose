@@ -121,3 +121,12 @@ vision: |
 - [x] SDK / CLI 依存監査と Claude Agent SDK 0.2.115 更新 ✅ 2026-07-11
   - Gemini CLI 0.50.0 は更新あり。global CLI は repo 外のため適用せず監査結果へ記録
 - [x] Terra review と Sol final audit ✅ 2026-07-11
+
+## Phase 11: Task Hub PM と Sidecar 連携
+- [x] PM preset・MCP token の request 単位注入・usage metadata ✅ 2026-07-11
+- [x] sidecar provider presets と static cwd contract ✅ 2026-07-11
+- [x] consult sidecar の最小権限設定と発動規約 ✅ 2026-07-11
+- [x] PM token session isolation・usage cost・Claude idle timeout のレビュー修正 ✅ 2026-07-11
+- [x] PM token の永続 resume 隔離・v2 identity 移送・Admin clone のレビュー修正 ✅ 2026-07-11
+- [x] 永続 session identity digest 照合と provider preset 切替隔離 ✅ 2026-07-11
+- [x] 非 Claude session の Admin UI 個別表示・削除・active 判定修正 ✅ 2026-07-11

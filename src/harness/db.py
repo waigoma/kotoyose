@@ -160,6 +160,7 @@ async def upsert_session(
     model: str,
     provider: str = "claude",
     runtime_session_id: str | None = None,
+    session_identity: str | None = None,
 ) -> None:
     """セッション情報を upsert する。DB 未設定時は no-op。"""
     if _pool is None:
@@ -168,14 +169,28 @@ async def upsert_session(
     await _pool.execute(
         """
         INSERT INTO harness.sessions
-            (conversation_key, claude_session_id, provider, runtime_session_id, model, last_used_at)
-        VALUES ($1, $2, $3, $4, $5, NOW())
+            (conversation_key, claude_session_id, provider, runtime_session_id, model, last_used_at, metadata)
+        VALUES (
+            $1, $2, $3, $4, $5, NOW(),
+            CASE WHEN $6::text IS NULL THEN '{}'::jsonb
+                 ELSE jsonb_build_object('session_identity', $6::text)
+            END
+        )
         ON CONFLICT (conversation_key)
         DO UPDATE SET
             claude_session_id = EXCLUDED.claude_session_id,
             provider          = EXCLUDED.provider,
             runtime_session_id = EXCLUDED.runtime_session_id,
             model             = EXCLUDED.model,
+            metadata          = CASE
+                WHEN $6::text IS NULL THEN COALESCE(harness.sessions.metadata, '{}'::jsonb)
+                ELSE jsonb_set(
+                    COALESCE(harness.sessions.metadata, '{}'::jsonb),
+                    '{session_identity}',
+                    to_jsonb($6::text),
+                    true
+                )
+            END,
             last_used_at      = NOW()
         """,
         conversation_key,
@@ -183,6 +198,7 @@ async def upsert_session(
         provider,
         effective_runtime_id,
         model,
+        session_identity,
     )
 
 
@@ -201,8 +217,13 @@ async def delete_session(conversation_key: str) -> bool:
     return result.endswith(" 1")  # asyncpg は "DELETE 1" / "DELETE 0" を返す
 
 
-async def lookup_session(conversation_key: str) -> str | None:
-    """conversation_key から claude_session_id を引く。無ければ None。
+async def lookup_session(
+    conversation_key: str,
+    provider: str | None = "claude",
+    model: str | None = None,
+    session_identity: str | None = None,
+) -> str | None:
+    """conversation_key から runtime session id を引く。無ければ None。
 
     UPDATE ... RETURNING で lookup と last_used_at 更新を1クエリに統合し、
     TOCTOU (time-of-check/time-of-use) の競合を回避する。
@@ -214,14 +235,25 @@ async def lookup_session(conversation_key: str) -> str | None:
         UPDATE harness.sessions
         SET last_used_at = NOW()
         WHERE conversation_key = $1
+          AND ($2::text IS NULL OR provider = $2)
+          AND ($3::text IS NULL OR model = $3)
+          AND ($4::text IS NULL OR metadata->>'session_identity' = $4)
         RETURNING claude_session_id
         """,
         conversation_key,
+        provider,
+        model,
+        session_identity,
     )
     return row["claude_session_id"] if row else None
 
 
-async def lookup_runtime_session(conversation_key: str, provider: str = "claude") -> str | None:
+async def lookup_runtime_session(
+    conversation_key: str,
+    provider: str = "claude",
+    model: str | None = None,
+    session_identity: str | None = None,
+) -> str | None:
     """conversation_key / provider から provider 固有 session id を引く。
 
     移行期間中は runtime_session_id が NULL の既存 Claude 行に対して
@@ -235,9 +267,13 @@ async def lookup_runtime_session(conversation_key: str, provider: str = "claude"
         SET last_used_at = NOW()
         WHERE conversation_key = $1
           AND provider = $2
+          AND ($3::text IS NULL OR model = $3)
+          AND ($4::text IS NULL OR metadata->>'session_identity' = $4)
         RETURNING COALESCE(runtime_session_id, claude_session_id) AS runtime_session_id
         """,
         conversation_key,
         provider,
+        model,
+        session_identity,
     )
     return row["runtime_session_id"] if row else None

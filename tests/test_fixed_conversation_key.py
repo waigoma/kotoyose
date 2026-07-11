@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 
 from harness.app import app
 from harness.config import ModelPreset, reload_config
+from harness.session import session_cache_identities, session_last_used, sessions
 
 
 # ── ユニットテスト: ModelPreset ────────────────────────────────────────
@@ -161,17 +162,17 @@ async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
 @pytest.fixture
 def clean_admin(tmp_path, monkeypatch):
     """admin ルート系テスト用: 隔離 config + 認証バイパス + sessions dict をクリア。"""
-    from harness.session import sessions, session_last_used
-
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
     sessions.clear()
+    session_cache_identities.clear()
     session_last_used.clear()
     yield
     sessions.clear()
+    session_cache_identities.clear()
     session_last_used.clear()
     reload_config()
 
@@ -268,6 +269,7 @@ def test_delete_session_calls_soft_delete(clean_admin):
     assert body["interactions_marked_deleted"] == 3
     assert body["active_session_cleared"] is False
     assert body["client_disconnected"] is False
+    assert body["claude_session_id"] == "sess_old"
 
 
 def test_delete_session_active_match_disconnects_client(clean_admin):
@@ -298,6 +300,34 @@ def test_delete_session_active_match_disconnects_client(clean_admin):
     fake_client.disconnect.assert_awaited_once()
     assert "airi:default" not in sessions
     assert "airi:default" not in session_last_used
+
+
+def test_delete_session_matches_active_non_claude_runtime(clean_admin):
+    """provider を問わず表示中の runtime session を active session として削除する。"""
+    fake_client = MagicMock()
+    fake_client.disconnect = AsyncMock()
+    sessions["codex:task"] = fake_client
+    lookup = AsyncMock(return_value="thread_codex")
+
+    with (
+        patch("harness.routes.admin.soft_delete_session", new=AsyncMock(return_value=1)),
+        patch("harness.routes.admin.lookup_session", new=lookup),
+        patch("harness.routes.admin.delete_session", new=AsyncMock(return_value=True)),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/admin/sessions/delete",
+            json={
+                "conversation_key": "codex:task",
+                "runtime_session_id": "thread_codex",
+                "provider": "codex",
+            },
+        )
+
+    assert res.status_code == 200
+    assert res.json()["active_session_cleared"] is True
+    lookup.assert_awaited_once_with("codex:task", provider="codex")
+    fake_client.disconnect.assert_awaited_once()
 
 
 def test_delete_session_old_id_does_not_clear_active(clean_admin):
@@ -376,8 +406,8 @@ def test_delete_session_null_session_id_allowed(clean_admin):
         )
     assert res.status_code == 200
     assert res.json()["interactions_marked_deleted"] == 2
-    # claude_session_id=None で呼ばれている
-    mock_soft.assert_awaited_once_with("legacy:key", None)
+    # session_id=None で legacy の ID 未記録行を対象にする
+    mock_soft.assert_awaited_once_with("legacy:key", None, provider=None)
 
 
 # ── /admin CRUD: fixed_conversation_key の保存・取得 ───────────────────

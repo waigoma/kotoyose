@@ -963,7 +963,7 @@ function handleClone(){
   let newKey=baseName;
   let n=2;
   while(cfg.models[newKey]){newKey=baseName+n;n++;}
-  cur={type:'new',id:'__new__'};
+  cur={type:'new',id:'__new__',clonePreset:cloned};
   renderForm('model','',cloned,true);
   const keyEl=document.getElementById('f-key');
   if(keyEl)keyEl.value=newKey;
@@ -1810,7 +1810,7 @@ function collectPreset(){
   if(ssRaw==='__null__'){ssVal=null;}
   else if(ssRaw==='__empty__'){ssVal=[];}
   else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
-  return{
+  const preset={
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
@@ -1851,6 +1851,15 @@ function collectPreset(){
     gemini:parseJsonField('f-gemini-config',{}),
     antigravity:parseJsonField('f-antigravity-config',{}),
   };
+  // UI 未提供の advanced field も、既存 preset の編集で消さないよう保持する。
+  // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。
+  const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
+  if(existing){
+    ['timeout_seconds','permission_mode','required_request_headers'].forEach(function(key){
+      if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
+    });
+  }
+  return preset;
 }
 
 async function handleSave(){
@@ -2252,15 +2261,15 @@ function renderSessions(items){
   const body=document.createElement('tbody');
   items.forEach(function(s){
     const tr=document.createElement('tr');
-    tr.addEventListener('click',function(){openSessionView(s.conversation_key,s.claude_session_id||null);});
+    tr.addEventListener('click',function(){openSessionView(s.conversation_key,s.runtime_session_id||null,s.provider||null);});
 
     const tdKey=document.createElement('td');tdKey.className='obs-cell-mono';
     tdKey.textContent=s.conversation_key||'';tr.appendChild(tdKey);
 
     const tdSid=document.createElement('td');tdSid.className='obs-cell-mono';
     tdSid.style.color='#888';tdSid.style.fontSize='11px';
-    tdSid.textContent=s.claude_session_id?(s.claude_session_id.slice(0,12)+'…'):'—';
-    tdSid.title=s.claude_session_id||'(legacy / unknown)';
+    tdSid.textContent=s.runtime_session_id?(s.runtime_session_id.slice(0,12)+'…'):'—';
+    tdSid.title=s.runtime_session_id||'(legacy / unknown)';
     tr.appendChild(tdSid);
 
     const tdModel=document.createElement('td');tdModel.className='obs-cell-mono';
@@ -2305,7 +2314,7 @@ function renderSessions(items){
     delBtn.title='このセッションを admin 表示から非表示にします (audit log は保全)';
     delBtn.addEventListener('click',function(ev){
       ev.stopPropagation();
-      handleDeleteSession(s.conversation_key,s.claude_session_id||null);
+      handleDeleteSession(s.conversation_key,s.runtime_session_id||null,s.provider||null);
     });
     tdAct.appendChild(delBtn);tr.appendChild(tdAct);
 
@@ -2334,13 +2343,14 @@ async function handleResetSession(key){
   }catch(e){showErr(e.message);}
 }
 
-async function handleDeleteSession(key,sessionId){
+async function handleDeleteSession(key,sessionId,provider){
   const sidLabel=sessionId?sessionId.slice(0,12)+'…':'(legacy)';
   if(!confirm('セッションを削除しますか？\n\nconversation_key: '+key+'\nsession_id: '+sidLabel+'\n\n会話ログは soft-delete (admin 表示から除外) で保全されます。\nこのセッションが現在 active な場合、SDK クライアントも切断されます。'))return;
   try{
     const r=await api('/admin/sessions/delete',{method:'POST',body:JSON.stringify({
       conversation_key:key,
-      claude_session_id:sessionId
+      runtime_session_id:sessionId,
+      provider:provider
     })});
     const memo=[];
     memo.push(r.interactions_marked_deleted+' 行を soft-delete');
@@ -2351,11 +2361,12 @@ async function handleDeleteSession(key,sessionId){
   }catch(e){showErr(e.message);}
 }
 
-async function openSessionView(key,sessionId){
+async function openSessionView(key,sessionId,provider){
   stopObsPoll();
   try{
     let url='/admin/sessions/'+encodeURIComponent(key);
-    if(sessionId)url+='?claude_session_id='+encodeURIComponent(sessionId);
+    if(sessionId)url+='?runtime_session_id='+encodeURIComponent(sessionId);
+    if(provider)url+=(sessionId?'&':'?')+'provider='+encodeURIComponent(provider);
     const data=await api(url);
     const panel=document.getElementById('panel');
     while(panel.firstChild)panel.removeChild(panel.firstChild);

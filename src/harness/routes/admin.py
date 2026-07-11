@@ -35,7 +35,7 @@ from ..config import (
 from ..db import delete_session, lookup_session
 from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
-from ..session import session_last_used, sessions
+from ..session import session_cache_identities, session_last_used, sessions
 
 log = structlog.get_logger()
 
@@ -83,6 +83,9 @@ def _config_to_dict() -> dict[str, Any]:
             "thinking": preset.thinking,
             "thinking_budget_tokens": preset.thinking_budget_tokens,
             "effort": preset.effort,
+            "timeout_seconds": preset.timeout_seconds,
+            "permission_mode": preset.permission_mode,
+            "required_request_headers": preset.required_request_headers,
             "allow_cwd_override": preset.allow_cwd_override,
             "setting_sources": preset.setting_sources,
             "plugins": preset.plugins,
@@ -661,6 +664,7 @@ async def clear_session(body: ClearSessionRequest):
 
     client = sessions.pop(key, None)
     session_last_used.pop(key, None)
+    session_cache_identities.pop(key, None)
 
     disconnect_error: str | None = None
     if client is not None:
@@ -692,6 +696,9 @@ async def clear_session(body: ClearSessionRequest):
 
 class DeleteSessionRequest(BaseModel):
     conversation_key: str
+    runtime_session_id: str | None = None
+    provider: str | None = None
+    # 既存の管理 API client 向け後方互換。新規 client は runtime_session_id を使う。
     claude_session_id: str | None = None
 
 
@@ -699,12 +706,12 @@ class DeleteSessionRequest(BaseModel):
     "/sessions/delete",
     summary="セッションの soft-delete (admin UI 表示から除外)",
     description=(
-        "指定 (conversation_key, claude_session_id) の interactions に "
+        "指定 (conversation_key, provider, runtime_session_id) の interactions に "
         "deleted_at 印を付けて admin UI から非表示にします。\n"
         "- 該当 session_id が現在アクティブな harness.sessions と一致する場合は "
         "あわせて DB 行削除 + メモリ client 切断も行います。\n"
-        "- conversation_key のみ指定 (claude_session_id 省略) なら NULL session_id の "
-        "旧データを soft-delete します。\n"
+        "- conversation_key のみ指定 (session_id 省略) なら legacy の ID 未記録行を "
+        "soft-delete します。\n"
         "- 冪等: 既に deleted_at 付きの行は再カウントされません。\n"
         "interactions 行は物理削除されないため audit trail は保全されます。"
     ),
@@ -713,12 +720,15 @@ async def delete_session_endpoint(body: DeleteSessionRequest):
     key = body.conversation_key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="conversation_key is required")
-    sid = body.claude_session_id.strip() if body.claude_session_id else None
+    raw_session_id = body.runtime_session_id or body.claude_session_id
+    sid = raw_session_id.strip() if raw_session_id else None
+    provider = body.provider.strip() if body.provider else None
 
-    interactions_marked = await soft_delete_session(key, sid)
+    interactions_marked = await soft_delete_session(key, sid, provider=provider)
 
     # active session と一致するなら sessions DB 行 + in-memory client も処理
-    active_sid = await lookup_session(key)
+    # 管理画面は provider を限定せず、表示中の runtime session id と照合する。
+    active_sid = await lookup_session(key, provider=provider)
     is_active_match = sid is not None and active_sid == sid
 
     client_disconnected = False
@@ -728,6 +738,7 @@ async def delete_session_endpoint(body: DeleteSessionRequest):
     if is_active_match:
         client = sessions.pop(key, None)
         session_last_used.pop(key, None)
+        session_cache_identities.pop(key, None)
         if client is not None:
             try:
                 await client.disconnect()
@@ -737,7 +748,7 @@ async def delete_session_endpoint(body: DeleteSessionRequest):
                 log.warning(
                     "admin.session.delete.disconnect_failed",
                     conversation_key=key,
-                    claude_session_id=sid,
+                    runtime_session_id=sid,
                     error=disconnect_error,
                 )
         db_session_deleted = await delete_session(key)
@@ -745,7 +756,8 @@ async def delete_session_endpoint(body: DeleteSessionRequest):
     log.info(
         "admin.session.deleted",
         conversation_key=key,
-        claude_session_id=sid,
+        runtime_session_id=sid,
+        provider=provider,
         interactions_marked=interactions_marked,
         active_session_cleared=is_active_match,
         client_disconnected=client_disconnected,
@@ -754,7 +766,10 @@ async def delete_session_endpoint(body: DeleteSessionRequest):
     return {
         "status": "ok",
         "conversation_key": key,
-        "claude_session_id": sid,
+        "runtime_session_id": sid,
+        "provider": provider,
+        # 旧 API client が response を読んでいる場合の後方互換。
+        "claude_session_id": body.claude_session_id,
         "interactions_marked_deleted": interactions_marked,
         "active_session_cleared": is_active_match,
         "client_disconnected": client_disconnected,

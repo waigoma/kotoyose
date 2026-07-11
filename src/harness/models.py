@@ -62,12 +62,23 @@ class ChatCompletionChoice(BaseModel):
     finish_reason: str = "stop"
 
 
+class ChatCompletionUsage(BaseModel):
+    """OpenAI 互換応答へ返す token 使用量。未取得の料金は null とする。"""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None
+
+
 class ChatCompletionResponse(BaseModel):
     id: str
     object: str = "chat.completion"
     created: int
     model: str
     choices: list[ChatCompletionChoice]
+    usage: ChatCompletionUsage
 
     model_config = ConfigDict(json_schema_extra={
         "examples": [
