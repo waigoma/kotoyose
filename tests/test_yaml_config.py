@@ -9,7 +9,15 @@ from unittest.mock import patch, mock_open
 
 import pytest
 
-from harness.config import _load_yaml_config, build_options, _get_oauth_token, ModelPreset, HarnessConfig
+from harness.config import (
+    _load_yaml_config,
+    build_options,
+    _get_oauth_token,
+    HarnessConfig,
+    ModelPreset,
+    PromptFileDefinition,
+    SkillDefinition,
+)
 
 
 def test_defaults_when_no_config(tmp_path):
@@ -1140,6 +1148,69 @@ def test_inline_skills_and_mcp_remain_backward_compatible(tmp_path):
     assert opts.plugins == [{"type": "local", "path": str(bundle)}]
     assert opts.skills == ["legacy-skill"]
     assert opts.mcp_servers == {"legacy": {"command": "legacy-mcp"}}
+
+
+def test_individual_resources_resolve_for_model_and_keep_legacy_paths(tmp_path):
+    """個別 Skill / MCP / prompt file が Model の参照順で runtime へ注入される。"""
+    bundle = _make_bundle(tmp_path, "individual")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Individual prompt", encoding="utf-8")
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        skill_definitions:
+          debugging:
+            description: Debug assistance
+            plugin: "{bundle}"
+            skill: systematic-debugging
+        mcps:
+          memory:
+            description: Long-term memory
+            server:
+              type: http
+              url: http://localhost:8101/mcp/
+        prompt_files:
+          identity:
+            description: Assistant identity
+            path: "{prompt}"
+        models:
+          individual:
+            skill_refs: [debugging]
+            mcp_refs: [memory]
+            prompt_file_refs: [identity]
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("individual")
+
+    assert opts.plugins == [{"type": "local", "path": str(bundle)}]
+    assert opts.skills == ["systematic-debugging"]
+    assert opts.mcp_servers == {"memory": {"type": "http", "url": "http://localhost:8101/mcp/"}}
+    assert "Individual prompt" in opts.system_prompt["append"]
+
+
+@pytest.mark.parametrize(
+    ("definition", "field"),
+    [
+        (lambda tmp_path: SkillDefinition(plugin=str(_make_bundle(tmp_path, "blank-skill")), skill=" \t "), "skill"),
+        (lambda _tmp_path: PromptFileDefinition(path=" \n "), "path"),
+        (lambda _tmp_path: PromptFileDefinition(), "path"),
+    ],
+)
+def test_individual_resource_definitions_reject_blank_required_values(definition, field, tmp_path):
+    """個別 Skill 名と prompt path は空白だけでは保存できない。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match=field):
+        definition(tmp_path)
+
+
+def test_individual_skill_refs_cannot_be_combined_with_disabled_skill_filter():
+    """個別 Skill を選択した Model で skills: [] による無効化を拒否する。"""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match=r"skill_refs と skills: \[\]"):
+        ModelPreset(skill_refs=["debugging"], skills=[])
 
 
 @pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])

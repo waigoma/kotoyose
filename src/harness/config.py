@@ -77,8 +77,10 @@ class ModelPreset(BaseModel):
     cwd: str = "~/harness-workspace"
     deny: list[str] = Field(default_factory=list)
     system_prompt_files: list[str] = Field(default_factory=list)  # 追記するファイルのパス
+    prompt_file_refs: list[str] = Field(default_factory=list)  # HarnessConfig.prompt_files の参照名
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
     mcp_profiles: list[str] = Field(default_factory=list)  # HarnessConfig.mcp_profiles の参照名
+    mcp_refs: list[str] = Field(default_factory=list)  # HarnessConfig.mcps の参照名
     # 旧 memory-service hook の後方互換フィールド。hook は commit d1e51c5 で撤去済み。
     # 既存 YAML の round-trip だけを維持し、新 Memory Gateway の制御には使用しない。
     memory_enabled: bool = False
@@ -150,6 +152,7 @@ class ModelPreset(BaseModel):
 
     # HarnessConfig.skill_profiles の参照名。複数指定時は記載順で合成する。
     skill_profiles: list[str] = Field(default_factory=list)
+    skill_refs: list[str] = Field(default_factory=list)  # HarnessConfig.skill_definitions の参照名
 
     # 有効化する skill の選別 (context filter)。
     #   None=SDK 自動構成なし / "all"=発見した全 skill 有効 /
@@ -173,7 +176,7 @@ class ModelPreset(BaseModel):
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
 
-    @field_validator("skill_profiles", "mcp_profiles")
+    @field_validator("skill_profiles", "mcp_profiles", "skill_refs", "mcp_refs", "prompt_file_refs")
     @classmethod
     def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
         """同じ profile の二重注入による plugin / skill の重複を拒否する。"""
@@ -312,14 +315,77 @@ class ModelPreset(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _validate_individual_skill_filter(self) -> "ModelPreset":
+        """個別 Skill 選択と全 Skill 無効化の矛盾を保存前に拒否する。"""
+        if self.skill_refs and self.skills == []:
+            raise ValueError(
+                "skill_refs と skills: [] は同時に指定できません。"
+                "個別 Skill を使う場合は skills を null または有効な Skill 名リストにしてください"
+            )
+        return self
+
+
+class SkillDefinition(BaseModel):
+    """Model から個別に選択できる Claude Skill の定義。"""
+
+    description: str = ""
+    plugin: str
+    skill: str
+
+    @field_validator("plugin")
+    @classmethod
+    def _validate_plugin(cls, value: str) -> str:
+        """Skill を含む plugin directory の存在と manifest を検証する。"""
+        return ModelPreset._validate_plugins([value])[0]
+
+    @field_validator("skill")
+    @classmethod
+    def _validate_skill(cls, value: str) -> str:
+        """空白だけの Skill 名は実行時に意味を持たないため拒否する。"""
+        if not value.strip():
+            raise ValueError("skill は空白だけにできません")
+        return value
+
+
+class McpDefinition(BaseModel):
+    """Model から個別に選択できる MCP server の定義。"""
+
+    description: str = ""
+    server: dict[str, object]
+
+    @field_validator("server")
+    @classmethod
+    def _validate_server(cls, value: dict[str, object]) -> dict[str, object]:
+        """inline MCP と同一のスキーマを適用する。"""
+        return ModelPreset(mcp_servers={"resource": value}).mcp_servers["resource"]
+
+
+class PromptFileDefinition(BaseModel):
+    """説明付きで再利用する system prompt file の定義。"""
+
+    description: str = ""
+    path: str
+
+    @field_validator("path")
+    @classmethod
+    def _expand_path(cls, value: str) -> str:
+        """保存時に home shorthand を実パスへ正規化する。"""
+        if not value.strip():
+            raise ValueError("path は空白だけにできません")
+        return os.path.expanduser(value)
+
 
 class HarnessConfig(BaseModel):
-    """Model preset と再利用可能な Skills / MCP profile を保持する。"""
+    """Model preset と再利用可能な個別リソース・旧 profile を保持する。"""
 
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
     skill_profiles: dict[str, "SkillProfile"] = Field(default_factory=dict)
     mcp_profiles: dict[str, dict[str, dict]] = Field(default_factory=dict)
+    skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
+    mcps: dict[str, McpDefinition] = Field(default_factory=dict)
+    prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
@@ -335,6 +401,15 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}.mcp_profiles: 不明な profile '{profile_name}' です"
                     )
+            for resource_name in preset.skill_refs:
+                if resource_name not in self.skill_definitions:
+                    raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
+            for resource_name in preset.mcp_refs:
+                if resource_name not in self.mcps:
+                    raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
+            for resource_name in preset.prompt_file_refs:
+                if resource_name not in self.prompt_files:
+                    raise ValueError(f"{preset_name}.prompt_file_refs: 不明な prompt file '{resource_name}' です")
         return self
 
     @field_validator("mcp_profiles")
@@ -370,6 +445,14 @@ class HarnessConfig(BaseModel):
         for profile_name in preset.mcp_profiles:
             mcp_servers.update(self.mcp_profiles[profile_name])
 
+        for resource_name in preset.skill_refs:
+            resource = self.skill_definitions[resource_name]
+            plugins.append(resource.plugin)
+            if skills != "all":
+                skills = [*(skills or []), resource.skill]
+        for resource_name in preset.mcp_refs:
+            mcp_servers[resource_name] = dict(self.mcps[resource_name].server)
+
         plugins.extend(preset.plugins)
         if preset.skills == "all" or preset.skills == []:
             skills = preset.skills
@@ -377,6 +460,10 @@ class HarnessConfig(BaseModel):
             skills = [*(skills if isinstance(skills, list) else []), *preset.skills]
         mcp_servers.update(preset.mcp_servers)
         return plugins, skills, mcp_servers
+
+    def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
+        """個別 prompt file を選択順で解決し、旧形式の path を最後に追加する。"""
+        return [*(self.prompt_files[name].path for name in preset.prompt_file_refs), *preset.system_prompt_files]
 
 
 class SkillProfile(BaseModel):
@@ -644,7 +731,7 @@ def build_options(model: str = "harness-chat", cwd_override: str | None = None) 
         cwd=effective_cwd,
         permission_mode="bypassPermissions",
         disallowed_tools=p.deny,
-        system_prompt=_build_system_prompt(p.system_prompt_files),
+        system_prompt=_build_system_prompt(_config.resolve_prompt_files(p)),
         extra_args=extra,
         env=env,
         mcp_servers=mcp_servers,

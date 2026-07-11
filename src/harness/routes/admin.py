@@ -10,7 +10,10 @@
 - PUT  /admin/defaults     : defaults を更新
 """
 
+import errno
 import os
+import stat
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +22,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, RootModel, ValidationError, model_validator
 
 from ..auth import require_basic_auth
-from ..config import ModelPreset, SkillProfile, get_config, reload_config, save_config
+from ..config import (
+    McpDefinition,
+    ModelPreset,
+    PromptFileDefinition,
+    SkillDefinition,
+    SkillProfile,
+    get_config,
+    reload_config,
+    save_config,
+)
 from ..db import delete_session, lookup_session
 from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
@@ -55,11 +67,13 @@ def _config_to_dict() -> dict[str, Any]:
             "cwd_allowed_roots": preset.cwd_allowed_roots,
             "deny": preset.deny,
             "system_prompt_files": preset.system_prompt_files,
+            "prompt_file_refs": preset.prompt_file_refs,
             "mcp_servers": {
                 name: {k: v for k, v in srv.items()}
                 for name, srv in preset.mcp_servers.items()
             },
             "mcp_profiles": preset.mcp_profiles,
+            "mcp_refs": preset.mcp_refs,
             "memory_enabled": preset.memory_enabled,
             "memory_force": preset.memory_force,
             "memory_source": preset.memory_source,
@@ -73,6 +87,7 @@ def _config_to_dict() -> dict[str, Any]:
             "setting_sources": preset.setting_sources,
             "plugins": preset.plugins,
             "skill_profiles": preset.skill_profiles,
+            "skill_refs": preset.skill_refs,
             "skills": preset.skills,
             "agents": {
                 name: agent.model_dump()
@@ -86,6 +101,7 @@ def _config_to_dict() -> dict[str, Any]:
 
     return {
         "config_file": os.environ.get("HARNESS_CONFIG", "config.yml"),
+        "prompt_root": str(_prompt_root()),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
         "skill_profiles": {
@@ -95,6 +111,14 @@ def _config_to_dict() -> dict[str, Any]:
         "mcp_profiles": {
             name: {server: dict(settings) for server, settings in profile.items()}
             for name, profile in cfg.mcp_profiles.items()
+        },
+        "skill_definitions": {
+            name: definition.model_dump()
+            for name, definition in cfg.skill_definitions.items()
+        },
+        "mcps": {name: definition.model_dump() for name, definition in cfg.mcps.items()},
+        "prompt_files": {
+            name: definition.model_dump() for name, definition in cfg.prompt_files.items()
         },
     }
 
@@ -195,6 +219,133 @@ async def provider_models(provider: str):
 class CreateModelRequest(BaseModel):
     model_id: str
     preset: ModelPreset
+
+
+def _prompt_root() -> Path:
+    """管理 UI が新規 prompt file を作成できる安全な保存先を返す。"""
+    configured = os.environ.get("HARNESS_PROMPT_ROOT")
+    if configured:
+        return Path(os.path.abspath(os.fspath(Path(configured).expanduser())))
+    config_path = Path(os.path.abspath(os.fspath(Path(os.environ.get("HARNESS_CONFIG", "config.yml")).expanduser())))
+    return config_path.parent / "prompts"
+
+
+class PromptFileRequest(BaseModel):
+    """Admin API 用の prompt file 定義。path 省略時は管理 root の既定名を使う。"""
+
+    description: str = ""
+    path: str = ""
+
+    def to_definition(self, name: str) -> PromptFileDefinition:
+        """保存用の必須 path 定義へ変換する。"""
+        path = self.path or str(_prompt_root() / f"{name}.md")
+        return PromptFileDefinition(description=self.description, path=path)
+
+
+def _reject_unsafe_prompt_path(exc: OSError) -> None:
+    """openat の symlink / 非 directory エラーを一貫して API エラーへ変換する。"""
+    if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+        raise HTTPException(status_code=403, detail="prompt file の path に symlink は使用できません") from exc
+    raise exc
+
+
+def _managed_prompt_parts(path: str) -> tuple[Path, tuple[str, ...]]:
+    """root からの純粋な相対 component を返す (filesystem 解決は行わない)。"""
+    root = _prompt_root()
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    target = Path(os.path.abspath(os.fspath(candidate)))
+    if not target.is_relative_to(root) or target == root:
+        raise HTTPException(
+            status_code=403,
+            detail=f"prompt file は管理用保存先 '{root}' の配下に置いてください",
+        )
+    return root, target.relative_to(root).parts
+
+
+def _open_directory_no_symlinks(path: Path, *, create: bool) -> int:
+    """絶対 path の各 component を O_NOFOLLOW で開く。"""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for component in path.parts[1:]:
+            try:
+                child_fd = os.open(
+                    component,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=fd,
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(component, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                try:
+                    child_fd = os.open(
+                        component,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=fd,
+                    )
+                except OSError as exc:
+                    _reject_unsafe_prompt_path(exc)
+            except OSError as exc:
+                _reject_unsafe_prompt_path(exc)
+            os.close(fd)
+            fd = child_fd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def _open_managed_prompt_file(path: str, *, write: bool):
+    """symlink を辿らず、root 配下に固定した prompt file descriptor を開く。"""
+    root, parts = _managed_prompt_parts(path)
+    directory_fd = _open_directory_no_symlinks(root, create=write)
+    try:
+        for component in parts[:-1]:
+            try:
+                child_fd = os.open(
+                    component,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=directory_fd,
+                )
+            except FileNotFoundError:
+                if not write:
+                    raise
+                try:
+                    os.mkdir(component, mode=0o700, dir_fd=directory_fd)
+                except FileExistsError:
+                    pass
+                try:
+                    child_fd = os.open(
+                        component,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=directory_fd,
+                    )
+                except OSError as exc:
+                    _reject_unsafe_prompt_path(exc)
+            except OSError as exc:
+                _reject_unsafe_prompt_path(exc)
+            os.close(directory_fd)
+            directory_fd = child_fd
+        flags = (os.O_WRONLY | os.O_CREAT) if write else os.O_RDONLY
+        try:
+            file_fd = os.open(parts[-1], flags | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+        except OSError as exc:
+            _reject_unsafe_prompt_path(exc)
+        try:
+            file_stat = os.fstat(file_fd)
+            if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_nlink != 1:
+                raise HTTPException(status_code=403, detail="prompt file は通常の非リンク file でなければなりません")
+            yield file_fd
+        finally:
+            os.close(file_fd)
+    finally:
+        os.close(directory_fd)
 
 
 @router.post("/models", summary="モデル追加")
@@ -357,6 +508,134 @@ async def delete_mcp_profile(profile_name: str):
     _save_config_or_422(new_cfg)
     log.info("admin.mcp_profile.deleted", profile_name=profile_name)
     return {"status": "ok", "profile_name": profile_name}
+
+
+def _resource_references(field: str, resource_name: str) -> list[str]:
+    """defaults と Model から個別リソースへの参照元を収集する。"""
+    cfg = get_config()
+    presets = {"defaults": cfg.defaults, **cfg.models}
+    return [name for name, preset in presets.items() if resource_name in getattr(preset, field)]
+
+
+async def _save_resource(kind: str, name: str, value: Any, is_update: bool):
+    """個別リソースを作成または更新し、全体参照整合性を保って保存する。"""
+    cfg = get_config()
+    collection = getattr(cfg, kind)
+    if is_update and name not in collection:
+        raise HTTPException(status_code=404, detail=f"{kind} '{name}' not found")
+    if not is_update and name in collection:
+        raise HTTPException(status_code=409, detail=f"{kind} '{name}' already exists")
+    new_cfg = cfg.model_copy(deep=True)
+    getattr(new_cfg, kind)[name] = value
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "name": name}
+
+
+@router.post("/skills/{name}", summary="個別 Skill 追加")
+async def create_skill(name: str, definition: SkillDefinition):
+    return await _save_resource("skill_definitions", name, definition, False)
+
+
+@router.put("/skills/{name}", summary="個別 Skill 更新")
+async def update_skill(name: str, definition: SkillDefinition):
+    return await _save_resource("skill_definitions", name, definition, True)
+
+
+@router.delete("/skills/{name}", summary="個別 Skill 削除")
+async def delete_skill(name: str):
+    cfg = get_config()
+    if name not in cfg.skill_definitions:
+        raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
+    if references := _resource_references("skill_refs", name):
+        raise HTTPException(status_code=409, detail=f"Skill '{name}' is referenced by: {', '.join(references)}")
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.skill_definitions[name]
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "name": name}
+
+
+@router.post("/mcps/{name}", summary="個別 MCP 追加")
+async def create_mcp(name: str, definition: McpDefinition):
+    return await _save_resource("mcps", name, definition, False)
+
+
+@router.put("/mcps/{name}", summary="個別 MCP 更新")
+async def update_mcp(name: str, definition: McpDefinition):
+    return await _save_resource("mcps", name, definition, True)
+
+
+@router.delete("/mcps/{name}", summary="個別 MCP 削除")
+async def delete_mcp(name: str):
+    cfg = get_config()
+    if name not in cfg.mcps:
+        raise HTTPException(status_code=404, detail=f"MCP '{name}' not found")
+    if references := _resource_references("mcp_refs", name):
+        raise HTTPException(status_code=409, detail=f"MCP '{name}' is referenced by: {', '.join(references)}")
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.mcps[name]
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "name": name}
+
+
+@router.post("/prompt-files/{name}", summary="説明付き prompt file 追加")
+async def create_prompt_file(name: str, body: PromptFileRequest):
+    definition = body.to_definition(name)
+    return await _save_resource("prompt_files", name, definition, False)
+
+
+class PromptFileContentRequest(BaseModel):
+    content: str = ""
+
+
+@router.put("/prompt-files/{name}/content", summary="管理対象 prompt file 作成・更新")
+async def write_prompt_file_content(name: str, body: PromptFileContentRequest):
+    """HARNESS_PROMPT_ROOT 配下に限り prompt file の内容を安全に保存する。"""
+    definition = get_config().prompt_files.get(name)
+    if definition is None:
+        raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
+    root, parts = _managed_prompt_parts(definition.path)
+    with _open_managed_prompt_file(definition.path, write=True) as file_fd:
+        os.ftruncate(file_fd, 0)
+        with os.fdopen(file_fd, "w", encoding="utf-8", closefd=False) as file:
+            file.write(body.content)
+    return {"status": "ok", "path": str(root.joinpath(*parts))}
+
+
+@router.get("/prompt-files/{name}/content", summary="管理対象 prompt file 内容取得")
+async def read_prompt_file_content(name: str):
+    """管理用保存先配下の prompt file 内容を返す。"""
+    definition = get_config().prompt_files.get(name)
+    if definition is None:
+        raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
+    try:
+        root, parts = _managed_prompt_parts(definition.path)
+        with _open_managed_prompt_file(definition.path, write=False) as file_fd:
+            with os.fdopen(file_fd, "r", encoding="utf-8", closefd=False) as file:
+                content = file.read()
+    except FileNotFoundError:
+        content = ""
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=422, detail="prompt file は UTF-8 でなければなりません") from exc
+    return {"content": content, "path": str(root.joinpath(*parts))}
+
+
+@router.put("/prompt-files/{name}", summary="説明付き prompt file 更新")
+async def update_prompt_file(name: str, body: PromptFileRequest):
+    definition = body.to_definition(name)
+    return await _save_resource("prompt_files", name, definition, True)
+
+
+@router.delete("/prompt-files/{name}", summary="説明付き prompt file 削除")
+async def delete_prompt_file(name: str):
+    cfg = get_config()
+    if name not in cfg.prompt_files:
+        raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
+    if references := _resource_references("prompt_file_refs", name):
+        raise HTTPException(status_code=409, detail=f"prompt file '{name}' is referenced by: {', '.join(references)}")
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.prompt_files[name]
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "name": name}
 
 
 class ClearSessionRequest(BaseModel):
