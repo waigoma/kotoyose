@@ -84,6 +84,12 @@ body{
   flex-shrink:0;
   overflow-y:auto;
 }
+/* Reload ボタンと Observability (固定表示) の間だけをスクロール対象にする。
+   セクションが増減してもサイドバー全体ではなくここだけが伸縮する。
+   min-height を確保しつつ、ウィンドウが極端に低く sidebar 自体が収まりきらない
+   場合は親 (.sidebar) 側のスクロールに委ね、Observability への到達性を保つ。 */
+.sidebar-scroll{flex:1;overflow-y:auto;min-height:80px;padding-bottom:6px}
+.sidebar-pinned{border-top:1px solid var(--border);flex-shrink:0;padding-bottom:6px}
 .reload-btn{
   margin:12px 12px 8px;
   background:var(--blue);
@@ -129,25 +135,49 @@ body{
   border-left-color:var(--blue-hi);
   font-weight:500;
 }
-.add-model-btn{
-  margin:8px 12px 12px;
-  border:1px dashed var(--border);
-  color:var(--text-lo);
-  background:transparent;
-  padding:8px 12px;
-  border-radius:6px;
-  font-size:13px;
-  font-family:'Fira Sans',sans-serif;
-  cursor:pointer;
+/* ── Discord 風アコーディオンセクション ───────────────── */
+.sidebar-section-header{
   display:flex;
   align-items:center;
-  justify-content:center;
   gap:6px;
-  transition:border-color .15s,color .15s;
+  padding:9px 12px 9px 14px;
+  color:var(--text-dim);
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.07em;
+  text-transform:uppercase;
+  cursor:pointer;
+  user-select:none;
+  transition:color .12s;
 }
-.add-model-btn:hover{border-color:var(--text-lo);color:var(--text-md)}
-.add-model-btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:2px}
-.sidebar-spacer{flex:1}
+.sidebar-section-header:hover{color:var(--text-md)}
+.sidebar-section-header:focus-visible{outline:2px solid var(--border-hi);outline-offset:-2px}
+.sidebar-arrow{
+  flex-shrink:0;
+  font-size:9px;
+  display:inline-block;
+  transform:rotate(90deg);
+  transition:transform .15s;
+}
+.sidebar-section.collapsed .sidebar-arrow{transform:rotate(0)}
+.sidebar-section-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar-count{color:var(--text-dim);font-size:10px;font-weight:500}
+.sidebar-add-btn{
+  background:none;
+  border:none;
+  color:var(--text-lo);
+  font-size:14px;
+  line-height:1;
+  padding:1px 4px;
+  border-radius:4px;
+  cursor:pointer;
+  flex-shrink:0;
+  transition:color .12s,background .12s;
+}
+.sidebar-add-btn:hover{color:var(--text-hi);background:rgba(139,148,158,.12)}
+.sidebar-add-btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:1px}
+.sidebar-section-body{display:flex;flex-direction:column}
+.sidebar-section.collapsed .sidebar-section-body{display:none}
 
 /* ── Error banner ────────────────────────────────────── */
 .err-banner{
@@ -201,7 +231,7 @@ body{
 .btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
 
 /* ── Fields grid ─────────────────────────────────────── */
-.fields-grid{display:grid;grid-template-columns:minmax(0,820px);gap:14px;margin:0 auto 72px}
+.fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;max-width:1500px;margin:0 auto 72px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -209,7 +239,6 @@ body{
   border:1px solid var(--border);
 }
 .field-block.full{grid-column:1/-1}
-.field-block.col-3{grid-column:3}
 .field-help{color:var(--text-dim);font-size:12px;line-height:1.55;margin-top:8px}
 .field-inline{display:flex;gap:8px;align-items:center}
 .field-inline .field-input{min-width:0;flex:1}
@@ -217,6 +246,7 @@ body{
 .provider-card{border-color:rgba(88,166,255,.45);background:linear-gradient(135deg,rgba(37,99,235,.12),var(--bg-card))}
 .advanced-card{border-style:dashed}
 .advanced-card.advanced-collapsed{display:none}
+@media (max-width:1280px){.fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:900px){.fields-grid{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
 /* セクション見出し: 竹割りバー (─── LABEL ──────────) */
 .section-header{
@@ -616,37 +646,69 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
     <button class="reload-btn" id="reload-btn">
       &#x27F3; Reload Config
     </button>
-    <div class="section-label">Defaults</div>
-    <div class="sidebar-item" id="item-defaults">defaults</div>
-    <div class="section-label">Models</div>
-    <div id="models-list"></div>
-    <button class="add-model-btn" id="add-model-btn">
-      &#xFF0B; モデル追加
-    </button>
-    <div class="section-label">Skills</div>
-    <div id="skills-list"></div>
-    <button class="add-model-btn" id="add-skill-btn">&#xFF0B; Skill 追加</button>
-    <div class="section-label">MCPs</div>
-    <div id="mcps-list"></div>
-    <button class="add-model-btn" id="add-mcp-btn">&#xFF0B; MCP 追加</button>
-    <div class="section-label">Prompt files</div>
-    <div id="prompt-files-list"></div>
-    <button class="add-model-btn" id="add-prompt-file-btn">&#xFF0B; prompt file 追加</button>
-    <div class="section-label">Legacy Skill profiles</div>
-    <div id="skill-profiles-list"></div>
-    <button class="add-model-btn" id="add-skill-profile-btn">
-      &#xFF0B; Skill profile 追加
-    </button>
-    <div class="section-label">Legacy MCP profiles</div>
-    <div id="mcp-profiles-list"></div>
-    <button class="add-model-btn" id="add-mcp-profile-btn">
-      &#xFF0B; MCP profile 追加
-    </button>
-    <div class="sidebar-spacer"></div>
-    <div class="section-label">OBSERVABILITY</div>
-    <div class="sidebar-item" id="obs-recent">Recent Requests</div>
-    <div class="sidebar-item" id="obs-sessions">Sessions</div>
-    <div class="sidebar-item" id="obs-stats">Stats</div>
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <div class="sidebar-item" id="item-defaults">defaults</div>
+      <div class="sidebar-section" id="section-models">
+        <div class="sidebar-section-header" id="section-models-header" tabindex="0" role="button" aria-expanded="true">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">MODELS</span>
+          <span class="sidebar-count" id="count-models">(0)</span>
+          <button class="sidebar-add-btn" id="add-model-btn" title="モデル追加" aria-label="モデル追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="models-list"></div>
+      </div>
+      <div class="sidebar-section" id="section-skills">
+        <div class="sidebar-section-header" id="section-skills-header" tabindex="0" role="button" aria-expanded="true">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">SKILLS</span>
+          <span class="sidebar-count" id="count-skills">(0)</span>
+          <button class="sidebar-add-btn" id="add-skill-btn" title="Skill 追加" aria-label="Skill 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="skills-list"></div>
+      </div>
+      <div class="sidebar-section" id="section-mcps">
+        <div class="sidebar-section-header" id="section-mcps-header" tabindex="0" role="button" aria-expanded="true">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">MCPS</span>
+          <span class="sidebar-count" id="count-mcps">(0)</span>
+          <button class="sidebar-add-btn" id="add-mcp-btn" title="MCP 追加" aria-label="MCP 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="mcps-list"></div>
+      </div>
+      <div class="sidebar-section" id="section-prompt-files">
+        <div class="sidebar-section-header" id="section-prompt-files-header" tabindex="0" role="button" aria-expanded="true">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">PROMPT FILES</span>
+          <span class="sidebar-count" id="count-prompt-files">(0)</span>
+          <button class="sidebar-add-btn" id="add-prompt-file-btn" title="prompt file 追加" aria-label="prompt file 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="prompt-files-list"></div>
+      </div>
+      <div class="sidebar-section" id="section-skill-profiles">
+        <div class="sidebar-section-header" id="section-skill-profiles-header" tabindex="0" role="button" aria-expanded="false">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">LEGACY SKILL PROFILES</span>
+          <span class="sidebar-count" id="count-skill-profiles">(0)</span>
+          <button class="sidebar-add-btn" id="add-skill-profile-btn" title="Skill profile 追加" aria-label="Skill profile 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="skill-profiles-list"></div>
+      </div>
+      <div class="sidebar-section" id="section-mcp-profiles">
+        <div class="sidebar-section-header" id="section-mcp-profiles-header" tabindex="0" role="button" aria-expanded="false">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">LEGACY MCP PROFILES</span>
+          <span class="sidebar-count" id="count-mcp-profiles">(0)</span>
+          <button class="sidebar-add-btn" id="add-mcp-profile-btn" title="MCP profile 追加" aria-label="MCP profile 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="mcp-profiles-list"></div>
+      </div>
+    </div>
+    <div class="sidebar-pinned">
+      <div class="section-label">OBSERVABILITY</div>
+      <div class="sidebar-item" id="obs-recent">Recent Requests</div>
+      <div class="sidebar-item" id="obs-sessions">Sessions</div>
+      <div class="sidebar-item" id="obs-stats">Stats</div>
+    </div>
   </div>
   <div class="panel" id="panel">
     <div class="placeholder">
@@ -767,6 +829,74 @@ async function loadConfig(){
   }catch(e){showErr(e.message);}
 }
 
+// ── サイドバーのアコーディオン開閉状態 (localStorage 永続化) ──────
+// Discord のチャンネルサイドバー風にセクションを開閉できるようにする。
+// プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護し、
+// 失敗時は常に既定の開閉状態 (Legacy 2 セクションのみ閉) にフォールバックする。
+const SIDEBAR_COLLAPSE_KEY='harness-admin-sidebar-collapsed';
+const SIDEBAR_COLLAPSE_DEFAULTS={
+  models:false,skills:false,mcps:false,prompt_files:false,
+  legacy_skill_profiles:true,legacy_mcp_profiles:true,
+};
+const SIDEBAR_SECTIONS=[
+  {key:'models',type:'model',cfgKey:'models',wrapperId:'section-models',headerId:'section-models-header',countId:'count-models',addBtnId:'add-model-btn',
+    onAdd:function(){handleNewModel();}},
+  {key:'skills',type:'skill',cfgKey:'skill_definitions',wrapperId:'section-skills',headerId:'section-skills-header',countId:'count-skills',addBtnId:'add-skill-btn',
+    onAdd:function(){handleNewResource('skill');}},
+  {key:'mcps',type:'mcp',cfgKey:'mcps',wrapperId:'section-mcps',headerId:'section-mcps-header',countId:'count-mcps',addBtnId:'add-mcp-btn',
+    onAdd:function(){handleNewResource('mcp');}},
+  {key:'prompt_files',type:'prompt_file',cfgKey:'prompt_files',wrapperId:'section-prompt-files',headerId:'section-prompt-files-header',countId:'count-prompt-files',addBtnId:'add-prompt-file-btn',
+    onAdd:function(){handleNewResource('prompt_file');}},
+  {key:'legacy_skill_profiles',type:'skill_profile',cfgKey:'skill_profiles',wrapperId:'section-skill-profiles',headerId:'section-skill-profiles-header',countId:'count-skill-profiles',addBtnId:'add-skill-profile-btn',
+    onAdd:function(){handleNewProfile('skill_profile');}},
+  {key:'legacy_mcp_profiles',type:'mcp_profile',cfgKey:'mcp_profiles',wrapperId:'section-mcp-profiles',headerId:'section-mcp-profiles-header',countId:'count-mcp-profiles',addBtnId:'add-mcp-profile-btn',
+    onAdd:function(){handleNewProfile('mcp_profile');}},
+];
+// selectItem 等が使う type → セクション key の対応。SIDEBAR_SECTIONS を単一の情報源とし、
+// 対応表を手書きで二重管理しない。
+const TYPE_TO_SIDEBAR_SECTION=SIDEBAR_SECTIONS.reduce(function(acc,section){acc[section.type]=section.key;return acc;},{});
+
+function loadSidebarCollapseState(){
+  try{
+    const raw=localStorage.getItem(SIDEBAR_COLLAPSE_KEY);
+    const parsed=raw?JSON.parse(raw):{};
+    return Object.assign({},SIDEBAR_COLLAPSE_DEFAULTS,parsed);
+  }catch(e){
+    return Object.assign({},SIDEBAR_COLLAPSE_DEFAULTS);
+  }
+}
+let sidebarCollapse=loadSidebarCollapseState();
+
+function saveSidebarCollapseState(){
+  try{localStorage.setItem(SIDEBAR_COLLAPSE_KEY,JSON.stringify(sidebarCollapse));}catch(e){/* private mode 等では既定状態のみで動作させる */}
+}
+function applySidebarCollapseState(){
+  SIDEBAR_SECTIONS.forEach(function(section){
+    const collapsed=!!sidebarCollapse[section.key];
+    const wrapper=document.getElementById(section.wrapperId);
+    if(wrapper)wrapper.classList.toggle('collapsed',collapsed);
+    const header=document.getElementById(section.headerId);
+    if(header)header.setAttribute('aria-expanded',String(!collapsed));
+  });
+}
+function toggleSidebarSection(key){
+  sidebarCollapse[key]=!sidebarCollapse[key];
+  saveSidebarCollapseState();
+  applySidebarCollapseState();
+}
+function expandSidebarSection(key){
+  if(!sidebarCollapse[key])return;
+  sidebarCollapse[key]=false;
+  saveSidebarCollapseState();
+  applySidebarCollapseState();
+}
+function updateSidebarCounts(){
+  SIDEBAR_SECTIONS.forEach(function(section){
+    const el=document.getElementById(section.countId);
+    if(el)el.textContent='('+Object.keys((cfg&&cfg[section.cfgKey])||{}).length+')';
+  });
+}
+
 function renderSidebar(){
   const list=document.getElementById('models-list');
   while(list.firstChild)list.removeChild(list.firstChild);
@@ -792,6 +922,11 @@ function renderSidebar(){
     const isActive=cur&&cur.type==='obs'&&cur.id===obsId;
     el.classList.toggle('active',isActive);
   });
+  updateSidebarCounts();
+  // 開閉状態の反映のみ行い、ここではセクションを自動展開しない
+  // (保存/削除/reload 等の再描画のたびに、ユーザーが手動で閉じた状態が
+  //  上書きされてしまうため。自動展開は selectItem() と「＋」クリック限定)
+  applySidebarCollapseState();
 }
 
 function renderResourceSidebar(type,listId,resources){
@@ -821,6 +956,9 @@ function renderProfileSidebar(type,listId,profiles){
 function selectItem(type,id){
   stopObsPoll();
   cur={type:type,id:id};
+  // 選択項目が閉じたセクション内にある場合は自動で開く (明示的なユーザー操作のときのみ)
+  const sectionKey=TYPE_TO_SIDEBAR_SECTION[type];
+  if(sectionKey)expandSidebarSection(sectionKey);
   if(type==='skill_profile'||type==='mcp_profile'){
     const profiles=type==='skill_profile'?cfg.skill_profiles:cfg.mcp_profiles;
     renderProfileForm(type,id,profiles[id],false);
@@ -876,7 +1014,7 @@ function renderResourceForm(type,id,resource,isNew){
   const grid=document.createElement('div');grid.className='fields-grid';grid.appendChild(mkSection(resourceLabel(type)));
   const descBlock=mkBlock(true);descBlock.appendChild(mkLabel('DESCRIPTION'));const desc=document.createElement('input');desc.className='field-input';desc.id='resource-description';desc.value=data.description||'';desc.addEventListener('input',type==='prompt_file'?markPromptDefinitionDirty:markDirty);descBlock.appendChild(desc);grid.appendChild(descBlock);
   if(type==='skill'){
-    [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(true);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
+    [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(false);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
   }else if(type==='mcp'){
     const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){autoResizeTextarea(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);autoResizeTextarea(editor);
   }else{
@@ -1143,14 +1281,12 @@ function renderForm(type,id,p,isNew){
   sss.addEventListener('change',markDirty);
   ssb.appendChild(sss);grid.appendChild(ssb);
 
-  // THINKING / EFFORT は 2 カラム並び (3 列グリッド全幅を取る sub-grid)。
-  // 横幅が select 1 つには十分すぎるが、左右に間延びさせず adjacent に保つために 1/2 ずつに分ける。
-  const teRow=document.createElement('div');
-  requireCapability(teRow,'claude');
-  teRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
+  // THINKING / EFFORT は 3 カラムグリッド内でそれぞれ独立したセルとして並べる
+  // (1 カラム時代の名残で sub-grid を使い 1/2 に分割していたが、3 カラム化で不要になった)
 
   // THINKING セレクト
   const thb=mkBlock(false);
+  requireCapability(thb,'claude');
   thb.appendChild(mkLabel('THINKING（思考モード）'));
   const ths=document.createElement('select');
   ths.className='field-input';ths.id='f-thinking';
@@ -1158,10 +1294,11 @@ function renderForm(type,id,p,isNew){
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
   ths.value=p.thinking||'';
   ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
-  thb.appendChild(ths);teRow.appendChild(thb);
+  thb.appendChild(ths);grid.appendChild(thb);
 
   // EFFORT セレクト
   const efb=mkBlock(false);
+  requireCapability(efb,'claude');
   efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
   const efs=document.createElement('select');
   efs.className='field-input';efs.id='f-effort';
@@ -1169,12 +1306,10 @@ function renderForm(type,id,p,isNew){
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
   efs.value=p.effort||'';
   efs.addEventListener('change',markDirty);
-  efb.appendChild(efs);teRow.appendChild(efb);
+  efb.appendChild(efs);grid.appendChild(efb);
 
-  grid.appendChild(teRow);
-
-  // THINKING BUDGET TOKENS（thinking=enabled のときのみ全幅表示。THINKING/EFFORT 行とは独立）
-  const tbb=mkBlock(true);
+  // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示。THINKING/EFFORT の行とは独立したセルに配置）
+  const tbb=mkBlock(false);
   requireCapability(tbb,'claude');
   tbb.id='thinking-budget-block';
   tbb.appendChild(mkLabel('THINKING BUDGET TOKENS'));
@@ -1407,13 +1542,12 @@ function renderForm(type,id,p,isNew){
   });
   msb.appendChild(mss);msb.appendChild(dl);grid.appendChild(msb);
 
-  // MEMORY CHANNEL / MEMORY SENDER は 2 カラム並び (3 列グリッド全幅を取る sub-grid)
-  const memCsRow=document.createElement('div');
-  requireCapability(memCsRow,'claude');
-  memCsRow.style.cssText='grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px';
+  // MEMORY CHANNEL / MEMORY SENDER は 3 カラムグリッド内でそれぞれ独立したセルとして並べる
+  // (THINKING/EFFORT と同様、1 カラム時代の sub-grid は 3 カラム化で不要)
 
   // MEMORY CHANNEL（fallback 時の channel 値。空欄で f"preset:{model}"）
   const memoryChannelBlock=mkBlock(false);
+  requireCapability(memoryChannelBlock,'claude');
   memoryChannelBlock.classList.add('advanced-card','advanced-collapsed');
   memoryChannelBlock.appendChild(mkLabel('MEMORY CHANNEL（fallback 時の channel; 空欄で preset:<model>）'));
   const memoryChannelInput=document.createElement('input');
@@ -1422,10 +1556,11 @@ function renderForm(type,id,p,isNew){
   memoryChannelInput.value=p.memory_channel||'';
   memoryChannelInput.disabled=true;
   memoryChannelInput.addEventListener('input',markDirty);
-  memoryChannelBlock.appendChild(memoryChannelInput);memCsRow.appendChild(memoryChannelBlock);
+  memoryChannelBlock.appendChild(memoryChannelInput);grid.appendChild(memoryChannelBlock);
 
   // MEMORY SENDER（fallback 時の sender 値。空欄で "default"）
   const memorySenderBlock=mkBlock(false);
+  requireCapability(memorySenderBlock,'claude');
   memorySenderBlock.classList.add('advanced-card','advanced-collapsed');
   memorySenderBlock.appendChild(mkLabel('MEMORY SENDER（fallback 時の sender; 空欄で default）'));
   const memorySenderInput=document.createElement('input');
@@ -1434,9 +1569,7 @@ function renderForm(type,id,p,isNew){
   memorySenderInput.value=p.memory_sender||'';
   memorySenderInput.disabled=true;
   memorySenderInput.addEventListener('input',markDirty);
-  memorySenderBlock.appendChild(memorySenderInput);memCsRow.appendChild(memorySenderBlock);
-
-  grid.appendChild(memCsRow);
+  memorySenderBlock.appendChild(memorySenderInput);grid.appendChild(memorySenderBlock);
 
   // FIXED CONVERSATION KEY（ヘッダなし時の固定キー + Clear ボタン。memory section の最後に配置）
   const fkb=mkBlock(true);
@@ -1535,7 +1668,7 @@ function mkProfileChoices(label,id,profiles,selected){
 }
 
 function mkResourceChoices(label,id,resources,selected,kind){
-  const block=requireCapability(mkBlock(true),'claude');block.appendChild(mkLabel(label));
+  const block=requireCapability(mkBlock(false),'claude');block.appendChild(mkLabel(label));
   const choices=document.createElement('div');choices.id=id;choices.className='list-items';
   const names=Object.keys(resources);
   if(!names.length){
@@ -2070,12 +2203,24 @@ document.getElementById('item-defaults').addEventListener('click',function(){
   if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('defaults','defaults');
 });
-document.getElementById('add-model-btn').addEventListener('click',handleNewModel);
-document.getElementById('add-skill-profile-btn').addEventListener('click',function(){handleNewProfile('skill_profile');});
-document.getElementById('add-mcp-profile-btn').addEventListener('click',function(){handleNewProfile('mcp_profile');});
-document.getElementById('add-skill-btn').addEventListener('click',function(){handleNewResource('skill');});
-document.getElementById('add-mcp-btn').addEventListener('click',function(){handleNewResource('mcp');});
-document.getElementById('add-prompt-file-btn').addEventListener('click',function(){handleNewResource('prompt_file');});
+// セクションヘッダー: クリック / Enter / Space で開閉トグル。
+// 「＋」は stopPropagation して既存の新規作成ハンドラを呼び、かつ対象セクションを展開する
+// (新規作成フォームを開いた文脈でそのセクションが見えている方が自然なため)。
+SIDEBAR_SECTIONS.forEach(function(section){
+  const header=document.getElementById(section.headerId);
+  if(header){
+    header.addEventListener('click',function(){toggleSidebarSection(section.key);});
+    header.addEventListener('keydown',function(e){
+      // 「＋」ボタンからのバブリングを除外 (preventDefault するとボタンの Space 発火が潰れる)
+      if(e.target!==header)return;
+      if(e.key==='Enter'){toggleSidebarSection(section.key);}
+      else if(e.key===' '||e.key==='Spacebar'){e.preventDefault();toggleSidebarSection(section.key);}
+    });
+  }
+  const addBtn=document.getElementById(section.addBtnId);
+  if(addBtn)addBtn.addEventListener('click',function(e){e.stopPropagation();expandSidebarSection(section.key);section.onAdd();});
+});
+applySidebarCollapseState();
 
 // ── Observability handlers (textContent + createElement only) ──
 let obsPollHandle=null;
