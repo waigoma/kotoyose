@@ -242,9 +242,9 @@ body{
 .btn-delete:hover{background:rgba(220,38,38,.12);border-color:var(--red-hi)}
 
 /* ── Fields grid ─────────────────────────────────────── */
-.fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;max-width:1500px;margin:0 auto 72px}
-/* Model 編集は主要項目を常に 2 カラムで見せ、長い CWD だけ全幅を確保する。 */
-.model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-width:1100px}
+.fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}
+/* Model 編集はパネル幅を使い切り、主要項目を 2 カラムで見せ、長い CWD だけ全幅を確保する。 */
+.model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;

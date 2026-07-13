@@ -177,6 +177,8 @@ def test_admin_ui_groups_model_runtime_fields_and_themes_scrollbars(isolated_con
     body = client.get("/admin/ui").text
     assert "model-fields-grid" in body
     assert "grid-template-columns:repeat(2,minmax(0,1fr))" in body
+    assert ".fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}" in body
+    assert "model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}" in body
     assert "grid.appendChild(mkSection('Runtime Defaults'))" in body
     assert "const cb=mkBlock(true);" in body
     assert body.index("mkLabel('BARE モード") < body.index("mkLabel('CWD（作業ディレクトリ）')")
