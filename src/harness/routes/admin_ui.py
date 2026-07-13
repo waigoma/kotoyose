@@ -44,6 +44,13 @@ _HTML = r"""<!DOCTYPE html>
   --amber:     #d97706;
 }
 *{box-sizing:border-box;margin:0;padding:0}
+/* Firefox と WebKit 系で同じ濃色のスクロールトラックを使い、OS 既定の白を露出させない。 */
+*{scrollbar-width:thin;scrollbar-color:var(--text-dim) var(--bg-panel)}
+*::-webkit-scrollbar{width:12px;height:12px}
+*::-webkit-scrollbar-track{background:var(--bg-panel)}
+*::-webkit-scrollbar-thumb{background:var(--text-dim);border:3px solid var(--bg-panel);border-radius:999px}
+*::-webkit-scrollbar-thumb:hover{background:var(--text-lo)}
+*::-webkit-scrollbar-corner{background:var(--bg-panel)}
 body{
   font-family:'Fira Sans',system-ui,sans-serif;
   font-size:14px;
@@ -236,6 +243,8 @@ body{
 
 /* ── Fields grid ─────────────────────────────────────── */
 .fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;max-width:1500px;margin:0 auto 72px}
+/* Model 編集は主要項目を常に 2 カラムで見せ、長い CWD だけ全幅を確保する。 */
+.model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr));max-width:1100px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -251,7 +260,7 @@ body{
 .advanced-card{border-style:dashed}
 .advanced-card.advanced-collapsed{display:none}
 @media (max-width:1280px){.fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.fields-grid{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
+@media (max-width:900px){.fields-grid,.model-fields-grid{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
 /* セクション見出し: 竹割りバー (─── LABEL ──────────) */
 .section-header{
   grid-column:1/-1;
@@ -1232,7 +1241,7 @@ function renderForm(type,id,p,isNew){
   header.appendChild(btnGroup);
 
   const grid=document.createElement('div');
-  grid.className='fields-grid';
+  grid.className='fields-grid model-fields-grid';
 
   // Provider を先に確定すると、後続の候補と設定項目を runtime に合わせて絞り込める。
   grid.appendChild(mkSection('Provider & Model'));
@@ -1272,20 +1281,8 @@ function renderForm(type,id,p,isNew){
   mb.appendChild(mkHelp('候補にない ID も入力できます。候補取得の失敗は保存を妨げません。'));
   grid.appendChild(mb);
 
-  // CWD（行 1 の中央列。長いパスはホバーでフルを表示できる）
-  const cb=mkBlock(false);
-  cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
-  const cwdRow=document.createElement('div');cwdRow.className='field-inline';
-  const ci=document.createElement('input');
-  ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
-  ci.title=ci.value;
-  ci.addEventListener('input',function(){ci.title=ci.value;markDirty();});
-  const cwdBrowse=document.createElement('button');cwdBrowse.className='add-btn';cwdBrowse.textContent='📂';cwdBrowse.title='サーバー上の作業ディレクトリを選択';
-  cwdBrowse.addEventListener('click',function(){openDirectoryBrowser(function(path){ci.value=path;ci.title=path;markDirty();});});
-  cwdRow.appendChild(ci);cwdRow.appendChild(cwdBrowse);cb.appendChild(cwdRow);
-  cb.appendChild(mkHelp('ハーネスサーバー側の作業ディレクトリです。ブラウザを開いている端末のフォルダではありません。'));grid.appendChild(cb);
-
-  // BARE トグル
+  grid.appendChild(mkSection('Runtime Defaults'));
+  // BARE と request ごとの CWD 上書きは実行時の既定動作を決めるため、同じセクションに置く。
   const bb=mkBlock(false);
   requireCapability(bb,'claude');
   bb.appendChild(mkLabel('BARE モード（--bare フラグ）'));
@@ -1309,6 +1306,19 @@ function renderForm(type,id,p,isNew){
   cwdOvOff.className='tbtn'+(!(p.allow_cwd_override)?' active':'');cwdOvOff.id='cwd-ov-off';cwdOvOff.textContent='OFF';
   cwdOvOff.addEventListener('click',function(){setCwdOverride(false);});
   cwdOvTg.appendChild(cwdOvOn);cwdOvTg.appendChild(cwdOvOff);cwdOvb.appendChild(cwdOvTg);grid.appendChild(cwdOvb);
+
+  // 作業ディレクトリは長い path を無理なく読めるよう、トグルの下で全幅にする。
+  const cb=mkBlock(true);
+  cb.appendChild(mkLabel('CWD（作業ディレクトリ）'));
+  const cwdRow=document.createElement('div');cwdRow.className='field-inline';
+  const ci=document.createElement('input');
+  ci.className='field-input';ci.type='text';ci.id='f-cwd';ci.value=p.cwd||'~/harness-workspace';
+  ci.title=ci.value;
+  ci.addEventListener('input',function(){ci.title=ci.value;markDirty();});
+  const cwdBrowse=document.createElement('button');cwdBrowse.className='add-btn';cwdBrowse.textContent='📂';cwdBrowse.title='サーバー上の作業ディレクトリを選択';
+  cwdBrowse.addEventListener('click',function(){openDirectoryBrowser(function(path){ci.value=path;ci.title=path;markDirty();});});
+  cwdRow.appendChild(ci);cwdRow.appendChild(cwdBrowse);cb.appendChild(cwdRow);
+  cb.appendChild(mkHelp('ハーネスサーバー側の作業ディレクトリです。ブラウザを開いている端末のフォルダではありません。'));grid.appendChild(cb);
 
   // CWD ALLOWED ROOTS textarea (allow_cwd_override=true の場合のみ有効)
   // 改行区切りで複数ルートを指定。null の場合は空欄で表示。

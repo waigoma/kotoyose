@@ -110,6 +110,7 @@ vision: |
   - follow-up resolved: `taskhub-coding` / `taskhub-task-agent` を `bare:false + setting_sources:[]` へ移行し、cwd / project (未信頼 worktree スコープ) 設定の遮断を維持したまま researcher 実委譲を解禁。`setting_sources:null` への手戻りは `ModelPreset.require_isolation` バリデータ (admin API 経由も含む) で拒否。
 
 ## Phase 10: 管理 UI と Provider 設定の再設計
+- [x] Model 基本設定の 2 カラム再配置と濃色スクロールバー統一 ✅ 2026-07-13
 - [x] Individual resources 選択 UI の 1 カラム化・追加 picker 改善 ✅ 2026-07-13
 - [x] Provider-first UI と自己説明的な設定メタデータ ✅ 2026-07-11
 - [x] Provider ごとの利用可能 Model discovery と手入力 fallback ✅ 2026-07-11

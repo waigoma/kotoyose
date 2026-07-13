@@ -172,6 +172,18 @@ def test_admin_ui_returns_html(isolated_config):
     assert "loadConfig" in res.text
 
 
+def test_admin_ui_groups_model_runtime_fields_and_themes_scrollbars(isolated_config):
+    """モデルの基本設定は 2 カラム、CWD は全幅で、スクロールバーも濃色テーマに従う。"""
+    body = client.get("/admin/ui").text
+    assert "model-fields-grid" in body
+    assert "grid-template-columns:repeat(2,minmax(0,1fr))" in body
+    assert "grid.appendChild(mkSection('Runtime Defaults'))" in body
+    assert "const cb=mkBlock(true);" in body
+    assert body.index("mkLabel('BARE モード") < body.index("mkLabel('CWD（作業ディレクトリ）')")
+    assert "scrollbar-color:var(--text-dim) var(--bg-panel)" in body
+    assert "::-webkit-scrollbar-thumb" in body
+
+
 def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
     """PM の認証・timeout・権限設定は API/UI round-trip で失われない。"""
     assert client.post("/admin/models", json={
