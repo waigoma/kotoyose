@@ -6,9 +6,11 @@ import pytest
 
 from harness.runtime.codex import (
     CodexRuntimeSession,
+    _codex_mcp_config_entries,
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
+    build_codex_session,
 )
 
 
@@ -59,6 +61,138 @@ def test_build_command_for_resume_uses_exec_subcommand():
     cmd = session._build_command()
     assert "resume" in cmd
     assert cmd[-3:] == ["resume", "thread_abc", "-"]
+
+
+def _config_flags(cmd: list[str]) -> list[str]:
+    """cmd から --config の直後の値 ('key=value' 形式) だけを取り出す。"""
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--config"]
+
+
+def test_build_command_includes_developer_instructions_when_instructions_set():
+    """instructions 設定時は --config developer_instructions=... が追加される。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex", cwd="/tmp/work", instructions="Be terse.",
+    )
+    cmd = session._build_command()
+    assert 'developer_instructions="Be terse."' in _config_flags(cmd)
+
+
+def test_build_command_omits_developer_instructions_when_unset():
+    """instructions 未設定時は従来コマンドと同一 (developer_instructions を追加しない)。"""
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+    cmd = session._build_command()
+    assert not any(flag.startswith("developer_instructions=") for flag in _config_flags(cmd))
+
+
+def test_build_command_includes_stdio_mcp_config_entries():
+    """stdio MCP は --config mcp_servers.<name>.command/args/env の dotted key へ変換される。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        mcp_servers={
+            "tool": {
+                "command": "npx",
+                "args": ["-y", "some-server"],
+                "env": {"API_KEY": "xxx"},
+            }
+        },
+    )
+    flags = _config_flags(session._build_command())
+    assert 'mcp_servers.tool.command="npx"' in flags
+    assert 'mcp_servers.tool.args=["-y", "some-server"]' in flags
+    assert 'mcp_servers.tool.env.API_KEY="xxx"' in flags
+
+
+def test_codex_mcp_config_entries_for_stdio_server():
+    """stdio server: command / args / env / cwd を dotted key に変換する。"""
+    entries = _codex_mcp_config_entries(
+        "tool",
+        {
+            "command": "npx",
+            "args": ["-y", "some-server"],
+            "env": {"API_KEY": "xxx"},
+            "cwd": "/work",
+        },
+    )
+    assert ("mcp_servers.tool.command", '"npx"') in entries
+    assert ("mcp_servers.tool.args", '["-y", "some-server"]') in entries
+    assert ("mcp_servers.tool.env.API_KEY", '"xxx"') in entries
+    assert ("mcp_servers.tool.cwd", '"/work"') in entries
+
+
+def test_codex_mcp_config_entries_for_http_server():
+    """http server: url / headers を dotted key (http_headers.*) に変換する。"""
+    entries = _codex_mcp_config_entries(
+        "remote",
+        {
+            "type": "http",
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": "Bearer xxx"},
+        },
+    )
+    assert ("mcp_servers.remote.url", '"https://example.com/mcp"') in entries
+    assert ("mcp_servers.remote.http_headers.Authorization", '"Bearer xxx"') in entries
+
+
+def test_codex_mcp_config_entries_rejects_sse_type():
+    """sse (codex に相当フラグ無し) は silent ignore せず ValueError。"""
+    with pytest.raises(ValueError, match="sse"):
+        _codex_mcp_config_entries("remote", {"type": "sse", "url": "https://example.com/mcp"})
+
+
+def test_codex_mcp_config_entries_rejects_header_template():
+    """Claude 専用の {{header:...}} テンプレートは codex では未対応として拒否する。"""
+    with pytest.raises(ValueError, match="request header"):
+        _codex_mcp_config_entries(
+            "remote",
+            {
+                "type": "http",
+                "url": "https://example.com/mcp",
+                "headers": {"Authorization": "{{header:x-token}}"},
+            },
+        )
+
+
+def test_build_codex_session_resolves_prompt_files_into_instructions(tmp_path, monkeypatch):
+    """builder: prompt_file_refs で解決した本文を instructions に載せる。"""
+    from harness.config import HarnessConfig, ModelPreset, PromptFileDefinition
+
+    prompt = tmp_path / "role.md"
+    prompt.write_text("You are Codex.", encoding="utf-8")
+    cfg = HarnessConfig(prompt_files={"role": PromptFileDefinition(path=str(prompt))})
+    preset = ModelPreset(provider="codex", cwd=str(tmp_path), prompt_file_refs=["role"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+
+    assert session.instructions == "You are Codex."
+
+
+def test_build_codex_session_resolves_mcp_refs_into_mcp_servers(tmp_path, monkeypatch):
+    """builder: mcp_refs で解決した MCP 設定を mcp_servers に載せる。"""
+    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+
+    cfg = HarnessConfig(mcps={"tool": McpDefinition(server={"command": "some-mcp"})})
+    preset = ModelPreset(provider="codex", cwd=str(tmp_path), mcp_refs=["tool"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+
+    assert session.mcp_servers == {"tool": {"command": "some-mcp"}}
+
+
+def test_build_codex_session_defaults_instructions_to_none_without_prompt_file_refs(tmp_path, monkeypatch):
+    """既存挙動維持: prompt_file_refs 未設定の preset は instructions=None のまま。"""
+    from harness.config import HarnessConfig, ModelPreset
+
+    cfg = HarnessConfig()
+    preset = ModelPreset(provider="codex", cwd=str(tmp_path))
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+
+    assert session.instructions is None
+    assert session.mcp_servers == {}
 
 
 class _FakeStdin:

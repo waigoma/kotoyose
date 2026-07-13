@@ -32,6 +32,10 @@ class CursorRuntimeSession:
     config: dict[str, Any] = field(default_factory=dict)
     session_id: str | None = None
     provider: str = "cursor"
+    # provider 非依存の prompt_file_refs から解決した本文。cursor-agent には
+    # system prompt フラグが無いため、新規会話の初回ターンにだけ前置する
+    # (resume 時は CLI 側が会話状態を保持しているため前置しない)。
+    system_preamble: str | None = None
 
     async def disconnect(self) -> None:
         """CLI は呼び出しごとに終了するため、切断処理は不要。"""
@@ -57,6 +61,10 @@ class CursorRuntimeSession:
 
     async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
         """Cursor Agent の JSON / JSONL / text 出力を OpenAI SSE chunk に変換する。"""
+        # 新規会話 (session_id 未確定) の初回ターンにだけ前置する。resume 済みの
+        # 会話へ毎ターン前置すると同じ instructions が繰り返し注入されてしまう。
+        if self.system_preamble and self.session_id is None:
+            prompt = f"{self.system_preamble}\n\n{prompt}"
         cmd = self._build_command(prompt)
         executable = shutil.which(cmd[0])
         if executable is None:
@@ -180,13 +188,31 @@ class CursorRuntimeSession:
 
 
 def build_cursor_session(preset, cwd_override: str | None, session_id: str | None) -> CursorRuntimeSession:
-    """ModelPreset から CursorRuntimeSession を構築する。"""
+    """ModelPreset から CursorRuntimeSession を構築する。
+
+    prompt_file_refs は初回ターン前置用の system_preamble に解決する。cursor-agent には
+    MCP 起動フラグが無いため、mcp_refs / mcp_servers が設定されていても注入せず、
+    設定ミスに気づけるよう warning ログのみ出す (preset を壊さないよう ValueError にはしない)。
+    """
+    from ..config import get_config, resolve_prompt_texts  # 循環 import 回避のため関数内 import
+
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
+    cfg = get_config()
+    texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
+
+    if preset.mcp_refs or preset.mcp_servers:
+        log.warning(
+            "cursor.mcp_refs_unsupported",
+            mcp_refs=preset.mcp_refs,
+            mcp_servers=list(preset.mcp_servers.keys()),
+        )
+
     return CursorRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
         config=dict(preset.cursor or {}),
         session_id=session_id or None,
+        system_preamble="\n".join(texts) or None,
     )
 
 

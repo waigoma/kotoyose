@@ -130,3 +130,10 @@ vision: |
 - [x] PM token の永続 resume 隔離・v2 identity 移送・Admin clone のレビュー修正 ✅ 2026-07-11
 - [x] 永続 session identity digest 照合と provider preset 切替隔離 ✅ 2026-07-11
 - [x] 非 Claude session の Admin UI 個別表示・削除・active 判定修正 ✅ 2026-07-11
+
+## Phase 12: prompt_file_refs / mcp_refs の provider 横断適用
+- [x] Codex / Cursor / Antigravity provider へ prompt_file_refs / mcp_refs / mcp_servers を適用 ✅ 2026-07-13
+  - related: docs/features/multi-runtime-provider.md
+  - Codex: `prompt_file_refs` → `--config developer_instructions=...`、`mcp_refs`/`mcp_servers` → `--config mcp_servers.<name>.*` (stdio/http)。sse type と `{{header:...}}` は ValueError で拒否
+  - Cursor / Antigravity: `prompt_file_refs` を新規会話の初回ターンにだけ前置 (system prompt フラグが CLI に無いため)。MCP はフラグ不在のため未対応 (warning ログのみ)
+  - config.py に `resolve_prompt_texts()` を切り出し、Claude の `_build_system_prompt()` と共用

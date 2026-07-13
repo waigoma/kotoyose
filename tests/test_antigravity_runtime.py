@@ -9,6 +9,7 @@ from harness.runtime.antigravity import (
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
+    build_antigravity_session,
 )
 
 
@@ -241,3 +242,137 @@ async def test_resolve_timeout_warns_when_config_is_string():
     warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
     assert len(warnings) == 1
     assert warnings[0].get("value") == "600"
+
+
+async def test_stream_prepends_preamble_when_new_conversation(monkeypatch, patch_which):
+    """system_preamble あり + 新規会話 (session_id / conversation / continue いずれも
+    未設定) → prompt の先頭に前置する。"""
+    stdout = _make_reader([b'{"response": "ok"}'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = AntigravityRuntimeSession(
+        model="Gemini 3.5 Flash (High)", cwd="/tmp/work", system_preamble="You are Antigravity.",
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "You are Antigravity.\n\nHello"
+
+
+async def test_stream_omits_preamble_when_session_id_set(monkeypatch, patch_which):
+    """session_id あり (resume) → 前置しない。"""
+    stdout = _make_reader([b'{"response": "ok"}'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = AntigravityRuntimeSession(
+        model=None, cwd="/tmp/work", system_preamble="pre", session_id="conv_abc",
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "Hello"
+
+
+async def test_stream_omits_preamble_when_conversation_configured(monkeypatch, patch_which):
+    """config.conversation あり (固定 conversation 運用) → 前置しない。"""
+    stdout = _make_reader([b'{"response": "ok"}'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = AntigravityRuntimeSession(
+        model=None, cwd="/tmp/work", system_preamble="pre", config={"conversation": "conv_xyz"},
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "Hello"
+
+
+async def test_stream_omits_preamble_when_continue_configured(monkeypatch, patch_which):
+    """config.continue あり → 前置しない。"""
+    stdout = _make_reader([b'{"response": "ok"}'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = AntigravityRuntimeSession(
+        model=None, cwd="/tmp/work", system_preamble="pre", config={"continue": True},
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "Hello"
+
+
+def test_build_antigravity_session_resolves_prompt_files_into_preamble(tmp_path, monkeypatch):
+    """builder: prompt_file_refs で解決した本文を system_preamble に載せる。"""
+    from harness.config import HarnessConfig, ModelPreset, PromptFileDefinition
+
+    prompt = tmp_path / "role.md"
+    prompt.write_text("You are Antigravity.", encoding="utf-8")
+    cfg = HarnessConfig(prompt_files={"role": PromptFileDefinition(path=str(prompt))})
+    preset = ModelPreset(provider="antigravity", cwd=str(tmp_path), prompt_file_refs=["role"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_antigravity_session(preset, None, None)
+
+    assert session.system_preamble == "You are Antigravity."
+
+
+def test_build_antigravity_session_defaults_preamble_to_none_without_prompt_file_refs(tmp_path, monkeypatch):
+    """既存挙動維持: prompt_file_refs 未設定の preset は system_preamble=None のまま。"""
+    from harness.config import HarnessConfig, ModelPreset
+
+    cfg = HarnessConfig()
+    preset = ModelPreset(provider="antigravity", cwd=str(tmp_path))
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_antigravity_session(preset, None, None)
+
+    assert session.system_preamble is None
+
+
+def test_build_antigravity_session_warns_when_mcp_refs_present(tmp_path, monkeypatch):
+    """antigravity は MCP 未対応: mcp_refs が非空なら warning ログのみ出し preset は壊さない。"""
+    from structlog.testing import capture_logs
+
+    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+
+    cfg = HarnessConfig(mcps={"tool": McpDefinition(server={"command": "some-mcp"})})
+    preset = ModelPreset(provider="antigravity", cwd=str(tmp_path), mcp_refs=["tool"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    with capture_logs() as cap:
+        build_antigravity_session(preset, None, None)
+
+    warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
+    assert any(entry.get("event") == "antigravity.mcp_refs_unsupported" for entry in warnings)

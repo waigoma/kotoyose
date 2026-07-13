@@ -18,6 +18,7 @@ from harness.config import (
     ModelPreset,
     PromptFileDefinition,
     SkillDefinition,
+    resolve_prompt_texts,
     save_config,
 )
 
@@ -396,6 +397,28 @@ def test_legacy_system_prompt_files_missing_file_skipped(tmp_path):
         opts = build_options("test-model")
     # append キーなし (空ファイルリスト = スキップ)
     assert "append" not in opts.system_prompt
+
+
+def test_resolve_prompt_texts_reads_files_in_order(tmp_path):
+    """provider 非依存の resolver: 指定順に本文を読み込む。"""
+    a = tmp_path / "a.md"
+    a.write_text("A", encoding="utf-8")
+    b = tmp_path / "b.md"
+    b.write_text("B", encoding="utf-8")
+    assert resolve_prompt_texts([str(a), str(b)]) == ["A", "B"]
+
+
+def test_resolve_prompt_texts_skips_missing_files():
+    """_build_system_prompt と同じ寛容さ: 存在しない file は黙ってスキップする。"""
+    assert resolve_prompt_texts(["/nonexistent/path/file.md"]) == []
+
+
+def test_resolve_prompt_texts_raises_on_non_utf8(tmp_path):
+    """UTF-8 でない file は ValueError で loud に失敗する。"""
+    bad = tmp_path / "bad.md"
+    bad.write_bytes(b"\xff\xfe\x00\x01")
+    with pytest.raises(ValueError, match="UTF-8"):
+        resolve_prompt_texts([str(bad)])
 
 
 def test_legacy_system_prompt_files_migration_preserves_existing_ref_order(tmp_path):

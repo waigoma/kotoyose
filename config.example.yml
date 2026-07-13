@@ -133,6 +133,14 @@ models:
     cwd_allowed_roots:
       - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
       - /tmp/worktrees               # または /tmp/worktrees 配下のみ
+    # prompt_file_refs / mcp_refs は provider 非依存 (config.py の ModelPreset に共通定義)。
+    # codex では以下のように変換される:
+    #   prompt_file_refs → 本文を結合し `--config developer_instructions="..."` として注入
+    #   mcp_refs / mcp_servers → `--config mcp_servers.<name>.command/args/env.*` (stdio) や
+    #                            `--config mcp_servers.<name>.url/http_headers.*` (http) の
+    #                            dotted key に変換して注入。sse type と {{header:...}} は非対応 (リクエスト時エラー)
+    # prompt_file_refs: [taskhub-coding]
+    # mcp_refs: [memory_gateway]
     codex:
       sandbox: workspace-write
       skip_git_repo_check: false
@@ -152,6 +160,10 @@ models:
     cwd_allowed_roots:
       - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
       - /tmp/worktrees               # または /tmp/worktrees 配下のみ
+    # prompt_file_refs は cursor-agent に system prompt フラグが無いため、新規会話の
+    # 初回ターンにだけ本文をユーザー prompt の先頭へ前置する (--resume 済み会話には前置しない)。
+    # mcp_refs / mcp_servers は cursor-agent に MCP 起動フラグが無いため未対応 (設定しても無視され、起動時 warning ログのみ)。
+    # prompt_file_refs: [taskhub-coding]
     cursor:
       output_format: stream-json
       stream_partial_output: true
@@ -196,6 +208,10 @@ models:
     cwd_allowed_roots:
       - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
       - /tmp/worktrees               # または /tmp/worktrees 配下のみ
+    # prompt_file_refs は agy に system prompt フラグが無いため、新規会話 (session_id /
+    # conversation / --continue のいずれも未設定) の初回ターンにだけ本文を前置する。
+    # mcp_refs / mcp_servers は agy に MCP 起動フラグが無いため未対応 (設定しても無視され、起動時 warning ログのみ)。
+    # prompt_file_refs: [taskhub-coding]
     antigravity:
       print_timeout: 5m0s
       dangerously_skip_permissions: false

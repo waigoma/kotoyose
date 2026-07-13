@@ -717,8 +717,20 @@ let modelDiscoveryGeneration=0;
 
 // 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
 const PROVIDER_CAPABILITIES={
-  claude:new Set(['claude']),codex:new Set(['codex']),cursor:new Set(['cursor']),
-  gemini:new Set(['gemini']),antigravity:new Set(['antigravity']),
+  claude:new Set(['claude','prompt-files','mcp']),
+  codex:new Set(['codex','prompt-files','mcp']),
+  cursor:new Set(['cursor','prompt-files']),
+  gemini:new Set(['gemini']),
+  antigravity:new Set(['antigravity','prompt-files']),
+};
+// Provider ごとの Prompt Files / MCP 注入の実現方法。注入経路が CLI ごとに異なる
+// (フラグ / 初回ターン前置 / 設定ファイル自動検出) ため、挙動を選択時に明示する。
+const PROVIDER_NOTES={
+  claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
+  codex:'Prompt Files は --config developer_instructions として、MCP (stdio / http) は --config mcp_servers.* として CLI へ注入します。sse type と {{header:...}} は非対応 (リクエスト時エラー)。',
+  cursor:'Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。MCP は CLI に注入フラグが無く未対応 — workspace の .cursor/mcp.json を cursor-agent が自動検出します。',
+  gemini:'Prompt Files / MCP の注入は未対応。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
+  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
 };
 const FIELD_HELP={
   'PROVIDER':'用途: 実行する SDK / CLI を選択。既定: claude。適用: 全 Provider。注意: 選択により表示項目と Model 候補が切り替わります。',
@@ -733,7 +745,9 @@ const FIELD_HELP={
   'THINKING BUDGET TOKENS':'用途: enabled thinking の token 上限。既定: 未指定。適用: Claude。注意: enabled 時のみ有効です。',
   'DENY':'用途: Claude tool の拒否規則。既定: 空。適用: Claude。注意: pattern は SDK の tool 名に一致させます。',
   'SYSTEM PROMPT FILES':'用途: system prompt に加える file。既定: 空。適用: Claude。注意: サーバー側 path です。',
-  'MCP SERVERS':'用途: preset 内の inline MCP 定義。既定: 空 object。適用: Claude。注意: 個別 MCP resource を推奨します。',
+  'MCPS':'用途: 個別定義した MCP を選んで注入。既定: 未選択。適用: Claude・Codex (Codex は --config mcp_servers.* に変換)。注意: Cursor / Antigravity は MCP 起動フラグが無いため未対応です (設定しても起動時 warning ログのみ)。',
+  'PROMPT FILES':'用途: 個別定義した prompt file を選んで注入。既定: 未選択。適用: Claude (system prompt に追加) / Codex (developer_instructions として注入) / Cursor・Antigravity (新規会話の初回プロンプト先頭に前置)。注意: Cursor / Antigravity は resume した会話には前置されません。',
+  'MCP SERVERS':'用途: preset 内の inline MCP 定義。既定: 空 object。適用: Claude・Codex (Codex は --config mcp_servers.* に変換)。注意: 個別 MCP resource (MCPS) を推奨します。',
   'ADVANCED PROVIDER CONFIG':'用途: Provider 固有の詳細設定。既定: 空。適用: 選択 Provider。注意: JSON schema を維持してください。',
   'MEMORY HOOK':'用途: 廃止済み memory hook の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
   'MEMORY FORCE':'用途: 廃止済み強制記録の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
@@ -1110,6 +1124,7 @@ function renderForm(type,id,p,isNew){
   providerSelect.addEventListener('change',function(){markDirty();loadProviderModels(providerSelect.value);applyProviderVisibility(providerSelect.value);});
   providerBlock.appendChild(providerSelect);grid.appendChild(providerBlock);
   providerBlock.appendChild(mkHelp('最初に実行基盤を選びます。以降は、この Provider で有効な設定だけを表示します。'));
+  const providerNote=mkHelp('');providerNote.id='provider-behavior-note';providerBlock.appendChild(providerNote);
 
   // 候補取得に失敗しても任意 ID を入力できる editable combobox とする。
   const mb=mkBlock(false);
@@ -1338,14 +1353,15 @@ function renderForm(type,id,p,isNew){
   grid.appendChild(db);
 
   // 個別リソースは参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
-  grid.appendChild(requireCapability(mkSection('Individual resources'),'claude'));
-  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill'));
-  grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},'individual MCP'));
-  grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},'individual prompt file'));
+  // セクション見出しは子要素 (SKILLS/MCPS/PROMPT FILES) のいずれかが表示される Provider で出す。
+  grid.appendChild(requireCapability(mkSection('Individual resources'),'claude mcp prompt-files'));
+  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill','claude'));
+  grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},'individual MCP','mcp'));
+  grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},'individual prompt file','prompt-files'));
 
   // 既存 preset との互換性を保つため、inline 定義は Advanced として残す。
   const mcb=mkBlock(true);
-  requireCapability(mcb,'claude');
+  requireCapability(mcb,'mcp');
   mcb.classList.add('advanced-card','advanced-collapsed');
   const mcHead=document.createElement('div');
   mcHead.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px';
@@ -1565,14 +1581,16 @@ function mkSection(text){
   // セクション見出し: 竹割りバー (横線) + 大文字ラベル。grid 全幅を取る
   const d=document.createElement('div');d.className='section-header';d.textContent=text;return d;
 }
+// capability はスペース区切りで複数指定できる (例: 'claude mcp prompt-files')。
+// いずれか 1 つでも現在 Provider の capability set に含まれれば表示する。
 function requireCapability(el,capability){
   el.setAttribute('data-capability',capability);return el;
 }
 let resourceRefs={},resourceKinds={};
 
-function mkResourceChoices(label,id,resources,kind){
+function mkResourceChoices(label,id,resources,kind,capability){
   resourceKinds[id]=kind;
-  const block=requireCapability(mkBlock(true),'claude');block.appendChild(mkLabel(label));
+  const block=requireCapability(mkBlock(true),capability||'claude');block.appendChild(mkLabel(label));
   const choices=document.createElement('div');choices.id=id;choices.className='list-items';block.appendChild(choices);
   const addRow=document.createElement('div');addRow.className='add-row';
   const select=document.createElement('select');select.className='field-input';select.id=id+'-add';
@@ -1712,8 +1730,12 @@ async function loadProviderModels(provider,force){
 
 function applyProviderVisibility(provider){
   const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
+  const note=document.getElementById('provider-behavior-note');
+  if(note)note.textContent=PROVIDER_NOTES[provider]||'';
   document.querySelectorAll('[data-capability]').forEach(function(el){
-    el.classList.toggle('hidden',!capabilities.has(el.getAttribute('data-capability')));
+    const required=el.getAttribute('data-capability').split(' ');
+    const visible=required.some(function(token){return capabilities.has(token);});
+    el.classList.toggle('hidden',!visible);
   });
   document.querySelectorAll('[data-provider-config]').forEach(function(el){
     el.classList.toggle('hidden',el.getAttribute('data-provider-config')!==provider);

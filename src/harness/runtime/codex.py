@@ -12,7 +12,7 @@ import contextlib
 import json
 import os
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,12 @@ class CodexRuntimeSession:
     config: dict[str, Any] = field(default_factory=dict)
     session_id: str | None = None
     provider: str = "codex"
+    # provider 非依存の prompt_file_refs から解決した本文。developer ロールとして
+    # codex に注入する (Claude の system prompt append に相当)。
+    instructions: str | None = None
+    # provider 非依存の mcp_refs / mcp_servers から解決した harness 形式の設定。
+    # _build_command() で --config mcp_servers.<name>.* の dotted key へ変換する。
+    mcp_servers: dict[str, dict] = field(default_factory=dict)
 
     async def disconnect(self) -> None:
         """CLI は呼び出しごとに終了するため、切断処理は不要。"""
@@ -160,6 +166,15 @@ class CodexRuntimeSession:
         for key, value in (self.config.get("config") or {}).items() if isinstance(self.config.get("config"), dict) else []:
             cmd.extend(["--config", f"{key}={_tomlish_value(value)}"])
 
+        if self.instructions:
+            # developer_instructions は codex の TOML config key。--config は値を
+            # TOML として解釈するため、他の config passthrough と同じ _tomlish_value を使う。
+            cmd.extend(["--config", f"developer_instructions={_tomlish_value(self.instructions)}"])
+
+        for name, server in self.mcp_servers.items():
+            for key, value in _codex_mcp_config_entries(name, server):
+                cmd.extend(["--config", f"{key}={value}"])
+
         if self.config.get("skip_git_repo_check"):
             cmd.append("--skip-git-repo-check")
         if self.config.get("ignore_user_config"):
@@ -178,13 +193,24 @@ class CodexRuntimeSession:
 
 
 def build_codex_session(preset, cwd_override: str | None, session_id: str | None) -> CodexRuntimeSession:
-    """ModelPreset から CodexRuntimeSession を構築する。"""
+    """ModelPreset から CodexRuntimeSession を構築する。
+
+    provider 非依存の prompt_file_refs / mcp_refs / mcp_servers を解決して
+    instructions / mcp_servers に載せる (skill_refs/plugins は codex 未対応のため無視)。
+    """
+    from ..config import get_config, resolve_prompt_texts  # 循環 import 回避のため関数内 import
+
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
+    cfg = get_config()
+    texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
+    _, _, mcp_servers = cfg.resolve_resources(preset)
     return CodexRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
         config=dict(preset.codex or {}),
         session_id=session_id or None,
+        instructions="\n".join(texts) or None,
+        mcp_servers=mcp_servers,
     )
 
 
@@ -263,3 +289,69 @@ def _tomlish_value(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     return json.dumps(value, ensure_ascii=False)
+
+
+# Claude 専用の request header 注入テンプレート。codex には解決手段が無いため、
+# silent ignore せず ValueError で気付かせる (config.py の同名マーカーと同じ構文)。
+_HEADER_TEMPLATE_MARKER = "{{header:"
+
+
+def _codex_mcp_config_entries(name: str, server: dict[str, Any]) -> list[tuple[str, str]]:
+    """harness 形式の 1 MCP server 設定を `--config mcp_servers.<name>.*` の dotted
+    key/value 群に変換する。
+
+    stdio (command/args/env/cwd) と http (url/headers) のみ対応。sse や未知の type は
+    codex 側に相当する起動フラグが無いため、silent ignore せず ValueError にする。
+    """
+    for value in _iter_string_values(server):
+        if _HEADER_TEMPLATE_MARKER in value:
+            raise ValueError(
+                f"mcp_servers['{name}']: codex provider は request header 注入 "
+                "({{header:...}}) に未対応です"
+            )
+
+    prefix = f"mcp_servers.{name}"
+    stype = server.get("type") or ("stdio" if "command" in server else None)
+    entries: list[tuple[str, str]] = []
+
+    if stype == "stdio":
+        command = server.get("command")
+        if isinstance(command, str) and command:
+            entries.append((f"{prefix}.command", _tomlish_value(command)))
+        args = server.get("args")
+        if isinstance(args, list):
+            entries.append((f"{prefix}.args", _tomlish_value(args)))
+        env = server.get("env")
+        if isinstance(env, dict):
+            for key, value in env.items():
+                entries.append((f"{prefix}.env.{key}", _tomlish_value(value)))
+        cwd = server.get("cwd")
+        if isinstance(cwd, str) and cwd:
+            entries.append((f"{prefix}.cwd", _tomlish_value(cwd)))
+    elif stype == "http":
+        url = server.get("url")
+        if isinstance(url, str) and url:
+            entries.append((f"{prefix}.url", _tomlish_value(url)))
+        headers = server.get("headers")
+        if isinstance(headers, dict):
+            for key, value in headers.items():
+                entries.append((f"{prefix}.http_headers.{key}", _tomlish_value(value)))
+    else:
+        raise ValueError(
+            f"codex provider は mcp_servers['{name}'].type={stype!r} に対応していません"
+            " (対応: stdio, http)"
+        )
+
+    return entries
+
+
+def _iter_string_values(value: Any) -> Iterator[str]:
+    """dict/list 内の文字列値を再帰的に列挙する ({{header:...}} 検出用)。"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_string_values(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _iter_string_values(v)

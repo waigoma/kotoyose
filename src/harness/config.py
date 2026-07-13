@@ -629,18 +629,30 @@ def save_config(cfg: HarnessConfig) -> None:
     _config = validated
 
 
-def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
-    """prompt file の内容を append した SystemPromptPreset を組み立てる。"""
-    append_parts: list[str] = []
+def resolve_prompt_texts(files: list[str]) -> list[str]:
+    """prompt file 群の本文を読み込む。
+
+    provider 非依存 (Claude の system prompt append / Codex の developer_instructions /
+    Cursor・Antigravity の初回ターン前置で共用する)。存在しないファイルは黙ってスキップする
+    (_build_system_prompt と同じ寛容さ — system_prompt_files 時代からの既存挙動を維持)。
+    UTF-8 でなければ ValueError で loud に失敗させる。
+    """
+    texts: list[str] = []
     for path in files:
         p = Path(path)
         if p.exists():
             try:
-                append_parts.append(p.read_text(encoding="utf-8"))
+                texts.append(p.read_text(encoding="utf-8"))
             except UnicodeDecodeError as e:
                 raise ValueError(
                     f"prompt file '{p}' は UTF-8 でエンコードされていません: {e}"
                 ) from e
+    return texts
+
+
+def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
+    """prompt file の内容を append した SystemPromptPreset を組み立てる。"""
+    append_parts = resolve_prompt_texts(files)
 
     preset: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}
     if append_parts:

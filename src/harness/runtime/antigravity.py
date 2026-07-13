@@ -33,6 +33,10 @@ class AntigravityRuntimeSession:
     config: dict[str, Any] = field(default_factory=dict)
     session_id: str | None = None
     provider: str = "antigravity"
+    # provider 非依存の prompt_file_refs から解決した本文。agy には system prompt
+    # フラグが無いため、新規会話の初回ターンにだけ前置する (resume 系はどれか
+    # 1 つでも設定されていれば継続会話とみなし前置しない)。
+    system_preamble: str | None = None
 
     async def disconnect(self) -> None:
         """CLI は呼び出しごとに終了するため、切断処理は不要。"""
@@ -58,6 +62,16 @@ class AntigravityRuntimeSession:
 
     async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
         """Antigravity CLI の text / JSON 出力を OpenAI SSE chunk に変換する。"""
+        # 新規会話 (session_id / conversation config / continue のいずれも未設定) の
+        # 初回ターンにだけ前置する。継続会話へ毎ターン前置すると同じ instructions が
+        # 繰り返し注入されてしまう。
+        is_new_conversation = (
+            self.session_id is None
+            and _configured_session_id(self.config) is None
+            and not self.config.get("continue")
+        )
+        if self.system_preamble and is_new_conversation:
+            prompt = f"{self.system_preamble}\n\n{prompt}"
         cmd = self._build_command(prompt)
         executable = shutil.which(cmd[0])
         if executable is None:
@@ -189,13 +203,31 @@ class AntigravityRuntimeSession:
 
 
 def build_antigravity_session(preset, cwd_override: str | None, session_id: str | None) -> AntigravityRuntimeSession:
-    """ModelPreset から AntigravityRuntimeSession を構築する。"""
+    """ModelPreset から AntigravityRuntimeSession を構築する。
+
+    prompt_file_refs は初回ターン前置用の system_preamble に解決する。agy には
+    MCP 起動フラグが無いため、mcp_refs / mcp_servers が設定されていても注入せず、
+    設定ミスに気づけるよう warning ログのみ出す (preset を壊さないよう ValueError にはしない)。
+    """
+    from ..config import get_config, resolve_prompt_texts  # 循環 import 回避のため関数内 import
+
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
+    cfg = get_config()
+    texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
+
+    if preset.mcp_refs or preset.mcp_servers:
+        log.warning(
+            "antigravity.mcp_refs_unsupported",
+            mcp_refs=preset.mcp_refs,
+            mcp_servers=list(preset.mcp_servers.keys()),
+        )
+
     return AntigravityRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
         config=dict(preset.antigravity or {}),
         session_id=session_id or None,
+        system_preamble="\n".join(texts) or None,
     )
 
 

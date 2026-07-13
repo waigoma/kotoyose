@@ -9,6 +9,7 @@ from harness.runtime.cursor import (
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
+    build_cursor_session,
 )
 
 
@@ -196,3 +197,115 @@ async def test_stream_times_out_and_kills_process(monkeypatch, patch_which):
             pass
 
     assert fake_proc.kill_called is True
+
+
+async def test_stream_prepends_preamble_when_new_conversation(monkeypatch, patch_which):
+    """system_preamble あり + session_id None (新規会話) → prompt の先頭に前置する。"""
+    stdout = _make_reader([b'{"type": "delta", "delta": "ok"}\n'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = CursorRuntimeSession(
+        model="gpt-5.1", cwd="/tmp/work", system_preamble="You are helpful.",
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "You are helpful.\n\nHello"
+
+
+async def test_stream_omits_preamble_when_resuming(monkeypatch, patch_which):
+    """system_preamble あり + session_id あり (resume) → 前置しない。"""
+    stdout = _make_reader([b'{"type": "delta", "delta": "ok"}\n'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = CursorRuntimeSession(
+        model="gpt-5.1",
+        cwd="/tmp/work",
+        system_preamble="You are helpful.",
+        session_id="chat_abc",
+    )
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "Hello"
+
+
+async def test_stream_no_change_when_preamble_none(monkeypatch, patch_which):
+    """system_preamble 未設定 → prompt は変化しない (既存挙動維持)。"""
+    stdout = _make_reader([b'{"type": "delta", "delta": "ok"}\n'])
+    stderr = _make_reader([])
+    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+    captured: dict[str, tuple] = {}
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        captured["cmd"] = args
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    session = CursorRuntimeSession(model="gpt-5.1", cwd="/tmp/work")
+    async for _ in session.stream("Hello"):
+        pass
+
+    assert captured["cmd"][-1] == "Hello"
+
+
+def test_build_cursor_session_resolves_prompt_files_into_preamble(tmp_path, monkeypatch):
+    """builder: prompt_file_refs で解決した本文を system_preamble に載せる。"""
+    from harness.config import HarnessConfig, ModelPreset, PromptFileDefinition
+
+    prompt = tmp_path / "role.md"
+    prompt.write_text("You are Cursor.", encoding="utf-8")
+    cfg = HarnessConfig(prompt_files={"role": PromptFileDefinition(path=str(prompt))})
+    preset = ModelPreset(provider="cursor", cwd=str(tmp_path), prompt_file_refs=["role"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_cursor_session(preset, None, None)
+
+    assert session.system_preamble == "You are Cursor."
+
+
+def test_build_cursor_session_defaults_preamble_to_none_without_prompt_file_refs(tmp_path, monkeypatch):
+    """既存挙動維持: prompt_file_refs 未設定の preset は system_preamble=None のまま。"""
+    from harness.config import HarnessConfig, ModelPreset
+
+    cfg = HarnessConfig()
+    preset = ModelPreset(provider="cursor", cwd=str(tmp_path))
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_cursor_session(preset, None, None)
+
+    assert session.system_preamble is None
+
+
+def test_build_cursor_session_warns_when_mcp_refs_present(tmp_path, monkeypatch):
+    """cursor は MCP 未対応: mcp_refs が非空なら warning ログのみ出し preset は壊さない。"""
+    from structlog.testing import capture_logs
+
+    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+
+    cfg = HarnessConfig(mcps={"tool": McpDefinition(server={"command": "some-mcp"})})
+    preset = ModelPreset(provider="cursor", cwd=str(tmp_path), mcp_refs=["tool"])
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    with capture_logs() as cap:
+        build_cursor_session(preset, None, None)
+
+    warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
+    assert any(entry.get("event") == "cursor.mcp_refs_unsupported" for entry in warnings)
