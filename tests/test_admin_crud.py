@@ -309,6 +309,11 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "resource-plugin" in body
     assert "resource-skill" in body
     assert "resource-server" in body
+    assert "mcp-server-editor" in body
+    assert "resizeMcpServerEditor(editor)" in body
+    assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in body
+    assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in body
+    assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in body
     assert "本文を保存" in body
     assert "定義を保存" in body
     assert "promptDefaultPath" in body

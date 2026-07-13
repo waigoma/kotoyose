@@ -367,6 +367,7 @@ body{
 
 /* ── Textarea ────────────────────────────────────────── */
 textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:hidden}
+textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}
 
 /* ── Status bar ──────────────────────────────────────── */
 .statusbar{
@@ -973,12 +974,15 @@ function renderResourceForm(type,id,resource,isNew){
   if(type==='skill'){
     [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(false);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
   }else if(type==='mcp'){
-    const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){autoResizeTextarea(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);autoResizeTextarea(editor);
+    const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);
   }else{
     const pathBlock=mkBlock(true);pathBlock.appendChild(mkLabel('MANAGED PATH'));const path=document.createElement('input');path.className='field-input';path.id='resource-path';path.value=data.path||promptDefaultPath(isNew?'':id);path.dataset.edited=isNew?'':'true';path.addEventListener('input',function(){path.dataset.edited='true';markPromptDefinitionDirty();});pathBlock.appendChild(path);pathBlock.appendChild(mkHelp('本文保存先。外部 path は backend が拒否します。'));grid.appendChild(pathBlock);
     const contentBlock=mkBlock(true);contentBlock.appendChild(mkLabel('CONTENT'));const content=document.createElement('textarea');content.className='field-input';content.id='resource-content';content.placeholder='prompt の本文';content.value=data.content||'';content.addEventListener('input',function(){autoResizeTextarea(content);markPromptContentDirty();promptContentStale=false;});contentBlock.appendChild(content);const status=document.createElement('div');status.className='field-help';status.id='prompt-content-status';status.textContent='本文を保存すると backend の managed path へ送信します。外部 path は backend に拒否されます。';contentBlock.appendChild(status);grid.appendChild(contentBlock);autoResizeTextarea(content);
   }
-  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);clearDirty();
+  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);
+  // 接続後でなければ scrollHeight を正しく読めないため、MCP JSON はここで表示量を確定する。
+  if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'));
+  clearDirty();
   if(type==='prompt_file'&&!isNew)loadPromptContent(id);
 }
 
@@ -1535,6 +1539,17 @@ function autoResizeTextarea(el){
   el.style.height='auto';
   // 余白 (padding/border) 込みで合わせる
   el.style.height=(el.scrollHeight+2)+'px';
+}
+
+// MCP JSON は長い認証・接続設定を扱うため、画面を押し流さず textarea 内で閲覧できる上限を設ける。
+function resizeMcpServerEditor(el){
+  if(!el)return;
+  const minHeight=320;
+  const maxHeight=Math.max(minHeight,Math.floor(window.innerHeight*.65));
+  el.style.height='auto';
+  const contentHeight=el.scrollHeight+2;
+  el.style.height=Math.max(minHeight,Math.min(contentHeight,maxHeight))+'px';
+  el.style.overflowY=contentHeight>maxHeight?'auto':'hidden';
 }
 
 // thinking=enabled のときのみ THINKING BUDGET TOKENS ブロックを表示する
