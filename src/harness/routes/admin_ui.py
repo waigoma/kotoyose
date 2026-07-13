@@ -851,7 +851,7 @@ let modelDiscoveryGeneration=0;
 const PROVIDER_CAPABILITIES={
   claude:new Set(['claude','prompt-files','mcp']),
   codex:new Set(['codex','prompt-files','mcp']),
-  cursor:new Set(['cursor','prompt-files']),
+  cursor:new Set(['cursor','prompt-files','mcp']),
   gemini:new Set(['gemini']),
   antigravity:new Set(['antigravity','prompt-files']),
 };
@@ -860,7 +860,7 @@ const PROVIDER_CAPABILITIES={
 const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
   codex:'Prompt Files は --config developer_instructions として、MCP (stdio / http) は --config mcp_servers.* として CLI へ注入します。sse type と {{header:...}} は非対応 (リクエスト時エラー)。',
-  cursor:'Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。MCP は CLI に注入フラグが無く未対応 — workspace の .cursor/mcp.json を cursor-agent が自動検出します。',
+  cursor:'MCP (stdio / http / sse) は SDK の mcp_servers へ注入します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。',
   gemini:'Prompt Files / MCP の注入は未対応。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
 };

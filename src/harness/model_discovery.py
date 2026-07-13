@@ -1,13 +1,16 @@
 """Provider ごとの利用可能モデル候補を安全に収集する。"""
 
 import asyncio
+import contextlib
 import json
+import os
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+from cursor_sdk import AsyncClient, AsyncCursor
 
 from .config import _build_auth_env
 
@@ -17,7 +20,6 @@ READ_CHUNK_BYTES = 64 * 1024
 ANTHROPIC_API_VERSION = "2023-06-01"
 CODEX_MODELS_CACHE_DISPLAY_PATH = "~/.codex/models_cache.json"
 CLI_COMMANDS = {
-    "cursor": ("cursor-agent", "models"),
     "antigravity": ("agy", "models"),
 }
 BUNDLED_CATALOGS = {
@@ -46,7 +48,7 @@ BUNDLED_CATALOGS = {
         "gemini-2.5-flash",
     ],
 }
-SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS)
+SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS) | {"cursor"}
 
 log = structlog.get_logger()
 
@@ -384,6 +386,46 @@ async def _discover_codex_models() -> dict[str, Any]:
     return _response("codex", models, CODEX_MODELS_CACHE_DISPLAY_PATH)
 
 
+async def _discover_cursor_models() -> dict[str, Any]:
+    """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
+    source = "cursor-sdk"
+    if not os.environ.get("CURSOR_API_KEY"):
+        log.warning("admin.model_discovery.cursor.failed", error_code="authentication_missing")
+        return _response(
+            "cursor", [], source,
+            "CURSOR_API_KEY が未設定です。Model ID を手入力してください。",
+            "authentication_missing",
+        )
+
+    client = None
+    try:
+        async with asyncio.timeout(DISCOVERY_TIMEOUT_SECONDS):
+            client = await AsyncClient.launch_bridge()
+            sdk_models = await AsyncCursor.models.list(client=client)
+    except TimeoutError:
+        log.warning("admin.model_discovery.cursor.failed", error_code="timeout")
+        return _response(
+            "cursor", [], source,
+            "モデル一覧の取得が timeout しました。Model ID を手入力してください。",
+            "timeout",
+        )
+    except Exception as exc:
+        log.warning("admin.model_discovery.cursor.failed", error=str(exc), error_code="spawn_failed")
+        return _response(
+            "cursor", [], source,
+            "モデル一覧を取得できませんでした。Model ID を手入力してください。",
+            "spawn_failed",
+        )
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.aclose()
+
+    models = [model.id for model in sdk_models if model.id]
+    warning = None if models else "モデル候補がありません。Model ID を手入力してください。"
+    return _response("cursor", models, source, warning, None if models else "empty_result")
+
+
 async def discover_models(provider: str) -> dict[str, Any]:
     """Provider の model 候補を返し、取得障害は警告へ変換する。
 
@@ -403,6 +445,8 @@ async def discover_models(provider: str) -> dict[str, Any]:
         return await _discover_claude_models()
     if provider == "codex":
         return await _discover_codex_models()
+    if provider == "cursor":
+        return await _discover_cursor_models()
 
     command = CLI_COMMANDS.get(provider)
     if command is None:

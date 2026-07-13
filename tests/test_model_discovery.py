@@ -49,20 +49,33 @@ def isolated_config(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_discover_cursor_models_from_json(monkeypatch):
-    """Cursor CLI の JSON 出力から候補と取得元を返す。"""
+    """Cursor SDK の SDKModel.id から候補と取得元を返す。"""
 
-    async def fake_run(*command):
-        assert command == ("cursor-agent", "models")
-        return 0, b'{"models":[{"id":"cursor-fast"},"cursor-smart"]}', b""
+    class FakeClient:
+        closed = False
 
-    monkeypatch.setattr("harness.model_discovery._run_command", fake_run)
+        async def aclose(self):
+            self.closed = True
+
+    client = FakeClient()
+
+    async def fake_launch_bridge():
+        return client
+
+    async def fake_list(*, client):
+        return [type("Model", (), {"id": "cursor-fast"})(), type("Model", (), {"id": "cursor-smart"})()]
+
+    monkeypatch.setenv("CURSOR_API_KEY", "test")
+    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
 
     result = await discover_models("cursor")
 
     assert result["models"] == ["cursor-fast", "cursor-smart"]
-    assert result["source"] == "cursor-agent models"
+    assert result["source"] == "cursor-sdk"
     assert result["warning"] is None
     assert result["error_code"] is None
+    assert client.closed is True
     datetime.fromisoformat(result["fetched_at"].replace("Z", "+00:00"))
 
 
@@ -86,19 +99,32 @@ async def test_discover_models_command_failure_is_warning(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_discover_models_timeout_is_warning(monkeypatch):
-    """CLI timeout を API error にせず手入力 fallback へ変換する。"""
+async def test_discover_cursor_models_timeout_is_warning(monkeypatch):
+    """SDK timeout を API error にせず手入力 fallback へ変換する。"""
 
-    async def timed_out(*command):
+    async def timed_out():
         raise TimeoutError
 
-    monkeypatch.setattr("harness.model_discovery._run_command", timed_out)
+    monkeypatch.setenv("CURSOR_API_KEY", "test")
+    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", timed_out)
 
     result = await discover_models("cursor")
 
     assert result["models"] == []
     assert "timeout" in result["warning"]
     assert result["error_code"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_discover_cursor_models_without_api_key_is_warning(monkeypatch):
+    """Cursor SDK の認証キー未設定も手入力可能な degraded response にする。"""
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+
+    result = await discover_models("cursor")
+
+    assert result["models"] == []
+    assert "CURSOR_API_KEY" in result["warning"]
+    assert result["error_code"] == "authentication_missing"
 
 
 @pytest.mark.asyncio
