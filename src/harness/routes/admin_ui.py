@@ -352,6 +352,125 @@ body{
 }
 .list-x:hover{color:var(--red-hi)}
 
+/* ── 個別 resource 選択 UI ──────────────────────────── */
+.resource-choice-block{align-self:start;padding:12px 14px}
+.resource-selection{
+  background:rgba(88,166,255,.045);
+  border:1px solid rgba(88,166,255,.2);
+  border-radius:6px;
+  padding:8px;
+  margin-bottom:10px;
+}
+.resource-selection-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-bottom:7px;
+  color:var(--text-lo);
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.04em;
+}
+.resource-selection-count{
+  min-width:22px;
+  padding:1px 7px;
+  border-radius:10px;
+  background:rgba(88,166,255,.14);
+  color:var(--blue-hi);
+  font-family:'Fira Code',monospace;
+  text-align:center;
+}
+.resource-selected-list{display:flex;flex-direction:column;gap:5px}
+.resource-selected-item{
+  display:flex;
+  align-items:center;
+  min-width:0;
+  gap:6px;
+  padding:6px 7px 6px 9px;
+  border:1px solid var(--border);
+  border-radius:5px;
+  background:var(--bg-card);
+}
+.resource-selected-copy{flex:1;min-width:0}
+.resource-selected-name{
+  overflow:hidden;
+  color:var(--text-hi);
+  font-family:'Fira Code','Fira Mono',monospace;
+  font-size:12px;
+  font-weight:500;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.resource-selected-description{
+  overflow:hidden;
+  margin-top:1px;
+  color:var(--text-dim);
+  font-size:11px;
+  line-height:1.35;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.resource-selected-empty{color:var(--text-dim);font-size:12px;padding:2px 1px}
+.resource-remove{
+  width:26px;
+  height:26px;
+  padding:0;
+  border:1px solid transparent;
+  border-radius:5px;
+}
+.resource-remove:hover{background:rgba(220,38,38,.12);border-color:rgba(248,81,73,.3)}
+.resource-add-picker{position:relative;width:100%}
+.resource-add-trigger{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  padding:6px 10px;
+  border:1px solid transparent;
+  border-radius:6px;
+  color:var(--blue-hi);
+  font-size:12px;
+  font-weight:600;
+  cursor:pointer;
+  list-style:none;
+  transition:background .12s,border-color .12s,color .12s;
+}
+.resource-add-trigger::-webkit-details-marker{display:none}
+.resource-add-trigger::after{content:'▾';font-size:9px;transition:transform .12s}
+.resource-add-trigger:hover{background:rgba(88,166,255,.08);border-color:rgba(88,166,255,.28)}
+.resource-add-trigger:focus-visible{outline:2px solid var(--border-hi);outline-offset:2px}
+.resource-add-picker[open] .resource-add-trigger{background:rgba(88,166,255,.1);border-color:rgba(88,166,255,.35)}
+.resource-add-picker[open] .resource-add-trigger::after{transform:rotate(180deg)}
+.resource-add-picker[data-disabled='true'] .resource-add-trigger{color:var(--text-dim);cursor:not-allowed}
+.resource-add-picker[data-disabled='true'] .resource-add-trigger::after{display:none}
+.resource-picker-panel{
+  position:absolute;
+  z-index:20;
+  top:calc(100% + 5px);
+  left:0;
+  width:min(520px,100%);
+  padding:9px;
+  border:1px solid var(--border-hi);
+  border-radius:8px;
+  background:var(--bg-panel);
+  box-shadow:0 12px 32px rgba(0,0,0,.45);
+}
+.resource-picker-search{margin-bottom:7px}
+.resource-picker-options{display:flex;flex-direction:column;gap:4px;max-height:260px;overflow-y:auto}
+.resource-picker-option{
+  width:100%;
+  padding:7px 9px;
+  border:1px solid transparent;
+  border-radius:6px;
+  background:transparent;
+  color:var(--text-md);
+  text-align:left;
+  cursor:pointer;
+}
+.resource-picker-option:hover,.resource-picker-option:focus-visible{outline:none;background:rgba(88,166,255,.1);border-color:rgba(88,166,255,.3)}
+.resource-picker-option-name{color:var(--text-hi);font-family:'Fira Code','Fira Mono',monospace;font-size:12px;font-weight:500}
+.resource-picker-option-description{margin-top:1px;color:var(--text-dim);font-size:11px;line-height:1.35}
+.resource-picker-empty{padding:10px 8px;color:var(--text-dim);font-size:12px;text-align:center}
+
 /* ── Add row ─────────────────────────────────────────── */
 .add-row{display:flex;gap:6px}
 .add-row .field-input{flex:1}
@@ -1594,18 +1713,26 @@ let resourceRefs={},resourceKinds={};
 
 function mkResourceChoices(label,id,resources,kind,capability){
   resourceKinds[id]=kind;
-  const block=requireCapability(mkBlock(true),capability||'claude');block.appendChild(mkLabel(label));
-  const choices=document.createElement('div');choices.id=id;choices.className='list-items';block.appendChild(choices);
-  const addRow=document.createElement('div');addRow.className='add-row';
-  const select=document.createElement('select');select.className='field-input';select.id=id+'-add';
-  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='追加する '+kind+' を選択…';select.appendChild(placeholder);
-  Object.keys(resources).forEach(function(name){
-    const resource=resources[name]||{};
-    const option=document.createElement('option');option.value=name;option.textContent=name+(resource.description?' — '+resource.description:'');select.appendChild(option);
+  const block=requireCapability(mkBlock(true),capability||'claude');block.classList.add('resource-choice-block');block.appendChild(mkLabel(label));
+  const selection=document.createElement('div');selection.className='resource-selection';
+  const selectionHeader=document.createElement('div');selectionHeader.className='resource-selection-header';
+  const selectionLabel=document.createElement('span');selectionLabel.textContent='設定済み';
+  const selectionCount=document.createElement('span');selectionCount.className='resource-selection-count';selectionCount.id=id+'-count';selectionCount.setAttribute('aria-label','設定済み件数');
+  selectionHeader.appendChild(selectionLabel);selectionHeader.appendChild(selectionCount);selection.appendChild(selectionHeader);
+  const choices=document.createElement('div');choices.id=id;choices.className='resource-selected-list';choices.setAttribute('role','list');selection.appendChild(choices);block.appendChild(selection);
+  const picker=document.createElement('details');picker.className='resource-add-picker';picker.id=id+'-picker';
+  const trigger=document.createElement('summary');trigger.className='resource-add-trigger';trigger.textContent='+ '+kind+' を追加';picker.appendChild(trigger);
+  const panel=document.createElement('div');panel.className='resource-picker-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',kind+' の追加候補');
+  const search=document.createElement('input');search.className='field-input resource-picker-search';search.type='search';search.placeholder='名前または説明を検索…';search.setAttribute('aria-label',kind+' を検索');panel.appendChild(search);
+  const options=document.createElement('div');options.className='resource-picker-options';panel.appendChild(options);picker.appendChild(panel);block.appendChild(picker);
+  trigger.addEventListener('click',function(event){if(picker.dataset.disabled==='true')event.preventDefault();});
+  picker.addEventListener('toggle',function(){
+    if(!picker.open)return;
+    document.querySelectorAll('.resource-add-picker[open]').forEach(function(other){if(other!==picker)other.open=false;});
+    search.value='';renderResourcePickerOptions(id,resources,'',picker);requestAnimationFrame(function(){search.focus();});
   });
-  select.addEventListener('change',function(){addResourceRef(id,resources,select.value);select.value='';});
-  addRow.appendChild(select);block.appendChild(addRow);
-  block.appendChild(mkHelp('ドロップダウンから追加した '+kind+' だけをこの Model へ注入します。'));renderResourceChoices(id,resources,kind,choices);return block;
+  search.addEventListener('input',function(){renderResourcePickerOptions(id,resources,search.value,picker);});
+  renderResourceChoices(id,resources,kind,choices);return block;
 }
 
 function addResourceRef(id,resources,name){
@@ -1617,26 +1744,74 @@ function removeResourceRef(id,resources,index){
   resourceRefs[id].splice(index,1);renderResourceChoices(id,resources);markDirty();
 }
 
+function renderResourcePickerOptions(id,resources,query,pickerEl){
+  const picker=pickerEl||document.getElementById(id+'-picker');
+  if(!picker)return;
+  const options=picker.querySelector('.resource-picker-options');
+  while(options.firstChild)options.removeChild(options.firstChild);
+  const selected=resourceRefs[id]||[];
+  const needle=(query||'').trim().toLowerCase();
+  const available=Object.keys(resources).filter(function(name){
+    if(selected.includes(name))return false;
+    const description=(resources[name]||{}).description||'';
+    return !needle||(name+' '+description).toLowerCase().includes(needle);
+  });
+  if(!available.length){
+    const empty=document.createElement('div');empty.className='resource-picker-empty';empty.textContent=needle?'一致する候補はありません':'追加できる resource はありません';options.appendChild(empty);return;
+  }
+  available.forEach(function(name){
+    const resource=resources[name]||{};
+    const option=document.createElement('button');option.className='resource-picker-option';option.type='button';
+    const nameEl=document.createElement('div');nameEl.className='resource-picker-option-name';nameEl.textContent=name;option.appendChild(nameEl);
+    if(resource.description){const description=document.createElement('div');description.className='resource-picker-option-description';description.textContent=resource.description;option.appendChild(description);}
+    option.addEventListener('click',function(){addResourceRef(id,resources,name);picker.open=false;picker.querySelector('.resource-add-trigger').focus();});
+    options.appendChild(option);
+  });
+}
+
 function renderResourceChoices(id,resources,kind,choicesEl){
   const choices=choicesEl||document.getElementById(id);
   if(!choices)return;
   while(choices.firstChild)choices.removeChild(choices.firstChild);
   const selected=resourceRefs[id]||[];
+  const block=choices.closest('.resource-choice-block');
+  const count=block?block.querySelector('.resource-selection-count'):null;if(count)count.textContent=String(selected.length);
+  const picker=block?block.querySelector('.resource-add-picker'):null;
+  if(picker){
+    // 設定済み resource の重複選択を防ぎ、全件追加後は picker を開けないことを明示する。
+    const available=Object.keys(resources).some(function(name){return !selected.includes(name);});
+    const trigger=picker.querySelector('.resource-add-trigger');const resourceKind=kind||resourceKinds[id]||'resource';
+    picker.dataset.disabled=String(!available);trigger.setAttribute('aria-disabled',String(!available));trigger.textContent=available?'+ '+resourceKind+' を追加':'追加候補なし';
+    if(!available)picker.open=false;
+    renderResourcePickerOptions(id,resources,'',picker);
+  }
   if(!selected.length){
-    const empty=document.createElement('div');empty.className='field-help';empty.textContent='選択済み '+(kind||resourceKinds[id]||'resource')+' はありません。';choices.appendChild(empty);return;
+    const empty=document.createElement('div');empty.className='resource-selected-empty';empty.textContent='まだ設定されていません';choices.appendChild(empty);return;
   }
   selected.forEach(function(name,index){
     const resource=resources[name]||{};
-    const row=document.createElement('div');row.className='list-item-row';
-    const input=document.createElement('input');input.className='field-input';input.type='text';input.value=name+(resource.description?' — '+resource.description:'');input.readOnly=true;
-    const remove=document.createElement('button');remove.className='list-x';remove.textContent='×';remove.title='削除';remove.addEventListener('click',function(){removeResourceRef(id,resources,index);});
-    row.appendChild(input);row.appendChild(remove);choices.appendChild(row);
+    const row=document.createElement('div');row.className='resource-selected-item';row.setAttribute('role','listitem');
+    const copy=document.createElement('div');copy.className='resource-selected-copy';
+    const nameEl=document.createElement('div');nameEl.className='resource-selected-name';nameEl.textContent=name;nameEl.title=name;copy.appendChild(nameEl);
+    if(resource.description){const description=document.createElement('div');description.className='resource-selected-description';description.textContent=resource.description;description.title=resource.description;copy.appendChild(description);}
+    const remove=document.createElement('button');remove.className='list-x resource-remove';remove.type='button';remove.textContent='×';remove.title='設定から外す';remove.setAttribute('aria-label',name+' を設定から外す');remove.addEventListener('click',function(){removeResourceRef(id,resources,index);});
+    row.appendChild(copy);row.appendChild(remove);choices.appendChild(row);
   });
 }
 
 function collectSelectedResources(id){
   return (resourceRefs[id]||[]).slice();
 }
+
+// Dropdown らしい light dismiss を補い、編集フォーム上へ開いた panel を残さない。
+document.addEventListener('click',function(event){
+  if(event.target.closest('.resource-add-picker'))return;
+  document.querySelectorAll('.resource-add-picker[open]').forEach(function(picker){picker.open=false;});
+});
+document.addEventListener('keydown',function(event){
+  if(event.key!=='Escape')return;
+  document.querySelectorAll('.resource-add-picker[open]').forEach(function(picker){picker.open=false;picker.querySelector('.resource-add-trigger').focus();});
+});
 
 function setMemEnabled(v){
   const on=document.getElementById('mem-on');

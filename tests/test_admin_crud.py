@@ -309,7 +309,22 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "prompt-file-ref-choices" in body
     assert "skill_refs:collectSelectedResources" in body
     assert "Individual resources" in body
-    assert "追加する '+kind+' を選択…" in body
+    assert "trigger.textContent='+ '+kind+' を追加'" in body
+    assert "block.classList.add('resource-choice-block')" in body
+    assert "selectionLabel.textContent='設定済み'" in body
+    assert "choices.setAttribute('role','list')" in body
+    assert "row.setAttribute('role','listitem')" in body
+    assert "remove.type='button'" in body
+    assert "renderResourcePickerOptions" in body
+    assert "picker.dataset.disabled=String(!available)" in body
+    assert "trigger.textContent=available?'+ '+resourceKind+' を追加':'追加候補なし'" in body
+    assert "picker.open=false" in body
+    assert "search.type='search'" in body
+    assert "panel.setAttribute('role','dialog')" in body
+    assert "resource-selected-name" in body
+    assert "resource-picker-option" in body
+    assert "const block=requireCapability(mkBlock(true)" in body
+    assert "document.querySelectorAll('.resource-add-picker[open]')" in body
     assert "input.type='checkbox'" not in body
     assert "skills-list" in body
     assert "mcps-list" in body
