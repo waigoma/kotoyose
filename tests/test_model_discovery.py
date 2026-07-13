@@ -1,6 +1,8 @@
 """Provider model discovery の契約テスト。"""
 
 import asyncio
+import json
+import urllib.error
 from datetime import datetime
 
 import pytest
@@ -9,7 +11,9 @@ from fastapi.testclient import TestClient
 from harness.app import app
 from harness.config import reload_config
 from harness.model_discovery import (
+    BUNDLED_CATALOGS,
     CAPTURE_LIMIT_BYTES,
+    CODEX_MODELS_CACHE_DISPLAY_PATH,
     _read_limited,
     _run_command,
     discover_models,
@@ -116,25 +120,228 @@ async def test_discover_models_nonzero_exit_is_warning(monkeypatch):
     assert result["error_code"] == "nonzero_exit"
 
 
-@pytest.mark.parametrize(
-    ("provider", "expected_model"),
-    [
-        ("claude", "claude-sonnet-5"),
-        ("codex", "gpt-5.1-codex"),
-        ("gemini", "gemini-2.5-flash"),
-    ],
-)
-def test_provider_models_endpoint_returns_bundled_catalog(provider, expected_model):
-    """list command がない Provider は保守的な bundled catalog を返す。"""
-    response = client.get(f"/admin/providers/{provider}/models")
+def test_provider_models_endpoint_returns_bundled_catalog_for_gemini():
+    """一覧手段を持たない gemini は常に保守的な bundled catalog を返す。"""
+    response = client.get("/admin/providers/gemini/models")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["provider"] == provider
-    assert body["models"] == [expected_model]
+    assert body["provider"] == "gemini"
+    assert body["models"] == BUNDLED_CATALOGS["gemini"]
     assert body["source"] == "bundled_catalog"
     assert "account" in body["warning"]
     assert body["error_code"] is None
+
+
+@pytest.fixture
+def clear_claude_auth_env(monkeypatch):
+    """テストごとに ANTHROPIC_* 環境変数を既知の状態 (未設定) にリセットする。
+
+    .env に実運用の ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY が定義されている
+    環境で pytest を実行しても、このテストファイルが実ネットワークへ
+    出ないようにするための隔離。
+    """
+    for var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_without_token_falls_back_to_bundled_catalog(
+    clear_claude_auth_env, monkeypatch
+):
+    """認証情報が一切ない場合はネットワークへ出ずに bundled catalog を返す。"""
+    # _build_auth_env() は harness.config モジュール内で _get_oauth_token() を
+    # 未修飾呼び出しするため、パッチ対象は harness.config 側にする必要がある
+    # (harness.model_discovery 側には同名の名前は存在しない)。
+    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+
+    result = await discover_models("claude")
+
+    assert result["models"] == BUNDLED_CATALOGS["claude"]
+    assert result["source"] == "bundled_catalog"
+    assert "認証情報" in result["warning"]
+    assert result["error_code"] is None
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_queries_base_url_with_both_auth_headers(
+    clear_claude_auth_env, monkeypatch
+):
+    """ANTHROPIC_BASE_URL 設定時は /models を照会し、router 実装差を吸収する 2 種の認証ヘッダを付与する。"""
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://9router.example.net/v1")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    captured: dict = {}
+
+    async def fake_fetch_url(url, headers):
+        captured["url"] = url
+        captured["headers"] = headers
+        return b'{"data":[{"id":"router-model-a"},{"id":"router-model-b"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    result = await discover_models("claude")
+
+    assert captured["url"] == "https://9router.example.net/v1/models"
+    assert captured["headers"]["Authorization"] == "Bearer test-token"
+    assert captured["headers"]["x-api-key"] == "test-token"
+    assert result["models"] == ["router-model-a", "router-model-b"]
+    assert result["source"] == "https://9router.example.net/v1/models"
+    assert result["warning"] is None
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_queries_api_anthropic_com_without_base_url(
+    clear_claude_auth_env, monkeypatch
+):
+    """ANTHROPIC_BASE_URL 未設定時は api.anthropic.com/v1/models を照会する。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    captured: dict = {}
+
+    async def fake_fetch_url(url, headers):
+        captured["url"] = url
+        captured["headers"] = headers
+        return b'{"data":[{"id":"claude-sonnet-5"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    result = await discover_models("claude")
+
+    assert captured["url"] == "https://api.anthropic.com/v1/models"
+    assert captured["headers"]["x-api-key"] == "test-key"
+    assert result["models"] == ["claude-sonnet-5"]
+    assert result["source"] == "https://api.anthropic.com/v1/models"
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_fetch_error_falls_back_to_bundled_catalog(
+    clear_claude_auth_env, monkeypatch
+):
+    """接続失敗時は例外の詳細を warning に漏らさず bundled catalog へ fallback する。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    async def failing_fetch_url(url, headers):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", failing_fetch_url)
+
+    result = await discover_models("claude")
+
+    assert result["models"] == BUNDLED_CATALOGS["claude"]
+    assert result["source"] == "bundled_catalog"
+    assert "connection refused" not in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_malformed_response_falls_back_to_bundled_catalog(
+    clear_claude_auth_env, monkeypatch
+):
+    """CAPTURE_LIMIT_BYTES 切り詰め等で JSON が壊れた場合、CLI 経路の行分割 fallback
+    (ゴミ行を model ID として拾ってしまう) を使わず、素直に bundled catalog へ fallback する。
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    async def truncated_fetch_url(url, headers):
+        # 途中で切れた JSON。行分割 fallback を通すとこの 1 行がそのまま
+        # model ID 扱いされてしまうため、JSON parse 失敗として検出できるか検証する。
+        return b'{"data":[{"id":"router-model-a"},{"id":"trunca'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", truncated_fetch_url)
+
+    result = await discover_models("claude")
+
+    assert result["models"] == BUNDLED_CATALOGS["claude"]
+    assert result["source"] == "bundled_catalog"
+    assert "解析" in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_discover_claude_models_retries_with_v1_suffix_when_base_url_lacks_it(
+    clear_claude_auth_env, monkeypatch
+):
+    """base_url が /v1 で終わらない場合、{base}/models が失敗したら {base}/v1/models を試す。"""
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://9router.example.net")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    calls: list[str] = []
+
+    async def fake_fetch_url(url, headers):
+        calls.append(url)
+        if url == "https://9router.example.net/models":
+            raise urllib.error.URLError("404 not found")
+        return b'{"data":[{"id":"router-model-a"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    result = await discover_models("claude")
+
+    assert calls == [
+        "https://9router.example.net/models",
+        "https://9router.example.net/v1/models",
+    ]
+    assert result["models"] == ["router-model-a"]
+    assert result["source"] == "https://9router.example.net/v1/models"
+
+
+@pytest.mark.asyncio
+async def test_discover_codex_models_filters_by_visibility(monkeypatch, tmp_path):
+    """visibility が list 以外 (hide 等) の内部限定モデルは候補から除外する。"""
+    codex_dir = tmp_path / ".codex"
+    codex_dir.mkdir()
+    (codex_dir / "models_cache.json").write_text(
+        json.dumps({
+            "models": [
+                {"slug": "gpt-5.5", "visibility": "list"},
+                {"slug": "codex-auto-review", "visibility": "hide"},
+                {"slug": "legacy-model"},  # visibility キー欠落 → list 扱い (旧形式互換)
+            ]
+        })
+    )
+    # Path.expanduser() は Path.home() ではなく HOME 環境変数を直接見るため、
+    # monkeypatch.setattr(Path, "home", ...) では差し替わらない。
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    result = await discover_models("codex")
+
+    assert result["models"] == ["gpt-5.5", "legacy-model"]
+    assert result["source"] == CODEX_MODELS_CACHE_DISPLAY_PATH
+    assert result["warning"] is None
+
+
+@pytest.mark.asyncio
+async def test_discover_codex_models_missing_cache_falls_back_to_bundled_catalog(
+    monkeypatch, tmp_path
+):
+    """cache file がない場合は bundled catalog へ fallback する。"""
+    # Path.expanduser() は Path.home() ではなく HOME 環境変数を直接見るため、
+    # monkeypatch.setattr(Path, "home", ...) では差し替わらない。
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    result = await discover_models("codex")
+
+    assert result["models"] == BUNDLED_CATALOGS["codex"]
+    assert result["source"] == "bundled_catalog"
+    assert "cache" in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_discover_codex_models_invalid_utf8_cache_falls_back_to_bundled_catalog(
+    monkeypatch, tmp_path
+):
+    """非 UTF-8 の cache file は UnicodeDecodeError を握りつぶし bundled catalog へ fallback する。
+
+    UnicodeDecodeError は ValueError のサブクラスだが JSONDecodeError ではないため、
+    except 節が (OSError, json.JSONDecodeError) のままだと未捕捉のまま discover_models()
+    の外へ漏れてしまう回帰を防ぐ。
+    """
+    codex_dir = tmp_path / ".codex"
+    codex_dir.mkdir()
+    (codex_dir / "models_cache.json").write_bytes(b"\xff\xfe\x00invalid-utf8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    result = await discover_models("codex")
+
+    assert result["models"] == BUNDLED_CATALOGS["codex"]
+    assert result["source"] == "bundled_catalog"
+    assert "cache" in result["warning"]
 
 
 def test_provider_models_endpoint_rejects_unknown_provider():

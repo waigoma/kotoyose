@@ -2,23 +2,49 @@
 
 import asyncio
 import json
+import urllib.request
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import structlog
 
+from .config import _build_auth_env
+
 DISCOVERY_TIMEOUT_SECONDS = 10.0
 CAPTURE_LIMIT_BYTES = 256 * 1024
 READ_CHUNK_BYTES = 64 * 1024
+ANTHROPIC_API_VERSION = "2023-06-01"
+CODEX_MODELS_CACHE_DISPLAY_PATH = "~/.codex/models_cache.json"
 CLI_COMMANDS = {
     "cursor": ("cursor-agent", "models"),
     "antigravity": ("agy", "models"),
 }
 BUNDLED_CATALOGS = {
-    # CLI に model list command がない Provider は、repository の設定例で実証済みの ID だけを載せる。
-    "claude": ["claude-sonnet-5"],
-    "codex": ["gpt-5.1-codex"],
-    "gemini": ["gemini-2.5-flash"],
+    # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。gemini は
+    # 一覧コマンドが存在しないため常にこの catalog を返す。値は実機で確認済みの ID。
+    "claude": [
+        "claude-fable-5",
+        "claude-opus-4-8",
+        "claude-sonnet-5",
+        "claude-haiku-4-5-20251001",
+    ],
+    "codex": [
+        "gpt-5.5",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+    ],
+    "gemini": [
+        "gemini-3.5-flash",
+        "gemini-3.1-pro-preview",
+        "gemini-3-pro-preview",
+        "gemini-3-flash-preview",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+    ],
 }
 SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS)
 
@@ -81,31 +107,33 @@ async def _run_command(*command: str) -> tuple[int, bytes, bytes]:
     return process.returncode, stdout, stderr
 
 
-def _extract_models(stdout: bytes) -> list[str]:
-    """CLI の JSON または行形式の出力から model ID を抽出する。
+def _values_from_payload(payload: Any) -> list[Any]:
+    """JSON payload (dict または list) から model 候補の生値一覧を取り出す。
+
+    dict の場合は "models" または "data" キー、list の場合はそれ自身を対象にする。
 
     Args:
-        stdout: CLI の標準出力。
+        payload: json.loads 済みの値。
+
+    Returns:
+        model ID 抽出前の生値一覧 (文字列または dict の混在を許す)。
+    """
+    if isinstance(payload, dict):
+        return payload.get("models") or payload.get("data") or []
+    if isinstance(payload, list):
+        return payload
+    return []
+
+
+def _model_ids_from_values(values: list[Any]) -> list[str]:
+    """値の一覧 (文字列、または id/name/model キーを持つ dict) から model ID を抽出する。
+
+    Args:
+        values: _values_from_payload などで取り出した生値一覧。
 
     Returns:
         出現順を保ち、重複と空文字を除いた model ID 一覧。
     """
-    text = stdout.decode(errors="replace").strip()
-    if not text:
-        return []
-
-    values: list[Any]
-    try:
-        payload = json.loads(text)
-        if isinstance(payload, dict):
-            values = payload.get("models") or payload.get("data") or []
-        elif isinstance(payload, list):
-            values = payload
-        else:
-            values = []
-    except json.JSONDecodeError:
-        values = [line.strip() for line in text.splitlines()]
-
     models: list[str] = []
     for value in values:
         if isinstance(value, str):
@@ -119,6 +147,34 @@ def _extract_models(stdout: bytes) -> list[str]:
         if model and model not in models:
             models.append(model)
     return models
+
+
+def _extract_models(stdout: bytes) -> list[str]:
+    """CLI の JSON または行形式の出力から model ID を抽出する。
+
+    JSON として解釈できない場合は、改行区切りでモデル名を出す単純な CLI 実装にも
+    対応するため行分割へ fallback する。この fallback は「JSON のつもりが壊れて
+    いた」ケースではゴミ行を model ID として拾ってしまう副作用があるため、
+    HTTP レスポンスの解析には使わない (_discover_claude_models は
+    _values_from_payload/_model_ids_from_values を直接使い、JSON parse 失敗を
+    bundled catalog へ明示的に fallback させる)。
+
+    Args:
+        stdout: CLI の標準出力。
+
+    Returns:
+        出現順を保ち、重複と空文字を除いた model ID 一覧。
+    """
+    text = stdout.decode(errors="replace").strip()
+    if not text:
+        return []
+
+    try:
+        values = _values_from_payload(json.loads(text))
+    except json.JSONDecodeError:
+        values = [line.strip() for line in text.splitlines()]
+
+    return _model_ids_from_values(values)
 
 
 def _response(
@@ -150,6 +206,184 @@ def _response(
     }
 
 
+def _bundled_fallback(provider: str, reason: str) -> dict[str, Any]:
+    """実データ源への照会が使えない場合に、保守的な bundled catalog を返す。
+
+    reason はカテゴリ化した理由文言のみを含め、生の例外文字列は含めない
+    (既存 CLI 経路と同じく、内部エラーの詳細を admin UI へ漏らさないため)。
+
+    Args:
+        provider: 対象 Provider ID。
+        reason: warning に含める理由。
+
+    Returns:
+        bundled catalog を source とする discovery レスポンス。
+    """
+    return _response(
+        provider,
+        BUNDLED_CATALOGS[provider],
+        "bundled_catalog",
+        f"{reason} bundled catalog を返しました。Model ID を手入力してください。",
+    )
+
+
+async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
+    """HTTP GET を worker thread で実行し、応答本文を上限付きで返す。
+
+    urllib は同期 API のため asyncio.to_thread でイベントループ外に逃がす。
+    timeout は urlopen 自身の timeout 引数で保証する (asyncio 側の
+    wait_for を重ねると、thread 内の呼び出しは timeout 後も走り続けるため
+    二重化しても安全性が上がらない)。
+
+    Args:
+        url: 照会先 URL。
+        headers: リクエストヘッダ。
+
+    Returns:
+        最大 CAPTURE_LIMIT_BYTES までの応答本文。
+
+    Raises:
+        urllib.error.HTTPError: 4xx/5xx レスポンス。
+        urllib.error.URLError: 接続失敗・DNS 解決失敗・timeout など。
+    """
+    def _request() -> bytes:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=DISCOVERY_TIMEOUT_SECONDS) as resp:
+            return resp.read(CAPTURE_LIMIT_BYTES)
+
+    return await asyncio.to_thread(_request)
+
+
+def _claude_models_url_candidates(base_url: str) -> list[str]:
+    """ANTHROPIC_BASE_URL から /models 照会先候補を組み立てる。
+
+    ANTHROPIC_BASE_URL は SDK の慣例で末尾に /v1 を含む値 (例: https://router/v1)
+    を想定しているが、/v1 なしの値 (例: https://router) が渡されると
+    {base}/models は 404 になり気づかれないまま bundled catalog へ fallback して
+    しまう。/v1 で終わらない場合は {base}/v1/models も候補に加えて試す。
+
+    Args:
+        base_url: ANTHROPIC_BASE_URL の値。
+
+    Returns:
+        試行順の候補 URL 一覧。
+    """
+    trimmed = base_url.rstrip("/")
+    candidates = [f"{trimmed}/models"]
+    if not trimmed.endswith("/v1"):
+        candidates.append(f"{trimmed}/v1/models")
+    return candidates
+
+
+async def _discover_claude_models() -> dict[str, Any]:
+    """claude provider の model 候補を、接続先 API から動的に取得する。
+
+    認証情報は config._build_auth_env() (Claude サブプロセス起動時と同じ優先順位
+    ロジック) を単一の情報源として使う。OAuth token の refresh は同期 I/O
+    (urllib, timeout 10s) を伴うため、event loop を止めないよう to_thread で
+    worker thread に逃がす。
+
+    ANTHROPIC_BASE_URL が設定されていればそこへ OpenAI 互換の /models を
+    照会し (router 実装差を吸収するため Authorization: Bearer と x-api-key の
+    両方を付与する)、未設定なら api.anthropic.com を照会する。
+    認証情報がない・全候補 URL の取得に失敗した場合は bundled catalog へ
+    fallback する。応答が CAPTURE_LIMIT_BYTES で打ち切られ JSON として壊れて
+    いた場合は、CLI 経路の行分割 fallback (ゴミ行を model ID として拾う恐れが
+    ある) を使わず、素直に bundled catalog へ fallback する。
+
+    Returns:
+        discovery レスポンス。空リストを返すことはない。
+    """
+    env = await asyncio.to_thread(_build_auth_env)
+    token = env.get("ANTHROPIC_API_KEY")
+    if not token:
+        return _bundled_fallback("claude", "認証情報が見つからないため")
+
+    base_url = env.get("ANTHROPIC_BASE_URL")
+    if base_url:
+        urls = _claude_models_url_candidates(base_url)
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "x-api-key": token,
+            "anthropic-version": ANTHROPIC_API_VERSION,
+        }
+    else:
+        urls = ["https://api.anthropic.com/v1/models"]
+        headers = {"x-api-key": token, "anthropic-version": ANTHROPIC_API_VERSION}
+
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            body = await _fetch_url(url, headers)
+        except Exception as exc:
+            last_error = exc
+            continue
+
+        try:
+            payload = json.loads(body.decode(errors="replace"))
+        except json.JSONDecodeError as exc:
+            log.warning("admin.model_discovery.claude_parse_failed", error=str(exc), url=url)
+            return _bundled_fallback("claude", "取得結果を解析できなかったため")
+
+        models = _model_ids_from_values(_values_from_payload(payload))
+        if not models:
+            return _bundled_fallback("claude", "取得結果が空だったため")
+        return _response("claude", models, url)
+
+    log.warning(
+        "admin.model_discovery.claude_fetch_failed",
+        error=str(last_error),
+        urls=urls,
+    )
+    return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+
+
+async def _discover_codex_models() -> dict[str, Any]:
+    """codex provider の model 候補を Codex CLI のローカルキャッシュから読む。
+
+    Codex CLI は起動のたびに ~/.codex/models_cache.json を公式モデル一覧で
+    自動更新するため、外部 API へ照会せずに信頼できる情報源として使える。
+    visibility が "list" 以外 (例: "hide") の内部限定モデルは除外する。
+    ファイルがない・パースできない場合は bundled catalog へ fallback する。
+
+    Returns:
+        discovery レスポンス。空リストを返すことはない。
+    """
+    # 表示用定数 (CODEX_MODELS_CACHE_DISPLAY_PATH) を実ファイルパスの導出元も兼ねる
+    # 単一情報源にする。expanduser() は Path.home() ではなく HOME 環境変数を直接
+    # 見るため、テストでの差し替えは HOME env var 経由で行う。
+    cache_path = Path(CODEX_MODELS_CACHE_DISPLAY_PATH).expanduser()
+    try:
+        raw = await asyncio.to_thread(cache_path.read_text)
+        payload = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        # ValueError は json.JSONDecodeError (パース失敗) と、read_text() が
+        # 非 UTF-8 バイト列を検出した際の UnicodeDecodeError の両方を含む。
+        # 後者を取り逃すと未捕捉の例外として discover_models() の外へ漏れる。
+        log.warning(
+            "admin.model_discovery.codex_cache_failed",
+            error=str(exc),
+            path=str(cache_path),
+        )
+        return _bundled_fallback("codex", "モデル一覧 cache を読めなかったため")
+
+    entries = payload.get("models", []) if isinstance(payload, dict) else []
+    models: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        # visibility キーがない古い形式との互換のため、キー欠落時は "list" 扱いにする。
+        if entry.get("visibility", "list") != "list":
+            continue
+        slug = str(entry.get("slug") or "").strip()
+        if slug and slug not in models:
+            models.append(slug)
+
+    if not models:
+        return _bundled_fallback("codex", "取得結果が空だったため")
+    return _response("codex", models, CODEX_MODELS_CACHE_DISPLAY_PATH)
+
+
 async def discover_models(provider: str) -> dict[str, Any]:
     """Provider の model 候補を返し、取得障害は警告へ変換する。
 
@@ -164,6 +398,11 @@ async def discover_models(provider: str) -> dict[str, Any]:
     """
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"Unsupported provider: {provider}")
+
+    if provider == "claude":
+        return await _discover_claude_models()
+    if provider == "codex":
+        return await _discover_codex_models()
 
     command = CLI_COMMANDS.get(provider)
     if command is None:
