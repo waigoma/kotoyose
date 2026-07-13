@@ -3,7 +3,7 @@
 # HARNESS_CONFIG 環境変数でパスを変更できます
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
-# Skills と MCP は個別リソースとして定義し、複数の model から skill_refs / mcp_refs で
+# Skills / MCP / prompt files は個別リソースとして定義し、複数の model から
 # 参照順に再利用できます (model 内の inline 設定が最後に優先されます)。
 skill_definitions:
   hello-harness:
@@ -21,6 +21,38 @@ mcps:
       headers:
         Authorization: "Bearer <MEMORY_GATEWAY_TOKEN>"
 
+prompt_files:
+  secretary-identity:
+    description: Secretary の persona
+    path: ~/harness/secretary-workspace/prompts/identity.md
+  secretary-principles:
+    description: Secretary の行動原則
+    path: ~/harness/secretary-workspace/prompts/principles.md
+  secretary-user:
+    description: Secretary のユーザープロフィール
+    path: ~/harness/secretary-workspace/prompts/user.md
+  secretary-memory:
+    description: Secretary の動的メモリ
+    path: ~/harness/secretary-workspace/prompts/memory.md
+  memory-refresh:
+    description: Memory refresh task
+    path: ~/programming/agent-harness-server/prompts/memory/refresh.md
+  taskhub-structurer:
+    description: Task Hub structurer
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-structurer.md
+  taskhub-task-agent:
+    description: Task Hub task agent
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
+  taskhub-decomposer:
+    description: Task Hub decomposer
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
+  taskhub-coding:
+    description: Task Hub coding agent
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
+  taskhub-pm:
+    description: Task Hub PM agent
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-pm.md
+
 defaults:
   provider: claude                # claude | codex | cursor | gemini | antigravity
   # どのモデルにも一致しない場合のデフォルト設定
@@ -29,7 +61,7 @@ defaults:
   bare: true
   cwd: ~/harness-workspace     # Claude の作業ディレクトリ
   deny: []                       # 拒否するツールパターン (空 = 制限なし)
-  system_prompt_files: []        # システムプロンプトに追記するファイル (任意)
+  prompt_file_refs: []           # システムプロンプトに追記する named prompt file (任意)
   mcp_servers: {}                # MCP サーバー設定 (空 = なし)
   fixed_conversation_key: null   # 既定: ヘッダなしは v2 ハッシュパス。固定したい場合のみ指定
 
@@ -54,9 +86,8 @@ models:
     cwd: ~/harness-workspace
     skill_refs: [hello-harness]    # 上で定義した個別 Skill を注入
     mcp_refs: [memory_gateway]     # 上で定義した個別 MCP を注入
-    # system_prompt_files で任意の CLAUDE.md を読み込める
-    # system_prompt_files:
-    #   - ~/.claude-myspace/CLAUDE.md
+    # 任意の prompt file を top-level の prompt_files に定義し、ここで参照する
+    # prompt_file_refs: [my-claude-instructions]
     deny:
       - "Bash(rm -rf*)"          # 危険な削除コマンドを拒否
       - "Bash(curl*)"            # 外部通信を制限
@@ -197,16 +228,12 @@ models:
         type: http
         url: http://mem0-host:3001/mcp
     model: cc/claude-sonnet-5
-    # system_prompt_files の読み込み順:
+    # prompt_file_refs の読み込み順:
     #   1. identity.md    → persona (immutable)
     #   2. principles.md  → 行動原則 (immutable)
     #   3. user.md        → ユーザープロフィール (semi-mutable)
     #   4. memory.md      → 動的メモリ (weekly refresh で更新)
-    system_prompt_files:
-    - ~/harness/secretary-workspace/prompts/identity.md
-    - ~/harness/secretary-workspace/prompts/principles.md
-    - ~/harness/secretary-workspace/prompts/user.md
-    - ~/harness/secretary-workspace/prompts/memory.md
+    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
 
   # secretary-cron: 週次 memory.md refresh 用。crontab から POST /v1/chat/completions で呼び出される
   # NOTE: companion crontab エントリは harness config では管理されない。
@@ -229,9 +256,7 @@ models:
         type: http
         url: http://mem0-host:3001/mcp
     model: cc/claude-sonnet-5  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
-    # system_prompt_files に refresh プロンプト自体をシステムプロンプトとして読み込む
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/memory/refresh.md
+    prompt_file_refs: [memory-refresh]
 
   # ── airi 用 preset (カスタムヘッダを送れないクライアント) ─────────────────
   # secretary-airi: airi など、X-Memory-Source ヘッダを送れないクライアント向け。
@@ -251,11 +276,7 @@ models:
         type: http
         url: http://mem0-host:3001/mcp
     model: cc/claude-sonnet-5
-    system_prompt_files:
-    - ~/harness/secretary-workspace/prompts/identity.md
-    - ~/harness/secretary-workspace/prompts/principles.md
-    - ~/harness/secretary-workspace/prompts/user.md
-    - ~/harness/secretary-workspace/prompts/memory.md
+    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
 
   # ── Task Hub プリセット ───────────────────────────────────────────────
   # task-hub-structurer: memo → tasks 構造化エンジン (AI Task Hub Worker から呼ばれる)
@@ -268,8 +289,7 @@ models:
     - Write(*)       # 出力は HTTP レスポンスのみ。ファイル書き込み不要。
     model: cc/claude-haiku-4-5  # haiku で十分; 速度・コスト優先
     thinking: disabled  # haiku は adaptive thinking / effort 非対応
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-structurer.md
+    prompt_file_refs: [taskhub-structurer]
 
   # taskhub-task-agent: 1 タスクに伴走するコパイロット。Task Hub から
   # POST /v1/chat/completions + X-Conversation-Key: taskhub:task:<id>:chat で呼ばれる。
@@ -309,8 +329,7 @@ models:
     memory_source: null
     model: cc/claude-sonnet-5
     setting_sources: []
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
+    prompt_file_refs: [taskhub-task-agent]
     agents:
       researcher:
         description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
@@ -346,8 +365,7 @@ models:
     - Write(/var/*)
     model: cc/claude-sonnet-5  # DAG 分解は推論が重い; sonnet で品質確保
     thinking: null               # adaptive (推論向き)。haiku 系に下げる場合は disabled 必須
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
+    prompt_file_refs: [taskhub-decomposer]
 
   # ── TaskHub coding preset (並列オーケストレーション用) ─────────────────────
   # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
@@ -387,8 +405,7 @@ models:
         url: http://localhost:8200/mcp
         headers:
           Authorization: Bearer <ai-task-hub-mcp-token>
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
+    prompt_file_refs: [taskhub-coding]
     agents:
       researcher:
         description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
@@ -444,8 +461,7 @@ models:
         url: http://localhost:8200/mcp/pm
         headers:
           Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
-    system_prompt_files:
-    - ~/programming/agent-harness-server/prompts/task-hub/task-hub-pm.md
+    prompt_file_refs: [taskhub-pm]
 
   taskhub-sidecar-research-gemini:
     provider: gemini
@@ -518,11 +534,7 @@ models:
       #   type: http             # Phase 0.3 で MCP server が立ち上がってから有効化
       #   url: http://127.0.0.1:8200/mcp/
     model: cc/claude-sonnet-5
-    system_prompt_files:
-    - ~/harness/secretary-workspace/prompts/identity.md
-    - ~/harness/secretary-workspace/prompts/principles.md
-    - ~/harness/secretary-workspace/prompts/user.md
-    - ~/harness/secretary-workspace/prompts/memory.md
+    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
 
   # --- skills 束の使用例 (plugins=パス読み込み / skills=名前フィルタ) ---
   # dev-example:

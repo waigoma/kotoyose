@@ -30,7 +30,6 @@ def test_validation_error_mcp_servers_type_mismatch(isolated_config):
             "bare": True,
             "cwd": "/tmp",
             "deny": [],
-            "system_prompt_files": [],
             # mcp_servers は dict であるべき、list を渡して検証エラーを引き起こす
             "mcp_servers": [{"name": "bash", "type": "stdio"}],
         },

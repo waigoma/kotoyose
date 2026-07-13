@@ -109,7 +109,7 @@ defaults:
   bare: true                      # CLAUDE.md/MCP/skills の自動検出を無効化
   cwd: ~/harness-workspace        # Claude の作業ディレクトリ
   deny: []                        # 拒否するツールパターン
-  system_prompt_files: []         # システムプロンプトに追記するファイル
+  prompt_file_refs: []            # システムプロンプトに追記する named prompt file
   mcp_servers: {}                 # MCP サーバー設定
 
 models:

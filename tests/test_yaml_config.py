@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch, mock_open
 
 import pytest
+import yaml
 
 from harness.config import (
     _load_yaml_config,
@@ -17,6 +18,7 @@ from harness.config import (
     ModelPreset,
     PromptFileDefinition,
     SkillDefinition,
+    save_config,
 )
 
 
@@ -27,7 +29,7 @@ def test_defaults_when_no_config(tmp_path):
     # bare のデフォルトは True (--bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化)
     assert config.defaults.bare is True
     assert config.defaults.deny == []
-    assert config.defaults.system_prompt_files == []
+    assert config.defaults.prompt_file_refs == []
     assert config.defaults.provider == "claude"
 
 
@@ -341,8 +343,8 @@ def test_get_oauth_token_failure_logs_warning(tmp_path):
     assert "oauth.token_refresh_failed" in str(warnings[0])
 
 
-def test_system_prompt_files_appended(tmp_path):
-    """system_prompt_files のファイル内容が system_prompt.append に結合される。"""
+def test_legacy_system_prompt_files_migrate_and_append(tmp_path):
+    """旧 system_prompt_files は名前付き resource へ移行後も system prompt に結合される。"""
     md_file = tmp_path / "custom.md"
     md_file.write_text("# Custom Instructions\nRespond in English.")
 
@@ -356,6 +358,10 @@ def test_system_prompt_files_appended(tmp_path):
     yaml_file.write_text(yaml_content)
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
+    preset = config.models["test-model"]
+    assert len(preset.prompt_file_refs) == 1
+    migrated = config.prompt_files[preset.prompt_file_refs[0]]
+    assert migrated.path == str(md_file)
     with patch("harness.config._config", config):
         opts = build_options("test-model")
 
@@ -366,7 +372,7 @@ def test_system_prompt_files_appended(tmp_path):
 
 
 def test_system_prompt_preset_always_set(tmp_path):
-    """system_prompt_files が空でも SystemPromptPreset が設定される。"""
+    """prompt file が空でも SystemPromptPreset が設定される。"""
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "none.yml")}):
         config = _load_yaml_config()
     with patch("harness.config._config", config):
@@ -374,8 +380,8 @@ def test_system_prompt_preset_always_set(tmp_path):
     assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
 
 
-def test_system_prompt_files_missing_file_skipped(tmp_path):
-    """存在しないファイルはスキップされる。"""
+def test_legacy_system_prompt_files_missing_file_skipped(tmp_path):
+    """移行後も存在しない prompt file はスキップされる。"""
     yaml_content = textwrap.dedent("""
         models:
           test-model:
@@ -390,6 +396,50 @@ def test_system_prompt_files_missing_file_skipped(tmp_path):
         opts = build_options("test-model")
     # append キーなし (空ファイルリスト = スキップ)
     assert "append" not in opts.system_prompt
+
+
+def test_legacy_system_prompt_files_migration_preserves_existing_ref_order(tmp_path):
+    """既存 ref の後に legacy path を元の順番で追加する。"""
+    first = tmp_path / "first.md"
+    second = tmp_path / "second.md"
+    third = tmp_path / "third.md"
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        prompt_files:
+          first:
+            path: "{first}"
+        models:
+          test-model:
+            prompt_file_refs: [first]
+            system_prompt_files: ["{second}", "{third}"]
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+
+    assert config.resolve_prompt_files(config.models["test-model"]) == [
+        str(first), str(second), str(third),
+    ]
+
+
+def test_legacy_system_prompt_files_migration_persists_unified_format(tmp_path):
+    """移行済み設定を保存すると raw field を残さない。"""
+    prompt = tmp_path / "legacy.md"
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        models:
+          test-model:
+            system_prompt_files: ["{prompt}"]
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+        save_config(config)
+
+    persisted = yaml.safe_load(yaml_file.read_text())
+    assert "system_prompt_files" not in persisted["models"]["test-model"]
+    assert persisted["models"]["test-model"]["prompt_file_refs"]
+    assert persisted["prompt_files"]
 
 
 # ── MCP サーバー設定テスト ─────────────────────────────────────────────

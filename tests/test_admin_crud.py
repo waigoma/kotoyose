@@ -29,7 +29,7 @@ def test_create_model(isolated_config):
     res = client.post("/admin/models", json={
         "model_id": "new-chat",
         "preset": {"model": "claude-sonnet-4-5", "bare": True, "cwd": "/tmp",
-                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+                   "deny": [], "mcp_servers": {}},
     })
     assert res.status_code == 200
     assert res.json()["model_id"] == "new-chat"
@@ -65,10 +65,20 @@ def test_create_model_with_provider_configs(isolated_config):
 
 def test_create_model_duplicate_returns_409(isolated_config):
     payload = {"model_id": "dup", "preset": {"bare": True, "cwd": "/tmp",
-               "deny": [], "system_prompt_files": [], "mcp_servers": {}}}
+               "deny": [], "mcp_servers": {}}}
     client.post("/admin/models", json=payload)
     res = client.post("/admin/models", json=payload)
     assert res.status_code == 409
+
+
+def test_create_model_rejects_removed_system_prompt_files(isolated_config):
+    """廃止済み raw path を API で無言に捨てない。"""
+    response = client.post(
+        "/admin/models",
+        json={"model_id": "legacy", "preset": {"system_prompt_files": ["/tmp/prompt.md"]}},
+    )
+    assert response.status_code == 422
+    assert "system_prompt_files" in response.json()["error"]["message"]
 
 
 # ── PUT /admin/models/{model_id} ────────────────────────────────────────
@@ -77,11 +87,11 @@ def test_update_model(isolated_config):
     client.post("/admin/models", json={
         "model_id": "edit-me",
         "preset": {"model": "old-id", "bare": True, "cwd": "/tmp",
-                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+                   "deny": [], "mcp_servers": {}},
     })
     res = client.put("/admin/models/edit-me", json={
         "model": "new-id", "bare": False, "cwd": "/tmp",
-        "deny": ["Bash"], "system_prompt_files": [], "mcp_servers": {},
+        "deny": ["Bash"], "mcp_servers": {},
     })
     assert res.status_code == 200
 
@@ -94,7 +104,7 @@ def test_update_model(isolated_config):
 
 def test_update_model_not_found_returns_404(isolated_config):
     res = client.put("/admin/models/ghost", json={
-        "bare": True, "cwd": "/tmp", "deny": [], "system_prompt_files": [], "mcp_servers": {}
+        "bare": True, "cwd": "/tmp", "deny": [], "mcp_servers": {}
     })
     assert res.status_code == 404
 
@@ -105,7 +115,7 @@ def test_delete_model(isolated_config):
     client.post("/admin/models", json={
         "model_id": "bye",
         "preset": {"bare": True, "cwd": "/tmp",
-                   "deny": [], "system_prompt_files": [], "mcp_servers": {}},
+                   "deny": [], "mcp_servers": {}},
     })
     res = client.delete("/admin/models/bye")
     assert res.status_code == 200
@@ -125,7 +135,7 @@ def test_delete_model_not_found_returns_404(isolated_config):
 def test_update_defaults(isolated_config):
     res = client.put("/admin/defaults", json={
         "model": "claude-opus-4", "bare": False, "cwd": "/tmp",
-        "deny": [], "system_prompt_files": [], "mcp_servers": {},
+        "deny": [], "mcp_servers": {},
     })
     assert res.status_code == 200
 
@@ -297,8 +307,10 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "skill-ref-choices" in body
     assert "mcp-ref-choices" in body
     assert "prompt-file-ref-choices" in body
-    assert "skill_refs:collectCheckedProfiles" in body
+    assert "skill_refs:collectSelectedResources" in body
     assert "Individual resources" in body
+    assert "追加する '+kind+' を選択…" in body
+    assert "input.type='checkbox'" not in body
     assert "skills-list" in body
     assert "mcps-list" in body
     assert "prompt-files-list" in body
@@ -459,7 +471,6 @@ def test_create_model_with_memory_fields(isolated_config):
             "bare": True,
             "cwd": "/tmp",
             "deny": [],
-            "system_prompt_files": [],
             "mcp_servers": {},
             "memory_enabled": True,
             "memory_force": True,

@@ -519,7 +519,6 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
         allow_cwd_override=True,
         cwd_allowed_roots=None,  # validator が通常は禁止するが、model_construct で迂回
         deny=[],
-        system_prompt_files=[],
         mcp_servers={},
         memory_enabled=False,
         memory_force=False,

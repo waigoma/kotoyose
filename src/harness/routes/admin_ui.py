@@ -711,7 +711,7 @@ textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow
 // HTML エスケープ — API レスポンス由来の値を DOM に挿入する前に必ず通す
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML;}
 
-let cfg=null,cur=null,deny=[],pfiles=[];
+let cfg=null,cur=null,deny=[];
 let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
 
@@ -1011,7 +1011,7 @@ async function loadPromptContent(name){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],system_prompt_files:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
 }
 
@@ -1035,7 +1035,11 @@ function handleClone(){
 
 function renderForm(type,id,p,isNew){
   deny=(p.deny||[]).slice();
-  pfiles=(p.system_prompt_files||[]).slice();
+  resourceRefs={
+    'skill-ref-choices':(p.skill_refs||[]).slice(),
+    'mcp-ref-choices':(p.mcp_refs||[]).slice(),
+    'prompt-file-ref-choices':(p.prompt_file_refs||[]).slice(),
+  };
   const isDef=type==='defaults';
   const panel=document.getElementById('panel');
 
@@ -1333,28 +1337,11 @@ function renderForm(type,id,p,isNew){
   tp.appendChild(tpToggle);tp.appendChild(tpBody);db.appendChild(tp);
   grid.appendChild(db);
 
-  // SYSTEM PROMPT FILES (full)
-  const pb=mkBlock(true);
-  requireCapability(pb,'claude');
-  pb.appendChild(mkLabel('SYSTEM PROMPT FILES'));
-  const plist=document.createElement('div');plist.className='list-items';plist.id='pf-list';
-  pb.appendChild(plist);
-  const par=document.createElement('div');par.className='add-row';
-  const pi=document.createElement('input');
-  pi.className='field-input';pi.type='text';pi.id='pf-in';pi.placeholder='ファイルパスを入力して Enter…';
-  pi.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addPf();}});
-  const pBrowse=document.createElement('button');pBrowse.className='add-btn';pBrowse.textContent='📂';
-  pBrowse.title='ファイルを参照';
-  pBrowse.addEventListener('click',function(){openFileBrowser(function(p){pfiles.push(p);renderPf();markDirty();});});
-  const pab=document.createElement('button');pab.className='add-btn';pab.textContent='+';
-  pab.addEventListener('click',addPf);
-  par.appendChild(pi);par.appendChild(pBrowse);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
-
   // 個別リソースは参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
   grid.appendChild(requireCapability(mkSection('Individual resources'),'claude'));
-  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},p.skill_refs||[],'individual Skill'));
-  grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},p.mcp_refs||[],'individual MCP'));
-  grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},p.prompt_file_refs||[],'individual prompt file'));
+  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill'));
+  grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},'individual MCP'));
+  grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},'individual prompt file'));
 
   // 既存 preset との互換性を保つため、inline 定義は Advanced として残す。
   const mcb=mkBlock(true);
@@ -1516,7 +1503,7 @@ function renderForm(type,id,p,isNew){
   applyForceDisabled(!!p.memory_enabled);
   applyThinkingBudgetVisibility();
 
-  renderDeny();renderPf();
+  renderDeny();
   // textarea を内容量に合わせて初期表示時に展開する (要素を panel に attach した後でないと scrollHeight が 0)
   autoResizeTextarea(document.getElementById('f-cwd-allowed-roots'));
   autoResizeTextarea(document.getElementById('f-mcp'));
@@ -1581,25 +1568,52 @@ function mkSection(text){
 function requireCapability(el,capability){
   el.setAttribute('data-capability',capability);return el;
 }
-function mkResourceChoices(label,id,resources,selected,kind){
-  const block=requireCapability(mkBlock(false),'claude');block.appendChild(mkLabel(label));
-  const choices=document.createElement('div');choices.id=id;choices.className='list-items';
-  const names=Object.keys(resources);
-  if(!names.length){
-    const empty=document.createElement('div');empty.className='field-help';empty.textContent='定義済み '+kind+' はありません。config.yml の個別リソースを追加してください。';choices.appendChild(empty);
-  }
-  names.forEach(function(name){
+let resourceRefs={},resourceKinds={};
+
+function mkResourceChoices(label,id,resources,kind){
+  resourceKinds[id]=kind;
+  const block=requireCapability(mkBlock(true),'claude');block.appendChild(mkLabel(label));
+  const choices=document.createElement('div');choices.id=id;choices.className='list-items';block.appendChild(choices);
+  const addRow=document.createElement('div');addRow.className='add-row';
+  const select=document.createElement('select');select.className='field-input';select.id=id+'-add';
+  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='追加する '+kind+' を選択…';select.appendChild(placeholder);
+  Object.keys(resources).forEach(function(name){
     const resource=resources[name]||{};
-    const row=document.createElement('label');row.className='list-item-row';
-    const input=document.createElement('input');input.type='checkbox';input.value=name;input.checked=selected.includes(name);input.addEventListener('change',markDirty);
-    const text=document.createElement('span');text.textContent=name+(resource.description?' — '+resource.description:'');
-    row.appendChild(input);row.appendChild(text);choices.appendChild(row);
+    const option=document.createElement('option');option.value=name;option.textContent=name+(resource.description?' — '+resource.description:'');select.appendChild(option);
   });
-  block.appendChild(choices);block.appendChild(mkHelp('個別に選択した '+kind+' だけをこの Model へ注入します。'));return block;
+  select.addEventListener('change',function(){addResourceRef(id,resources,select.value);select.value='';});
+  addRow.appendChild(select);block.appendChild(addRow);
+  block.appendChild(mkHelp('ドロップダウンから追加した '+kind+' だけをこの Model へ注入します。'));renderResourceChoices(id,resources,kind,choices);return block;
 }
 
-function collectCheckedProfiles(id){
-  return Array.from(document.querySelectorAll('#'+id+' input[type="checkbox"]:checked')).map(function(input){return input.value;});
+function addResourceRef(id,resources,name){
+  if(!name||(resourceRefs[id]||[]).includes(name))return;
+  resourceRefs[id].push(name);renderResourceChoices(id,resources);markDirty();
+}
+
+function removeResourceRef(id,resources,index){
+  resourceRefs[id].splice(index,1);renderResourceChoices(id,resources);markDirty();
+}
+
+function renderResourceChoices(id,resources,kind,choicesEl){
+  const choices=choicesEl||document.getElementById(id);
+  if(!choices)return;
+  while(choices.firstChild)choices.removeChild(choices.firstChild);
+  const selected=resourceRefs[id]||[];
+  if(!selected.length){
+    const empty=document.createElement('div');empty.className='field-help';empty.textContent='選択済み '+(kind||resourceKinds[id]||'resource')+' はありません。';choices.appendChild(empty);return;
+  }
+  selected.forEach(function(name,index){
+    const resource=resources[name]||{};
+    const row=document.createElement('div');row.className='list-item-row';
+    const input=document.createElement('input');input.className='field-input';input.type='text';input.value=name+(resource.description?' — '+resource.description:'');input.readOnly=true;
+    const remove=document.createElement('button');remove.className='list-x';remove.textContent='×';remove.title='削除';remove.addEventListener('click',function(){removeResourceRef(id,resources,index);});
+    row.appendChild(input);row.appendChild(remove);choices.appendChild(row);
+  });
+}
+
+function collectSelectedResources(id){
+  return (resourceRefs[id]||[]).slice();
 }
 
 function setMemEnabled(v){
@@ -1661,29 +1675,6 @@ function renderDeny(){
     x.title='削除';
     x.addEventListener('click',function(){removeDeny(i);});
     span.appendChild(txt);span.appendChild(x);el.appendChild(span);
-  });
-}
-
-function addPf(){
-  const i=document.getElementById('pf-in');
-  const v=(i.value||'').trim();
-  if(v){pfiles.push(v);renderPf();markDirty();}
-  i.value='';i.focus();
-}
-function removePf(idx){pfiles.splice(idx,1);renderPf();markDirty();}
-function renderPf(){
-  const el=document.getElementById('pf-list');
-  if(!el)return;
-  while(el.firstChild)el.removeChild(el.firstChild);
-  pfiles.forEach(function(p,i){
-    const row=document.createElement('div');row.className='list-item-row';
-    const inp=document.createElement('input');
-    inp.className='field-input';inp.type='text';inp.value=p;
-    inp.addEventListener('input',function(){pfiles[i]=inp.value;});
-    const x=document.createElement('button');x.className='list-x';x.textContent='\u00D7';
-    x.title='削除';
-    x.addEventListener('click',function(){removePf(i);});
-    row.appendChild(inp);row.appendChild(x);el.appendChild(row);
   });
 }
 
@@ -1863,10 +1854,9 @@ function collectPreset(){
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
     deny:deny.slice(),
-    system_prompt_files:pfiles.slice(),
-    prompt_file_refs:collectCheckedProfiles('prompt-file-ref-choices'),
-    skill_refs:collectCheckedProfiles('skill-ref-choices'),
-    mcp_refs:collectCheckedProfiles('mcp-ref-choices'),
+    prompt_file_refs:collectSelectedResources('prompt-file-ref-choices'),
+    skill_refs:collectSelectedResources('skill-ref-choices'),
+    mcp_refs:collectSelectedResources('mcp-ref-choices'),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
     memory_force:!!(document.getElementById('force-on')&&document.getElementById('force-on').classList.contains('active')),

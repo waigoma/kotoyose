@@ -81,7 +81,6 @@ class ModelPreset(BaseModel):
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     cwd: str = "~/harness-workspace"
     deny: list[str] = Field(default_factory=list)
-    system_prompt_files: list[str] = Field(default_factory=list)  # 追記するファイルのパス
     prompt_file_refs: list[str] = Field(default_factory=list)  # HarnessConfig.prompt_files の参照名
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
     mcp_refs: list[str] = Field(default_factory=list)  # HarnessConfig.mcps の参照名
@@ -180,6 +179,17 @@ class ModelPreset(BaseModel):
     gemini: dict[str, object] = Field(default_factory=dict)
     antigravity: dict[str, object] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_removed_system_prompt_files(cls, value: object) -> object:
+        """旧 field の API 経由の無言破棄を防ぐ。"""
+        if isinstance(value, dict) and "system_prompt_files" in value:
+            raise ValueError(
+                "system_prompt_files は廃止されました。"
+                "prompt_files に定義し、prompt_file_refs で参照してください"
+            )
+        return value
+
     @field_validator("cwd")
     @classmethod
     def expand_cwd(cls, v: str) -> str:
@@ -198,11 +208,6 @@ class ModelPreset(BaseModel):
         if duplicates:
             raise ValueError(f"参照を重複指定できません: {', '.join(duplicates)}")
         return value
-
-    @field_validator("system_prompt_files", mode="before")
-    @classmethod
-    def expand_prompt_files(cls, v: list[str]) -> list[str]:
-        return [os.path.expanduser(p) for p in v]
 
     @field_validator("mcp_servers")
     @classmethod
@@ -459,8 +464,62 @@ class HarnessConfig(BaseModel):
         return plugins, skills, mcp_servers
 
     def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
-        """個別 prompt file を選択順で解決し、旧形式の path を最後に追加する。"""
-        return [*(self.prompt_files[name].path for name in preset.prompt_file_refs), *preset.system_prompt_files]
+        """個別 prompt file を選択順で解決する。"""
+        return [self.prompt_files[name].path for name in preset.prompt_file_refs]
+
+
+def _migrate_legacy_system_prompt_files(data: dict) -> None:
+    """旧 system_prompt_files を名前付き prompt file resource へ移行する。
+
+    起動時には設定ファイルを書き換えず、admin UI から保存した時点で統一形式へ
+    永続化する。既存のファイル注入順と重複指定を保つため、同じ path が同一
+    preset 内で複数回現れる場合は別 resource を作成する。
+    """
+    import sys
+
+    prompt_files = data.setdefault("prompt_files", {})
+    if not isinstance(prompt_files, dict):
+        return
+
+    def _new_name(path: str) -> str:
+        stem = Path(os.path.expanduser(path)).stem or "prompt"
+        base = re.sub(r"[^a-zA-Z0-9_-]+", "-", stem).strip("-") or "prompt"
+        name = f"legacy-{base}"
+        suffix = 2
+        while name in prompt_files:
+            name = f"legacy-{base}-{suffix}"
+            suffix += 1
+        return name
+
+    def _migrate_preset(preset: dict, scope: str) -> None:
+        if "system_prompt_files" not in preset:
+            return
+        legacy_paths = preset.pop("system_prompt_files")
+        if not isinstance(legacy_paths, list) or not all(isinstance(path, str) for path in legacy_paths):
+            raise ValueError(f"{scope}.system_prompt_files は文字列リストで指定してください")
+        refs = preset.setdefault("prompt_file_refs", [])
+        if not isinstance(refs, list):
+            raise ValueError(f"{scope}.prompt_file_refs は文字列リストで指定してください")
+        for path in legacy_paths:
+            name = _new_name(path)
+            prompt_files[name] = {
+                "description": "system_prompt_files から移行",
+                "path": path,
+            }
+            refs.append(name)
+        if legacy_paths:
+            print(
+                f"[config.migrate] {scope}.system_prompt_files を prompt_files / prompt_file_refs へ移行しました "
+                "(元の yaml は未変更。admin UI で保存すると統一形式になります)",
+                file=sys.stderr,
+            )
+
+    defaults = data.get("defaults")
+    if isinstance(defaults, dict):
+        _migrate_preset(defaults, "defaults")
+    for name, preset in (data.get("models") or {}).items():
+        if isinstance(preset, dict):
+            _migrate_preset(preset, f"models '{name}'")
 
 
 def _migrate_legacy_mcp_servers(data: dict) -> None:
@@ -532,6 +591,7 @@ def _load_yaml_config() -> HarnessConfig:
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or {}
+        _migrate_legacy_system_prompt_files(data)
         # 旧形式 (url-only) を type:http に migrate してから strict validation
         _migrate_legacy_mcp_servers(data)
         _reject_legacy_profile_keys(data)
@@ -570,7 +630,7 @@ def save_config(cfg: HarnessConfig) -> None:
 
 
 def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
-    """system_prompt_files の内容を append した SystemPromptPreset を組み立てる。"""
+    """prompt file の内容を append した SystemPromptPreset を組み立てる。"""
     append_parts: list[str] = []
     for path in files:
         p = Path(path)
@@ -579,7 +639,7 @@ def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
                 append_parts.append(p.read_text(encoding="utf-8"))
             except UnicodeDecodeError as e:
                 raise ValueError(
-                    f"system_prompt_file '{p}' は UTF-8 でエンコードされていません: {e}"
+                    f"prompt file '{p}' は UTF-8 でエンコードされていません: {e}"
                 ) from e
 
     preset: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}

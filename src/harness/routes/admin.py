@@ -3,7 +3,7 @@
 
 - POST /admin/reload       : config.yml を再読み込み
 - GET  /admin/config       : 現在の設定を確認
-- GET  /admin/browse       : サーバー上のファイル/ディレクトリ一覧 (system_prompt_files 選択用)
+- GET  /admin/browse       : サーバー上のファイル/ディレクトリ一覧
 - POST /admin/models       : モデルを追加
 - PUT  /admin/models/{id}  : モデルを更新
 - DELETE /admin/models/{id}: モデルを削除
@@ -65,7 +65,6 @@ def _config_to_dict() -> dict[str, Any]:
             "cwd": preset.cwd,
             "cwd_allowed_roots": preset.cwd_allowed_roots,
             "deny": preset.deny,
-            "system_prompt_files": preset.system_prompt_files,
             "prompt_file_refs": preset.prompt_file_refs,
             "mcp_servers": {
                 name: {k: v for k, v in srv.items()}
@@ -151,7 +150,7 @@ async def show_config():
     summary="ファイルブラウザ",
     description=(
         "指定ディレクトリの内容を返します。\n"
-        "system_prompt_files の選択ダイアログで使用します。\n"
+        "管理 UI のディレクトリ選択ダイアログで使用します。\n"
         "path を省略すると HOME ディレクトリを返します。"
     ),
 )
