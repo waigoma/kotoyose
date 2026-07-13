@@ -14,6 +14,7 @@ from cursor_sdk import (
     LocalAgentOptions, SseMcpServerConfig, StdioMcpServerConfig, TokenUsage,
 )
 
+from ..config import get_config
 from ..logging_setup import log
 from .base import RuntimeResult
 
@@ -92,11 +93,13 @@ class CursorRuntimeSession:
     async def _ensure_agent(self) -> Any:
         if self._agent is not None:
             return self._agent
-        if not os.environ.get("CURSOR_API_KEY"):
-            raise RuntimeError("CURSOR_API_KEY が未設定です。Cursor SDK の認証キーを環境変数に設定してください")
+        api_key = get_config().resolve_setting("cursor_api_key", "CURSOR_API_KEY")
+        if not api_key:
+            raise RuntimeError("Cursor SDK の API key が未設定です。Settings 画面または CURSOR_API_KEY で設定してください")
         self._client = await AsyncClient.launch_bridge(workspace=self.cwd)
         options = AgentOptions(
             model={"id": self.model} if self.model else None,
+            api_key=api_key,
             local=LocalAgentOptions(cwd=self.cwd),
             mcp_servers=self.mcp_servers or None,
         )
@@ -104,7 +107,7 @@ class CursorRuntimeSession:
             if self.session_id:
                 self._agent = await AsyncAgent.resume(self.session_id, options, client=self._client)
             else:
-                self._agent = await AsyncAgent.create(options, client=self._client)
+                self._agent = await AsyncAgent.create(options, client=self._client, api_key=api_key)
         except Exception:
             await self._client.aclose()
             self._client = None

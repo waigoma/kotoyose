@@ -60,8 +60,9 @@ def sdk(monkeypatch):
         calls["bridge"] = kwargs
         return client
 
-    async def create(options, *, client):
+    async def create(options, *, client, api_key=None):
         calls["create"] = options
+        calls["create_api_key"] = api_key
         return calls["agent"]
 
     async def resume(agent_id, options, *, client):
@@ -93,6 +94,51 @@ async def test_resume_omits_preamble(sdk):
     [item async for item in session.stream("continue")]
     assert calls["resume"][0] == "agent-old"
     assert calls["agent"].prompts == ["continue"]
+
+
+async def test_settings_cursor_key_overrides_environment_key(sdk, monkeypatch):
+    """Cursor SDK へ Settings 優先の API key を明示注入する。"""
+    from harness.config import HarnessConfig
+
+    _, calls = sdk
+    calls["agent"] = FakeAgent(run=FakeRun([]))
+    monkeypatch.setenv("CURSOR_API_KEY", "env-key")
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    await CursorRuntimeSession(None, "/tmp")._ensure_agent()
+    assert calls["create_api_key"] == "settings-key"
+
+
+async def test_settings_cursor_key_is_used_without_environment_key(sdk, monkeypatch):
+    """環境変数がなくても Settings の key だけで Cursor SDK を起動できる。"""
+    from harness.config import HarnessConfig
+
+    _, calls = sdk
+    calls["agent"] = FakeAgent(run=FakeRun([]))
+    monkeypatch.delenv("CURSOR_API_KEY")
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    await CursorRuntimeSession(None, "/tmp")._ensure_agent()
+    assert calls["create_api_key"] == "settings-key"
+
+
+async def test_cursor_key_missing_fails_fast_with_settings_guidance(sdk, monkeypatch):
+    """Settings と環境変数の両方がない場合は設定先を示して失敗する。"""
+    from harness.config import HarnessConfig
+
+    monkeypatch.delenv("CURSOR_API_KEY")
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig())
+    with pytest.raises(RuntimeError, match="Settings 画面または CURSOR_API_KEY"):
+        await CursorRuntimeSession(None, "/tmp")._ensure_agent()
+
+
+async def test_resume_passes_settings_cursor_key_in_agent_options(sdk, monkeypatch):
+    """SDK の resume 契約に合わせ、API key は AgentOptions で渡す。"""
+    from harness.config import HarnessConfig
+
+    _, calls = sdk
+    calls["agent"] = FakeAgent(run=FakeRun([]))
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    await CursorRuntimeSession(None, "/tmp", session_id="existing-agent")._ensure_agent()
+    assert calls["resume"][1].api_key == "settings-key"
 
 
 def test_normalizes_sdk_usage():

@@ -62,6 +62,12 @@ LOG_LEVEL: str = os.environ.get("LOG_LEVEL", "INFO").upper()
 SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 
 
+SECRET_SETTING_FIELDS: frozenset[str] = frozenset({
+    "cursor_api_key",
+    "anthropic_auth_token",
+})
+
+
 # _inject_mcp_request_headers() と同じ構文だけを起動時に検証する。
 _MCP_REQUEST_HEADER_TEMPLATE = re.compile(r"\{\{header:([A-Za-z0-9-]+)\}\}")
 
@@ -390,6 +396,14 @@ class PromptFileDefinition(BaseModel):
         return os.path.expanduser(value)
 
 
+class HarnessSettings(BaseModel):
+    """管理 UI から更新できる provider 認証・接続設定。"""
+
+    cursor_api_key: str | None = None
+    anthropic_auth_token: str | None = None
+    anthropic_base_url: str | None = None
+
+
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
@@ -398,6 +412,12 @@ class HarnessConfig(BaseModel):
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
+    settings: HarnessSettings = Field(default_factory=HarnessSettings)
+
+    def resolve_setting(self, field: str, env_var: str) -> str | None:
+        """Settings を優先し、未設定時だけ対応する環境変数へフォールバックする。"""
+        value = getattr(self.settings, field)
+        return value if value else os.environ.get(env_var) or None
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
@@ -716,8 +736,8 @@ def _build_auth_env() -> dict[str, str]:
     """Claude サブプロセスへ渡す認証・エンドポイント環境変数を組み立てる。
 
     優先順位:
-      1. ANTHROPIC_AUTH_TOKEN 環境変数
-      2. ANTHROPIC_API_KEY 環境変数
+      1. Settings の anthropic_auth_token
+      2. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY 環境変数
       3. ~/.claude/.credentials.json の OAuth トークン (自動 refresh 付き)
 
     ANTHROPIC_BASE_URL が設定されていれば Claude サブプロセスに転送する。
@@ -725,13 +745,13 @@ def _build_auth_env() -> dict[str, str]:
     env: dict[str, str] = {}
 
     # エンドポイント上書き (例: プロキシ経由でデプロイする場合)
-    base_url = os.environ.get("ANTHROPIC_BASE_URL")
+    base_url = _config.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
     if base_url:
         env["ANTHROPIC_BASE_URL"] = base_url
 
     # 認証トークン: 外部設定 > credentials ファイル
     token = (
-        os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        _config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
         or os.environ.get("ANTHROPIC_API_KEY")
         or _get_oauth_token()
     )

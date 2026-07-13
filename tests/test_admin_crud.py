@@ -39,6 +39,46 @@ def test_create_model(isolated_config):
     assert "new-chat" in data["models"]
 
 
+def test_settings_api_masks_secrets_and_updates_partially(isolated_config):
+    """GET は秘密値を返さず、PUT は省略・削除・上書きを区別する。"""
+    secret = "cursor-secret-1234"
+    response = client.put("/admin/settings", json={
+        "cursor_api_key": secret,
+        "anthropic_auth_token": "anthropic-secret-5678",
+        "anthropic_base_url": "https://proxy.example/v1",
+    })
+    assert response.status_code == 200
+    settings = client.get("/admin/settings")
+    config = client.get("/admin/config")
+    for response in (settings, config):
+        assert secret not in response.text
+        assert "anthropic-secret-5678" not in response.text
+    assert settings.json()["cursor_api_key"] == {"set": True, "hint": "…1234"}
+    assert settings.json()["anthropic_auth_token"] == {"set": True, "hint": "…5678"}
+    assert settings.json()["anthropic_base_url"] == "https://proxy.example/v1"
+    assert config.json()["settings"]["cursor_api_key"] == {"set": True, "hint": "…1234"}
+    assert client.put("/admin/settings", json={"anthropic_base_url": "https://new.example/v1"}).status_code == 200
+    assert client.get("/admin/settings").json()["cursor_api_key"] == {"set": True, "hint": "…1234"}
+    assert client.put("/admin/settings", json={"cursor_api_key": ""}).status_code == 200
+    assert client.get("/admin/settings").json()["cursor_api_key"] == {"set": False}
+
+
+def test_admin_ui_places_settings_in_sidebar_footer_and_uses_compact_form():
+    """Settings は sidebar 最下部に置き、簡素な Settings パネルを表示する。"""
+    response = client.get("/admin/ui")
+    assert response.status_code == 200
+    assert '<div class="sidebar-footer">' in response.text
+    assert 'id="item-settings"' in response.text
+    assert '&#x2699; Settings' in response.text
+    assert '<div class="section-label">SETTINGS</div>' not in response.text
+    assert 'Provider Credentials' not in response.text
+    assert 'settings-status-pill' in response.text
+    assert 'settings-clear-btn' in response.text
+    assert '変更しない場合は空のまま' in response.text
+    assert "Cursor SDK" in response.text
+    assert "Cursor Agent CLI" not in response.text
+
+
 def test_create_model_with_provider_configs(isolated_config):
     """POST /admin/models で provider と nested config を保存できる。"""
     res = client.post("/admin/models", json={

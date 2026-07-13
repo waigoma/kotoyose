@@ -26,6 +26,7 @@ from ..config import (
     McpDefinition,
     ModelPreset,
     PromptFileDefinition,
+    SECRET_SETTING_FIELDS,
     SkillDefinition,
     get_config,
     reload_config,
@@ -51,6 +52,21 @@ def _save_config_or_422(config) -> None:
         save_config(config)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _settings_to_dict() -> dict[str, Any]:
+    """取得系レスポンス用に Settings を変換し、secret の生値を除外する。"""
+    settings = get_config().settings
+    result: dict[str, Any] = {}
+    for field in settings.__class__.model_fields:
+        value = getattr(settings, field)
+        if field in SECRET_SETTING_FIELDS:
+            result[field] = {"set": bool(value)}
+            if value:
+                result[field]["hint"] = f"…{value[-4:]}"
+        else:
+            result[field] = value
+    return result
 
 
 def _config_to_dict() -> dict[str, Any]:
@@ -111,6 +127,7 @@ def _config_to_dict() -> dict[str, Any]:
         "prompt_files": {
             name: definition.model_dump() for name, definition in cfg.prompt_files.items()
         },
+        "settings": _settings_to_dict(),
     }
 
 
@@ -143,6 +160,34 @@ async def reload_config_endpoint():
 )
 async def show_config():
     return _config_to_dict()
+
+
+class UpdateSettingsRequest(BaseModel):
+    """Settings の部分更新。未指定の field は保存済み値を維持する。"""
+
+    cursor_api_key: str | None = None
+    anthropic_auth_token: str | None = None
+    anthropic_base_url: str | None = None
+
+
+@router.get("/settings", summary="Provider credentials 設定取得")
+async def show_settings():
+    """Settings を返す。secret は設定状態と末尾 4 文字だけを公開する。"""
+    return _settings_to_dict()
+
+
+@router.put("/settings", summary="Provider credentials 設定更新")
+async def update_settings(body: UpdateSettingsRequest):
+    """Settings を部分更新する。secret の空文字は削除、未指定は変更しない。"""
+    new_cfg = get_config().model_copy(deep=True)
+    for field in body.model_fields_set:
+        value = getattr(body, field)
+        # secret / plain を問わず空文字は「削除」。YAML に "" を残さない。
+        if value == "":
+            value = None
+        setattr(new_cfg.settings, field, value)
+    _save_config_or_422(new_cfg)
+    return {"status": "ok"}
 
 
 @router.get(

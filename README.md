@@ -103,6 +103,8 @@ bash dev.sh
 `config.yml` でモデルごとのプリセットを定義します。`/v1/models` が返すモデル一覧はこのファイルで決まります。
 `provider` で利用する runtime を選択できます。未指定の既存 preset は `claude` として扱われます。
 
+Provider の認証情報は Admin UI の `Settings > Provider Credentials` から保存できます。優先順位は `config.yml` の `settings`、環境変数、Claude の OAuth (`~/.claude/.credentials.json`) の順です。secret は取得 API で設定有無と末尾 4 文字だけを返し、UI からは write-only です。
+
 ```yaml
 defaults:
   provider: claude
@@ -111,6 +113,11 @@ defaults:
   deny: []                        # 拒否するツールパターン
   prompt_file_refs: []            # システムプロンプトに追記する named prompt file
   mcp_servers: {}                 # MCP サーバー設定
+
+settings:
+  cursor_api_key: "..."           # Cursor SDK 認証 (環境変数 CURSOR_API_KEY より優先)
+  anthropic_auth_token: "..."     # Claude 認証 (ANTHROPIC_AUTH_TOKEN より優先)
+  anthropic_base_url: "https://proxy.example/v1"  # ANTHROPIC_BASE_URL より優先
 
 models:
   harness-chat:
@@ -251,6 +258,7 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 - モデル一覧の確認・追加・編集・削除
 - デフォルト設定の変更
 - config.yml の即時リロード
+- Settings 画面からの Cursor SDK / Claude provider credentials 管理
 
 ## 会話キー
 

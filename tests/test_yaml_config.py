@@ -34,6 +34,48 @@ def test_defaults_when_no_config(tmp_path):
     assert config.defaults.provider == "claude"
 
 
+def test_settings_roundtrip_and_resolution_priority(tmp_path):
+    """Settings の値は YAML 保存後も保たれ、環境変数より優先される。"""
+    yaml_file = tmp_path / "config.yml"
+    config = HarnessConfig(settings={"cursor_api_key": "settings-cursor-key"})
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        save_config(config)
+        reloaded = _load_yaml_config()
+    assert reloaded.settings.cursor_api_key == "settings-cursor-key"
+    assert reloaded.resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "settings-cursor-key"
+    with patch.dict(os.environ, {"CURSOR_API_KEY": "env-cursor-key"}):
+        assert reloaded.resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "settings-cursor-key"
+
+
+def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
+    """Claude 認証は Settings、環境変数、OAuth の順で解決する。"""
+    settings_config = HarnessConfig(settings={
+        "anthropic_auth_token": "settings-token",
+        "anthropic_base_url": "https://settings.example/v1",
+    })
+    with patch("harness.config._config", settings_config), patch(
+        "harness.config._get_oauth_token", return_value="oauth-token"
+    ), patch.dict(os.environ, {
+        "ANTHROPIC_AUTH_TOKEN": "env-token",
+        "ANTHROPIC_API_KEY": "env-api-key",
+        "ANTHROPIC_BASE_URL": "https://env.example/v1",
+    }, clear=False):
+        assert build_options("any-model").env == {
+            "ANTHROPIC_API_KEY": "settings-token",
+            "ANTHROPIC_BASE_URL": "https://settings.example/v1",
+        }
+
+    env_config = HarnessConfig()
+    with patch("harness.config._config", env_config), patch(
+        "harness.config._get_oauth_token", return_value="oauth-token"
+    ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "env-token", "ANTHROPIC_API_KEY": "env-api-key"}, clear=False):
+        assert build_options("any-model").env["ANTHROPIC_API_KEY"] == "env-token"
+    with patch("harness.config._config", env_config), patch(
+        "harness.config._get_oauth_token", return_value="oauth-token"
+    ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        assert build_options("any-model").env["ANTHROPIC_API_KEY"] == "oauth-token"
+
+
 def test_model_preset_override(tmp_path):
     """models.harness-chat が定義されていれば使われる。"""
     yaml_content = textwrap.dedent("""

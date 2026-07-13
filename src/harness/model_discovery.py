@@ -12,7 +12,7 @@ from typing import Any
 import structlog
 from cursor_sdk import AsyncClient, AsyncCursor
 
-from .config import _build_auth_env
+from .config import _build_auth_env, get_config
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
 CAPTURE_LIMIT_BYTES = 256 * 1024
@@ -389,7 +389,8 @@ async def _discover_codex_models() -> dict[str, Any]:
 async def _discover_cursor_models() -> dict[str, Any]:
     """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
     source = "cursor-sdk"
-    if not os.environ.get("CURSOR_API_KEY"):
+    api_key = get_config().resolve_setting("cursor_api_key", "CURSOR_API_KEY")
+    if not api_key:
         log.warning("admin.model_discovery.cursor.failed", error_code="authentication_missing")
         return _response(
             "cursor", [], source,
@@ -401,7 +402,7 @@ async def _discover_cursor_models() -> dict[str, Any]:
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT_SECONDS):
             client = await AsyncClient.launch_bridge()
-            sdk_models = await AsyncCursor.models.list(client=client)
+            sdk_models = await AsyncCursor.models.list(client=client, api_key=api_key)
     except TimeoutError:
         log.warning("admin.model_discovery.cursor.failed", error_code="timeout")
         return _response(

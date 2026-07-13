@@ -62,7 +62,8 @@ async def test_discover_cursor_models_from_json(monkeypatch):
     async def fake_launch_bridge():
         return client
 
-    async def fake_list(*, client):
+    async def fake_list(*, client, api_key=None):
+        assert api_key == "test"
         return [type("Model", (), {"id": "cursor-fast"})(), type("Model", (), {"id": "cursor-smart"})()]
 
     monkeypatch.setenv("CURSOR_API_KEY", "test")
@@ -77,6 +78,58 @@ async def test_discover_cursor_models_from_json(monkeypatch):
     assert result["error_code"] is None
     assert client.closed is True
     datetime.fromisoformat(result["fetched_at"].replace("Z", "+00:00"))
+
+
+@pytest.mark.asyncio
+async def test_discover_cursor_models_uses_settings_key_over_environment(monkeypatch):
+    """Cursor model discovery も Settings 優先で SDK に key を渡す。"""
+    from harness.config import HarnessConfig
+
+    captured = {}
+
+    class FakeClient:
+        async def aclose(self):
+            pass
+
+    async def fake_launch_bridge():
+        return FakeClient()
+
+    async def fake_list(*, client, api_key=None):
+        captured["api_key"] = api_key
+        return []
+
+    monkeypatch.setenv("CURSOR_API_KEY", "env-key")
+    monkeypatch.setattr("harness.model_discovery.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
+    await discover_models("cursor")
+    assert captured["api_key"] == "settings-key"
+
+
+@pytest.mark.asyncio
+async def test_discover_cursor_models_uses_settings_key_without_environment(monkeypatch):
+    """環境変数がなくても Settings の key だけでモデル一覧を取得できる。"""
+    from harness.config import HarnessConfig
+
+    captured = {}
+
+    class FakeClient:
+        async def aclose(self):
+            pass
+
+    async def fake_launch_bridge():
+        return FakeClient()
+
+    async def fake_list(*, client, api_key=None):
+        captured["api_key"] = api_key
+        return []
+
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.setattr("harness.model_discovery.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
+    await discover_models("cursor")
+    assert captured["api_key"] == "settings-key"
 
 
 @pytest.mark.asyncio

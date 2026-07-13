@@ -97,6 +97,7 @@ body{
    場合は親 (.sidebar) 側のスクロールに委ね、Observability への到達性を保つ。 */
 .sidebar-scroll{flex:1;overflow-y:auto;min-height:80px;padding-bottom:6px}
 .sidebar-pinned{border-top:1px solid var(--border);flex-shrink:0;padding-bottom:6px}
+.sidebar-footer{border-top:1px solid var(--border);flex-shrink:0;padding:6px 0}
 .reload-btn{
   margin:12px 12px 8px;
   background:var(--blue);
@@ -255,6 +256,17 @@ body{
 .field-help{color:var(--text-dim);font-size:12px;line-height:1.55;margin-top:8px}
 .field-inline{display:flex;gap:8px;align-items:center}
 .field-inline .field-input{min-width:0;flex:1}
+.settings-fields{grid-template-columns:1fr;gap:10px}
+.settings-field-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.settings-field-head .field-label{margin:0}
+.settings-status-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--border);
+  border-radius:10px;background:var(--bg-input);color:var(--text-dim);font-size:11px;white-space:nowrap
+}
+.settings-status-pill.is-set{color:var(--green-hi);border-color:rgba(63,185,80,.35)}
+.settings-status-pill.is-pending-delete{color:var(--red-hi);border-color:rgba(248,81,73,.4)}
+.settings-clear-btn{padding:6px 10px;background:transparent;color:var(--text-lo);border:1px solid var(--border);font-size:12px}
+.settings-clear-btn:hover{color:var(--text-md);border-color:var(--text-dim);background:rgba(139,148,158,.08)}
 .model-source{color:var(--text-dim);font-size:11px;margin-top:7px;min-height:17px}
 .provider-card{border-color:rgba(88,166,255,.45);background:linear-gradient(135deg,rgba(37,99,235,.12),var(--bg-card))}
 .advanced-card{border-style:dashed}
@@ -824,6 +836,9 @@ textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow
       <div class="sidebar-item" id="obs-sessions">Sessions</div>
       <div class="sidebar-item" id="obs-stats">Stats</div>
     </div>
+    <div class="sidebar-footer">
+      <div class="sidebar-item" id="item-settings">&#x2699; Settings</div>
+    </div>
   </div>
   <div class="panel" id="panel">
     <div class="placeholder">
@@ -950,7 +965,8 @@ function showErr(msg){
 
 async function loadConfig(){
   try{
-    cfg=await api('/admin/config');
+    const data=await Promise.all([api('/admin/config'),api('/admin/settings')]);
+    cfg=data[0];cfg.settings=data[1];
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
   }catch(e){showErr(e.message);}
@@ -1033,6 +1049,8 @@ function renderSidebar(){
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
+  const settingsEl=document.getElementById('item-settings');
+  settingsEl.className='sidebar-item'+(cur&&cur.type==='settings'?' active':'');
   // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
   // これを忘れると、Sessions タブを開いた後に model を選んでも obs-sessions が active のまま残る。
   ['recent','sessions','stats'].forEach(function(obsId){
@@ -1066,7 +1084,9 @@ function selectItem(type,id){
   // 選択項目が閉じたセクション内にある場合は自動で開く (明示的なユーザー操作のときのみ)
   const sectionKey=TYPE_TO_SIDEBAR_SECTION[type];
   if(sectionKey)expandSidebarSection(sectionKey);
-  if(type==='skill'||type==='mcp'||type==='prompt_file'){
+  if(type==='settings'){
+    renderSettingsForm();
+  }else if(type==='skill'||type==='mcp'||type==='prompt_file'){
     const resources=type==='skill'?cfg.skill_definitions:type==='mcp'?cfg.mcps:cfg.prompt_files;
     renderResourceForm(type,id,resources[id],false);
   }else{
@@ -1074,6 +1094,41 @@ function selectItem(type,id){
     renderForm(type,id,p,false);
   }
   renderSidebar();
+}
+
+function renderSettingsForm(){
+  const panel=document.getElementById('panel');
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('div');title.className='panel-title';title.textContent='Settings';header.appendChild(title);
+  const buttons=document.createElement('div');buttons.className='btn-group';
+  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
+  const save=document.createElement('button');save.className='btn btn-save';save.textContent='保存';save.addEventListener('click',handleSettingsSave);buttons.appendChild(save);header.appendChild(buttons);
+  const grid=document.createElement('div');grid.className='fields-grid settings-fields';
+  [['CURSOR API KEY','cursor_api_key'],['ANTHROPIC AUTH TOKEN','anthropic_auth_token']].forEach(function(item){
+    const block=mkBlock(false);const head=document.createElement('div');head.className='settings-field-head';head.appendChild(mkLabel(item[0]));
+    const state=(cfg.settings||{})[item[1]]||{set:false};
+    const status=document.createElement('span');status.className='settings-status-pill';head.appendChild(status);block.appendChild(head);
+    const inputRow=document.createElement('div');inputRow.className='field-inline';
+    const input=document.createElement('input');input.className='field-input';input.id='setting-'+item[1];input.type='password';input.autocomplete='new-password';input.placeholder='変更しない場合は空のまま';inputRow.appendChild(input);
+    function updateStatus(){
+      const clearing=input.dataset.clear==='true';
+      const replacing=input.value.length>0;
+      status.className='settings-status-pill'+(clearing?' is-pending-delete':state.set?' is-set':'');
+      status.textContent=clearing?'● 削除予定':replacing?'● 更新予定':state.set?'● 設定済み '+state.hint:'● 未設定';
+    }
+    input.addEventListener('input',function(){delete input.dataset.clear;updateStatus();markDirty();});
+    if(state.set){const clear=document.createElement('button');clear.className='btn settings-clear-btn';clear.type='button';clear.textContent='クリア';clear.addEventListener('click',function(){input.value='';input.dataset.clear='true';updateStatus();markDirty();});inputRow.appendChild(clear);}
+    block.appendChild(inputRow);block.appendChild(mkHelp('空のままなら変更しません。'));updateStatus();grid.appendChild(block);
+  });
+  const baseBlock=mkBlock(false);const baseHead=document.createElement('div');baseHead.className='settings-field-head';baseHead.appendChild(mkLabel('ANTHROPIC BASE URL'));baseBlock.appendChild(baseHead);const base=document.createElement('input');base.className='field-input';base.id='setting-anthropic_base_url';base.type='text';base.value=(cfg.settings||{}).anthropic_base_url||'';base.addEventListener('input',markDirty);baseBlock.appendChild(base);grid.appendChild(baseBlock);
+  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);clearDirty();
+}
+
+async function handleSettingsSave(){
+  const payload={};
+  ['cursor_api_key','anthropic_auth_token'].forEach(function(field){const input=document.getElementById('setting-'+field);if(input.dataset.clear==='true')payload[field]='';else if(input.value)payload[field]=input.value;});
+  const base=document.getElementById('setting-anthropic_base_url');if(base.value!==(cfg.settings.anthropic_base_url||''))payload.anthropic_base_url=base.value;
+  try{await api('/admin/settings',{method:'PUT',body:JSON.stringify(payload)});await loadConfig();clearDirty();selectItem('settings','settings');}catch(e){showErr(e.message);}
 }
 
 function handleNewResource(type){
@@ -1250,7 +1305,7 @@ function renderForm(type,id,p,isNew){
   providerBlock.appendChild(mkLabel('PROVIDER'));
   const providerSelect=document.createElement('select');
   providerSelect.className='field-input';providerSelect.id='f-provider';
-  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor Agent CLI'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
+  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor SDK'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
   providerSelect.value=p.provider||'claude';
   providerSelect.addEventListener('change',function(){markDirty();loadProviderModels(providerSelect.value);applyProviderVisibility(providerSelect.value);});
@@ -2273,6 +2328,10 @@ document.getElementById('reload-btn').addEventListener('click',handleReload);
 document.getElementById('item-defaults').addEventListener('click',function(){
   if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('defaults','defaults');
+});
+document.getElementById('item-settings').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
+  stopObsPoll();selectItem('settings','settings');
 });
 // セクションヘッダー: クリック / Enter / Space で開閉トグル。
 // 「＋」は stopPropagation して既存の新規作成ハンドラを呼び、かつ対象セクションを展開する
