@@ -3,18 +3,18 @@
 # HARNESS_CONFIG 環境変数でパスを変更できます
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
-# Skills と MCP は named profile として定義し、複数の model から再利用できます。
-# 複数 profile は記載順で合成され、model 内の inline 設定が最後に優先されます。
-skill_profiles:
-  development:
-    plugins:
-      - ./skills/example-bundle
-    skills:
-      - hello-harness
+# Skills と MCP は個別リソースとして定義し、複数の model から skill_refs / mcp_refs で
+# 参照順に再利用できます (model 内の inline 設定が最後に優先されます)。
+skill_definitions:
+  hello-harness:
+    description: 開発時の動作確認用 Hello Skill
+    plugin: ./skills/example-bundle
+    skill: hello-harness
 
-mcp_profiles:
-  memory:
-    memory_gateway:
+mcps:
+  memory_gateway:
+    description: Memory Gateway MCP (会話ログの記憶・検索)
+    server:
       type: http
       url: "http://127.0.0.1:8101/mcp/"
       # リモート接続時: https://memory.waigoma.net/mcp/
@@ -52,8 +52,8 @@ models:
     provider: claude
     model: claude-sonnet-5  # Claude モデル ID (省略時は SDK デフォルト)
     cwd: ~/harness-workspace
-    skill_profiles: [development]  # 上で定義した Skills profile を注入
-    mcp_profiles: [memory]          # 上で定義した MCP profile を注入
+    skill_refs: [hello-harness]    # 上で定義した個別 Skill を注入
+    mcp_refs: [memory_gateway]     # 上で定義した個別 MCP を注入
     # system_prompt_files で任意の CLAUDE.md を読み込める
     # system_prompt_files:
     #   - ~/.claude-myspace/CLAUDE.md
@@ -186,7 +186,7 @@ models:
   secretary-chat:
     bare: true
     cwd: ~/harness/secretary-workspace
-    mcp_profiles: [memory]
+    mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
@@ -215,7 +215,7 @@ models:
   secretary-cron:
     bare: true
     cwd: ~/harness/secretary-workspace  # memory/, prompts/memory.md, memo/ へのアクセスに必要
-    mcp_profiles: [memory]
+    mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
@@ -239,7 +239,7 @@ models:
   secretary-airi:
     bare: true
     cwd: ~/harness/secretary-workspace
-    mcp_profiles: [memory]
+    mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)
@@ -504,7 +504,7 @@ models:
   task-hub-secretary:
     bare: true
     cwd: ~/harness/secretary-workspace
-    mcp_profiles: [memory]
+    mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
     - Bash(curl*)

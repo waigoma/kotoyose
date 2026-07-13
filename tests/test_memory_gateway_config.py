@@ -16,10 +16,10 @@ def test_active_examples_do_not_reference_retired_memory_service():
         assert "/memory/log" not in content
 
 
-def test_memory_profile_uses_gateway_endpoint_and_authorization():
-    """Memory profile が末尾 slash 付き MCP URL と Bearer header を例示する。"""
+def test_memory_resource_uses_gateway_endpoint_and_authorization():
+    """個別 MCP リソース memory_gateway が末尾 slash 付き MCP URL と Bearer header を例示する。"""
     config = yaml.safe_load((REPO_ROOT / "config.example.yml").read_text())
-    gateway = config["mcp_profiles"]["memory"]["memory_gateway"]
+    gateway = config["mcps"]["memory_gateway"]["server"]
 
     assert gateway["url"] == "http://127.0.0.1:8101/mcp/"
     assert gateway["headers"]["Authorization"].startswith("Bearer ")

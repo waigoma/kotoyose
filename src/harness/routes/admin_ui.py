@@ -684,24 +684,6 @@ textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:h
         </div>
         <div class="sidebar-section-body" id="prompt-files-list"></div>
       </div>
-      <div class="sidebar-section" id="section-skill-profiles">
-        <div class="sidebar-section-header" id="section-skill-profiles-header" tabindex="0" role="button" aria-expanded="false">
-          <span class="sidebar-arrow">&#x25B8;</span>
-          <span class="sidebar-section-title">LEGACY SKILL PROFILES</span>
-          <span class="sidebar-count" id="count-skill-profiles">(0)</span>
-          <button class="sidebar-add-btn" id="add-skill-profile-btn" title="Skill profile 追加" aria-label="Skill profile 追加">&#xFF0B;</button>
-        </div>
-        <div class="sidebar-section-body" id="skill-profiles-list"></div>
-      </div>
-      <div class="sidebar-section" id="section-mcp-profiles">
-        <div class="sidebar-section-header" id="section-mcp-profiles-header" tabindex="0" role="button" aria-expanded="false">
-          <span class="sidebar-arrow">&#x25B8;</span>
-          <span class="sidebar-section-title">LEGACY MCP PROFILES</span>
-          <span class="sidebar-count" id="count-mcp-profiles">(0)</span>
-          <button class="sidebar-add-btn" id="add-mcp-profile-btn" title="MCP profile 追加" aria-label="MCP profile 追加">&#xFF0B;</button>
-        </div>
-        <div class="sidebar-section-body" id="mcp-profiles-list"></div>
-      </div>
     </div>
     <div class="sidebar-pinned">
       <div class="section-label">OBSERVABILITY</div>
@@ -750,9 +732,7 @@ const FIELD_HELP={
   'THINKING BUDGET TOKENS':'用途: enabled thinking の token 上限。既定: 未指定。適用: Claude。注意: enabled 時のみ有効です。',
   'DENY':'用途: Claude tool の拒否規則。既定: 空。適用: Claude。注意: pattern は SDK の tool 名に一致させます。',
   'SYSTEM PROMPT FILES':'用途: system prompt に加える file。既定: 空。適用: Claude。注意: サーバー側 path です。',
-  'SKILL PROFILES':'用途: 再利用する plugin / skill 束。既定: 空。適用: Claude。注意: 左側で先に定義します。',
-  'MCP PROFILES':'用途: 再利用する MCP server 束。既定: 空。適用: Claude。注意: 左側で先に定義します。',
-  'MCP SERVERS':'用途: preset 内の inline MCP 定義。既定: 空 object。適用: Claude。注意: named profile を推奨します。',
+  'MCP SERVERS':'用途: preset 内の inline MCP 定義。既定: 空 object。適用: Claude。注意: 個別 MCP resource を推奨します。',
   'ADVANCED PROVIDER CONFIG':'用途: Provider 固有の詳細設定。既定: 空。適用: 選択 Provider。注意: JSON schema を維持してください。',
   'MEMORY HOOK':'用途: 廃止済み memory hook の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
   'MEMORY FORCE':'用途: 廃止済み強制記録の互換値。既定: OFF。適用: Claude legacy。注意: 読み取り専用です。',
@@ -831,12 +811,10 @@ async function loadConfig(){
 
 // ── サイドバーのアコーディオン開閉状態 (localStorage 永続化) ──────
 // Discord のチャンネルサイドバー風にセクションを開閉できるようにする。
-// プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護し、
-// 失敗時は常に既定の開閉状態 (Legacy 2 セクションのみ閉) にフォールバックする。
+// プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護する。
 const SIDEBAR_COLLAPSE_KEY='harness-admin-sidebar-collapsed';
 const SIDEBAR_COLLAPSE_DEFAULTS={
   models:false,skills:false,mcps:false,prompt_files:false,
-  legacy_skill_profiles:true,legacy_mcp_profiles:true,
 };
 const SIDEBAR_SECTIONS=[
   {key:'models',type:'model',cfgKey:'models',wrapperId:'section-models',headerId:'section-models-header',countId:'count-models',addBtnId:'add-model-btn',
@@ -847,10 +825,6 @@ const SIDEBAR_SECTIONS=[
     onAdd:function(){handleNewResource('mcp');}},
   {key:'prompt_files',type:'prompt_file',cfgKey:'prompt_files',wrapperId:'section-prompt-files',headerId:'section-prompt-files-header',countId:'count-prompt-files',addBtnId:'add-prompt-file-btn',
     onAdd:function(){handleNewResource('prompt_file');}},
-  {key:'legacy_skill_profiles',type:'skill_profile',cfgKey:'skill_profiles',wrapperId:'section-skill-profiles',headerId:'section-skill-profiles-header',countId:'count-skill-profiles',addBtnId:'add-skill-profile-btn',
-    onAdd:function(){handleNewProfile('skill_profile');}},
-  {key:'legacy_mcp_profiles',type:'mcp_profile',cfgKey:'mcp_profiles',wrapperId:'section-mcp-profiles',headerId:'section-mcp-profiles-header',countId:'count-mcp-profiles',addBtnId:'add-mcp-profile-btn',
-    onAdd:function(){handleNewProfile('mcp_profile');}},
 ];
 // selectItem 等が使う type → セクション key の対応。SIDEBAR_SECTIONS を単一の情報源とし、
 // 対応表を手書きで二重管理しない。
@@ -907,8 +881,6 @@ function renderSidebar(){
     el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem('model',id);});
     list.appendChild(el);
   });
-  renderProfileSidebar('skill_profile','skill-profiles-list',cfg.skill_profiles||{});
-  renderProfileSidebar('mcp_profile','mcp-profiles-list',cfg.mcp_profiles||{});
   renderResourceSidebar('skill','skills-list',cfg.skill_definitions||{});
   renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
@@ -941,28 +913,13 @@ function renderResourceSidebar(type,listId,resources){
   });
 }
 
-function renderProfileSidebar(type,listId,profiles){
-  const list=document.getElementById(listId);
-  while(list.firstChild)list.removeChild(list.firstChild);
-  Object.keys(profiles).forEach(function(id){
-    const el=document.createElement('div');
-    el.className='sidebar-item'+(cur&&cur.id===id&&cur.type===type?' active':'');
-    el.textContent=id;
-    el.addEventListener('click',function(){if(!confirmDiscardChanges())return;selectItem(type,id);});
-    list.appendChild(el);
-  });
-}
-
 function selectItem(type,id){
   stopObsPoll();
   cur={type:type,id:id};
   // 選択項目が閉じたセクション内にある場合は自動で開く (明示的なユーザー操作のときのみ)
   const sectionKey=TYPE_TO_SIDEBAR_SECTION[type];
   if(sectionKey)expandSidebarSection(sectionKey);
-  if(type==='skill_profile'||type==='mcp_profile'){
-    const profiles=type==='skill_profile'?cfg.skill_profiles:cfg.mcp_profiles;
-    renderProfileForm(type,id,profiles[id],false);
-  }else if(type==='skill'||type==='mcp'||type==='prompt_file'){
+  if(type==='skill'||type==='mcp'||type==='prompt_file'){
     const resources=type==='skill'?cfg.skill_definitions:type==='mcp'?cfg.mcps:cfg.prompt_files;
     renderResourceForm(type,id,resources[id],false);
   }else{
@@ -1045,43 +1002,6 @@ async function loadPromptContent(name){
     if(currentStatus)currentStatus.textContent='本文を読み込めませんでした: '+e.message;
     showErr(e.message);
   }
-}
-
-function handleNewProfile(type){
-  if(!confirmDiscardChanges())return;
-  cur={type:type,id:'__new__'};
-  renderProfileForm(type,'',type==='skill_profile'?{plugins:[],skills:null}:{},true);
-  renderSidebar();
-}
-
-function renderProfileForm(type,id,profile,isNew){
-  const panel=document.getElementById('panel');
-  const header=document.createElement('div');header.className='panel-header';
-  const title=document.createElement('input');
-  title.className='panel-title-input';title.id='profile-name';title.type='text';
-  title.value=isNew?'':id;title.placeholder=type==='skill_profile'?'Skill profile 名':'MCP profile 名';
-  title.readOnly=!isNew;
-  title.addEventListener('input',markDirty);
-  header.appendChild(title);
-  const buttons=document.createElement('div');buttons.className='btn-group';
-  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
-  const save=document.createElement('button');save.className='btn btn-save';save.textContent='保存';save.addEventListener('click',handleProfileSave);buttons.appendChild(save);
-  if(!isNew){
-    const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',handleProfileDelete);buttons.appendChild(del);
-  }
-  header.appendChild(buttons);
-  const grid=document.createElement('div');grid.className='fields-grid';
-  grid.appendChild(mkSection(type==='skill_profile'?'Skill profile':'MCP profile'));
-  const block=mkBlock(true);
-  block.appendChild(mkLabel(type==='skill_profile'?'PLUGINS / SKILLS (JSON)':'MCP SERVERS (JSON)'));
-  const editor=document.createElement('textarea');editor.className='field-input';editor.id='profile-json';editor.value=JSON.stringify(profile||{},null,2);
-  editor.addEventListener('input',function(){autoResizeTextarea(editor);markDirty();});
-  block.appendChild(editor);
-  block.appendChild(mkHelp(type==='skill_profile'?'plugins と skills をまとめ、複数の Model から再利用できます。':'MCP server 定義をまとめ、複数の Model から再利用できます。'));
-  grid.appendChild(block);
-  while(panel.firstChild)panel.removeChild(panel.firstChild);
-  panel.appendChild(header);panel.appendChild(grid);
-  autoResizeTextarea(editor);clearDirty();
 }
 
 function handleNewModel(){
@@ -1426,16 +1346,11 @@ function renderForm(type,id,p,isNew){
   pab.addEventListener('click',addPf);
   par.appendChild(pi);par.appendChild(pBrowse);par.appendChild(pab);pb.appendChild(par);grid.appendChild(pb);
 
-  // 個別リソースを既定の選択肢にし、旧 profile は既存設定の互換用として残す。
-  grid.appendChild(requireCapability(mkSection('Individual resources (推奨)'),'claude'));
+  // 個別リソースは参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
+  grid.appendChild(requireCapability(mkSection('Individual resources'),'claude'));
   grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},p.skill_refs||[],'individual Skill'));
   grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},p.mcp_refs||[],'individual MCP'));
   grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},p.prompt_file_refs||[],'individual prompt file'));
-  // 再利用 profile は参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
-  const profilesSection=requireCapability(mkSection('Legacy Skills & MCP profiles (互換用)'),'claude');
-  grid.appendChild(profilesSection);
-  grid.appendChild(mkProfileChoices('SKILL PROFILES','skill-profile-choices',cfg.skill_profiles||{},p.skill_profiles||[]));
-  grid.appendChild(mkProfileChoices('MCP PROFILES','mcp-profile-choices',cfg.mcp_profiles||{},p.mcp_profiles||[]));
 
   // 既存 preset との互換性を保つため、inline 定義は Advanced として残す。
   const mcb=mkBlock(true);
@@ -1504,7 +1419,7 @@ function renderForm(type,id,p,isNew){
   memOffBtn.disabled=true;
   memOffBtn.addEventListener('click',function(){setMemEnabled(false);});
   memTg.appendChild(memOnBtn);memTg.appendChild(memOffBtn);memb.appendChild(memTg);
-  memb.appendChild(mkHelp('旧 /memory/log hook は撤去済みです。会話は harness.interactions を Memory Gateway の session sync が索引します。長期記憶は MCP profile から注入してください。'));
+  memb.appendChild(mkHelp('旧 /memory/log hook は撤去済みです。会話は harness.interactions を Memory Gateway の session sync が索引します。長期記憶は個別 MCP リソース (MCPS / mcp_refs) から注入してください。'));
   grid.appendChild(memb);
 
   // MEMORY FORCE トグル
@@ -1651,22 +1566,6 @@ function mkSection(text){
 function requireCapability(el,capability){
   el.setAttribute('data-capability',capability);return el;
 }
-function mkProfileChoices(label,id,profiles,selected){
-  const block=requireCapability(mkBlock(false),'claude');block.appendChild(mkLabel(label));
-  const choices=document.createElement('div');choices.id=id;choices.className='list-items';
-  const names=Object.keys(profiles);
-  if(!names.length){
-    const empty=document.createElement('div');empty.className='field-help';empty.textContent='定義済み profile はありません。左側のセクションから追加できます。';choices.appendChild(empty);
-  }
-  names.forEach(function(name){
-    const row=document.createElement('label');row.className='list-item-row';
-    const input=document.createElement('input');input.type='checkbox';input.value=name;input.checked=selected.includes(name);input.addEventListener('change',markDirty);
-    const text=document.createElement('span');text.textContent=name;
-    row.appendChild(input);row.appendChild(text);choices.appendChild(row);
-  });
-  block.appendChild(choices);block.appendChild(mkHelp('選択した named profile を実行時に注入します。'));return block;
-}
-
 function mkResourceChoices(label,id,resources,selected,kind){
   const block=requireCapability(mkBlock(false),'claude');block.appendChild(mkLabel(label));
   const choices=document.createElement('div');choices.id=id;choices.className='list-items';
@@ -1951,8 +1850,6 @@ function collectPreset(){
     deny:deny.slice(),
     system_prompt_files:pfiles.slice(),
     prompt_file_refs:collectCheckedProfiles('prompt-file-ref-choices'),
-    skill_profiles:collectCheckedProfiles('skill-profile-choices'),
-    mcp_profiles:collectCheckedProfiles('mcp-profile-choices'),
     skill_refs:collectCheckedProfiles('skill-ref-choices'),
     mcp_refs:collectCheckedProfiles('mcp-ref-choices'),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
@@ -2031,48 +1928,6 @@ async function handleSave(){
       }
     }
     if(shouldClear)clearDirty();
-    renderSidebar();
-  }catch(e){showErr(e.message);}
-}
-
-async function handleProfileSave(){
-  const nameEl=document.getElementById('profile-name');
-  const name=nameEl?nameEl.value.trim():'';
-  if(!name){showErr('profile 名を入力してください');return;}
-  let profile;
-  try{profile=JSON.parse(document.getElementById('profile-json').value||'{}');}
-  catch(e){showErr('profile の JSON が不正です: '+e.message);return;}
-  const isSkill=cur.type==='skill_profile';
-  const sourceType=cur.type;
-  const sourceId=cur.id;
-  const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
-  if(isSkill&&!cfg.skill_profiles)cfg.skill_profiles={};
-  if(!isSkill&&!cfg.mcp_profiles)cfg.mcp_profiles={};
-  const profiles=isSkill?cfg.skill_profiles:cfg.mcp_profiles;
-  let shouldClear=false;
-  try{
-    if(sourceId==='__new__'){
-      await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(profile)});
-      profiles[name]=profile;
-      shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:isSkill?'skill_profile':'mcp_profile',id:name};
-    }else{
-      await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(profile)});
-      profiles[sourceId]=profile;shouldClear=isCurrentItem(sourceType,sourceId);
-    }
-    if(shouldClear)clearDirty();renderSidebar();
-  }catch(e){showErr(e.message);}
-}
-
-async function handleProfileDelete(){
-  if(!confirm('"'+cur.id+'" を削除しますか？'))return;
-  const isSkill=cur.type==='skill_profile';
-  const sourceType=cur.type;
-  const sourceId=cur.id;
-  const base=isSkill?'/admin/skill-profiles':'/admin/mcp-profiles';
-  try{
-    await api(base+'/'+encodeURIComponent(sourceId),{method:'DELETE'});
-    delete (isSkill?cfg.skill_profiles:cfg.mcp_profiles)[sourceId];
-    if(isCurrentItem(sourceType,sourceId)){cur=null;clearDirty();const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);}
     renderSidebar();
   }catch(e){showErr(e.message);}
 }

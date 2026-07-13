@@ -19,7 +19,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, RootModel, ValidationError, model_validator
+from pydantic import BaseModel, ValidationError
 
 from ..auth import require_basic_auth
 from ..config import (
@@ -27,7 +27,6 @@ from ..config import (
     ModelPreset,
     PromptFileDefinition,
     SkillDefinition,
-    SkillProfile,
     get_config,
     reload_config,
     save_config,
@@ -72,7 +71,6 @@ def _config_to_dict() -> dict[str, Any]:
                 name: {k: v for k, v in srv.items()}
                 for name, srv in preset.mcp_servers.items()
             },
-            "mcp_profiles": preset.mcp_profiles,
             "mcp_refs": preset.mcp_refs,
             "memory_enabled": preset.memory_enabled,
             "memory_force": preset.memory_force,
@@ -89,7 +87,6 @@ def _config_to_dict() -> dict[str, Any]:
             "allow_cwd_override": preset.allow_cwd_override,
             "setting_sources": preset.setting_sources,
             "plugins": preset.plugins,
-            "skill_profiles": preset.skill_profiles,
             "skill_refs": preset.skill_refs,
             "skills": preset.skills,
             "agents": {
@@ -107,14 +104,6 @@ def _config_to_dict() -> dict[str, Any]:
         "prompt_root": str(_prompt_root()),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
-        "skill_profiles": {
-            name: profile.model_dump()
-            for name, profile in cfg.skill_profiles.items()
-        },
-        "mcp_profiles": {
-            name: {server: dict(settings) for server, settings in profile.items()}
-            for name, profile in cfg.mcp_profiles.items()
-        },
         "skill_definitions": {
             name: definition.model_dump()
             for name, definition in cfg.skill_definitions.items()
@@ -394,123 +383,6 @@ async def update_defaults(preset: ModelPreset):
     _save_config_or_422(new_cfg)
     log.info("admin.defaults.updated")
     return {"status": "ok"}
-
-
-class McpProfileRequest(RootModel[dict[str, dict]]):
-    """inline MCP server 設定と同じスキーマの named profile request。"""
-
-    @model_validator(mode="after")
-    def _validate_servers(self) -> "McpProfileRequest":
-        """ModelPreset の MCP 検証を profile API にも適用する。"""
-        ModelPreset(mcp_servers=self.root)
-        return self
-
-
-def _profile_references(profile_type: str, profile_name: str) -> list[str]:
-    """指定 profile を参照している defaults / Model 名を返す。"""
-    cfg = get_config()
-    references: list[str] = []
-    for preset_name, preset in {"defaults": cfg.defaults, **cfg.models}.items():
-        profile_names = getattr(preset, profile_type)
-        if profile_name in profile_names:
-            references.append(preset_name)
-    return references
-
-
-@router.post("/skill-profiles/{profile_name}", summary="Skills profile 追加")
-async def create_skill_profile(profile_name: str, profile: SkillProfile):
-    cfg = get_config()
-    if profile_name in cfg.skill_profiles:
-        raise HTTPException(
-            status_code=409, detail=f"Skill profile '{profile_name}' already exists"
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    new_cfg.skill_profiles[profile_name] = profile
-    _save_config_or_422(new_cfg)
-    log.info("admin.skill_profile.created", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
-
-
-@router.put("/skill-profiles/{profile_name}", summary="Skills profile 更新")
-async def update_skill_profile(profile_name: str, profile: SkillProfile):
-    cfg = get_config()
-    if profile_name not in cfg.skill_profiles:
-        raise HTTPException(
-            status_code=404, detail=f"Skill profile '{profile_name}' not found"
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    new_cfg.skill_profiles[profile_name] = profile
-    _save_config_or_422(new_cfg)
-    log.info("admin.skill_profile.updated", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
-
-
-@router.delete("/skill-profiles/{profile_name}", summary="Skills profile 削除")
-async def delete_skill_profile(profile_name: str):
-    cfg = get_config()
-    if profile_name not in cfg.skill_profiles:
-        raise HTTPException(
-            status_code=404, detail=f"Skill profile '{profile_name}' not found"
-        )
-    references = _profile_references("skill_profiles", profile_name)
-    if references:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Skill profile '{profile_name}' is referenced by: {', '.join(references)}",
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    del new_cfg.skill_profiles[profile_name]
-    _save_config_or_422(new_cfg)
-    log.info("admin.skill_profile.deleted", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
-
-
-@router.post("/mcp-profiles/{profile_name}", summary="MCP profile 追加")
-async def create_mcp_profile(profile_name: str, profile: McpProfileRequest):
-    cfg = get_config()
-    if profile_name in cfg.mcp_profiles:
-        raise HTTPException(
-            status_code=409, detail=f"MCP profile '{profile_name}' already exists"
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    new_cfg.mcp_profiles[profile_name] = profile.root
-    _save_config_or_422(new_cfg)
-    log.info("admin.mcp_profile.created", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
-
-
-@router.put("/mcp-profiles/{profile_name}", summary="MCP profile 更新")
-async def update_mcp_profile(profile_name: str, profile: McpProfileRequest):
-    cfg = get_config()
-    if profile_name not in cfg.mcp_profiles:
-        raise HTTPException(
-            status_code=404, detail=f"MCP profile '{profile_name}' not found"
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    new_cfg.mcp_profiles[profile_name] = profile.root
-    _save_config_or_422(new_cfg)
-    log.info("admin.mcp_profile.updated", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
-
-
-@router.delete("/mcp-profiles/{profile_name}", summary="MCP profile 削除")
-async def delete_mcp_profile(profile_name: str):
-    cfg = get_config()
-    if profile_name not in cfg.mcp_profiles:
-        raise HTTPException(
-            status_code=404, detail=f"MCP profile '{profile_name}' not found"
-        )
-    references = _profile_references("mcp_profiles", profile_name)
-    if references:
-        raise HTTPException(
-            status_code=409,
-            detail=f"MCP profile '{profile_name}' is referenced by: {', '.join(references)}",
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    del new_cfg.mcp_profiles[profile_name]
-    _save_config_or_422(new_cfg)
-    log.info("admin.mcp_profile.deleted", profile_name=profile_name)
-    return {"status": "ok", "profile_name": profile_name}
 
 
 def _resource_references(field: str, resource_name: str) -> list[str]:

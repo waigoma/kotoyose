@@ -1045,38 +1045,35 @@ def test_skills_none_when_not_configured(tmp_path):
     assert opts.skills is None
 
 
-# ── Skills / MCP named profile ───────────────────────────────────
+# ── 個別リソース (skill_refs / mcp_refs) の合成 ───────────────────────
 
 
-def test_named_profiles_resolve_in_order_and_inline_wins(tmp_path):
-    """profile を記載順で合成し、同名 MCP と inline skills は inline を優先する。"""
+def test_individual_refs_resolve_in_order_and_inline_wins(tmp_path):
+    """skill_refs/mcp_refs を記載順で合成し、同名 MCP と inline skills は inline を優先する。"""
     first_bundle = _make_bundle(tmp_path, "first")
     second_bundle = _make_bundle(tmp_path, "second")
     inline_bundle = _make_bundle(tmp_path, "inline")
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(textwrap.dedent(f"""
-        skill_profiles:
+        skill_definitions:
           base:
-            plugins: ["{first_bundle}"]
-            skills: ["base-skill", "shared-skill"]
+            plugin: "{first_bundle}"
+            skill: base-skill
           extra:
-            plugins: ["{second_bundle}"]
-            skills: ["extra-skill"]
-        mcp_profiles:
-          base:
-            shared:
+            plugin: "{second_bundle}"
+            skill: extra-skill
+        mcps:
+          shared:
+            server:
               type: http
-              url: http://profile-base/mcp
+              url: http://resource-shared/mcp
           extra:
-            shared:
-              type: http
-              url: http://profile-extra/mcp
-            extra:
+            server:
               command: extra-mcp
         models:
-          profiled:
-            skill_profiles: [base, extra]
-            mcp_profiles: [base, extra]
+          referenced:
+            skill_refs: [base, extra]
+            mcp_refs: [shared, extra]
             plugins: ["{inline_bundle}"]
             skills: ["inline-skill"]
             mcp_servers:
@@ -1088,14 +1085,14 @@ def test_named_profiles_resolve_in_order_and_inline_wins(tmp_path):
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config):
-        opts = build_options("profiled")
+        opts = build_options("referenced")
 
     assert opts.plugins == [
         {"type": "local", "path": str(first_bundle)},
         {"type": "local", "path": str(second_bundle)},
         {"type": "local", "path": str(inline_bundle)},
     ]
-    assert opts.skills == ["base-skill", "shared-skill", "extra-skill", "inline-skill"]
+    assert opts.skills == ["base-skill", "extra-skill", "inline-skill"]
     assert opts.mcp_servers == {
         "shared": {"type": "http", "url": "http://inline/mcp"},
         "extra": {"command": "extra-mcp"},
@@ -1105,19 +1102,6 @@ def test_named_profiles_resolve_in_order_and_inline_wins(tmp_path):
 @pytest.mark.parametrize(
     ("mcp_configuration", "model_configuration", "expected_header"),
     [
-        (
-            """
-            mcp_profiles:
-              shared:
-                remote:
-                  type: http
-                  url: http://profile/mcp
-                  headers:
-                    Authorization: "Bearer {{header:X-Profile-Token}}"
-            """,
-            "mcp_profiles: [shared]",
-            "X-Profile-Token",
-        ),
         (
             """
             mcps:
@@ -1186,27 +1170,73 @@ def test_mcp_header_template_accepts_case_insensitive_declared_request_header(tm
 
 
 @pytest.mark.parametrize(
-    ("profile_field", "profile_section"),
+    ("resource_field", "resource_section"),
     [
-        ("skill_profiles", "skill_profiles: {}"),
-        ("mcp_profiles", "mcp_profiles: {}"),
+        ("skill_refs", "skill_definitions: {}"),
+        ("mcp_refs", "mcps: {}"),
     ],
 )
-def test_unknown_profile_reference_rejected_at_config_load(
-    tmp_path, profile_field, profile_section
+def test_unknown_resource_reference_rejected_at_config_load(
+    tmp_path, resource_field, resource_section
 ):
-    """Model が不明な profile を参照した場合は config load 時に失敗する。"""
+    """Model が不明な個別リソースを参照した場合は config load 時に失敗する。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(textwrap.dedent(f"""
-        {profile_section}
+        {resource_section}
         models:
           broken:
-            {profile_field}: [missing]
+            {resource_field}: [missing]
     """))
 
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         with pytest.raises(ValueError, match="missing"):
             _load_yaml_config()
+
+
+@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
+def test_legacy_profile_top_level_key_rejected_at_config_load(tmp_path, field):
+    """撤去済みの skill_profiles / mcp_profiles が非空でトップレベルに残っていれば拒否される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        {field}:
+          example: {{}}
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValueError, match="廃止されました"):
+            _load_yaml_config()
+
+
+@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
+def test_legacy_profile_preset_key_rejected_at_config_load(tmp_path, field):
+    """撤去済みの skill_profiles / mcp_profiles が非空で defaults/model に残っていれば拒否される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        models:
+          broken:
+            {field}: [something]
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        with pytest.raises(ValueError, match="廃止されました"):
+            _load_yaml_config()
+
+
+@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
+def test_empty_legacy_profile_keys_are_ignored_at_config_load(tmp_path, field):
+    """空の skill_profiles / mcp_profiles は害がないため config load 時に無視される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent(f"""
+        {field}: {{}}
+        models:
+          harness-chat:
+            model: claude-sonnet-5
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+
+    assert "harness-chat" in config.models
 
 
 def test_inline_skills_and_mcp_remain_backward_compatible(tmp_path):
@@ -1296,9 +1326,9 @@ def test_individual_skill_refs_cannot_be_combined_with_disabled_skill_filter():
         ModelPreset(skill_refs=["debugging"], skills=[])
 
 
-@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
-def test_duplicate_profile_references_rejected(field):
-    """同じ profile の二重参照は設定時に拒否する。"""
+@pytest.mark.parametrize("field", ["skill_refs", "mcp_refs", "prompt_file_refs"])
+def test_duplicate_resource_references_rejected(field):
+    """同じ個別リソースの二重参照は設定時に拒否する。"""
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError, match="重複指定"):
