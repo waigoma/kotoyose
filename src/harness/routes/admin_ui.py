@@ -177,6 +177,10 @@ body{
 .sidebar-add-btn:hover{color:var(--text-hi);background:rgba(139,148,158,.12)}
 .sidebar-add-btn:focus-visible{outline:2px solid var(--border-hi);outline-offset:1px}
 .sidebar-section-body{display:flex;flex-direction:column}
+/* セクション配下の項目はヘッダのトグル (▸) と同じ左位置に並ぶと階層が読めないため、
+   セクションタイトル文字の開始位置 (14px + arrow + gap ≈ 28px) までインデントする。
+   縦 padding もヘッダより詰めて一覧の密度を上げる (8px → 5px)。 */
+.sidebar-section-body .sidebar-item{padding:5px 14px 5px 25px}
 .sidebar-section.collapsed .sidebar-section-body{display:none}
 
 /* ── Error banner ────────────────────────────────────── */
