@@ -1147,8 +1147,16 @@ function promptDefaultPath(name){
   return (dir==='.'?'':dir+'/')+'prompts/'+name+'.md';
 }
 
-function resourceBase(type){return type==='skill'?'/admin/skills':type==='mcp'?'/admin/mcps':'/admin/prompt-files';}
-function resourceLabel(type){return type==='skill'?'Skill':type==='mcp'?'MCP':'prompt file';}
+const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
+function resourceBase(type){return RESOURCE_CONFIG[type].base;}
+function resourceLabel(type){return RESOURCE_CONFIG[type].label;}
+
+function replaceResourceRefs(type,oldName,newName){
+  const refsField=RESOURCE_CONFIG[type].refsField;
+  if(!refsField)return;
+  const replace=function(preset){preset[refsField]=(preset[refsField]||[]).map(function(reference){return reference===oldName?newName:reference;});};
+  replace(cfg.defaults);Object.keys(cfg.models).forEach(function(modelId){replace(cfg.models[modelId]);});
+}
 
 function renderResourceForm(type,id,resource,isNew){
   promptContentRequestToken+=1;
@@ -1160,7 +1168,7 @@ function renderResourceForm(type,id,resource,isNew){
   const data=JSON.parse(JSON.stringify(resource||{}));
   const header=document.createElement('div');header.className='panel-header';
   const title=document.createElement('input');title.className='panel-title-input';title.id='resource-name';title.type='text';
-  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
+  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
   header.appendChild(title);
   const buttons=document.createElement('div');buttons.className='btn-group';
   const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
@@ -2225,18 +2233,18 @@ async function handleResourceSave(type){
   const previousPath=type==='prompt_file'&&sourceId!=='__new__'?(cfg.prompt_files[sourceId]||{}).path:null;
   let stillCurrent=false;
   try{
-    if(!cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files'])cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files']={};
-    const resources=cfg[type==='skill'?'skill_definitions':type==='mcp'?'mcps':'prompt_files'];
+    const resourceConfig=RESOURCE_CONFIG[type];
+    if(!cfg[resourceConfig.collection])cfg[resourceConfig.collection]={};
+    const resources=cfg[resourceConfig.collection];
     if(sourceId==='__new__'){
       await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(definition)});
       resources[name]=definition;stillCurrent=isCurrentItem(type,sourceId);if(stillCurrent)cur={type:type,id:name};
     }else{
-      if(type==='prompt_file'&&name!==sourceId){
+      if(resourceConfig.refsField&&name!==sourceId){
         const oldName=sourceId;
-        await api(base+'/'+encodeURIComponent(oldName)+'/rename',{method:'POST',body:JSON.stringify({new_name:name,description:definition.description,path:definition.path})});
+        await api(base+'/'+encodeURIComponent(oldName)+'/rename',{method:'POST',body:JSON.stringify(Object.assign({new_name:name},definition))});
         resources[name]=definition;delete resources[oldName];
-        const replacePromptFileRefs=function(preset){preset.prompt_file_refs=(preset.prompt_file_refs||[]).map(function(reference){return reference===oldName?name:reference;});};
-        replacePromptFileRefs(cfg.defaults);Object.keys(cfg.models).forEach(function(modelId){replacePromptFileRefs(cfg.models[modelId]);});
+        replaceResourceRefs(type,oldName,name);
         sourceId=name;stillCurrent=isCurrentItem(type,oldName);if(stillCurrent){cur={type:type,id:name};renderSidebar();}
       }else{
         await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(definition)});
