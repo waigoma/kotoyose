@@ -256,7 +256,7 @@ body{
 .field-help{color:var(--text-dim);font-size:12px;line-height:1.55;margin-top:8px}
 .field-inline{display:flex;gap:8px;align-items:center}
 .field-inline .field-input{min-width:0;flex:1}
-.settings-fields{grid-template-columns:1fr;gap:10px}
+.settings-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .settings-field-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 .settings-field-head .field-label{margin:0}
 .settings-status-pill{
@@ -1104,7 +1104,8 @@ function renderSettingsForm(){
   const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
   const save=document.createElement('button');save.className='btn btn-save';save.textContent='保存';save.addEventListener('click',handleSettingsSave);buttons.appendChild(save);header.appendChild(buttons);
   const grid=document.createElement('div');grid.className='fields-grid settings-fields';
-  [['CURSOR API KEY','cursor_api_key'],['ANTHROPIC AUTH TOKEN','anthropic_auth_token']].forEach(function(item){
+  const baseBlock=mkBlock(false);const baseHead=document.createElement('div');baseHead.className='settings-field-head';baseHead.appendChild(mkLabel('ANTHROPIC BASE URL'));baseBlock.appendChild(baseHead);const base=document.createElement('input');base.className='field-input';base.id='setting-anthropic_base_url';base.type='text';base.value=(cfg.settings||{}).anthropic_base_url||'';base.addEventListener('input',markDirty);baseBlock.appendChild(base);grid.appendChild(baseBlock);
+  [['ANTHROPIC AUTH TOKEN','anthropic_auth_token'],['CURSOR API KEY','cursor_api_key']].forEach(function(item){
     const block=mkBlock(false);const head=document.createElement('div');head.className='settings-field-head';head.appendChild(mkLabel(item[0]));
     const state=(cfg.settings||{})[item[1]]||{set:false};
     const status=document.createElement('span');status.className='settings-status-pill';head.appendChild(status);block.appendChild(head);
@@ -1120,7 +1121,6 @@ function renderSettingsForm(){
     if(state.set){const clear=document.createElement('button');clear.className='btn settings-clear-btn';clear.type='button';clear.textContent='クリア';clear.addEventListener('click',function(){input.value='';input.dataset.clear='true';updateStatus();markDirty();});inputRow.appendChild(clear);}
     block.appendChild(inputRow);block.appendChild(mkHelp('空のままなら変更しません。'));updateStatus();grid.appendChild(block);
   });
-  const baseBlock=mkBlock(false);const baseHead=document.createElement('div');baseHead.className='settings-field-head';baseHead.appendChild(mkLabel('ANTHROPIC BASE URL'));baseBlock.appendChild(baseHead);const base=document.createElement('input');base.className='field-input';base.id='setting-anthropic_base_url';base.type='text';base.value=(cfg.settings||{}).anthropic_base_url||'';base.addEventListener('input',markDirty);baseBlock.appendChild(base);grid.appendChild(baseBlock);
   while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);clearDirty();
 }
 

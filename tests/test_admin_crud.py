@@ -75,6 +75,7 @@ def test_admin_ui_places_settings_in_sidebar_footer_and_uses_compact_form():
     assert 'settings-status-pill' in response.text
     assert 'settings-clear-btn' in response.text
     assert '変更しない場合は空のまま' in response.text
+    assert response.text.index("ANTHROPIC BASE URL") < response.text.index("ANTHROPIC AUTH TOKEN") < response.text.index("CURSOR API KEY")
     assert "Cursor SDK" in response.text
     assert "Cursor Agent CLI" not in response.text
 
