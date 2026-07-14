@@ -246,6 +246,8 @@ body{
 .fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}
 /* Model 編集はパネル幅を使い切り、主要項目を 2 カラムで見せ、長い CWD だけ全幅を確保する。 */
 .model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+/* Claude の設定ソースと思考設定だけは、関連する 3 項目を一行で比較できるようにする。 */
+.claude-runtime-fields{display:grid;grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .field-block{
   background:var(--bg-card);
   padding:14px 16px;
@@ -272,7 +274,7 @@ body{
 .advanced-card{border-style:dashed}
 .advanced-card.advanced-collapsed{display:none}
 @media (max-width:1280px){.fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:900px){.fields-grid,.model-fields-grid{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
+@media (max-width:900px){.fields-grid,.model-fields-grid,.claude-runtime-fields{grid-template-columns:1fr}.field-block.full,.section-header{grid-column:1}.panel{padding-left:16px;padding-right:16px}}
 /* セクション見出し: 竹割りバー (─── LABEL ──────────) */
 .section-header{
   grid-column:1/-1;
@@ -1404,6 +1406,10 @@ function renderForm(type,id,p,isNew){
   cwdAri.addEventListener('input',function(){autoResizeTextarea(cwdAri);markDirty();});
   cwdArb.appendChild(cwdAri);grid.appendChild(cwdArb);
 
+  // 設定ファイルの読込元と思考設定は、相互に比較しやすい 3 カラムの専用行に限定する。
+  const claudeRuntimeFields=document.createElement('div');
+  claudeRuntimeFields.className='claude-runtime-fields';
+
   // SETTING SOURCES セレクト (null と明示リストの round-trip 保持が必要なため select + value 変換)
   // 選択肢: null=(既定: project) / ["project"] / ["user","project"] / ["user","project","local"] / []=(隔離)
   const ssb=mkBlock(false);
@@ -1428,10 +1434,7 @@ function renderForm(type,id,p,isNew){
   else{ssVal='__null__';}
   sss.value=ssVal;
   sss.addEventListener('change',markDirty);
-  ssb.appendChild(sss);grid.appendChild(ssb);
-
-  // THINKING / EFFORT は 3 カラムグリッド内でそれぞれ独立したセルとして並べる
-  // (1 カラム時代の名残で sub-grid を使い 1/2 に分割していたが、3 カラム化で不要になった)
+  ssb.appendChild(sss);claudeRuntimeFields.appendChild(ssb);
 
   // THINKING セレクト
   const thb=mkBlock(false);
@@ -1443,7 +1446,7 @@ function renderForm(type,id,p,isNew){
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];ths.appendChild(o);});
   ths.value=p.thinking||'';
   ths.addEventListener('change',function(){markDirty();applyThinkingBudgetVisibility();});
-  thb.appendChild(ths);grid.appendChild(thb);
+  thb.appendChild(ths);claudeRuntimeFields.appendChild(thb);
 
   // EFFORT セレクト
   const efb=mkBlock(false);
@@ -1455,7 +1458,8 @@ function renderForm(type,id,p,isNew){
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
   efs.value=p.effort||'';
   efs.addEventListener('change',markDirty);
-  efb.appendChild(efs);grid.appendChild(efb);
+  efb.appendChild(efs);claudeRuntimeFields.appendChild(efb);
+  grid.appendChild(claudeRuntimeFields);
 
   // THINKING BUDGET TOKENS（thinking=enabled のときのみ表示。THINKING/EFFORT の行とは独立したセルに配置）
   const tbb=mkBlock(false);

@@ -214,12 +214,16 @@ def test_admin_ui_returns_html(isolated_config):
 
 
 def test_admin_ui_groups_model_runtime_fields_and_themes_scrollbars(isolated_config):
-    """モデルの基本設定は 2 カラム、CWD は全幅で、スクロールバーも濃色テーマに従う。"""
+    """モデルの基本設定は 2 カラムで、Claude 思考設定だけを 3 カラム表示にする。"""
     body = client.get("/admin/ui").text
     assert "model-fields-grid" in body
     assert "grid-template-columns:repeat(2,minmax(0,1fr))" in body
     assert ".fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}" in body
     assert "model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}" in body
+    assert ".claude-runtime-fields{display:grid;grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}" in body
+    assert "claudeRuntimeFields.appendChild(ssb)" in body
+    assert "claudeRuntimeFields.appendChild(thb)" in body
+    assert "claudeRuntimeFields.appendChild(efb)" in body
     assert "grid.appendChild(mkSection('Runtime Defaults'))" in body
     assert "const cb=mkBlock(true);" in body
     assert body.index("mkLabel('BARE モード") < body.index("mkLabel('CWD（作業ディレクトリ）')")
