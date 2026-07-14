@@ -921,6 +921,7 @@ let promptContentRequestToken=0;
 let promptContentSaveRequestToken=0;
 let promptContentSaveInFlight=false;
 let promptContentStale=false;
+let promptContentWritable=true;
 function markDirty(){isDirty=true;}
 function markPromptDefinitionDirty(){promptDefinitionDirty=true;promptDefinitionEditRevision+=1;}
 function markPromptContentDirty(){promptContentDirty=true;promptContentEditRevision+=1;}
@@ -1162,6 +1163,7 @@ function renderResourceForm(type,id,resource,isNew){
   promptContentRequestToken+=1;
   promptContentSaveRequestToken+=1;
   promptContentStale=type==='prompt_file'&&!isNew;
+  promptContentWritable=type!=='prompt_file'||isNew;
   promptDefinitionEditRevision=0;
   promptContentEditRevision=0;
   const panel=document.getElementById('panel');
@@ -1174,7 +1176,7 @@ function renderResourceForm(type,id,resource,isNew){
   const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
   const save=document.createElement('button');save.className='btn btn-save';save.textContent=type==='prompt_file'?'定義を保存':'保存';save.addEventListener('click',function(){handleResourceSave(type);});buttons.appendChild(save);
   if(type==='prompt_file'){
-    const contentSave=document.createElement('button');contentSave.className='btn btn-save';contentSave.textContent='本文を保存';contentSave.addEventListener('click',handlePromptContentSave);buttons.appendChild(contentSave);
+    const contentSave=document.createElement('button');contentSave.className='btn btn-save';contentSave.id='prompt-content-save';contentSave.textContent='本文を保存';contentSave.addEventListener('click',handlePromptContentSave);buttons.appendChild(contentSave);
   }
   if(!isNew){const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',function(){handleResourceDelete(type);});buttons.appendChild(del);}
   header.appendChild(buttons);
@@ -1203,12 +1205,20 @@ async function loadPromptContent(name){
   try{
     const result=await api('/admin/prompt-files/'+encodeURIComponent(name)+'/content');
     // 選択変更後に遅延レスポンスで別フォームを上書きしない。
-    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentRequestToken||editRevision!==promptContentEditRevision)return;
+    if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentRequestToken)return;
+    // writable の確定は本文と独立に必ず反映する — editRevision guard の内側に置くと、
+    // 読み込み中の入力でレスポンスが破棄され、暫定値 false のまま保存が誤拒否される。
+    promptContentWritable=result.writable;
     const content=document.getElementById('resource-content');
+    if(content)content.readOnly=!result.writable;
+    const contentSave=document.getElementById('prompt-content-save');
+    if(contentSave)contentSave.disabled=!result.writable;
+    const currentStatus=document.getElementById('prompt-content-status');
+    if(currentStatus)currentStatus.textContent=result.writable?'本文を読み込みました。':'外部 path のため閲覧のみです (書き込みは管理 root 配下限定)。';
+    // 入力済みの本文は上書きしない (writable の反映だけで抜ける)。
+    if(editRevision!==promptContentEditRevision)return;
     if(content){content.value=result.content||'';autoResizeTextarea(content);}
     promptContentStale=false;
-    const currentStatus=document.getElementById('prompt-content-status');
-    if(currentStatus)currentStatus.textContent='本文を読み込みました。';
   }catch(e){
     if(!cur||cur.type!=='prompt_file'||cur.id!==name||requestToken!==promptContentRequestToken||editRevision!==promptContentEditRevision)return;
     const currentStatus=document.getElementById('prompt-content-status');
@@ -2268,6 +2278,8 @@ async function handlePromptContentSave(){
   // path の未保存変更がある間は、本文を旧 path へ書き込まない。
   if(promptDefinitionDirty){showErr('path を変更した場合は、先に prompt file の定義を保存してください');return;}
   if(promptContentStale){showErr('prompt の本文を読み込み中です。読み込み完了後に保存してください');return;}
+  // writable は content 読み込みで確定するため、stale 判定より後でないと読み込み中に誤メッセージになる。
+  if(!promptContentWritable){showErr('外部 path の本文は閲覧のみです');return;}
   // 同じ本文 file への PUT が到着順で逆転しないよう、保存は 1 件ずつにする。
   if(promptContentSaveInFlight){showErr('prompt の本文を保存中です。完了後にもう一度保存してください');return;}
   const name=cur.id;

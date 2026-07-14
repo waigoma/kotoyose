@@ -292,7 +292,9 @@ def test_prompt_file_content_is_created_only_below_managed_root(isolated_config,
     response = client.put("/admin/prompt-files/identity/content", json={"content": "Be concise."})
     assert response.status_code == 200
     assert managed.read_text(encoding="utf-8") == "Be concise."
-    assert client.get("/admin/prompt-files/identity/content").json()["content"] == "Be concise."
+    content = client.get("/admin/prompt-files/identity/content").json()
+    assert content["content"] == "Be concise."
+    assert content["writable"] is True
 
 
 def test_prompt_file_without_path_uses_managed_default(isolated_config, tmp_path):
@@ -439,13 +441,29 @@ def test_rename_mcp_validates_server_before_saving(isolated_config):
     assert config["defaults"]["mcp_refs"] == ["memory"]
 
 
-def test_prompt_file_content_rejects_external_path(isolated_config, tmp_path):
-    """本文の読み書きは config directory の prompts 配下だけに限定する。"""
-    assert client.post("/admin/prompt-files/external", json={
-        "description": "external", "path": str(tmp_path / "external.md"),
-    }).status_code == 200
+def test_prompt_file_content_previews_external_path_as_read_only(isolated_config, tmp_path):
+    """外部 path は本文を preview できるが、書き込みは拒否する。"""
+    external = tmp_path / "external.md"
+    external.write_text("Preview only.", encoding="utf-8")
+    assert client.post("/admin/prompt-files/external", json={"description": "external", "path": str(external)}).status_code == 200
     assert client.put("/admin/prompt-files/external/content", json={"content": "blocked"}).status_code == 403
-    assert client.get("/admin/prompt-files/external/content").status_code == 403
+    assert client.get("/admin/prompt-files/external/content").json() == {
+        "content": "Preview only.", "path": str(external), "writable": False,
+    }
+
+
+def test_prompt_file_content_preview_handles_missing_external_file_and_directory(isolated_config, tmp_path):
+    """外部 preview は未作成 file を空で返し、directory は明示的に拒否する。"""
+    missing = tmp_path / "missing.md"
+    directory = tmp_path / "directory"
+    directory.mkdir()
+    assert client.post("/admin/prompt-files/missing", json={"path": str(missing)}).status_code == 200
+    assert client.post("/admin/prompt-files/directory", json={"path": str(directory)}).status_code == 200
+
+    assert client.get("/admin/prompt-files/missing/content").json() == {
+        "content": "", "path": str(missing), "writable": False,
+    }
+    assert client.get("/admin/prompt-files/directory/content").status_code == 422
 
 
 def test_prompt_file_content_rejects_symlinked_components_and_target(isolated_config, tmp_path):
@@ -549,6 +567,7 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "promptContentStale" in body
     assert "promptContentSaveRequestToken" in body
     assert "promptContentSaveInFlight" in body
+    assert "promptContentWritable" in body
     assert "requestToken!==promptContentRequestToken" in body
     assert "editRevision!==promptContentEditRevision" in body
     resource_save = body[body.index("async function handleResourceSave"):body.index("async function handlePromptContentSave")]
@@ -568,6 +587,7 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "requestToken!==promptContentSaveRequestToken" in content_save
     assert "definitionRevision!==promptDefinitionEditRevision" in content_save
     assert "先に prompt file の定義を保存してください" in content_save
+    assert "if(!promptContentWritable)" in content_save
     assert "clearPromptContentDirty();" in content_save
     assert "clearDirty();" not in content_save
     assert "'/content'" in body
@@ -578,6 +598,8 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     load_content = body[body.index("async function loadPromptContent"):body.index("function handleNewModel")]
     assert load_content.count("requestToken!==promptContentRequestToken") == 2
     assert "promptContentStale=false;" in load_content
+    assert "content.readOnly=!result.writable;" in load_content
+    assert "contentSave.disabled=!result.writable;" in load_content
     assert "loadPromptContent(sourceId);" in resource_save
     assert "promptContentSaveRequestToken+=1;" in body
 

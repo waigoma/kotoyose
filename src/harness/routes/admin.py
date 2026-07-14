@@ -623,14 +623,30 @@ async def write_prompt_file_content(name: str, body: PromptFileContentRequest):
     return {"status": "ok", "path": str(root.joinpath(*parts))}
 
 
-@router.get("/prompt-files/{name}/content", summary="管理対象 prompt file 内容取得")
+@router.get("/prompt-files/{name}/content", summary="prompt file 内容取得")
 async def read_prompt_file_content(name: str):
-    """管理用保存先配下の prompt file 内容を返す。"""
+    """登録済み prompt file の内容を返し、書き込み可否を明示する。"""
     definition = get_config().prompt_files.get(name)
     if definition is None:
         raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
     try:
         root, parts = _managed_prompt_parts(definition.path)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        # runtime が既に読み込む登録済み external path は、preview でも読み取りだけ許可する。
+        path = Path(os.path.expanduser(definition.path))
+        try:
+            content = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            content = ""
+        except IsADirectoryError as exc:
+            raise HTTPException(status_code=422, detail="prompt file の path は directory を指せません") from exc
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail="prompt file は UTF-8 でなければなりません") from exc
+        return {"content": content, "path": str(path), "writable": False}
+
+    try:
         with _open_managed_prompt_file(definition.path, write=False) as file_fd:
             with os.fdopen(file_fd, "r", encoding="utf-8", closefd=False) as file:
                 content = file.read()
@@ -638,7 +654,7 @@ async def read_prompt_file_content(name: str):
         content = ""
     except UnicodeDecodeError as exc:
         raise HTTPException(status_code=422, detail="prompt file は UTF-8 でなければなりません") from exc
-    return {"content": content, "path": str(root.joinpath(*parts))}
+    return {"content": content, "path": str(root.joinpath(*parts)), "writable": True}
 
 
 @router.put("/prompt-files/{name}", summary="説明付き prompt file 更新")
