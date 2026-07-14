@@ -19,7 +19,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 
 from ..auth import require_basic_auth
 from ..config import (
@@ -429,11 +429,18 @@ async def update_defaults(preset: ModelPreset):
     return {"status": "ok"}
 
 
+def _all_presets(cfg) -> dict[str, ModelPreset]:
+    """defaults を含む全 preset を、参照元名付きで返す。"""
+    return {"defaults": cfg.defaults, **cfg.models}
+
+
 def _resource_references(field: str, resource_name: str) -> list[str]:
     """defaults と Model から個別リソースへの参照元を収集する。"""
-    cfg = get_config()
-    presets = {"defaults": cfg.defaults, **cfg.models}
-    return [name for name, preset in presets.items() if resource_name in getattr(preset, field)]
+    return [
+        name
+        for name, preset in _all_presets(get_config()).items()
+        if resource_name in getattr(preset, field)
+    ]
 
 
 async def _save_resource(kind: str, name: str, value: Any, is_update: bool):
@@ -504,6 +511,53 @@ async def create_prompt_file(name: str, body: PromptFileRequest):
 
 class PromptFileContentRequest(BaseModel):
     content: str = ""
+
+
+class PromptFileRenameRequest(BaseModel):
+    """Prompt file の参照名を変更するリクエスト。"""
+
+    new_name: str
+    description: str | None = None
+    path: str | None = None
+
+    @field_validator("new_name")
+    @classmethod
+    def _reject_blank_name(cls, value: str) -> str:
+        """空白だけの名前では参照先を特定できないため拒否する。"""
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("new_name は空白だけにできません")
+        if "/" in normalized:
+            raise ValueError("new_name に '/' は使用できません")
+        return normalized
+
+
+@router.post("/prompt-files/{name}/rename", summary="prompt file の名前変更")
+async def rename_prompt_file(name: str, body: PromptFileRenameRequest):
+    """Prompt file の参照名と全 preset の参照を 1 回の保存で変更する。"""
+    cfg = get_config()
+    if name not in cfg.prompt_files:
+        raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
+    if body.new_name == name:
+        return {"status": "ok", "name": name}
+    if body.new_name in cfg.prompt_files:
+        raise HTTPException(status_code=409, detail=f"prompt file '{body.new_name}' already exists")
+
+    new_cfg = cfg.model_copy(deep=True)
+    definition = new_cfg.prompt_files.pop(name)
+    if body.description is not None:
+        definition.description = body.description
+    if body.path is not None:
+        definition.path = body.path
+    new_cfg.prompt_files[body.new_name] = definition
+    for preset in _all_presets(new_cfg).values():
+        preset.prompt_file_refs = [
+            body.new_name if reference == name else reference
+            for reference in preset.prompt_file_refs
+        ]
+    _save_config_or_422(new_cfg)
+    log.info("admin.prompt_file.renamed", old=name, new=body.new_name)
+    return {"status": "ok", "name": body.new_name}
 
 
 @router.put("/prompt-files/{name}/content", summary="管理対象 prompt file 作成・更新")

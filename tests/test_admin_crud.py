@@ -302,6 +302,66 @@ def test_prompt_file_without_path_uses_managed_default(isolated_config, tmp_path
     assert saved["path"] == str(tmp_path / "prompts" / "default.md")
 
 
+def test_rename_prompt_file_updates_definition_and_all_references_atomically(isolated_config, tmp_path):
+    """Rename は定義と全 prompt file 参照を同時に保存する。"""
+    path = tmp_path / "prompts" / "identity.md"
+    updated_path = tmp_path / "prompts" / "persona.md"
+    assert client.post("/admin/prompt-files/identity", json={"path": str(path)}).status_code == 200
+    assert client.put("/admin/defaults", json={"prompt_file_refs": ["identity"]}).status_code == 200
+    assert client.post(
+        "/admin/models",
+        json={"model_id": "assistant", "preset": {"prompt_file_refs": ["identity"]}},
+    ).status_code == 200
+
+    response = client.post(
+        "/admin/prompt-files/identity/rename",
+        json={"new_name": "persona", "description": "updated", "path": str(updated_path)},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "persona"
+    config = client.get("/admin/config").json()
+    assert "identity" not in config["prompt_files"]
+    assert config["prompt_files"]["persona"] == {
+        "description": "updated",
+        "path": str(updated_path),
+    }
+    assert config["defaults"]["prompt_file_refs"] == ["persona"]
+    assert config["models"]["assistant"]["prompt_file_refs"] == ["persona"]
+    with open(isolated_config) as file:
+        saved = yaml.safe_load(file)
+    assert saved["defaults"]["prompt_file_refs"] == ["persona"]
+    assert saved["models"]["assistant"]["prompt_file_refs"] == ["persona"]
+
+
+def test_rename_prompt_file_rejects_invalid_names_and_allows_noop(isolated_config):
+    """Rename は存在・重複・空白を判定し、同名は成功として扱う。"""
+    assert client.post("/admin/prompt-files/identity", json={}).status_code == 200
+    assert client.post("/admin/prompt-files/other", json={}).status_code == 200
+
+    assert client.post("/admin/prompt-files/missing/rename", json={"new_name": "new"}).status_code == 404
+    assert client.post("/admin/prompt-files/identity/rename", json={"new_name": "other"}).status_code == 409
+    assert client.post("/admin/prompt-files/identity/rename", json={"new_name": "  \t"}).status_code == 422
+    assert client.post("/admin/prompt-files/identity/rename", json={"new_name": "nested/name"}).status_code == 422
+    response = client.post("/admin/prompt-files/identity/rename", json={"new_name": "identity"})
+    assert response.status_code == 200
+    assert response.json()["name"] == "identity"
+
+
+def test_rename_prompt_file_normalizes_name_and_keeps_omitted_definition(isolated_config, tmp_path):
+    """省略した定義を維持しつつ、名前だけを正規化して変更する。"""
+    path = tmp_path / "prompts" / "identity.md"
+    definition = {"description": "identity", "path": str(path)}
+    assert client.post("/admin/prompt-files/identity", json=definition).status_code == 200
+
+    response = client.post("/admin/prompt-files/identity/rename", json={"new_name": "  persona  "})
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "persona"
+    config = client.get("/admin/config").json()
+    assert config["prompt_files"] == {"persona": definition}
+
+
 def test_prompt_file_content_rejects_external_path(isolated_config, tmp_path):
     """本文の読み書きは config directory の prompts 配下だけに限定する。"""
     assert client.post("/admin/prompt-files/external", json={

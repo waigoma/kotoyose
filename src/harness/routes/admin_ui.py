@@ -1160,7 +1160,7 @@ function renderResourceForm(type,id,resource,isNew){
   const data=JSON.parse(JSON.stringify(resource||{}));
   const header=document.createElement('div');header.className='panel-header';
   const title=document.createElement('input');title.className='panel-title-input';title.id='resource-name';title.type='text';
-  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew;title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
+  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
   header.appendChild(title);
   const buttons=document.createElement('div');buttons.className='btn-group';
   const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
@@ -2220,7 +2220,7 @@ async function handleResourceSave(type){
     }
   }catch(e){showErr(type==='mcp'?'MCP server の JSON が不正です: '+e.message:e.message);return;}
   const base=resourceBase(type);
-  const sourceId=cur.id;
+  let sourceId=cur.id;
   const definitionRevision=promptDefinitionEditRevision;
   const previousPath=type==='prompt_file'&&sourceId!=='__new__'?(cfg.prompt_files[sourceId]||{}).path:null;
   let stillCurrent=false;
@@ -2231,8 +2231,17 @@ async function handleResourceSave(type){
       await api(base+'/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(definition)});
       resources[name]=definition;stillCurrent=isCurrentItem(type,sourceId);if(stillCurrent)cur={type:type,id:name};
     }else{
-      await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(definition)});
-      resources[sourceId]=definition;stillCurrent=isCurrentItem(type,sourceId);
+      if(type==='prompt_file'&&name!==sourceId){
+        const oldName=sourceId;
+        await api(base+'/'+encodeURIComponent(oldName)+'/rename',{method:'POST',body:JSON.stringify({new_name:name,description:definition.description,path:definition.path})});
+        resources[name]=definition;delete resources[oldName];
+        const replacePromptFileRefs=function(preset){preset.prompt_file_refs=(preset.prompt_file_refs||[]).map(function(reference){return reference===oldName?name:reference;});};
+        replacePromptFileRefs(cfg.defaults);Object.keys(cfg.models).forEach(function(modelId){replacePromptFileRefs(cfg.models[modelId]);});
+        sourceId=name;stillCurrent=isCurrentItem(type,oldName);if(stillCurrent){cur={type:type,id:name};renderSidebar();}
+      }else{
+        await api(base+'/'+encodeURIComponent(sourceId),{method:'PUT',body:JSON.stringify(definition)});
+        resources[sourceId]=definition;stillCurrent=isCurrentItem(type,sourceId);
+      }
     }
     if(stillCurrent&&type==='prompt_file'&&definitionRevision===promptDefinitionEditRevision){
       clearPromptDefinitionDirty();
