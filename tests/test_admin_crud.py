@@ -362,6 +362,83 @@ def test_rename_prompt_file_normalizes_name_and_keeps_omitted_definition(isolate
     assert config["prompt_files"] == {"persona": definition}
 
 
+def test_rename_mcp_updates_definition_and_all_references_atomically(isolated_config):
+    """Rename は MCP 定義と全 MCP 参照を同時に保存する。"""
+    definition = {
+        "description": "memory",
+        "server": {"type": "http", "url": "http://localhost:8101/mcp/"},
+    }
+    updated_server = {"type": "stdio", "command": "memory-server", "args": ["serve"]}
+    assert client.post("/admin/mcps/memory", json=definition).status_code == 200
+    assert client.put("/admin/defaults", json={"mcp_refs": ["memory"]}).status_code == 200
+    assert client.post(
+        "/admin/models", json={"model_id": "assistant", "preset": {"mcp_refs": ["memory"]}}
+    ).status_code == 200
+
+    response = client.post(
+        "/admin/mcps/memory/rename",
+        json={"new_name": "memory-gateway", "description": "updated", "server": updated_server},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "memory-gateway"
+    config = client.get("/admin/config").json()
+    assert "memory" not in config["mcps"]
+    assert config["mcps"]["memory-gateway"] == {"description": "updated", "server": updated_server}
+    assert config["defaults"]["mcp_refs"] == ["memory-gateway"]
+    assert config["models"]["assistant"]["mcp_refs"] == ["memory-gateway"]
+    with open(isolated_config) as file:
+        saved = yaml.safe_load(file)
+    assert saved["defaults"]["mcp_refs"] == ["memory-gateway"]
+    assert saved["models"]["assistant"]["mcp_refs"] == ["memory-gateway"]
+
+
+def test_rename_mcp_validates_name_and_preserves_omitted_definition(isolated_config):
+    """MCP rename は名前を正規化し、省略した定義を維持する。"""
+    definition = {
+        "description": "memory",
+        "server": {"type": "http", "url": "http://localhost:8101/mcp/"},
+    }
+    assert client.post("/admin/mcps/memory", json=definition).status_code == 200
+    assert client.post("/admin/mcps/other", json=definition).status_code == 200
+
+    assert client.post("/admin/mcps/missing/rename", json={"new_name": "new"}).status_code == 404
+    assert client.post("/admin/mcps/memory/rename", json={"new_name": "other"}).status_code == 409
+    assert client.post("/admin/mcps/memory/rename", json={"new_name": "  \t"}).status_code == 422
+    assert client.post("/admin/mcps/memory/rename", json={"new_name": "nested/name"}).status_code == 422
+    response = client.post("/admin/mcps/memory/rename", json={"new_name": "  memory-gateway  "})
+    assert response.status_code == 200
+    assert response.json()["name"] == "memory-gateway"
+    assert client.get("/admin/config").json()["mcps"] == {"other": definition, "memory-gateway": definition}
+
+    response = client.post(
+        "/admin/mcps/memory-gateway/rename",
+        json={"new_name": "memory-gateway", "description": "ignored"},
+    )
+    assert response.status_code == 200
+    assert client.get("/admin/config").json()["mcps"]["memory-gateway"] == definition
+
+
+def test_rename_mcp_validates_server_before_saving(isolated_config):
+    """Rename に同乗した server は MCP 定義の validator を通過する。"""
+    definition = {
+        "description": "memory",
+        "server": {"type": "http", "url": "http://localhost:8101/mcp/"},
+    }
+    assert client.post("/admin/mcps/memory", json=definition).status_code == 200
+    assert client.put("/admin/defaults", json={"mcp_refs": ["memory"]}).status_code == 200
+
+    response = client.post(
+        "/admin/mcps/memory/rename",
+        json={"new_name": "memory-gateway", "server": {"url": "http://localhost:8101/mcp/"}},
+    )
+
+    assert response.status_code == 422
+    config = client.get("/admin/config").json()
+    assert config["mcps"] == {"memory": definition}
+    assert config["defaults"]["mcp_refs"] == ["memory"]
+
+
 def test_prompt_file_content_rejects_external_path(isolated_config, tmp_path):
     """本文の読み書きは config directory の prompts 配下だけに限定する。"""
     assert client.post("/admin/prompt-files/external", json={
@@ -454,6 +531,9 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "mcp-server-editor" in body
     assert "resizeMcpServerEditor(editor)" in body
     assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in body
+    assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'" in body
+    assert "const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};" in body
+    assert "function replaceResourceRefs(type,oldName,newName)" in body
     assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in body
     assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in body
     assert "本文を保存" in body
@@ -475,6 +555,8 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     content_save = body[body.index("async function handlePromptContentSave"):body.index("async function handleResourceDelete")]
     assert "definitionRevision===promptDefinitionEditRevision" in resource_save
     assert "type==='prompt_file'&&promptContentSaveInFlight" in resource_save
+    assert "if(resourceConfig.refsField&&name!==sourceId)" in resource_save
+    assert "replaceResourceRefs(type,oldName,name);" in resource_save
     assert "本文を保存中です。完了後に定義を保存してください" in resource_save
     assert "contentRevision!==promptContentEditRevision" in content_save
     assert "if(promptDefinitionDirty)" in content_save

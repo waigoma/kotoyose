@@ -15,7 +15,7 @@ import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -513,12 +513,10 @@ class PromptFileContentRequest(BaseModel):
     content: str = ""
 
 
-class PromptFileRenameRequest(BaseModel):
-    """Prompt file の参照名を変更するリクエスト。"""
+class ResourceRenameRequest(BaseModel):
+    """個別リソースの参照名を変更するリクエスト。"""
 
     new_name: str
-    description: str | None = None
-    path: str | None = None
 
     @field_validator("new_name")
     @classmethod
@@ -532,32 +530,83 @@ class PromptFileRenameRequest(BaseModel):
         return normalized
 
 
+class PromptFileRenameRequest(ResourceRenameRequest):
+    """Prompt file の参照名を変更するリクエスト。"""
+
+    description: str | None = None
+    path: str | None = None
+
+
+class McpRenameRequest(ResourceRenameRequest):
+    """MCP の参照名を変更するリクエスト。"""
+
+    description: str | None = None
+    server: dict[str, object] | None = None
+
+
+async def _rename_resource(
+    collection_name: str,
+    refs_field: str,
+    resource_label: str,
+    name: str,
+    new_name: str,
+    mutate: Callable[[Any], Any],
+) -> dict[str, str]:
+    """個別リソース名と全 preset の参照を 1 回の保存で変更する。"""
+    cfg = get_config()
+    collection = getattr(cfg, collection_name)
+    if name not in collection:
+        raise HTTPException(status_code=404, detail=f"{resource_label} '{name}' not found")
+    if new_name == name:
+        return {"status": "ok", "name": name}
+    if new_name in collection:
+        raise HTTPException(status_code=409, detail=f"{resource_label} '{new_name}' already exists")
+
+    new_cfg = cfg.model_copy(deep=True)
+    new_collection = getattr(new_cfg, collection_name)
+    definition = mutate(new_collection.pop(name))
+    new_collection[new_name] = definition
+    for preset in _all_presets(new_cfg).values():
+        setattr(
+            preset,
+            refs_field,
+            [new_name if reference == name else reference for reference in getattr(preset, refs_field)],
+        )
+    _save_config_or_422(new_cfg)
+    log.info(f"admin.{collection_name.removesuffix('s')}.renamed", old=name, new=new_name)
+    return {"status": "ok", "name": new_name}
+
+
 @router.post("/prompt-files/{name}/rename", summary="prompt file の名前変更")
 async def rename_prompt_file(name: str, body: PromptFileRenameRequest):
     """Prompt file の参照名と全 preset の参照を 1 回の保存で変更する。"""
-    cfg = get_config()
-    if name not in cfg.prompt_files:
-        raise HTTPException(status_code=404, detail=f"prompt file '{name}' not found")
-    if body.new_name == name:
-        return {"status": "ok", "name": name}
-    if body.new_name in cfg.prompt_files:
-        raise HTTPException(status_code=409, detail=f"prompt file '{body.new_name}' already exists")
+    def mutate(definition: PromptFileDefinition) -> PromptFileDefinition:
+        if body.description is not None:
+            definition.description = body.description
+        if body.path is not None:
+            definition.path = body.path
+        return definition
 
-    new_cfg = cfg.model_copy(deep=True)
-    definition = new_cfg.prompt_files.pop(name)
-    if body.description is not None:
-        definition.description = body.description
-    if body.path is not None:
-        definition.path = body.path
-    new_cfg.prompt_files[body.new_name] = definition
-    for preset in _all_presets(new_cfg).values():
-        preset.prompt_file_refs = [
-            body.new_name if reference == name else reference
-            for reference in preset.prompt_file_refs
-        ]
-    _save_config_or_422(new_cfg)
-    log.info("admin.prompt_file.renamed", old=name, new=body.new_name)
-    return {"status": "ok", "name": body.new_name}
+    return await _rename_resource(
+        "prompt_files", "prompt_file_refs", "prompt file", name, body.new_name, mutate
+    )
+
+
+@router.post("/mcps/{name}/rename", summary="MCP の名前変更")
+async def rename_mcp(name: str, body: McpRenameRequest):
+    """MCP の参照名と全 preset の参照を 1 回の保存で変更する。"""
+    def mutate(definition: McpDefinition) -> McpDefinition:
+        # in-place 更新でなく再構築するのは server の validator を通すため (pydantic は
+        # 属性代入を検証しない)。save_config の全体検証より的確な 422 を返せる。
+        try:
+            return McpDefinition(
+                description=definition.description if body.description is None else body.description,
+                server=definition.server if body.server is None else body.server,
+            )
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return await _rename_resource("mcps", "mcp_refs", "MCP", name, body.new_name, mutate)
 
 
 @router.put("/prompt-files/{name}/content", summary="管理対象 prompt file 作成・更新")
