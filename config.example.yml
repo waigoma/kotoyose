@@ -52,6 +52,21 @@ prompt_files:
   taskhub-pm:
     description: Task Hub PM agent
     path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-pm.md
+  taskhub-sidecar-research:
+    description: Task Hub research sidecar
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-research.md
+  taskhub-sidecar-prepare:
+    description: Task Hub prepare sidecar
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-prepare.md
+  taskhub-sidecar-review:
+    description: Task Hub review sidecar
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-review.md
+  taskhub-sidecar-risk:
+    description: Task Hub risk_check sidecar
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-risk.md
+  taskhub-sidecar-consult:
+    description: Task Hub consult sidecar (セカンドオピニオン)
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-consult.md
 
 defaults:
   provider: claude                # claude | codex | cursor | gemini | antigravity
@@ -485,6 +500,7 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    prompt_file_refs: [taskhub-sidecar-research]
     gemini:
       approval_mode: plan
       skip_trust: true
@@ -496,6 +512,7 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    prompt_file_refs: [taskhub-sidecar-prepare]
     timeout_seconds: 600
     permission_mode: bypassPermissions
     deny: *taskhub_deny
@@ -506,6 +523,7 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    prompt_file_refs: [taskhub-sidecar-review]
     timeout_seconds: 300
     permission_mode: plan
     deny: *taskhub_deny
@@ -516,6 +534,7 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    prompt_file_refs: [taskhub-sidecar-risk]
     timeout_seconds: 300
     permission_mode: plan
     deny: *taskhub_deny
@@ -526,6 +545,7 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    prompt_file_refs: [taskhub-sidecar-consult]
     codex:
       sandbox: read-only
       timeout: 300
