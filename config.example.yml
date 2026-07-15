@@ -465,7 +465,8 @@ models:
     # 全面禁止) で表現する。taskhub_deny の内容をここでは共有せず全展開している
     # (YAML の sequence merge は無いため、アンカー参照 + 追加要素の混在はネストした
     # リストになり pydantic の list[str] 検証で壊れる)。
-    deny:
+    tools: []          # built-in ツール全面封鎖。道具は MCP (ai-task-hub-pm) のみ
+    deny:               # 二重防壁として維持 (漂流検知の canary を兼ねる)
     - Bash(*)   # PM はシェルを直接使わない。実作業は run/MCP 経由。
     - Write(*)  # PM は自らファイルを書かない。
     - Edit(*)   # 同上。

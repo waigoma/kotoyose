@@ -136,6 +136,8 @@ def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
     pm = models["taskhub-pm"]
     # plan は「no tool execution」— PM 自身の /mcp/pm ツール呼び出しまで塞いでしまうため使わない。
     assert pm["permission_mode"] == "bypassPermissions"
+    # built-in tools は allowlist (空リスト) で全面封鎖。deny は二重防壁として維持。
+    assert pm["tools"] == []
     assert "Bash(*)" in pm["deny"]
     assert "Write(*)" in pm["deny"]
     assert "Edit(*)" in pm["deny"]

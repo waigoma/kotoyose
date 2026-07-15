@@ -86,6 +86,15 @@ class ModelPreset(BaseModel):
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     cwd: str = "~/harness-workspace"
+    # Claude SDK に渡す built-in tools の絞り込み (preset 単位の allowlist)。
+    #   None (既定) → 従来通り ToolsPreset(type="preset", preset="claude_code") (全 built-in tool)。
+    #     既存 preset の挙動は一切変えない。
+    #   リスト指定 (空リスト含む) → 列挙した built-in tool 名だけを SDK へ渡す。
+    #     空リスト [] は「built-in tool なし」を意味する有効値。SDK の `tools` は
+    #     built-in tool 専用のスコープであり、MCP サーバー由来のツールは
+    #     mcp_servers/mcp_refs の設定に従い別途利用可能 (影響を受けない)。
+    #   deny (disallowed_tools) とは独立に併用可能 (defense in depth)。
+    tools: list[str] | None = None
     deny: list[str] = Field(default_factory=list)
     prompt_file_refs: list[str] = Field(default_factory=list)  # HarnessConfig.prompt_files の参照名
     mcp_servers: dict[str, dict] = Field(default_factory=dict)  # MCP サーバー設定
@@ -837,8 +846,14 @@ def build_options(
     env = _build_auth_env()
     plugins, skills, mcp_servers = _config.resolve_resources(p)
     mcp_servers = _inject_mcp_request_headers(mcp_servers, request_headers or {})
+    # tools: None は従来通り preset 全体、リスト (空含む) は built-in tools の allowlist として
+    # そのまま SDK へ渡す。SDK の ClaudeAgentOptions.tools は built-in tool 専用スコープであり、
+    # MCP サーバー由来のツールには影響しない (mcp_servers 設定のみで制御される)。
+    effective_tools: list[str] | ToolsPreset = (
+        ToolsPreset(type="preset", preset="claude_code") if p.tools is None else p.tools
+    )
     return ClaudeAgentOptions(
-        tools=ToolsPreset(type="preset", preset="claude_code"),
+        tools=effective_tools,
         setting_sources=effective_sources,
         model=p.model,
         cwd=effective_cwd,

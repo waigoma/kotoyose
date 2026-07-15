@@ -10,6 +10,8 @@ from unittest.mock import patch, mock_open
 import pytest
 import yaml
 
+from claude_agent_sdk.types import ToolsPreset
+
 from harness.config import (
     _load_yaml_config,
     build_options,
@@ -1773,3 +1775,112 @@ def test_cwd_allowed_roots_rejects_mixed_empty_and_valid():
             cwd_allowed_roots=["", "/tmp/ok"],
         )
     assert "cwd_allowed_roots" in str(exc.value)
+
+
+# ── tools (per-preset built-in tools allowlist) ─────────────────────────
+
+
+def test_tools_default_none():
+    """ModelPreset の tools フィールドはデフォルト None (preset 全体を使う従来挙動)。"""
+    assert ModelPreset().tools is None
+
+
+def test_tools_roundtrip_omitted(tmp_path):
+    """tools 未指定の preset は YAML round-trip 後も None のまま。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            bare: true
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("test-model").tools is None
+
+
+def test_tools_roundtrip_empty_list(tmp_path):
+    """tools: [] は「built-in tool なし」を意味する有効値として保存・復元される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            tools: []
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("test-model").tools == []
+
+
+def test_tools_roundtrip_enumerated_list(tmp_path):
+    """tools に列挙した built-in tool 名がそのまま保存・復元される。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            tools: ["Read", "Grep"]
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.preset_for("test-model").tools == ["Read", "Grep"]
+
+
+def test_tools_none_passes_claude_code_preset_to_options(tmp_path):
+    """tools 未指定 (None) のときは従来通り ToolsPreset(claude_code) が渡る。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            bare: true
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("test-model")
+    assert opts.tools == ToolsPreset(type="preset", preset="claude_code")
+
+
+def test_tools_empty_list_passes_empty_list_to_options(tmp_path):
+    """tools: [] は SDK にそのまま空リストとして渡り、built-in tool を全面封鎖する。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            tools: []
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("test-model")
+    assert opts.tools == []
+
+
+def test_tools_enumerated_list_passed_to_options(tmp_path):
+    """tools に列挙した built-in tool 名がそのまま ClaudeAgentOptions.tools へ渡る。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            tools: ["Read", "Grep"]
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("test-model")
+    assert opts.tools == ["Read", "Grep"]
+
+
+def test_tools_independent_of_deny(tmp_path):
+    """tools (allowlist) と deny (disallowed_tools) は独立に併用できる (defense in depth)。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        models:
+          test-model:
+            tools: []
+            deny: ["Bash(*)"]
+    """))
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("test-model")
+    assert opts.tools == []
+    assert opts.disallowed_tools == ["Bash(*)"]
