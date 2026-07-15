@@ -388,12 +388,11 @@ models:
     allow_cwd_override: false
     bare: true
     cwd: ~/harness/taskhub-workspace
-    deny:
-    - Bash(rm -rf*)
-    - Bash(curl*)
-    - Bash(wget*)
-    - Write(/etc/*)
-    - Write(/var/*)
+    tools: []          # 純テキスト (goal→JSON) 職。built-in ツールは全面封鎖
+    deny:               # 二重防壁として維持 (漂流検知の canary を兼ねる)
+    - Bash(*)
+    - Write(*)
+    - Edit(*)
     model: cc/claude-sonnet-5  # DAG 分解は推論が重い; sonnet で品質確保
     thinking: null               # adaptive (推論向き)。haiku 系に下げる場合は disabled 必須
     prompt_file_refs: [taskhub-decomposer]

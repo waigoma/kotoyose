@@ -145,6 +145,14 @@ def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
         "Authorization": "Bearer <ai-task-hub-mcp-token>",
     }
 
+    # decomposer は純テキスト (goal→JSON) 職。built-in tools は allowlist で
+    # 全面封鎖し、deny は二重防壁として維持する (taskhub-pm と同じ縛り方)。
+    decomposer = models["taskhub-decomposer"]
+    assert decomposer["tools"] == []
+    assert "Bash(*)" in decomposer["deny"]
+    assert "Write(*)" in decomposer["deny"]
+    assert "Edit(*)" in decomposer["deny"]
+
 
 def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
     """各 sidecar は cwd override と許可ルートを明示し、consult は短時間 read-only。"""
