@@ -157,3 +157,14 @@ vision: |
   - 実装: tmux 常駐 codex (gpt-5.6-sol)。related: docs/superpowers/plans/2026-07-16-runtime-models.md
 - [x] runtime model 選択時の preset 個別指定欄省略 ✅ 2026-07-16
 - [x] runtime model の endpoint 対応 Model discovery ✅ 2026-07-16
+
+## Phase 14: Skills の provider 横断適用
+- [x] harness-skills bundle (ai-prompt-sets) を claude provider preset へ配線 ✅ 2026-07-17
+  - taskhub-coding: gates-authoring / code-comment-rule / git-conventions / jp-text-formatting / model-playbooks
+  - secretary-chat / ow-secretary-chat / airi-nahida: jp-text-formatting
+  - bundle は skills 専用 (hooks / MCP を worker に載せない)。既存 skill は相対 symlink 参照で正本は waigoma-dev-settings
+- [ ] codex runtime へ skill 注入対応
+  - openai-codex SDK は thread_start に plugins 引数が無く、`SkillInput(name, path)` を turn input に積む方式 (2026-07-17 実物調査)
+  - `skill_refs` / preset `skills` を SkillInput へ変換して turn input に前置する改修。現状 codex runtime は skill_refs/plugins を無視 (runtime/codex.py)
+- [ ] cursor runtime の plugin 対応検討
+  - cursor-sdk 0.1.9 は `setting_sources` に "plugins" を指定できるのみ (パス注入不可)。ホストへの plugin install が前提のため、採否から検討
