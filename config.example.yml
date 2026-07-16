@@ -34,6 +34,12 @@ prompt_files:
   secretary-memory:
     description: Secretary の動的メモリ
     path: ~/harness/secretary-workspace/prompts/memory.md
+  # 常時適用の表記規約は skill でなく system prompt 注入で配る。
+  # bare: true の preset には Skill ツールが生成されず、plugin skill は起動できない
+  # (2026-07-17 E2E 実証)。正本は ai-prompt-sets の skill を直接参照する。
+  jp-text-formatting:
+    description: 日本語表記規約 (半角優先・スペース規則)。正本 = ai-prompt-sets の skill
+    path: /home/user/programming/ai-prompt-sets/plugins/waigoma-dev-settings/skills/jp-text-formatting/SKILL.md
   memory-refresh:
     description: Memory refresh task
     path: ~/programming/agent-harness-server/prompts/memory/refresh.md
@@ -258,9 +264,6 @@ models:
   secretary-chat:
     bare: true
     cwd: ~/harness/secretary-workspace
-    # hooks / MCP を含まない harness worker 専用 bundle から、日本語表記規約だけを有効化する。
-    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
-    skills: [jp-text-formatting]
     mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
@@ -277,20 +280,19 @@ models:
     #   2. principles.md  → 行動原則 (immutable)
     #   3. user.md        → ユーザープロフィール (semi-mutable)
     #   4. memory.md      → 動的メモリ (weekly refresh で更新)
-    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
+    #   5. jp-text-formatting → 日本語表記規約 (bare 下では skill が使えないため prompt 注入)
+    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory, jp-text-formatting]
 
-  # Open WebUI / airi も secretary-chat と同じ slim bundle を使う。
+  # Open WebUI / airi にも同じ表記規約を prompt 注入で配る。
   ow-secretary-chat:
     bare: true
     cwd: ~/harness/secretary-workspace
-    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
-    skills: [jp-text-formatting]
+    prompt_file_refs: [jp-text-formatting]
 
   airi-nahida:
     bare: true
     cwd: ~/harness/airi-workspace
-    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
-    skills: [jp-text-formatting]
+    prompt_file_refs: [jp-text-formatting]
 
   # secretary-cron: 週次 memory.md refresh 用。crontab から POST /v1/chat/completions で呼び出される
   # NOTE: companion crontab エントリは harness config では管理されない。
@@ -454,7 +456,25 @@ models:
     model: cc/claude-sonnet-5
     thinking: null
     thinking_budget_tokens: null
-    deny: *taskhub_deny
+    # taskhub_deny anchor は使わない: あちらは Skill を deny しており、deny に
+    # Skill が入ると plugin skill が全滅する (2026-07-17 E2E 実証)。
+    deny:
+    - Bash(rm -rf*)
+    - Write(/etc/*)
+    - RemoteTrigger
+    - CronCreate
+    - CronDelete
+    - CronList
+    - ScheduleWakeup
+    - Monitor
+    - EnterWorktree
+    - ExitWorktree
+    - SendMessage
+    - TaskOutput
+    - TaskStop
+    - Workflow
+    - PushNotification
+    - DesignSync
     mcp_servers:
       ai-task-hub:
         type: http
@@ -464,6 +484,7 @@ models:
     prompt_file_refs: [taskhub-coding]
     # 対象 repo の gates.yml 作成規約と、共通の開発規約だけを明示的に有効化する。
     # bundle は hooks / MCP を持たないため、worker の隔離設定へ副作用を加えない。
+    # 前提: skill を使う preset は bare: false であること + deny に Skill を入れないこと。
     plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
     skills: [gates-authoring, code-comment-rule, git-conventions, jp-text-formatting, model-playbooks]
     agents:

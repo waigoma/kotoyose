@@ -161,8 +161,12 @@ vision: |
 ## Phase 14: Skills の provider 横断適用
 - [x] harness-skills bundle (ai-prompt-sets) を claude provider preset へ配線 ✅ 2026-07-17
   - taskhub-coding: gates-authoring / code-comment-rule / git-conventions / jp-text-formatting / model-playbooks
-  - secretary-chat / ow-secretary-chat / airi-nahida: jp-text-formatting
+    — E2E 済み (5 skill 認識 + gates-authoring 起動・本文読解を実測)
   - bundle は skills 専用 (hooks / MCP を worker に載せない)。既存 skill は相対 symlink 参照で正本は waigoma-dev-settings
+  - E2E で実証した制約: (1) preset の deny に `Skill` があると plugin skill は全滅する
+    (2) **bare: true の preset には Skill ツールが生成されず plugin skill は起動不能** — tools preset は無関係
+  - 会話系 (secretary-chat / ow-secretary-chat / airi-nahida) は上記 (2) により skill 配線を撤回し、
+    jp-text-formatting を prompt_files + prompt_file_refs の system prompt 注入へ切替 (E2E で規約の適用を確認)
 - [ ] codex runtime へ skill 注入対応
   - openai-codex SDK は thread_start に plugins 引数が無く、`SkillInput(name, path)` を turn input に積む方式 (2026-07-17 実物調査)
   - `skill_refs` / preset `skills` を SkillInput へ変換して turn input に前置する改修。現状 codex runtime は skill_refs/plugins を無視 (runtime/codex.py)
