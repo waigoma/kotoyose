@@ -703,7 +703,11 @@ def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolate
     assert "f-runtime-ref" in body
     assert "— 直接指定 —" in body
     assert "runtime_ref:" in body
-    assert "providerSelect.disabled=!!definition;mi.disabled=!!definition" in body
+    assert "providerBlock.classList.toggle('hidden',usesRuntimeModel)" in body
+    assert "mb.classList.toggle('hidden',usesRuntimeModel)" in body
+    assert "codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in body
+    assert "cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in body
+    assert "if(!usesRuntimeModel)loadProviderModels(provider)" in body
     assert "applyRuntimeRefSelection(false)" in body
     assert "runtime model 定義にも model_provider がある場合" in body
     assert "handleResourceClone(type)" in body

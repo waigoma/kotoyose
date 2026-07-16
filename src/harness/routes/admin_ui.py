@@ -1423,7 +1423,7 @@ function renderForm(type,id,p,isNew){
   const runtimeSelect=document.createElement('select');runtimeSelect.className='field-input';runtimeSelect.id='f-runtime-ref';
   const directRuntime=document.createElement('option');directRuntime.value='';directRuntime.textContent='— 直接指定 —';runtimeSelect.appendChild(directRuntime);
   Object.keys((cfg&&cfg.runtime_models)||{}).forEach(function(name){const option=document.createElement('option');option.value=name;option.textContent=name;runtimeSelect.appendChild(option);});
-  runtimeSelect.value=p.runtime_ref||'';runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp('選択時は定義側の Provider / Model ID を表示し、この 2 項目を読み取り専用にします。'));grid.appendChild(runtimeBlock);
+  runtimeSelect.value=p.runtime_ref||'';runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp('選択時は定義側の Provider / Model ID / Endpoint を使用するため、個別指定欄を省略します。'));grid.appendChild(runtimeBlock);
   const providerBlock=mkBlock(false);
   providerBlock.classList.add('provider-card');
   providerBlock.appendChild(mkLabel('PROVIDER'));
@@ -1468,17 +1468,24 @@ function renderForm(type,id,p,isNew){
   }
   function applyRuntimeRefSelection(markChanged){
     const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
+    const usesRuntimeModel=!!definition;
     providerSelect.disabled=!!definition;mi.disabled=!!definition;
     if(definition){providerSelect.value=definition.provider;mi.value=definition.model;}
     const provider=effectivePresetProvider();
-    applyProviderVisibility(provider);loadProviderModels(provider);
+    applyProviderVisibility(provider);
+    providerBlock.classList.toggle('hidden',usesRuntimeModel);
+    mb.classList.toggle('hidden',usesRuntimeModel);
+    codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
+    cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
+    if(!usesRuntimeModel)loadProviderModels(provider);
     if(markChanged)markDirty();
   }
   runtimeSelect.addEventListener('change',function(){applyRuntimeRefSelection(true);});
 
   // Codex の Responses API endpoint 差し替え。model_provider は文字列 (config.toml 定義済み provider の id)
   // または object (custom endpoint 定義) を取るため、専用欄に分けて single source of truth とする。
-  grid.appendChild(requireCapability(mkSection('Codex Endpoint'),'codex'));
+  const codexEndpointSection=requireCapability(mkSection('Codex Endpoint'),'codex');
+  grid.appendChild(codexEndpointSection);
   const cmpb=mkBlock(false);
   requireCapability(cmpb,'codex');
   const codexMp=(p.codex||{}).model_provider;
