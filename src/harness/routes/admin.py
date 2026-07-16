@@ -241,11 +241,17 @@ async def browse_files(path: str = Query(default="~")):
 
 
 @router.get("/providers/{provider}/models", summary="Provider のモデル候補取得")
-async def provider_models(provider: str):
+async def provider_models(
+    provider: str,
+    endpoint_base_url: str | None = None,
+    endpoint_api_key_env: str | None = None,
+):
     """Provider で利用可能な model ID 候補を取得する。
 
     Args:
         provider: 対象 Provider ID。
+        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_api_key_env: endpoint の token を読む環境変数名。
 
     Returns:
         候補、取得元、取得日時、警告を含む discovery 結果。
@@ -254,7 +260,11 @@ async def provider_models(provider: str):
         HTTPException: 未対応 Provider が指定された場合。
     """
     try:
-        return await discover_models(provider.lower())
+        return await discover_models(
+            provider.lower(),
+            endpoint_base_url=endpoint_base_url,
+            endpoint_api_key_env=endpoint_api_key_env,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -212,11 +212,45 @@ def test_provider_models_endpoint_returns_bundled_catalog_for_gemini():
     assert body["error_code"] is None
 
 
+def test_provider_models_endpoint_forwards_runtime_endpoint(monkeypatch):
+    """管理 API は Runtime Model の endpoint context を discovery 層へ渡す。"""
+    captured: dict = {}
+
+    async def fake_discover_models(
+        provider, endpoint_base_url=None, endpoint_api_key_env=None
+    ):
+        captured.update(
+            {
+                "provider": provider,
+                "endpoint_base_url": endpoint_base_url,
+                "endpoint_api_key_env": endpoint_api_key_env,
+            }
+        )
+        return {"provider": provider, "models": ["endpoint-model"]}
+
+    monkeypatch.setattr("harness.routes.admin.discover_models", fake_discover_models)
+
+    response = client.get(
+        "/admin/providers/codex/models",
+        params={
+            "endpoint_base_url": "https://router.example/v1",
+            "endpoint_api_key_env": "ROUTER_TOKEN",
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured == {
+        "provider": "codex",
+        "endpoint_base_url": "https://router.example/v1",
+        "endpoint_api_key_env": "ROUTER_TOKEN",
+    }
+
+
 @pytest.fixture
 def clear_claude_auth_env(monkeypatch):
     """テストごとに ANTHROPIC_* 環境変数を既知の状態 (未設定) にリセットする。
 
-    .env に実運用の ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY が定義されている
+    .env に実運用の ANTHROPIC_* が定義されている
     環境で pytest を実行しても、このテストファイルが実ネットワークへ
     出ないようにするための隔離。
     """
@@ -246,10 +280,12 @@ async def test_discover_claude_models_without_token_falls_back_to_bundled_catalo
 async def test_discover_claude_models_queries_base_url_with_both_auth_headers(
     clear_claude_auth_env, monkeypatch
 ):
-    """ANTHROPIC_BASE_URL 設定時は /models を照会し、router 実装差を吸収する 2 種の認証ヘッダを付与する。"""
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://9router.example.net/v1")
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    """Runtime Model の endpoint と token env で /models を照会する。"""
+    monkeypatch.setenv("RUNTIME_ROUTER_TOKEN", "test-token")
     captured: dict = {}
+
+    def unexpected_default_auth():
+        pytest.fail("endpoint 専用 token env がある場合は標準認証を解決しない")
 
     async def fake_fetch_url(url, headers):
         captured["url"] = url
@@ -257,8 +293,13 @@ async def test_discover_claude_models_queries_base_url_with_both_auth_headers(
         return b'{"data":[{"id":"router-model-a"},{"id":"router-model-b"}]}'
 
     monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("harness.model_discovery._build_auth_env", unexpected_default_auth)
 
-    result = await discover_models("claude")
+    result = await discover_models(
+        "claude",
+        endpoint_base_url="https://9router.example.net/v1",
+        endpoint_api_key_env="RUNTIME_ROUTER_TOKEN",
+    )
 
     assert captured["url"] == "https://9router.example.net/v1/models"
     assert captured["headers"]["Authorization"] == "Bearer test-token"
@@ -272,8 +313,9 @@ async def test_discover_claude_models_queries_base_url_with_both_auth_headers(
 async def test_discover_claude_models_queries_api_anthropic_com_without_base_url(
     clear_claude_auth_env, monkeypatch
 ):
-    """ANTHROPIC_BASE_URL 未設定時は api.anthropic.com/v1/models を照会する。"""
+    """明示 endpoint がなければ host の ANTHROPIC_BASE_URL を無視して公式 API を照会する。"""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://ignored.example/v1")
     captured: dict = {}
 
     async def fake_fetch_url(url, headers):
@@ -338,7 +380,6 @@ async def test_discover_claude_models_retries_with_v1_suffix_when_base_url_lacks
     clear_claude_auth_env, monkeypatch
 ):
     """base_url が /v1 で終わらない場合、{base}/models が失敗したら {base}/v1/models を試す。"""
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://9router.example.net")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
     calls: list[str] = []
 
@@ -350,7 +391,9 @@ async def test_discover_claude_models_retries_with_v1_suffix_when_base_url_lacks
 
     monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
 
-    result = await discover_models("claude")
+    result = await discover_models(
+        "claude", endpoint_base_url="https://9router.example.net"
+    )
 
     assert calls == [
         "https://9router.example.net/models",
@@ -358,6 +401,55 @@ async def test_discover_claude_models_retries_with_v1_suffix_when_base_url_lacks
     ]
     assert result["models"] == ["router-model-a"]
     assert result["source"] == "https://9router.example.net/v1/models"
+
+
+@pytest.mark.asyncio
+async def test_discover_codex_models_queries_runtime_endpoint(monkeypatch):
+    """Codex は Runtime Model の endpoint と token env から候補を取得する。"""
+    monkeypatch.setenv("CODEX_ROUTER_TOKEN", "codex-token")
+    captured: dict = {}
+
+    async def fake_fetch_url(url, headers):
+        captured["url"] = url
+        captured["headers"] = headers
+        return b'{"models":[{"id":"gpt-router-a"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    result = await discover_models(
+        "codex",
+        endpoint_base_url="https://router.example/v1",
+        endpoint_api_key_env="CODEX_ROUTER_TOKEN",
+    )
+
+    assert captured["url"] == "https://router.example/v1/models"
+    assert captured["headers"]["Authorization"] == "Bearer codex-token"
+    assert result["models"] == ["gpt-router-a"]
+    assert result["source"] == "https://router.example/v1/models"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+async def test_runtime_endpoint_with_unknown_token_env_falls_back(
+    provider, monkeypatch
+):
+    """未定義の token env は外部照会せず、安全な候補と警告へ fallback する。"""
+    monkeypatch.delenv("MISSING_ROUTER_TOKEN", raising=False)
+
+    async def unexpected_fetch_url(url, headers):
+        pytest.fail(f"unexpected endpoint request: {url} {headers}")
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", unexpected_fetch_url)
+
+    result = await discover_models(
+        provider,
+        endpoint_base_url="https://router.example/v1",
+        endpoint_api_key_env="MISSING_ROUTER_TOKEN",
+    )
+
+    assert result["models"] == BUNDLED_CATALOGS[provider]
+    assert result["source"] == "bundled_catalog"
+    assert "MISSING_ROUTER_TOKEN" in result["warning"]
 
 
 @pytest.mark.asyncio

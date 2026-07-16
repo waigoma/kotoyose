@@ -156,3 +156,4 @@ vision: |
   - admin UI: sidebar に RUNTIME MODELS セクション (CRUD + rename + 参照ガード 409)、preset 側は ref 選択で Provider / Model ID / Codex Endpoint の個別指定欄を省略
   - 実装: tmux 常駐 codex (gpt-5.6-sol)。related: docs/superpowers/plans/2026-07-16-runtime-models.md
 - [x] runtime model 選択時の preset 個別指定欄省略 ✅ 2026-07-16
+- [x] runtime model の endpoint 対応 Model discovery ✅ 2026-07-16

@@ -117,7 +117,7 @@ defaults:
 settings:
   cursor_api_key: "..."           # Cursor SDK 認証 (環境変数 CURSOR_API_KEY より優先)
   anthropic_auth_token: "..."     # Claude 認証 (ANTHROPIC_AUTH_TOKEN より優先)
-  anthropic_base_url: "https://proxy.example/v1"  # ANTHROPIC_BASE_URL より優先
+  anthropic_base_url: "https://proxy.example/v1"  # Claude endpoint (任意)
 
 models:
   harness-chat:
@@ -198,7 +198,6 @@ Antigravity CLI は現状 JSON stream 出力ではなく plain text 出力のた
 | `POSTGRES_DB` | Postgres DB 名 | なし |
 | `ANTHROPIC_AUTH_TOKEN` | Claude サブプロセスへ渡す OAuth アクセストークン | なし |
 | `ANTHROPIC_API_KEY` | Claude サブプロセスへ渡す Anthropic API キー | なし |
-| `ANTHROPIC_BASE_URL` | エンドポイント上書き (プロキシ用) | なし |
 | `LOG_LEVEL` | ログレベル | `INFO` |
 | `SESSION_TTL_SECONDS` | セッション TTL (秒) | `1800` |
 | `HARNESS_CONFIG` | config.yml のパス | `config.yml` |

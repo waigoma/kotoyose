@@ -720,6 +720,12 @@ def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolate
     assert "model-fields-grid" in body
     assert "model-options-panel" in body
     assert "role','combobox'" in body
+    assert "endpoint_base_url" in body
+    assert "endpoint_api_key_env" in body
+    assert "modelDiscoveryContext(provider,targets)" in body
+    assert "currentContext.baseUrl!==context.baseUrl" in body
+    assert "if(provider.value==='codex')loadProviderModels" in body
+    assert "if(provider.value==='claude')loadProviderModels" in body
 
 
 def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):

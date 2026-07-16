@@ -256,16 +256,16 @@ async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
     return await asyncio.to_thread(_request)
 
 
-def _claude_models_url_candidates(base_url: str) -> list[str]:
-    """ANTHROPIC_BASE_URL から /models 照会先候補を組み立てる。
+def _models_url_candidates(base_url: str) -> list[str]:
+    """Endpoint の base URL から /models 照会先候補を組み立てる。
 
-    ANTHROPIC_BASE_URL は SDK の慣例で末尾に /v1 を含む値 (例: https://router/v1)
-    を想定しているが、/v1 なしの値 (例: https://router) が渡されると
+    base URL は SDK の慣例で末尾に /v1 を含む値 (例: https://router/v1) を
+    想定しているが、/v1 なしの値 (例: https://router) が渡されると
     {base}/models は 404 になり気づかれないまま bundled catalog へ fallback して
     しまう。/v1 で終わらない場合は {base}/v1/models も候補に加えて試す。
 
     Args:
-        base_url: ANTHROPIC_BASE_URL の値。
+        base_url: Runtime Model に指定された endpoint の base URL。
 
     Returns:
         試行順の候補 URL 一覧。
@@ -277,41 +277,26 @@ def _claude_models_url_candidates(base_url: str) -> list[str]:
     return candidates
 
 
-async def _discover_claude_models() -> dict[str, Any]:
-    """claude provider の model 候補を、接続先 API から動的に取得する。
+async def _discover_endpoint_models(
+    provider: str,
+    base_url: str,
+    token: str | None,
+) -> dict[str, Any]:
+    """OpenAI 互換 endpoint の /models から model ID 候補を取得する。
 
-    認証情報は config._build_auth_env() (Claude サブプロセス起動時と同じ優先順位
-    ロジック) を単一の情報源として使う。OAuth token の refresh は同期 I/O
-    (urllib, timeout 10s) を伴うため、event loop を止めないよう to_thread で
-    worker thread に逃がす。
-
-    ANTHROPIC_BASE_URL が設定されていればそこへ OpenAI 互換の /models を
-    照会し (router 実装差を吸収するため Authorization: Bearer と x-api-key の
-    両方を付与する)、未設定なら api.anthropic.com を照会する。
-    認証情報がない・全候補 URL の取得に失敗した場合は bundled catalog へ
-    fallback する。応答が CAPTURE_LIMIT_BYTES で打ち切られ JSON として壊れて
-    いた場合は、CLI 経路の行分割 fallback (ゴミ行を model ID として拾う恐れが
-    ある) を使わず、素直に bundled catalog へ fallback する。
+    Args:
+        provider: Runtime Model の Provider ID。
+        base_url: Runtime Model に明示された endpoint の base URL。
+        token: endpoint の認証 token。認証不要の場合は None。
 
     Returns:
-        discovery レスポンス。空リストを返すことはない。
+        discovery レスポンス。取得失敗時は provider の bundled catalog。
     """
-    env = await asyncio.to_thread(_build_auth_env)
-    token = env.get("ANTHROPIC_API_KEY")
-    if not token:
-        return _bundled_fallback("claude", "認証情報が見つからないため")
-
-    base_url = env.get("ANTHROPIC_BASE_URL")
-    if base_url:
-        urls = _claude_models_url_candidates(base_url)
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "x-api-key": token,
-            "anthropic-version": ANTHROPIC_API_VERSION,
-        }
-    else:
-        urls = ["https://api.anthropic.com/v1/models"]
-        headers = {"x-api-key": token, "anthropic-version": ANTHROPIC_API_VERSION}
+    urls = _models_url_candidates(base_url)
+    headers = {"anthropic-version": ANTHROPIC_API_VERSION} if provider == "claude" else {}
+    if token:
+        # Router 実装差を吸収するため、OpenAI / Anthropic 両互換の認証 header を送る。
+        headers.update({"Authorization": f"Bearer {token}", "x-api-key": token})
 
     last_error: Exception | None = None
     for url in urls:
@@ -324,20 +309,87 @@ async def _discover_claude_models() -> dict[str, Any]:
         try:
             payload = json.loads(body.decode(errors="replace"))
         except json.JSONDecodeError as exc:
-            log.warning("admin.model_discovery.claude_parse_failed", error=str(exc), url=url)
-            return _bundled_fallback("claude", "取得結果を解析できなかったため")
+            log.warning(
+                "admin.model_discovery.endpoint_parse_failed",
+                provider=provider,
+                error=str(exc),
+                url=url,
+            )
+            return _bundled_fallback(provider, "取得結果を解析できなかったため")
 
         models = _model_ids_from_values(_values_from_payload(payload))
         if not models:
-            return _bundled_fallback("claude", "取得結果が空だったため")
-        return _response("claude", models, url)
+            return _bundled_fallback(provider, "取得結果が空だったため")
+        return _response(provider, models, url)
 
     log.warning(
-        "admin.model_discovery.claude_fetch_failed",
+        "admin.model_discovery.endpoint_fetch_failed",
+        provider=provider,
         error=str(last_error),
         urls=urls,
     )
-    return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+    return _bundled_fallback(provider, "モデル一覧の取得に失敗したため")
+
+
+async def _discover_claude_models(
+    endpoint_base_url: str | None = None,
+    endpoint_api_key_env: str | None = None,
+) -> dict[str, Any]:
+    """claude provider の model 候補を、接続先 API から動的に取得する。
+
+    認証情報は config._build_auth_env() (Claude サブプロセス起動時と同じ優先順位
+    ロジック) を単一の情報源として使う。OAuth token の refresh は同期 I/O
+    (urllib, timeout 10s) を伴うため、event loop を止めないよう to_thread で
+    worker thread に逃がす。
+
+    Runtime Model の endpoint が明示されていればそこへ OpenAI 互換の /models を
+    照会し、未指定なら Settings の endpoint、api.anthropic.com の順で解決する。
+    ANTHROPIC_BASE_URL 環境変数は discovery の入力として参照しない。
+    認証情報がない・全候補 URL の取得に失敗した場合は bundled catalog へ
+    fallback する。応答が CAPTURE_LIMIT_BYTES で打ち切られ JSON として壊れて
+    いた場合は、CLI 経路の行分割 fallback (ゴミ行を model ID として拾う恐れが
+    ある) を使わず、素直に bundled catalog へ fallback する。
+
+    Args:
+        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_api_key_env: endpoint の token を読む環境変数名。
+
+    Returns:
+        discovery レスポンス。空リストを返すことはない。
+    """
+    if endpoint_api_key_env:
+        token = os.environ.get(endpoint_api_key_env)
+        if token is None:
+            return _bundled_fallback(
+                "claude",
+                f"認証用の環境変数 {endpoint_api_key_env} が未定義のため",
+            )
+    else:
+        env = await asyncio.to_thread(_build_auth_env)
+        token = env.get("ANTHROPIC_API_KEY")
+    if not token:
+        return _bundled_fallback("claude", "認証情報が見つからないため")
+
+    base_url = endpoint_base_url or get_config().settings.anthropic_base_url
+    if base_url:
+        return await _discover_endpoint_models("claude", base_url, token)
+
+    url = "https://api.anthropic.com/v1/models"
+    headers = {"x-api-key": token, "anthropic-version": ANTHROPIC_API_VERSION}
+    try:
+        body = await _fetch_url(url, headers)
+        payload = json.loads(body.decode(errors="replace"))
+    except json.JSONDecodeError as exc:
+        log.warning("admin.model_discovery.claude_parse_failed", error=str(exc), url=url)
+        return _bundled_fallback("claude", "取得結果を解析できなかったため")
+    except Exception as exc:
+        log.warning("admin.model_discovery.claude_fetch_failed", error=str(exc), urls=[url])
+        return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+
+    models = _model_ids_from_values(_values_from_payload(payload))
+    if not models:
+        return _bundled_fallback("claude", "取得結果が空だったため")
+    return _response("claude", models, url)
 
 
 async def _discover_codex_models() -> dict[str, Any]:
@@ -427,11 +479,17 @@ async def _discover_cursor_models() -> dict[str, Any]:
     return _response("cursor", models, source, warning, None if models else "empty_result")
 
 
-async def discover_models(provider: str) -> dict[str, Any]:
+async def discover_models(
+    provider: str,
+    endpoint_base_url: str | None = None,
+    endpoint_api_key_env: str | None = None,
+) -> dict[str, Any]:
     """Provider の model 候補を返し、取得障害は警告へ変換する。
 
     Args:
         provider: 対象 Provider ID。
+        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_api_key_env: endpoint の token を読む環境変数名。
 
     Returns:
         provider、models、source、fetched_at、warning を含む辞書。
@@ -443,8 +501,16 @@ async def discover_models(provider: str) -> dict[str, Any]:
         raise ValueError(f"Unsupported provider: {provider}")
 
     if provider == "claude":
-        return await _discover_claude_models()
+        return await _discover_claude_models(endpoint_base_url, endpoint_api_key_env)
     if provider == "codex":
+        if endpoint_base_url:
+            token = os.environ.get(endpoint_api_key_env) if endpoint_api_key_env else None
+            if endpoint_api_key_env and token is None:
+                return _bundled_fallback(
+                    "codex",
+                    f"認証用の環境変数 {endpoint_api_key_env} が未定義のため",
+                )
+            return await _discover_endpoint_models("codex", endpoint_base_url, token)
         return await _discover_codex_models()
     if provider == "cursor":
         return await _discover_cursor_models()

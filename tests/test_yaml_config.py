@@ -397,6 +397,8 @@ def test_auth_env_injected_even_when_bare_false(tmp_path):
     """
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(textwrap.dedent("""
+        settings:
+          anthropic_base_url: https://proxy.example/v1
         models:
           taskhub-coding:
             bare: false
@@ -419,8 +421,8 @@ def test_auth_env_injected_even_when_bare_false(tmp_path):
     assert "bare" not in (opts.extra_args or {})
 
 
-def test_anthropic_base_url_forwarded(tmp_path):
-    """ANTHROPIC_BASE_URL が設定されていれば env に転送される。"""
+def test_host_anthropic_base_url_is_not_used_as_config_input(tmp_path):
+    """host の ANTHROPIC_BASE_URL は管理対象 endpoint の代わりに使用しない。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("defaults:\n  bare: true\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
@@ -431,9 +433,10 @@ def test_anthropic_base_url_forwarded(tmp_path):
              "ANTHROPIC_BASE_URL": "https://proxy.example.com",
              "ANTHROPIC_AUTH_TOKEN": "",
              "ANTHROPIC_API_KEY": "",
-         }):
+        }):
         opts = build_options("any-model")
-    assert opts.env.get("ANTHROPIC_BASE_URL") == "https://proxy.example.com"
+        assert "ANTHROPIC_BASE_URL" not in os.environ
+    assert "ANTHROPIC_BASE_URL" not in opts.env
 
 
 def test_bare_false_still_injects_auth_env(tmp_path):

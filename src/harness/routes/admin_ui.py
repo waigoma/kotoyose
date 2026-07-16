@@ -936,7 +936,7 @@ const FIELD_HELP={
   'ENDPOINT PROVIDER ID':'用途: Responses API endpoint の provider id。既定: 空 (未設定)。適用: Codex。注意: BASE URL 未指定時は config.toml 定義済み provider の選択になります。',
   'ENDPOINT BASE URL':'用途: custom endpoint の base URL。既定: 空 (OpenAI 既定 / サブスク)。適用: Codex。注意: 指定すると model_provider が object 定義になり、wire_api は responses 固定です。',
   'ENDPOINT ENV KEY':'用途: custom endpoint の API キーを読む環境変数名。既定: 空 (未設定)。適用: Codex。注意: BASE URL 指定時のみ有効です。',
-  'ANTHROPIC BASE URL':'用途: Claude endpoint の base URL。既定: Settings / 環境変数。適用: Claude。注意: runtime model 定義または preset 単位で上書きできます。',
+  'ANTHROPIC BASE URL':'用途: Claude endpoint の base URL。既定: Settings。適用: Claude。注意: runtime model 定義または preset 単位で上書きできます。',
   'AUTH TOKEN ENV':'用途: Claude token を読む環境変数名。既定: Settings / 標準環境変数。適用: Claude。注意: 未定義の環境変数名は実行時エラーになります。',
   'CURSOR':'用途: Cursor CLI 固有設定。既定: 空。適用: Cursor。注意: CLI の対応 key のみ指定します。',
   'GEMINI':'用途: Gemini CLI 固有設定。既定: 空。適用: Gemini。注意: CLI の対応 key のみ指定します。',
@@ -1252,7 +1252,7 @@ function renderResourceForm(type,id,resource,isNew){
   }else if(type==='mcp'){
     const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);
   }else if(type==='runtime_model'){
-    runtimeModelTargets={listId:'runtime-model-options',statusId:'runtime-model-source',providerId:'resource-runtime-provider',inputId:'resource-runtime-model',pickId:'runtime-model-mode-pick',manualId:'runtime-model-mode-manual'};
+    runtimeModelTargets={listId:'runtime-model-options',statusId:'runtime-model-source',providerId:'resource-runtime-provider',inputId:'resource-runtime-model',pickId:'runtime-model-mode-pick',manualId:'runtime-model-mode-manual',codexBaseUrlId:'resource-runtime-mp-base-url',codexApiKeyEnvId:'resource-runtime-mp-env-key',claudeBaseUrlId:'resource-runtime-anthropic-base-url',claudeApiKeyEnvId:'resource-runtime-auth-token-env'};
     grid.appendChild(mkSection('Provider & Model'));
     const providerBlock=mkBlock(false);providerBlock.appendChild(mkLabel('PROVIDER'));const provider=document.createElement('select');provider.className='field-input';provider.id='resource-runtime-provider';[['claude','Claude Agent SDK'],['codex','Codex SDK'],['cursor','Cursor SDK'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']].forEach(function(option){const el=document.createElement('option');el.value=option[0];el.textContent=option[1];provider.appendChild(el);});provider.value=data.provider||'claude';provider.addEventListener('change',function(){applyRuntimeProviderFields(provider.value);loadProviderModels(provider.value,false,runtimeModelTargets);markDirty();});providerBlock.appendChild(provider);providerBlock.appendChild(mkHelp('実行基盤を選びます。この定義を参照した preset の表示項目も、この provider に合わせて切り替わります。'));grid.appendChild(providerBlock);
 
@@ -1277,12 +1277,12 @@ function renderResourceForm(type,id,resource,isNew){
     else if(modelProvider&&typeof modelProvider==='object'){modelProviderId=modelProvider.id||'';modelProviderBaseUrl=modelProvider.base_url||'';modelProviderEnvKey=modelProvider.env_key||'';}
     const codexSection=mkSection('Codex Endpoint');grid.appendChild(codexSection);
     const codexBlock=mkBlock(true);codexBlock.id='runtime-model-codex-fields';
-    [['ENDPOINT PROVIDER ID','resource-runtime-mp-id',modelProviderId,'custom (または config.toml 定義済み provider の id)'],['ENDPOINT BASE URL','resource-runtime-mp-base-url',modelProviderBaseUrl,'http://localhost:4000/v1 (空 = OpenAI 既定 / サブスク)'],['ENDPOINT ENV KEY','resource-runtime-mp-env-key',modelProviderEnvKey,'API キーを読む環境変数名 (省略可)']].forEach(function(item){const label=mkLabel(item[0]);if(codexBlock.childNodes.length)label.style.marginTop='12px';codexBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);codexBlock.appendChild(input);});
+    [['ENDPOINT PROVIDER ID','resource-runtime-mp-id',modelProviderId,'custom (または config.toml 定義済み provider の id)'],['ENDPOINT BASE URL','resource-runtime-mp-base-url',modelProviderBaseUrl,'http://localhost:4000/v1 (空 = OpenAI 既定 / サブスク)'],['ENDPOINT ENV KEY','resource-runtime-mp-env-key',modelProviderEnvKey,'API キーを読む環境変数名 (省略可)']].forEach(function(item){const label=mkLabel(item[0]);if(codexBlock.childNodes.length)label.style.marginTop='12px';codexBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);if(item[1]!=='resource-runtime-mp-id')input.addEventListener('change',function(){if(provider.value==='codex')loadProviderModels(provider.value,false,runtimeModelTargets);});codexBlock.appendChild(input);});
     codexBlock.appendChild(mkHelp('BASE URL を指定すると model_provider 定義として注入されます (wire_api は responses 固定 — chat は codex 0.144 で廃止)。ID だけ指定した場合は config.toml 定義済み provider の選択になります。課金はサブスク枠ではなく指定 endpoint 側の API キーになります。preset 側で model_provider を明示した場合はそちらが優先されます。'));grid.appendChild(codexBlock);
 
     const claudeSection=mkSection('Claude Endpoint');grid.appendChild(claudeSection);
     const claudeBlock=mkBlock(true);claudeBlock.id='runtime-model-claude-fields';
-    [['ANTHROPIC BASE URL','resource-runtime-anthropic-base-url',data.anthropic_base_url||'','https://proxy.example/v1 (空 = Settings / 環境変数の既定)'],['AUTH TOKEN ENV','resource-runtime-auth-token-env',data.anthropic_auth_token_env||'','MYPROXY_TOKEN (API キーを読む環境変数名)']].forEach(function(item){const label=mkLabel(item[0]);if(claudeBlock.childNodes.length)label.style.marginTop='12px';claudeBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);claudeBlock.appendChild(input);});claudeBlock.appendChild(mkHelp('Settings 画面の一括設定より優先されます。token の秘密値は .env 側に置き、ここには環境変数名だけを書きます。未定義の環境変数名は実行時エラーになります。'));grid.appendChild(claudeBlock);
+    [['ANTHROPIC BASE URL','resource-runtime-anthropic-base-url',data.anthropic_base_url||'','https://proxy.example/v1 (空 = Settings の既定)'],['AUTH TOKEN ENV','resource-runtime-auth-token-env',data.anthropic_auth_token_env||'','MYPROXY_TOKEN (API キーを読む環境変数名)']].forEach(function(item){const label=mkLabel(item[0]);if(claudeBlock.childNodes.length)label.style.marginTop='12px';claudeBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);input.addEventListener('change',function(){if(provider.value==='claude')loadProviderModels(provider.value,false,runtimeModelTargets);});claudeBlock.appendChild(input);});claudeBlock.appendChild(mkHelp('Settings 画面の一括設定より優先されます。token の秘密値は .env 側に置き、ここには環境変数名だけを書きます。未定義の環境変数名は実行時エラーになります。'));grid.appendChild(claudeBlock);
     const unsupported=mkHelp('この provider には runtime model 定義で指定できる endpoint 固有設定がありません。');unsupported.id='runtime-model-unsupported-fields';grid.appendChild(unsupported);
     function applyRuntimeProviderFields(value){codexSection.classList.toggle('hidden',value!=='codex');codexBlock.classList.toggle('hidden',value!=='codex');claudeSection.classList.toggle('hidden',value!=='claude');claudeBlock.classList.toggle('hidden',value!=='claude');unsupported.classList.toggle('hidden',value==='codex'||value==='claude');}
     applyRuntimeProviderFields(provider.value);
@@ -2189,6 +2189,16 @@ function initializeModelCombobox(input,list,targets){
   });
 }
 
+function modelDiscoveryContext(provider,targets){
+  targets=targets||{};
+  const baseUrlId=provider==='claude'?targets.claudeBaseUrlId:provider==='codex'?targets.codexBaseUrlId:null;
+  const apiKeyEnvId=provider==='claude'?targets.claudeApiKeyEnvId:provider==='codex'?targets.codexApiKeyEnvId:null;
+  return {
+    baseUrl:baseUrlId?((document.getElementById(baseUrlId)||{}).value||'').trim():'',
+    apiKeyEnv:apiKeyEnvId?((document.getElementById(apiKeyEnvId)||{}).value||'').trim():''
+  };
+}
+
 async function loadProviderModels(provider,force,targets){
   targets=targets||{};
   const generation=++modelDiscoveryGeneration;
@@ -2197,18 +2207,26 @@ async function loadProviderModels(provider,force,targets){
   const providerId=targets.providerId||'f-provider';
   const input=document.getElementById(targets.inputId||'f-model');
   if(!list||!status||!input)return;
+  const context=modelDiscoveryContext(provider,targets);
+  const params=new URLSearchParams();
+  if(force)params.set('refresh','true');
+  if(context.baseUrl)params.set('endpoint_base_url',context.baseUrl);
+  if(context.apiKeyEnv)params.set('endpoint_api_key_env',context.apiKeyEnv);
+  const query=params.toString();
   closeModelOptions(list,input);list._modelItems=[];
   status.textContent='候補を取得しています…';
   try{
-    const data=await api('/admin/providers/'+encodeURIComponent(provider)+'/models'+(force?'?refresh=true':''));
+    const data=await api('/admin/providers/'+encodeURIComponent(provider)+'/models'+(query?'?'+query:''));
     const currentProvider=(document.getElementById(providerId)||{}).value;
-    if(generation!==modelDiscoveryGeneration||currentProvider!==provider)return;
+    const currentContext=modelDiscoveryContext(provider,targets);
+    if(generation!==modelDiscoveryGeneration||currentProvider!==provider||currentContext.baseUrl!==context.baseUrl||currentContext.apiKeyEnv!==context.apiKeyEnv)return;
     list._modelItems=(data.models||[]).map(function(item){return typeof item==='string'?{id:item,label:''}:{id:item.id,label:item.label||''};});
     renderModelOptions(list,input);
     status.textContent=(data.warning?'⚠ '+data.warning:'取得元: '+(data.source||'unknown'));
   }catch(err){
     const currentProvider=(document.getElementById(providerId)||{}).value;
-    if(generation!==modelDiscoveryGeneration||currentProvider!==provider)return;
+    const currentContext=modelDiscoveryContext(provider,targets);
+    if(generation!==modelDiscoveryGeneration||currentProvider!==provider||currentContext.baseUrl!==context.baseUrl||currentContext.apiKeyEnv!==context.apiKeyEnv)return;
     status.textContent='⚠ 候補を取得できません: '+err.message+'。手入力は利用できます。';
   }
 }

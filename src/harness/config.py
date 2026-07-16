@@ -838,15 +838,20 @@ def _build_auth_env(preset: ModelPreset | None = None) -> dict[str, str]:
       3. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY 環境変数
       4. ~/.claude/.credentials.json の OAuth トークン (自動 refresh 付き)
 
-    ANTHROPIC_BASE_URL が設定されていれば Claude サブプロセスに転送する。
+    preset または Settings に endpoint が設定されていれば、Claude SDK の契約に
+    従って ANTHROPIC_BASE_URL としてサブプロセスへ転送する。host 環境変数は設定の
+    入力に使わず、管理対象の設定を単一情報源にする。
     """
+    # Claude Agent SDK は options.env にない host env も子 process へ継承するため、
+    # deprecated な入力値をここで除去し、管理対象外 endpoint の混入を防ぐ。
+    os.environ.pop("ANTHROPIC_BASE_URL", None)
     env: dict[str, str] = {}
 
     # エンドポイント上書き (例: プロキシ経由でデプロイする場合)
     base_url = (
         preset.anthropic_base_url
         if preset is not None and preset.anthropic_base_url is not None
-        else _config.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
+        else _config.settings.anthropic_base_url
     )
     if base_url:
         env["ANTHROPIC_BASE_URL"] = base_url
