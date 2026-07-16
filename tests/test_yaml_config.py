@@ -13,16 +13,145 @@ import yaml
 from claude_agent_sdk.types import ToolsPreset
 
 from harness.config import (
+    _build_auth_env,
     _load_yaml_config,
     build_options,
     _get_oauth_token,
     HarnessConfig,
     ModelPreset,
     PromptFileDefinition,
+    RuntimeModelDefinition,
     SkillDefinition,
     resolve_prompt_texts,
     save_config,
 )
+
+
+def test_runtime_model_definition_validates_provider_specific_fields():
+    """runtime model は model ID と provider 固有 field の組み合わせを検証する。"""
+    with pytest.raises(ValueError, match="provider"):
+        RuntimeModelDefinition(provider="unknown", model="example")
+    with pytest.raises(ValueError, match="model"):
+        RuntimeModelDefinition(provider="claude", model="  ")
+    with pytest.raises(ValueError, match="model_provider"):
+        RuntimeModelDefinition(provider="claude", model="example", model_provider="proxy")
+    with pytest.raises(ValueError, match="anthropic_base_url"):
+        RuntimeModelDefinition(
+            provider="codex", model="example", anthropic_base_url="https://proxy.example/v1"
+        )
+
+
+def test_runtime_ref_resolves_definition_and_preserves_inline_priority():
+    """runtime ref は provider / model を上書きし、endpoint は preset inline を優先する。"""
+    config = HarnessConfig(
+        runtime_models={
+            "codex-daily": {
+                "provider": "codex",
+                "model": "gpt-runtime",
+                "model_provider": {"id": "shared", "base_url": "https://shared.example/v1"},
+            },
+            "claude-daily": {
+                "provider": "claude",
+                "model": "claude-runtime",
+                "anthropic_base_url": "https://shared-claude.example/v1",
+                "anthropic_auth_token_env": "SHARED_CLAUDE_TOKEN",
+            },
+        },
+        models={
+            "codex-shared": {"runtime_ref": "codex-daily"},
+            "codex-conflicting": {
+                "runtime_ref": "codex-daily",
+                "provider": "cursor",
+                "model": "wrong-model",
+            },
+            "codex-inline": {
+                "runtime_ref": "codex-daily",
+                "codex": {"model_provider": "inline"},
+            },
+            "claude-shared": {"runtime_ref": "claude-daily"},
+            "claude-inline": {
+                "runtime_ref": "claude-daily",
+                "anthropic_base_url": "https://inline.example/v1",
+                "anthropic_auth_token_env": "INLINE_CLAUDE_TOKEN",
+            },
+        },
+    )
+
+    shared_codex = config.preset_for("codex-shared")
+    assert (shared_codex.provider, shared_codex.model) == ("codex", "gpt-runtime")
+    assert shared_codex.codex["model_provider"] == {
+        "id": "shared",
+        "base_url": "https://shared.example/v1",
+    }
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        conflicting = config.preset_for("codex-conflicting")
+    assert (conflicting.provider, conflicting.model) == ("codex", "gpt-runtime")
+    assert [entry["field"] for entry in logs if entry["event"] == "preset.runtime_ref.override"] == [
+        "provider",
+        "model",
+    ]
+    assert config.preset_for("codex-inline").codex["model_provider"] == "inline"
+    shared_claude = config.preset_for("claude-shared")
+    assert shared_claude.anthropic_base_url == "https://shared-claude.example/v1"
+    assert shared_claude.anthropic_auth_token_env == "SHARED_CLAUDE_TOKEN"
+    inline_claude = config.preset_for("claude-inline")
+    assert inline_claude.anthropic_base_url == "https://inline.example/v1"
+    assert inline_claude.anthropic_auth_token_env == "INLINE_CLAUDE_TOKEN"
+    assert "model_provider" not in config.models["codex-shared"].codex
+
+
+def test_runtime_ref_validation_and_unreferenced_preset_behavior():
+    """未知 ref は構築時と防御的解決時に拒否し、ref なし preset は同一 object を返す。"""
+    with pytest.raises(ValueError, match="不明な runtime model"):
+        HarnessConfig(models={"broken": {"runtime_ref": "missing"}})
+    with pytest.raises(ValueError, match="defaults.runtime_ref"):
+        HarnessConfig(defaults={"runtime_ref": "missing"})
+
+    default_config = HarnessConfig(
+        runtime_models={"daily": {"provider": "gemini", "model": "gemini-runtime"}},
+        defaults={"runtime_ref": "daily"},
+    )
+    assert default_config.preset_for("unknown").provider == "gemini"
+    assert default_config.preset_for("unknown").model == "gemini-runtime"
+
+    config = HarnessConfig(models={"direct": {"provider": "cursor", "model": "cursor-model"}})
+    assert config.preset_for("direct") is config.models["direct"]
+    config.models["direct"].runtime_ref = "missing"
+    with pytest.raises(ValueError, match="不明な runtime model"):
+        config.preset_for("direct")
+
+
+def test_build_auth_env_prioritizes_runtime_preset_values():
+    """Claude の preset endpoint / token env は Settings と標準環境変数より優先する。"""
+    config = HarnessConfig(settings={
+        "anthropic_auth_token": "settings-token",
+        "anthropic_base_url": "https://settings.example/v1",
+    })
+    preset = ModelPreset(
+        anthropic_base_url="https://preset.example/v1",
+        anthropic_auth_token_env="RUNTIME_CLAUDE_TOKEN",
+    )
+    with patch("harness.config._config", config), patch.dict(
+        os.environ,
+        {
+            "RUNTIME_CLAUDE_TOKEN": "runtime-token",
+            "ANTHROPIC_AUTH_TOKEN": "standard-token",
+        },
+        clear=False,
+    ):
+        assert _build_auth_env(preset) == {
+            "ANTHROPIC_API_KEY": "runtime-token",
+            "ANTHROPIC_BASE_URL": "https://preset.example/v1",
+        }
+
+    with patch("harness.config._config", config), patch.dict(
+        os.environ, {"RUNTIME_CLAUDE_TOKEN": ""}, clear=False
+    ):
+        del os.environ["RUNTIME_CLAUDE_TOKEN"]
+        with pytest.raises(ValueError, match="RUNTIME_CLAUDE_TOKEN"):
+            _build_auth_env(preset)
 
 
 def test_defaults_when_no_config(tmp_path):

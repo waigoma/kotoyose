@@ -150,3 +150,8 @@ vision: |
   - str = config.toml 定義済み provider の選択 / dict = custom Responses API endpoint 定義 (`model_providers.<id>.*` へ展開、wire_api は responses 固定 — chat は codex 0.144 で廃止)
   - admin UI に ENDPOINT PROVIDER ID / BASE URL / ENV KEY 専用欄 (model_provider の single source of truth。JSON textarea からは除外)。headless chrome で表示切替・保存 payload 合成を検証済み
   - 課金注意: custom endpoint はサブスク枠でなく endpoint 側 API キー課金
+- [x] runtime_models named 定義 + preset の runtime_ref 参照 ✅ 2026-07-16
+  - provider + model + endpoint (codex: model_provider / claude: anthropic_base_url・anthropic_auth_token_env 新設) を 1 定義に束ね、モデル更新を 1 箇所の変更で全 preset に反映
+  - preset_for() が解決済み preset を返す (admin CRUD は生値)。cache identity 経由で定義変更時は既存会話が自動的に新セッションへ
+  - admin UI: sidebar に RUNTIME MODELS セクション (CRUD + rename + 参照ガード 409)、preset 側は ref 選択で Provider / Model ID が読み取り専用
+  - 実装: tmux 常駐 codex (gpt-5.6-sol)。related: docs/superpowers/plans/2026-07-16-runtime-models.md

@@ -84,6 +84,9 @@ class AgentPreset(BaseModel):
 class ModelPreset(BaseModel):
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
+    runtime_ref: str | None = None  # HarnessConfig.runtime_models の参照名
+    anthropic_base_url: str | None = None
+    anthropic_auth_token_env: str | None = None
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     cwd: str = "~/harness-workspace"
     # Claude SDK に渡す built-in tools の絞り込み (preset 単位の allowlist)。
@@ -390,6 +393,46 @@ class McpDefinition(BaseModel):
         return ModelPreset(mcp_servers={"resource": value}).mcp_servers["resource"]
 
 
+class RuntimeModelDefinition(BaseModel):
+    """Model から参照する provider / model と接続先の定義。"""
+
+    provider: str
+    model: str
+    model_provider: str | dict | None = None
+    anthropic_base_url: str | None = None
+    anthropic_auth_token_env: str | None = None
+
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        """runtime adapter が実装済みの provider だけを受け付ける。"""
+        supported = {"claude", "codex", "cursor", "gemini", "antigravity"}
+        if value not in supported:
+            raise ValueError(f"provider は次のいずれかで指定してください: {', '.join(sorted(supported))}")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        """空の model ID は adapter 起動時まで遅延させず設定保存時に拒否する。"""
+        if not value.strip():
+            raise ValueError("model は空白だけにできません")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_provider_fields(self) -> "RuntimeModelDefinition":
+        """provider 固有値を別 adapter が黙って無視する設定事故を拒否する。"""
+        if self.provider != "codex" and self.model_provider is not None:
+            raise ValueError("model_provider は provider='codex' の場合だけ指定できます")
+        if self.provider != "claude" and (
+            self.anthropic_base_url is not None or self.anthropic_auth_token_env is not None
+        ):
+            raise ValueError(
+                "anthropic_base_url / anthropic_auth_token_env は provider='claude' の場合だけ指定できます"
+            )
+        return self
+
+
 class PromptFileDefinition(BaseModel):
     """説明付きで再利用する system prompt file の定義。"""
 
@@ -418,6 +461,7 @@ class HarnessConfig(BaseModel):
 
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
+    runtime_models: dict[str, RuntimeModelDefinition] = Field(default_factory=dict)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
@@ -432,6 +476,10 @@ class HarnessConfig(BaseModel):
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
+            if preset.runtime_ref is not None and preset.runtime_ref not in self.runtime_models:
+                raise ValueError(
+                    f"{preset_name}.runtime_ref: 不明な runtime model '{preset.runtime_ref}' です"
+                )
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
@@ -465,8 +513,48 @@ class HarnessConfig(BaseModel):
         return self
 
     def preset_for(self, model: str) -> ModelPreset:
-        """モデル名に対応する preset を返す。なければ defaults を使う。"""
-        return self.models.get(model, self.defaults)
+        """モデル名に対応する preset を返し、runtime model 参照を解決する。"""
+        preset = self.models.get(model, self.defaults)
+        if preset.runtime_ref is None:
+            return preset
+
+        definition = self.runtime_models.get(preset.runtime_ref)
+        if definition is None:
+            raise ValueError(f"不明な runtime model '{preset.runtime_ref}' です")
+
+        for field in ("provider", "model"):
+            preset_value = getattr(preset, field)
+            definition_value = getattr(definition, field)
+            if field in preset.model_fields_set and preset_value != definition_value:
+                log.warning(
+                    "preset.runtime_ref.override",
+                    preset=model,
+                    runtime_ref=preset.runtime_ref,
+                    field=field,
+                    preset_value=preset_value,
+                    runtime_value=definition_value,
+                )
+
+        codex = dict(preset.codex)
+        if definition.model_provider is not None and "model_provider" not in codex:
+            codex["model_provider"] = definition.model_provider
+        return preset.model_copy(
+            update={
+                "provider": definition.provider,
+                "model": definition.model,
+                "codex": codex,
+                "anthropic_base_url": (
+                    preset.anthropic_base_url
+                    if preset.anthropic_base_url is not None
+                    else definition.anthropic_base_url
+                ),
+                "anthropic_auth_token_env": (
+                    preset.anthropic_auth_token_env
+                    if preset.anthropic_auth_token_env is not None
+                    else definition.anthropic_auth_token_env
+                ),
+            }
+        )
 
     def resolve_resources(
         self, preset: ModelPreset
@@ -741,29 +829,42 @@ def _get_oauth_token() -> str | None:
         return None
 
 
-def _build_auth_env() -> dict[str, str]:
+def _build_auth_env(preset: ModelPreset | None = None) -> dict[str, str]:
     """Claude サブプロセスへ渡す認証・エンドポイント環境変数を組み立てる。
 
     優先順位:
-      1. Settings の anthropic_auth_token
-      2. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY 環境変数
-      3. ~/.claude/.credentials.json の OAuth トークン (自動 refresh 付き)
+      1. preset が指定する環境変数の token
+      2. Settings の anthropic_auth_token
+      3. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY 環境変数
+      4. ~/.claude/.credentials.json の OAuth トークン (自動 refresh 付き)
 
     ANTHROPIC_BASE_URL が設定されていれば Claude サブプロセスに転送する。
     """
     env: dict[str, str] = {}
 
     # エンドポイント上書き (例: プロキシ経由でデプロイする場合)
-    base_url = _config.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
+    base_url = (
+        preset.anthropic_base_url
+        if preset is not None and preset.anthropic_base_url is not None
+        else _config.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
+    )
     if base_url:
         env["ANTHROPIC_BASE_URL"] = base_url
 
     # 認証トークン: 外部設定 > credentials ファイル
-    token = (
-        _config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
-        or os.environ.get("ANTHROPIC_API_KEY")
-        or _get_oauth_token()
-    )
+    if preset is not None and preset.anthropic_auth_token_env is not None:
+        token = os.environ.get(preset.anthropic_auth_token_env)
+        if token is None:
+            raise ValueError(
+                f"anthropic_auth_token_env が参照する環境変数 "
+                f"'{preset.anthropic_auth_token_env}' は未定義です"
+            )
+    else:
+        token = (
+            _config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
+            or os.environ.get("ANTHROPIC_API_KEY")
+            or _get_oauth_token()
+        )
     if token:
         env["ANTHROPIC_API_KEY"] = token
 
@@ -843,7 +944,7 @@ def build_options(
     # 以前は if p.bare の内側にあり、taskhub の bare:false 移行で ANTHROPIC_BASE_URL と
     # 認証トークンが欠落する想定外バグを生んでいた。bare は設定自動検出のフラグであり、
     # サブプロセスの認証注入とは独立した関心事なので分離する。
-    env = _build_auth_env()
+    env = _build_auth_env(p)
     plugins, skills, mcp_servers = _config.resolve_resources(p)
     mcp_servers = _inject_mcp_request_headers(mcp_servers, request_headers or {})
     # tools: None は従来通り preset 全体、リスト (空含む) は built-in tools の allowlist として
