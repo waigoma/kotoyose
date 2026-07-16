@@ -1,106 +1,47 @@
-"""Codex runtime adapter の最小単体テスト。"""
+"""Codex runtime adapter の単体テスト。
+
+openai-codex SDK (AsyncCodex / app-server) を monkeypatch した fake で検証する。
+notification は本物の pydantic model で組み立てる (adapter が isinstance 判定するため)。
+"""
+
+from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
+from openai_codex.models import (
+    AgentMessageDeltaNotification,
+    ErrorNotification,
+    Notification,
+    ThreadTokenUsageUpdatedNotification,
+    TurnCompletedNotification,
+)
+from openai_codex.generated.v2_all import (
+    ThreadTokenUsage,
+    TokenUsageBreakdown,
+    Turn,
+    TurnError,
+    TurnStatus,
+)
+
 from harness.runtime.codex import (
+    ApprovalMode,
     CodexRuntimeSession,
+    Sandbox,
     _codex_mcp_config_entries,
-    _extract_session_id,
-    _extract_text_delta,
-    _extract_usage,
+    _map_approval_mode,
+    _map_sandbox,
+    _per_turn_usage,
+    _resolve_codex_bin,
     build_codex_session,
 )
 
 
-def test_extracts_thread_started_session_id():
-    """Codex JSONL の thread.started から thread_id を取り出す。"""
-    assert _extract_session_id({
-        "type": "thread.started",
-        "thread_id": "thread_abc",
-    }) == "thread_abc"
-
-
-def test_extracts_agent_message_text():
-    """実機確認済みの item.completed agent_message text を応答として扱う。"""
-    event = {
-        "type": "item.completed",
-        "item": {"type": "agent_message", "text": "ok"},
-    }
-    assert _extract_text_delta(event) == "ok"
-
-
-def test_extracts_turn_completed_usage():
-    """turn.completed の usage は RuntimeResult.usage に使う。"""
-    usage = {"input_tokens": 10, "output_tokens": 2}
-    assert _extract_usage({"type": "turn.completed", "usage": usage}) == usage
-
-
-def test_build_command_for_new_exec_places_parent_options_before_prompt():
-    """新規実行は `codex exec` の親 options の後に stdin prompt を渡す。"""
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        config={"sandbox": "read-only", "skip_git_repo_check": True},
-    )
-    cmd = session._build_command()
-    assert cmd[:3] == ["codex", "exec", "--model"]
-    assert "--cd" in cmd
-    assert "--json" in cmd
-    assert cmd[-1] == "-"
-
-
-def test_build_command_for_resume_uses_exec_subcommand():
-    """resume は `codex exec` 親 options の後に subcommand と session id を置く。"""
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        session_id="thread_abc",
-    )
-    cmd = session._build_command()
-    assert "resume" in cmd
-    assert cmd[-3:] == ["resume", "thread_abc", "-"]
-
-
-def _config_flags(cmd: list[str]) -> list[str]:
-    """cmd から --config の直後の値 ('key=value' 形式) だけを取り出す。"""
-    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--config"]
-
-
-def test_build_command_includes_developer_instructions_when_instructions_set():
-    """instructions 設定時は --config developer_instructions=... が追加される。"""
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex", cwd="/tmp/work", instructions="Be terse.",
-    )
-    cmd = session._build_command()
-    assert 'developer_instructions="Be terse."' in _config_flags(cmd)
-
-
-def test_build_command_omits_developer_instructions_when_unset():
-    """instructions 未設定時は従来コマンドと同一 (developer_instructions を追加しない)。"""
-    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
-    cmd = session._build_command()
-    assert not any(flag.startswith("developer_instructions=") for flag in _config_flags(cmd))
-
-
-def test_build_command_includes_stdio_mcp_config_entries():
-    """stdio MCP は --config mcp_servers.<name>.command/args/env の dotted key へ変換される。"""
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        mcp_servers={
-            "tool": {
-                "command": "npx",
-                "args": ["-y", "some-server"],
-                "env": {"API_KEY": "xxx"},
-            }
-        },
-    )
-    flags = _config_flags(session._build_command())
-    assert 'mcp_servers.tool.command="npx"' in flags
-    assert 'mcp_servers.tool.args=["-y", "some-server"]' in flags
-    assert 'mcp_servers.tool.env.API_KEY="xxx"' in flags
+# ---------------------------------------------------------------------------
+# _codex_mcp_config_entries (維持対象・既存のまま)
+# ---------------------------------------------------------------------------
 
 
 def test_codex_mcp_config_entries_for_stdio_server():
@@ -153,6 +94,17 @@ def test_codex_mcp_config_entries_rejects_header_template():
         )
 
 
+def test_codex_mcp_config_entries_defaults_stdio_when_command_present():
+    """type 未指定でも command があれば stdio として扱う (既存挙動)。"""
+    entries = _codex_mcp_config_entries("tool", {"command": "npx"})
+    assert ("mcp_servers.tool.command", '"npx"') in entries
+
+
+# ---------------------------------------------------------------------------
+# build_codex_session (維持対象・既存のまま)
+# ---------------------------------------------------------------------------
+
+
 def test_build_codex_session_resolves_prompt_files_into_instructions(tmp_path, monkeypatch):
     """builder: prompt_file_refs で解決した本文を instructions に載せる。"""
     from harness.config import HarnessConfig, ModelPreset, PromptFileDefinition
@@ -195,90 +147,149 @@ def test_build_codex_session_defaults_instructions_to_none_without_prompt_file_r
     assert session.mcp_servers == {}
 
 
-class _FakeStdin:
-    """CodexRuntimeSession.stream() の stdin.write/drain/close を模倣する。"""
+# ---------------------------------------------------------------------------
+# SDK fake 群
+# ---------------------------------------------------------------------------
 
-    def __init__(self) -> None:
-        self.written = b""
+
+class _FakeHandle:
+    """AsyncTurnHandle の代替。notifications を順に stream() で流す。"""
+
+    def __init__(self, notifications: list[Any], turn_id: str = "turn_1") -> None:
+        self.id = turn_id
+        self._notifications = notifications
+        self.interrupted = False
+
+    async def stream(self):
+        for n in self._notifications:
+            if callable(n):  # 遅延 (idle timeout 検証用) は callable で表現する
+                n = await n()
+            yield n
+
+    async def interrupt(self):
+        self.interrupted = True
+
+
+class _FakeThread:
+    """AsyncThread の代替。turn() 呼び出しの引数を記録する。"""
+
+    def __init__(
+        self, thread_id: str = "thread_abc", handle: _FakeHandle | None = None, turn_delay: float = 0
+    ) -> None:
+        self.id = thread_id
+        self._handle = handle
+        self._turn_delay = turn_delay
+        self.turn_calls: list[tuple[str, dict]] = []
+
+    async def turn(self, prompt, **kwargs):
+        if self._turn_delay:  # turn 開始自体がハングするケース (idle timeout 検証用) を模倣する
+            await asyncio.sleep(self._turn_delay)
+        self.turn_calls.append((prompt, kwargs))
+        return self._handle
+
+
+class _FakeCodex:
+    """AsyncCodex の代替。生成時の CodexConfig と thread_start/resume の kwargs を記録する。
+
+    テストごとに流したい notification 列は `next_handle` にあらかじめ積んでおく
+    (thread_start/resume の戻り値である _FakeThread に生成時点で紐付ける)。
+    テスト間でメソッドを monkeypatch すると状態がクラスに残って他テストへ漏れる
+    ため、インスタンス化のたびに消費するクラス変数で受け渡す。
+    """
+
+    last_instance: "_FakeCodex | None" = None
+    next_handle: "_FakeHandle | None" = None
+    next_turn_delay: float = 0
+
+    def __init__(self, config=None) -> None:
+        type(self).last_instance = self
+        self.config = config
         self.closed = False
+        self.start_calls: list[dict] = []
+        self.resume_calls: list[tuple[str, dict]] = []
+        self.thread = _FakeThread(handle=type(self).next_handle, turn_delay=type(self).next_turn_delay)
 
-    def write(self, data: bytes) -> None:
-        self.written += data
+    async def thread_start(self, **kwargs):
+        self.start_calls.append(kwargs)
+        return self.thread
 
-    async def drain(self) -> None:
-        return None
+    async def thread_resume(self, thread_id, **kwargs):
+        self.resume_calls.append((thread_id, kwargs))
+        return self.thread
 
-    def close(self) -> None:
+    async def close(self) -> None:
         self.closed = True
 
 
-class _FakeProcess:
-    """asyncio.subprocess.Process を模倣する最小 stub。
-
-    stdout/stderr には実際の asyncio.StreamReader を使い、feed_data/feed_eof で
-    テストごとに出力内容を制御する。kill() の呼び出し有無を検証できるよう
-    kill_called フラグを持つ。
-    """
-
-    def __init__(
-        self,
-        stdout: asyncio.StreamReader,
-        stderr: asyncio.StreamReader,
-        exit_code: int = 0,
-    ) -> None:
-        self.stdin = _FakeStdin()
-        self.stdout = stdout
-        self.stderr = stderr
-        self.returncode: int | None = None
-        self._exit_code = exit_code
-        self.kill_called = False
-
-    def kill(self) -> None:
-        self.kill_called = True
-        # 実プロセスを kill すると OS がパイプを閉じ、待機中の read() に EOF が
-        # 届く。stub でも同じ挙動にしないと stderr_task が待ち続けてしまう。
-        self.stdout.feed_eof()
-        self.stderr.feed_eof()
-
-    async def wait(self) -> int:
-        if self.returncode is None:
-            self.returncode = self._exit_code
-        return self.returncode
+def _notification(payload) -> Notification:
+    """envelope を組み立てる。method 文字列は adapter が参照しないため任意でよい。"""
+    return Notification(method="codex/event", payload=payload)
 
 
-def _make_reader(chunks: list[bytes], eof: bool = True) -> asyncio.StreamReader:
-    """StreamReader に chunks を feed_data し、既定で feed_eof までしておく。"""
-    reader = asyncio.StreamReader()
-    for chunk in chunks:
-        reader.feed_data(chunk)
-    if eof:
-        reader.feed_eof()
-    return reader
+def _delta(delta: str, turn_id: str = "turn_1", thread_id: str = "thread_abc") -> Notification:
+    return _notification(
+        AgentMessageDeltaNotification(itemId="i", threadId=thread_id, turnId=turn_id, delta=delta)
+    )
+
+
+def _breakdown(input_tokens=16035, cached=0, output=100, reasoning=0) -> TokenUsageBreakdown:
+    return TokenUsageBreakdown(
+        cachedInputTokens=cached,
+        inputTokens=input_tokens,
+        outputTokens=output,
+        reasoningOutputTokens=reasoning,
+        totalTokens=input_tokens + cached + output + reasoning,
+    )
+
+
+def _usage_notification(
+    input_tokens=16035, cached=0, output=100, reasoning=0, turn_id="turn_1", thread_id="thread_abc",
+    total: TokenUsageBreakdown | None = None,
+) -> Notification:
+    """last と total が同値の snapshot (turn 内 1 回目の request 相当) を既定とし、
+    total だけ差し替えて累積が進んだ snapshot も作れるようにする。"""
+    breakdown = _breakdown(input_tokens, cached, output, reasoning)
+    usage = ThreadTokenUsage(last=breakdown, total=total if total is not None else breakdown)
+    return _notification(
+        ThreadTokenUsageUpdatedNotification(threadId=thread_id, tokenUsage=usage, turnId=turn_id)
+    )
+
+
+def _turn_completed(status: TurnStatus, error: TurnError | None = None, thread_id="thread_abc", turn_id="turn_1") -> Notification:
+    turn = Turn(id=turn_id, items=[], status=status, error=error)
+    return _notification(TurnCompletedNotification(threadId=thread_id, turn=turn))
+
+
+def _error_notification(will_retry: bool, message: str = "boom", turn_id="turn_1", thread_id="thread_abc") -> Notification:
+    return _notification(
+        ErrorNotification(
+            error=TurnError(message=message), threadId=thread_id, turnId=turn_id, willRetry=will_retry
+        )
+    )
 
 
 @pytest.fixture
-def patch_which(monkeypatch):
-    """shutil.which が常に codex 実行パスを返すようにする。"""
-    monkeypatch.setattr("harness.runtime.codex.shutil.which", lambda _: "/usr/bin/codex")
+def patch_async_codex(monkeypatch):
+    """harness.runtime.codex.AsyncCodex を _FakeCodex に差し替える。"""
+    monkeypatch.setattr("harness.runtime.codex.AsyncCodex", _FakeCodex)
+    yield _FakeCodex
+    _FakeCodex.last_instance = None
+    _FakeCodex.next_handle = None
+    _FakeCodex.next_turn_delay = 0
 
 
-async def test_stream_yields_text_and_drains_stderr_concurrently(monkeypatch, patch_which):
-    """正常系: stdout の複数行から text を組み立て、stderr も並行して読み切る。"""
-    stdout = _make_reader(
-        [
-            b'{"type": "item.completed", "item": {"type": "agent_message", "text": "hello"}}\n',
-            b'{"type": "item.completed", "item": {"type": "agent_message", "text": " world"}}\n',
-        ]
+# ---------------------------------------------------------------------------
+# stream()
+# ---------------------------------------------------------------------------
+
+
+async def test_stream_yields_deltas_and_final_result(patch_async_codex):
+    """正常系: delta を yield し、usage + session_id 付きの RuntimeResult で終端する。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [_delta("hel"), _delta("lo"), _usage_notification(), _turn_completed(TurnStatus.completed)]
     )
-    stderr = _make_reader([b"warning: something\n"])
-    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
-
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
     chunks = []
     result = None
     async for item in session.stream("hi"):
@@ -287,155 +298,413 @@ async def test_stream_yields_text_and_drains_stderr_concurrently(monkeypatch, pa
         else:
             result = item
 
-    assert "".join(chunks) == "hello world"
+    assert chunks == ["hel", "lo"]
     assert result is not None
-    assert result.text == "hello world"
-    assert fake_proc.kill_called is False
-    assert fake_proc.stdin.written == b"hi"
+    assert result.text == "hello"
+    assert result.usage["input_tokens"] == 16035
+    assert result.runtime_session_id == "thread_abc"
 
 
-async def test_stream_raises_runtime_error_with_stderr_on_nonzero_exit(monkeypatch, patch_which):
-    """非 0 終了: stderr の内容を含む RuntimeError を送出する。"""
-    stdout = _make_reader([])
-    stderr = _make_reader([b"boom"])
-    fake_proc = _FakeProcess(stdout, stderr, exit_code=1)
-
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-
+async def test_ask_carries_over_usage_from_stream(patch_async_codex):
+    """ask(): stream() の最終 RuntimeResult から usage を引き継ぐ (cursor.py の ask と同型)。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [_delta("hel"), _delta("lo"), _usage_notification(), _turn_completed(TurnStatus.completed)]
+    )
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    result = await session.ask("hi")
+
+    assert result.text == "hello"
+    assert result.usage is not None
+    assert result.usage["input_tokens"] == 16035
+    assert result.runtime_session_id == "thread_abc"
+
+
+async def test_stream_raises_on_failed_turn(patch_async_codex):
+    """turn.failed: RuntimeError(error.message) を送出し、client を close する。"""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.failed, error=TurnError(message="boom"))])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
     with pytest.raises(RuntimeError, match="boom"):
         async for _ in session.stream("hi"):
             pass
 
+    assert _FakeCodex.last_instance.closed is True
 
-async def test_stream_times_out_and_kills_process(monkeypatch, patch_which):
-    """idle timeout 超過時 (一度も出力がないまま): プロセスを kill し、provider 名と
-    timeout 秒数を含む RuntimeError を送出する。"""
-    stdout = _make_reader([], eof=False)  # 進まない stdout
-    stderr = _make_reader([], eof=False)
-    fake_proc = _FakeProcess(stdout, stderr)
 
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        config={"timeout": 0.05},
+async def test_stream_ignores_other_turn_deltas(patch_async_codex):
+    """turn_id 不一致の delta は yield しない。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [_delta("mine", turn_id="turn_1"), _delta("other", turn_id="turn_other"), _turn_completed(TurnStatus.completed)]
     )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    chunks = []
+    async for item in session.stream("hi"):
+        if isinstance(item, str):
+            chunks.append(item)
+
+    assert chunks == ["mine"]
+
+
+async def test_stream_idle_timeout_closes_client(patch_async_codex):
+    """idle timeout 超過: RuntimeError (idle timeout 文言) + client close。"""
+
+    async def slow():
+        await asyncio.sleep(1)
+        return _delta("never")
+
+    _FakeCodex.next_handle = _FakeHandle([slow])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", config={"timeout": 0.05})
+
     with pytest.raises(RuntimeError, match="codex"):
         async for _ in session.stream("hi"):
             pass
 
-    assert fake_proc.kill_called is True
+    assert _FakeCodex.last_instance.closed is True
 
 
-async def _feed_over_time(reader: asyncio.StreamReader, chunks: list[bytes], interval: float) -> None:
-    """chunks を interval 秒間隔で feed_data し、最後に feed_eof する。
+async def test_stream_idle_timeout_covers_thread_turn_start(patch_async_codex):
+    """idle timeout は thread.turn() 開始 (app-server 側のハング) も対象にする。
 
-    idle timeout の reschedule が効いていることを、chunk 間隔より長い timeout
-    では合計時間が timeout を超えてもタイムアウトしないことで証明するための
-    ヘルパー。
+    notification が 1 件も届く前、turn() 呼び出し自体が長引くケースを想定する。
     """
-    for chunk in chunks:
-        await asyncio.sleep(interval)
-        reader.feed_data(chunk)
-    reader.feed_eof()
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    _FakeCodex.next_turn_delay = 1.0
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", config={"timeout": 0.05})
+
+    with pytest.raises(RuntimeError, match="codex"):
+        async for _ in session.stream("hi"):
+            pass
+
+    assert _FakeCodex.last_instance.closed is True
 
 
-async def test_stream_reschedules_idle_timeout_on_each_line(monkeypatch, patch_which):
-    """出力が途切れない限り idle timeout がリセットされ、合計時間が timeout を
-    超えてもタイムアウトしないことを検証する (asyncio.timeout().reschedule() の証明)。"""
-    stdout = asyncio.StreamReader()
-    stderr = _make_reader([])
-    fake_proc = _FakeProcess(stdout, stderr, exit_code=0)
+async def test_stream_reschedules_idle_timeout_on_each_notification(patch_async_codex):
+    """出力が途切れない限り idle timeout がリセットされる (現行テストの意味論移植)。
 
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
+    0.01 秒間隔で 20 個の delta (計 0.2 秒) を流す。timeout(0.05) より各間隔は
+    短いので、reschedule が効いていればタイムアウトしないはず。
+    """
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    def _delayed(i: int):
+        async def _inner():
+            await asyncio.sleep(0.01)
+            return _delta(str(i))
 
-    # 0.01 秒間隔で 20 行 (計 0.2 秒) 流す。timeout(0.05) より各間隔は短いので
-    # reschedule が効いていればタイムアウトしないはず。
-    chunks = [f'{{"type": "delta", "delta": "{i}"}}\n'.encode() for i in range(20)]
-    feeder = asyncio.create_task(_feed_over_time(stdout, chunks, 0.01))
+        return _inner
 
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        config={"timeout": 0.05},
-    )
+    notifications = [_delayed(i) for i in range(20)]
+    _FakeCodex.next_handle = _FakeHandle([*notifications, _turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", config={"timeout": 0.05})
+
     result = None
     async for item in session.stream("hi"):
         if not isinstance(item, str):
             result = item
 
-    await feeder
     assert result is not None
     assert result.text == "".join(str(i) for i in range(20))
-    assert fake_proc.kill_called is False
 
 
-async def test_stream_kills_process_on_generator_close(monkeypatch, patch_which):
-    """generator が中断 (aclose) された場合もプロセスを kill する (孤児プロセス防止)。"""
-    stdout = _make_reader(
-        [b'{"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}\n'],
-        eof=False,  # まだ CLI 実行中を模倣する
+async def test_stream_error_notification_with_retry_continues(patch_async_codex):
+    """ErrorNotification(will_retry=True) は続行し、後続の delta/completed で正常完走する。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [_error_notification(will_retry=True), _delta("ok"), _turn_completed(TurnStatus.completed)]
     )
-    stderr = _make_reader([], eof=False)
-    fake_proc = _FakeProcess(stdout, stderr)
-
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
-
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    chunks = []
+    result = None
+    async for item in session.stream("hi"):
+        if isinstance(item, str):
+            chunks.append(item)
+        else:
+            result = item
+
+    assert chunks == ["ok"]
+    assert result is not None
+    assert result.text == "ok"
+
+
+async def test_stream_raises_when_notifications_end_without_turn_completed(patch_async_codex):
+    """TurnCompletedNotification 無しで notification stream が尽きた場合は
+    沈黙成功させず RuntimeError にする (SDK 自身の collector と同じ方針)。"""
+    _FakeCodex.next_handle = _FakeHandle([_delta("partial")])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    with pytest.raises(RuntimeError, match="完了通知"):
+        async for _ in session.stream("hi"):
+            pass
+
+    assert _FakeCodex.last_instance.closed is True
+
+
+async def test_stream_raises_last_error_when_will_retry_false_error_ends_stream(patch_async_codex):
+    """ErrorNotification(will_retry=False) の後 TurnCompleted が届かず stream が
+    切れた場合、その error メッセージを含む RuntimeError にする (握り潰さない)。"""
+    _FakeCodex.next_handle = _FakeHandle([_error_notification(will_retry=False, message="quota exceeded")])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    with pytest.raises(RuntimeError, match="quota exceeded"):
+        async for _ in session.stream("hi"):
+            pass
+
+    assert _FakeCodex.last_instance.closed is True
+
+
+async def test_first_stream_starts_thread_and_records_session_id(patch_async_codex):
+    """session_id=None: thread_start が model/developer_instructions/sandbox/cwd 付きで呼ばれる。"""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        instructions="Be terse.",
+        config={"sandbox": "read-only"},
+    )
+
+    async for _ in session.stream("hi"):
+        pass
+
+    fake = _FakeCodex.last_instance
+    assert len(fake.start_calls) == 1
+    call = fake.start_calls[0]
+    assert call["model"] == "gpt-5.1-codex"
+    assert call["cwd"] == "/tmp/work"
+    assert call["developer_instructions"] == "Be terse."
+    assert call["sandbox"] == Sandbox.read_only
+    # 旧 codex exec の非対話意味論 (escalation を尋ねない = 拒否) を既定で維持する
+    assert call["approval_mode"] == ApprovalMode.deny_all
+    assert session.session_id == "thread_abc"
+
+
+async def test_stream_with_session_id_resumes_thread(patch_async_codex):
+    """session_id あり: thread_resume が呼ばれ、model kwarg を渡さない。"""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", session_id="thread_abc")
+
+    async for _ in session.stream("hi"):
+        pass
+
+    fake = _FakeCodex.last_instance
+    assert len(fake.resume_calls) == 1
+    thread_id, kwargs = fake.resume_calls[0]
+    assert thread_id == "thread_abc"
+    assert "model" not in kwargs
+    assert kwargs["approval_mode"] == ApprovalMode.deny_all
+
+
+async def test_stream_raises_on_interrupted_turn(patch_async_codex):
+    """interrupted (failed 以外の非 completed) を沈黙成功させず、部分 text の切り詰めに気付かせる。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [_delta("partial"), _turn_completed(TurnStatus.interrupted)]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        async for _ in session.stream("hi"):
+            pass
+
+    assert _FakeCodex.last_instance.closed is True
+
+
+async def test_stream_approval_mode_auto_review_passthrough(patch_async_codex):
+    """preset config approval_mode: auto_review を明示した場合のみ SDK 既定挙動を許す。"""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex", cwd="/tmp/work", config={"approval_mode": "auto_review"}
+    )
+
+    async for _ in session.stream("hi"):
+        pass
+
+    assert _FakeCodex.last_instance.start_calls[0]["approval_mode"] == ApprovalMode.auto_review
+
+
+async def test_stream_reports_per_turn_usage_not_thread_total(patch_async_codex):
+    """thread 累積 (total) ではなく当 turn 分の usage を RuntimeResult に載せる。
+
+    resume 済み thread を模し、first snapshot の total に過去 turn 分 (1000) を
+    含めても、報告される usage は当 turn の request 合計だけになることを検証する。
+    """
+    past = 1000
+    first_total = _breakdown(input_tokens=past + 10, cached=0, output=0, reasoning=0)
+    latest_total = _breakdown(input_tokens=past + 10 + 20, cached=0, output=0, reasoning=0)
+    _FakeCodex.next_handle = _FakeHandle(
+        [
+            _usage_notification(input_tokens=10, cached=0, output=0, reasoning=0, total=first_total),
+            _usage_notification(input_tokens=20, cached=0, output=0, reasoning=0, total=latest_total),
+            _turn_completed(TurnStatus.completed),
+        ]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    result = None
+    async for item in session.stream("hi"):
+        if not isinstance(item, str):
+            result = item
+
+    # (latest.total - first.total) + first.last = 20 + 10 = 30 (過去 turn の 1000 は含まない)
+    assert result.usage["input_tokens"] == 30
+
+
+async def test_second_stream_reuses_thread(patch_async_codex):
+    """同一 session で 2 回 stream しても AsyncCodex 生成と thread_start は 1 回だけ。"""
+    # thread.turn() は毎回同じ _FakeHandle を返すため、2 回の stream() 呼び出しは
+    # それぞれ独立に notifications の先頭 (completed) から読み始める。
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    async for _ in session.stream("hi"):
+        pass
+    async for _ in session.stream("hi again"):
+        pass
+
+    fake = _FakeCodex.last_instance
+    assert len(fake.start_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# module 関数
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_codex_bin_prefers_config_then_which(monkeypatch):
+    """3 段 fallback: config codex_bin > shutil.which > None (SDK 同梱)。"""
+    monkeypatch.setattr("harness.runtime.codex.shutil.which", lambda _: "/usr/bin/codex")
+
+    assert _resolve_codex_bin({"codex_bin": "~/.local/bin/codex"}).endswith("/.local/bin/codex")
+    assert _resolve_codex_bin({}) == "/usr/bin/codex"
+
+    monkeypatch.setattr("harness.runtime.codex.shutil.which", lambda _: None)
+    assert _resolve_codex_bin({}) is None
+
+
+def test_map_sandbox_values():
+    """CLI 語彙 (danger-full-access) と SDK enum のマッピング + dangerously_bypass 優先。"""
+    assert _map_sandbox(None, {}) is None
+    assert _map_sandbox("read-only", {}) == Sandbox.read_only
+    assert _map_sandbox("workspace-write", {}) == Sandbox.workspace_write
+    assert _map_sandbox("danger-full-access", {}) == Sandbox.full_access
+    assert _map_sandbox("full-access", {}) == Sandbox.full_access
+    with pytest.raises(ValueError):
+        _map_sandbox("bogus", {})
+    # dangerously_bypass_approvals_and_sandbox は sandbox 指定より優先して full_access
+    assert _map_sandbox("read-only", {"dangerously_bypass_approvals_and_sandbox": True}) == Sandbox.full_access
+
+
+def test_build_config_overrides_includes_mcp_and_profile_and_config():
+    """dotted 文字列群: config dict / profile / mcp_servers がすべて含まれる。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        config={"config": {"reasoning.effort": "high"}, "profile": "myprofile"},
+        mcp_servers={"tool": {"command": "npx"}},
+    )
+    overrides = session._build_config_overrides()
+    assert 'reasoning.effort=high' in overrides or any(o.startswith("reasoning.effort=") for o in overrides)
+    assert 'profile="myprofile"' in overrides
+    assert 'mcp_servers.tool.command="npx"' in overrides
+
+
+def test_ignored_cli_keys_do_not_reach_sdk(patch_async_codex):
+    """skip_git_repo_check 等は CodexConfig / thread_start kwargs に現れない。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        config={"skip_git_repo_check": True, "ignore_user_config": True, "ignore_rules": True},
+    )
+    overrides = session._build_config_overrides()
+    assert not any("skip_git_repo_check" in o for o in overrides)
+    assert not any("ignore_user_config" in o for o in overrides)
+    assert not any("ignore_rules" in o for o in overrides)
+
+
+async def test_stream_closes_client_on_generator_aclose(patch_async_codex):
+    """途中 aclose: client を close する (孤児 app-server 防止)。"""
+
+    async def never_completes():
+        await asyncio.sleep(10)
+        return _delta("never")
+
+    _FakeCodex.next_handle = _FakeHandle([_delta("partial"), never_completes])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
     agen = session.stream("hi")
     first = await agen.__anext__()
     assert first == "partial"
 
     await agen.aclose()
 
-    assert fake_proc.kill_called is True
+    assert _FakeCodex.last_instance.closed is True
 
 
-async def test_stream_kills_process_on_task_cancellation_without_false_timeout(
-    monkeypatch, patch_which
-):
-    """外部 Task cancel でも kill されるが、timeout 未到達なら CancelledError の
-    ままにする (asyncio.timeout() が無関係な cancel まで TimeoutError に
-    誤変換しないことを確認する)。"""
-    stdout = _make_reader([], eof=False)  # 進まない stdout
-    stderr = _make_reader([], eof=False)
-    fake_proc = _FakeProcess(stdout, stderr)
+async def test_disconnect_closes_client(patch_async_codex):
+    """disconnect(): client を close し _codex/_thread を None へ戻す。"""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
 
-    async def fake_create_subprocess_exec(*args, **kwargs):
-        return fake_proc
+    async for _ in session.stream("hi"):
+        pass
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+    fake = _FakeCodex.last_instance
+    await session.disconnect()
 
-    # timeout 自体は長く設定し、外部からの cancel だけが起こるようにする
-    session = CodexRuntimeSession(
-        model="gpt-5.1-codex",
-        cwd="/tmp/work",
-        config={"timeout": 60},
+    assert fake.closed is True
+    assert session._codex is None
+    assert session._thread is None
+
+
+def test_per_turn_usage_single_snapshot_is_last():
+    """snapshot 1 回の turn: latest.total - first.total が 0 になり first.last が当 turn 分。"""
+    last = TokenUsageBreakdown(
+        cachedInputTokens=1, inputTokens=2, outputTokens=3, reasoningOutputTokens=4, totalTokens=10
     )
+    # total は thread 累積 (resume 済み thread では last より大きい) を模す
+    total = TokenUsageBreakdown(
+        cachedInputTokens=11, inputTokens=22, outputTokens=33, reasoningOutputTokens=44, totalTokens=110
+    )
+    usage = ThreadTokenUsage(last=last, total=total)
+    assert _per_turn_usage(usage, usage) == {
+        "input_tokens": 2,
+        "cached_input_tokens": 1,
+        "output_tokens": 3,
+        "reasoning_output_tokens": 4,
+        "total_tokens": 10,
+    }
+    assert _per_turn_usage(None, None) is None
 
-    async def consume() -> None:
-        async for _ in session.stream("hi"):
-            pass
 
-    task = asyncio.create_task(consume())
-    await asyncio.sleep(0.01)  # stdout 待ちで suspend するのを待つ
-    task.cancel()
+def test_per_turn_usage_multi_snapshot_subtracts_thread_baseline():
+    """複数 request の turn: latest.total - first.total + first.last で当 turn 合計になる。
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    resume 直後 (first.total に過去 turn の累積 100 が含まれる) でも、
+    過去分が差し引かれることを検証する。
+    """
+    first_last = TokenUsageBreakdown(
+        cachedInputTokens=0, inputTokens=10, outputTokens=5, reasoningOutputTokens=0, totalTokens=15
+    )
+    first_total = TokenUsageBreakdown(
+        cachedInputTokens=0, inputTokens=110, outputTokens=55, reasoningOutputTokens=0, totalTokens=165
+    )
+    latest_total = TokenUsageBreakdown(
+        cachedInputTokens=0, inputTokens=130, outputTokens=65, reasoningOutputTokens=0, totalTokens=195
+    )
+    first = ThreadTokenUsage(last=first_last, total=first_total)
+    latest = ThreadTokenUsage(last=first_last, total=latest_total)
+    assert _per_turn_usage(first, latest) == {
+        "input_tokens": 30,   # (130-110) + 10
+        "cached_input_tokens": 0,
+        "output_tokens": 15,  # (65-55) + 5
+        "reasoning_output_tokens": 0,
+        "total_tokens": 45,   # (195-165) + 15
+    }
 
-    assert fake_proc.kill_called is True
+
+def test_map_approval_mode_defaults_to_deny_all():
+    """escalation 自動承認 (SDK 既定 auto_review) で sandbox 境界が破れないよう deny_all が既定。"""
+    assert _map_approval_mode({}) == ApprovalMode.deny_all
+    assert _map_approval_mode({"approval_mode": "deny_all"}) == ApprovalMode.deny_all
+    assert _map_approval_mode({"approval_mode": "auto_review"}) == ApprovalMode.auto_review
+    with pytest.raises(ValueError, match="approval_mode"):
+        _map_approval_mode({"approval_mode": "yolo"})

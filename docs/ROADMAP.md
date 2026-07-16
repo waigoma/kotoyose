@@ -139,3 +139,10 @@ vision: |
   - Codex: `prompt_file_refs` → `--config developer_instructions=...`、`mcp_refs`/`mcp_servers` → `--config mcp_servers.<name>.*` (stdio/http)。sse type と `{{header:...}}` は ValueError で拒否
   - Cursor / Antigravity: `prompt_file_refs` を新規会話の初回ターンにだけ前置 (system prompt フラグが CLI に無いため)。MCP はフラグ不在のため未対応 (warning ログのみ)
   - config.py に `resolve_prompt_texts()` を切り出し、Claude の `_build_system_prompt()` と共用
+
+## Phase 13: Codex provider の SDK 移行
+- [x] codex runtime adapter を `codex exec --json` subprocess から公式 Python SDK `openai-codex` 0.1.0b3 (app-server JSON-RPC) へ書き換え ✅ 2026-07-16
+  - バイナリ解決 3 段 fallback: preset `codex_bin` > PATH の `codex` > SDK 同梱 (openai-codex-cli-bin) — 「codex CLI が見つかりません」類型を解消
+  - `developer_instructions` / `thread_resume` / 型付き delta notification / usage 正規化を SDK 一級 API へ移行 (JSONL 当て推量パースを廃止)
+  - 認証は `~/.codex/auth.json` を app-server が共有 = ChatGPT サブスク枠のまま (実機確認済み)
+  - 同梱バイナリは 0.137.0-alpha.4 で新 model 非対応のため stable CLI 優先。related: docs/superpowers/plans/2026-07-16-codex-sdk-migration.md

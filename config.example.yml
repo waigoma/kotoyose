@@ -138,8 +138,9 @@ models:
     deny: []                          # 開発用: 制限なし
 
   # ── Codex プリセット ────────────────────────────────────────────────
-  # codex CLI (`codex exec --json`) を runtime provider として使う。
-  # ChatGPT 認証済みのローカル codex CLI が PATH 上に必要。
+  # 公式 Python SDK `openai-codex` (app-server) を runtime provider として使う。
+  # バイナリは preset の `codex_bin` > PATH 上の `codex` > SDK 同梱の順で解決されるため、
+  # CLI 未インストールでも動作する (認証 ~/.codex/auth.json は `codex login` と共有)。
   codex-coding:
     provider: codex
     model: gpt-5.1-codex
@@ -150,18 +151,20 @@ models:
       - /tmp/worktrees               # または /tmp/worktrees 配下のみ
     # prompt_file_refs / mcp_refs は provider 非依存 (config.py の ModelPreset に共通定義)。
     # codex では以下のように変換される:
-    #   prompt_file_refs → 本文を結合し `--config developer_instructions="..."` として注入
-    #   mcp_refs / mcp_servers → `--config mcp_servers.<name>.command/args/env.*` (stdio) や
-    #                            `--config mcp_servers.<name>.url/http_headers.*` (http) の
-    #                            dotted key に変換して注入。sse type と {{header:...}} は非対応 (リクエスト時エラー)
+    #   prompt_file_refs → 本文を結合し thread の `developer_instructions` として注入
+    #   mcp_refs / mcp_servers → app-server 起動時の `--config mcp_servers.*` dotted key へ変換して注入。
+    #                            sse type と {{header:...}} は非対応 (リクエスト時エラー)
     # prompt_file_refs: [taskhub-coding]
     # mcp_refs: [memory_gateway]
     codex:
-      sandbox: workspace-write
-      skip_git_repo_check: false
-      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
+      sandbox: workspace-write     # read-only | workspace-write | danger-full-access
+      # codex_bin: ~/.local/bin/codex  # バイナリ明示 (省略時: PATH → SDK 同梱の順)
+      # timeout: 600               # 無出力が続いた場合のタイムアウト (秒、省略時 600)
+      # profile: myprofile         # config.toml の profile 選択
+      # approval_mode: deny_all    # escalation (sandbox 外実行) の扱い。deny_all (既定) = 拒否 / auto_review = LLM reviewer が自動承認
       # config:
       #   reasoning.effort: high
+      # 旧 CLI 実装の skip_git_repo_check / ignore_user_config / ignore_rules は不要 (指定しても無視される)
     deny: []  # Codex の tool 制御は codex 側 sandbox / config を使う
 
   # ── Cursor プリセット ───────────────────────────────────────────────

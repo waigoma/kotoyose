@@ -16,7 +16,13 @@ dependencies = [
     "pyyaml>=6.0",
     "httpx>=0.28.1",
     "cursor-sdk>=0.1.9",
+    "openai-codex==0.1.0b3",
 ]
+
+# openai-codex は beta で、依存の openai-codex-cli-bin も 0.137.0a4 の prerelease pin。
+# uv は transitive prerelease を既定で拒否するため明示的に許可する。
+[tool.uv]
+prerelease = "allow"
 
 [project.optional-dependencies]
 dev = [

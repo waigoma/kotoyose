@@ -1,14 +1,14 @@
-"""Codex CLI provider adapter。
+"""Codex provider adapter。
 
-初期 PoC は Python 依存を増やさず、ローカルの `codex exec --json` を
-subprocess として呼ぶ。CLI の JSONL event 形式はバージョン差があり得るため、
-テキスト抽出は複数形を許容する。
+公式 Python SDK `openai-codex` (app-server JSON-RPC) をクライアントとして使う。
+`codex exec --json` の subprocess spawn + JSONL 手動パースだった旧実装と異なり、
+型付き notification (pydantic model) をそのまま扱えるため、イベント形式の
+バージョン差異を気にする必要がない。
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import shutil
@@ -17,179 +17,205 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from openai_codex import ApprovalMode, AsyncCodex, CodexConfig, Sandbox
+from openai_codex.models import (
+    AgentMessageDeltaNotification,
+    ErrorNotification,
+    ThreadTokenUsageUpdatedNotification,
+    TurnCompletedNotification,
+)
+from openai_codex.generated.v2_all import TurnStatus
+
 from ..logging_setup import log
 from .base import RuntimeResult
 
-_DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
+_DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
+
+# codex CLI 時代のフラグで、app-server (SDK) には相当する概念が無いキー。
+# silent ignore はせず debug ログだけ残す (cursor.py の _IGNORED_CLI_KEYS と同型)。
+_IGNORED_CLI_KEYS = {"skip_git_repo_check", "ignore_user_config", "ignore_rules"}
 
 
 @dataclass(slots=True)
 class CodexRuntimeSession:
-    """`codex exec` 1 セッションを harness の RuntimeSession として扱う。"""
+    """codex app-server の 1 thread を harness の RuntimeSession として扱う。"""
 
     model: str | None
     cwd: str
     config: dict[str, Any] = field(default_factory=dict)
     session_id: str | None = None
     provider: str = "codex"
-    # provider 非依存の prompt_file_refs から解決した本文。developer ロールとして
-    # codex に注入する (Claude の system prompt append に相当)。
+    # provider 非依存の prompt_file_refs から解決した本文。thread の
+    # developer_instructions として注入する (Claude の system prompt append に相当)。
     instructions: str | None = None
     # provider 非依存の mcp_refs / mcp_servers から解決した harness 形式の設定。
-    # _build_command() で --config mcp_servers.<name>.* の dotted key へ変換する。
+    # _build_config_overrides() で mcp_servers.<name>.* の dotted key へ変換する。
     mcp_servers: dict[str, dict] = field(default_factory=dict)
+    _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
+    _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
 
     async def disconnect(self) -> None:
-        """CLI は呼び出しごとに終了するため、切断処理は不要。"""
-        return None
+        """app-server subprocess を閉じ、参照を破棄する (孤児化防止)。"""
+        try:
+            if self._codex is not None:
+                await self._codex.close()
+        finally:
+            self._codex = None
+            self._thread = None
 
     async def ask(self, prompt: str) -> RuntimeResult:
-        """Codex を非対話実行し、最終応答を返す。"""
+        """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
         chunks: list[str] = []
-        final_session_id: str | None = self.session_id
+        result: RuntimeResult | None = None
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
-                final_session_id = item.runtime_session_id
-                continue
-            chunks.append(item)
-        return RuntimeResult(
-            text="".join(chunks),
-            usage=None,
-            runtime_session_id=final_session_id,
-            provider=self.provider,
-        )
+                result = item
+            else:
+                chunks.append(item)
+        assert result is not None
+        return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
 
     async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
-        """Codex JSONL events を OpenAI SSE 用のテキスト chunk に変換する。"""
-        cmd = self._build_command()
-        executable = shutil.which(cmd[0])
-        if executable is None:
-            raise RuntimeError("codex CLI が見つかりません。PATH に codex を追加してください")
-        cmd[0] = executable
-
+        """codex app-server の型付き notification を OpenAI SSE 用のテキスト chunk に変換する。"""
         timeout = _resolve_timeout(self.config)
-        # proc / stderr_task は timeout 到達前に生成されないケースもあるため、
-        # finally での後始末に備えて try の外側で None 初期化しておく。
-        proc: asyncio.subprocess.Process | None = None
-        stderr_task: asyncio.Task[bytes] | None = None
+        full_text: list[str] = []
+        # usage は thread 累積 (resume を跨いでも増え続けることを実測済み) のため、
+        # turn 内の最初と最新の snapshot を控えて当 turn 分だけを差分で切り出す。
+        first_usage: Any = None
+        latest_usage: Any = None
+        turn_completed = False
+        last_error: str | None = None
+        completed = False
         try:
-            async with asyncio.timeout(timeout) as _timeout_cm:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=self.cwd,
-                )
-                assert proc.stdin is not None
-                assert proc.stdout is not None
-                assert proc.stderr is not None
-                # stdout を読み切ってから stderr を読むと、CLI が stderr を
-                # 大量出力した際にパイプが埋まって子プロセスがブロックする
-                # (デッドロック)。そのため stdout ループと並行して排水する。
-                stderr_task = asyncio.create_task(proc.stderr.read())
-
-                proc.stdin.write(prompt.encode("utf-8"))
-                await proc.stdin.drain()
-                proc.stdin.close()
-
-                full_text: list[str] = []
-                session_id = self.session_id
-                usage: dict | None = None
-                async for raw in proc.stdout:
-                    # 出力を受信するたびに idle timeout の期限を延長する。
-                    # 壁時計のハードキャップだと 10 分を超える健全な長時間
-                    # ストリームまで殺してしまうため、「最後の出力から
-                    # timeout 秒」の意味論にしている。
-                    _timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    event = _parse_json_line(line)
-                    if event is None:
-                        continue
-                    if event.get("type") == "turn.failed":
-                        raise RuntimeError(str(event.get("error") or event))
-                    if event.get("type") == "item.completed":
-                        item = event.get("item")
-                        if isinstance(item, dict) and item.get("type") == "error":
-                            log.warning("codex.item.error", error=item)
-                    session_id = _extract_session_id(event) or session_id
-                    usage = _extract_usage(event) or usage
-                    delta = _extract_text_delta(event)
-                    if delta:
-                        full_text.append(delta)
-                        yield delta
-
-                stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
-                code = await proc.wait()
-                if code != 0:
-                    raise RuntimeError(stderr or f"codex exec failed with exit code {code}")
-
-                self.session_id = session_id
-                if not full_text:
-                    log.warning("codex.no_text_events", session_id=session_id)
-                yield RuntimeResult(
-                    text="".join(full_text),
-                    usage=usage,
-                    runtime_session_id=session_id,
-                    provider=self.provider,
-                )
+            async with asyncio.timeout(timeout) as timeout_cm:
+                # thread の確立 (resume/start) と turn 開始も idle timeout の対象にする。
+                # app-server がここでハングした場合も無期限待ちにしないため
+                # (旧 CLI 実装では subprocess 生成自体も timeout 内だった)。
+                thread = await self._ensure_thread()
+                handle = await thread.turn(prompt)
+                async for notification in handle.stream():
+                    # notification を受信するたびに idle timeout の期限を延長する。
+                    # 壁時計のハードキャップだと健全な長時間ストリームまで殺して
+                    # しまうため、「最後の出力から timeout 秒」の意味論にしている。
+                    timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
+                    payload = notification.payload
+                    if isinstance(payload, AgentMessageDeltaNotification):
+                        if payload.turn_id != handle.id:
+                            continue  # 別 turn の delta (resume 直後の残留通知等) は無視する
+                        full_text.append(payload.delta)
+                        yield payload.delta
+                    elif isinstance(payload, ThreadTokenUsageUpdatedNotification):
+                        if payload.turn_id == handle.id:
+                            if first_usage is None:
+                                first_usage = payload.token_usage
+                            latest_usage = payload.token_usage
+                    elif isinstance(payload, ErrorNotification):
+                        if payload.will_retry:
+                            log.warning("codex.turn.retry", error=payload.error.message)
+                            continue
+                        # will_retry=False の場合は後続で turn.failed の
+                        # TurnCompletedNotification が届く想定 (実測) だが、それが
+                        # 届かず stream が切れるケースに備えてメッセージを控えておく。
+                        last_error = payload.error.message
+                    elif isinstance(payload, TurnCompletedNotification):
+                        turn = payload.turn
+                        if turn.status != TurnStatus.completed:
+                            # failed だけでなく interrupted 等も沈黙成功させない。
+                            # 途中までの text を正常応答として返すと、クライアントは
+                            # 切り詰めに気付けないため (SDK の TurnResult.status 相当)。
+                            error = turn.error
+                            raise RuntimeError(
+                                error.message if error and error.message
+                                else f"codex turn が {turn.status.value} で終了しました"
+                            )
+                        turn_completed = True
+                        break
+                if not turn_completed:
+                    # SDK 自身の collector (_run.py) も同じ状況を例外にしている
+                    # ("turn completed event not received")。TurnCompleted 無しで
+                    # stream が尽きるケースを沈黙成功させない。
+                    raise RuntimeError(last_error or "codex turn が完了通知なしに終了しました")
+            completed = True
         except TimeoutError:
             raise RuntimeError(
                 f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
             ) from None
         finally:
-            # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも
-            # 子プロセスを孤児化させない。
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-            if stderr_task is not None and not stderr_task.done():
-                stderr_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await stderr_task
+            # timeout / 例外 / generator 中断 (GeneratorExit) のどの経路でも
+            # app-server subprocess を孤児化させない。正常終了時のみ client を
+            # 維持して次 turn (同一 thread) で再利用する。
+            if not completed:
+                await self.disconnect()
 
-    def _build_command(self) -> list[str]:
-        cmd = ["codex", "exec"]
-        if self.model:
-            cmd.extend(["--model", self.model])
+        self.session_id = self._thread.id
+        yield RuntimeResult(
+            text="".join(full_text),
+            usage=_per_turn_usage(first_usage, latest_usage),
+            runtime_session_id=self.session_id,
+            provider=self.provider,
+        )
 
-        sandbox = self.config.get("sandbox")
-        if isinstance(sandbox, str) and sandbox:
-            cmd.extend(["--sandbox", sandbox])
+    async def _ensure_thread(self) -> Any:
+        """client (AsyncCodex) と thread を lazy 生成し、2 回目以降は再利用する。"""
+        if self._thread is not None:
+            return self._thread
+        if self._codex is None:
+            self._codex = AsyncCodex(
+                CodexConfig(
+                    codex_bin=_resolve_codex_bin(self.config),
+                    cwd=self.cwd,
+                    config_overrides=self._build_config_overrides(),
+                )
+            )
+        sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
+        approval_mode = _map_approval_mode(self.config)
+        try:
+            if self.session_id:
+                self._thread = await self._codex.thread_resume(
+                    self.session_id,
+                    cwd=self.cwd,
+                    developer_instructions=self.instructions,
+                    sandbox=sandbox,
+                    approval_mode=approval_mode,
+                )
+            else:
+                self._thread = await self._codex.thread_start(
+                    model=self.model,
+                    cwd=self.cwd,
+                    developer_instructions=self.instructions,
+                    sandbox=sandbox,
+                    approval_mode=approval_mode,
+                )
+        except Exception:
+            # thread_start/resume 失敗時に app-server subprocess を孤児化させない
+            # (cursor.py _ensure_agent と同型)。
+            await self.disconnect()
+            raise
+        # turn 前に失敗しても resume できるよう、thread 確立の時点で session_id を確定する。
+        self.session_id = self._thread.id
+        return self._thread
+
+    def _build_config_overrides(self) -> tuple[str, ...]:
+        """CodexConfig.config_overrides ('key=value' 文字列群) を組み立てる。
+
+        CLI 時代の --config passthrough と等価の意味論を保つため、値は
+        _tomlish_value で TOML 値表現へ変換する (mcp entries は既に変換済み)。
+        """
+        overrides: list[str] = []
+        config_dict = self.config.get("config")
+        if isinstance(config_dict, dict):
+            for key, value in config_dict.items():
+                overrides.append(f"{key}={_tomlish_value(value)}")
 
         profile = self.config.get("profile")
         if isinstance(profile, str) and profile:
-            cmd.extend(["--profile", profile])
-
-        for key, value in (self.config.get("config") or {}).items() if isinstance(self.config.get("config"), dict) else []:
-            cmd.extend(["--config", f"{key}={_tomlish_value(value)}"])
-
-        if self.instructions:
-            # developer_instructions は codex の TOML config key。--config は値を
-            # TOML として解釈するため、他の config passthrough と同じ _tomlish_value を使う。
-            cmd.extend(["--config", f"developer_instructions={_tomlish_value(self.instructions)}"])
+            overrides.append(f"profile={_tomlish_value(profile)}")
 
         for name, server in self.mcp_servers.items():
             for key, value in _codex_mcp_config_entries(name, server):
-                cmd.extend(["--config", f"{key}={value}"])
+                overrides.append(f"{key}={value}")
 
-        if self.config.get("skip_git_repo_check"):
-            cmd.append("--skip-git-repo-check")
-        if self.config.get("ignore_user_config"):
-            cmd.append("--ignore-user-config")
-        if self.config.get("ignore_rules"):
-            cmd.append("--ignore-rules")
-        if self.config.get("dangerously_bypass_approvals_and_sandbox"):
-            cmd.append("--dangerously-bypass-approvals-and-sandbox")
-
-        cmd.extend(["--cd", self.cwd, "--json"])
-        if self.session_id:
-            cmd.extend(["resume", self.session_id, "-"])
-        else:
-            cmd.append("-")
-        return cmd
+        return tuple(overrides)
 
 
 def build_codex_session(preset, cwd_override: str | None, session_id: str | None) -> CodexRuntimeSession:
@@ -204,10 +230,13 @@ def build_codex_session(preset, cwd_override: str | None, session_id: str | None
     cfg = get_config()
     texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
     _, _, mcp_servers = cfg.resolve_resources(preset)
+    codex_config = dict(preset.codex or {})
+    for key in _IGNORED_CLI_KEYS & set(codex_config.keys()):
+        log.debug("codex.cli_config.ignored", key=key)
     return CodexRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
-        config=dict(preset.codex or {}),
+        config=codex_config,
         session_id=session_id or None,
         instructions="\n".join(texts) or None,
         mcp_servers=mcp_servers,
@@ -222,65 +251,87 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
     return _DEFAULT_TIMEOUT_SECONDS
 
 
-def _parse_json_line(line: str) -> dict[str, Any] | None:
-    try:
-        data = json.loads(line)
-    except json.JSONDecodeError:
-        log.debug("codex.json_parse.skipped", line=line[:200])
+def _resolve_codex_bin(config: dict[str, Any]) -> str | None:
+    """codex バイナリの解決順: preset config > PATH 上の codex > None (SDK 同梱)。
+
+    同梱バイナリ (0.137.0-alpha.4) は新しい model で 400 を返すことが実機確認
+    済みのため、stable な CLI が PATH にあればそちらを優先する。
+    """
+    codex_bin = config.get("codex_bin")
+    if isinstance(codex_bin, str) and codex_bin:
+        return os.path.expanduser(codex_bin)
+    which = shutil.which("codex")
+    if which:
+        return which
+    return None
+
+
+def _map_sandbox(value: str | None, config: dict[str, Any]) -> Sandbox | None:
+    """CLI 語彙の sandbox 文字列を SDK の Sandbox enum へ変換する。
+
+    dangerously_bypass_approvals_and_sandbox が truthy な場合は sandbox 指定より
+    優先して full_access を返す (--dangerously-bypass-approvals-and-sandbox の
+    意味論を近似)。不正な値は silent ignore せず ValueError にする (既存方針)。
+    """
+    if config.get("dangerously_bypass_approvals_and_sandbox"):
+        return Sandbox.full_access
+    if value is None:
         return None
-    return data if isinstance(data, dict) else None
+    if value == "read-only":
+        return Sandbox.read_only
+    if value == "workspace-write":
+        return Sandbox.workspace_write
+    if value in ("danger-full-access", "full-access"):
+        return Sandbox.full_access
+    raise ValueError(f"codex provider は sandbox={value!r} に対応していません")
 
 
-def _extract_session_id(event: dict[str, Any]) -> str | None:
-    thread_id = event.get("thread_id")
-    if isinstance(thread_id, str) and thread_id:
-        return thread_id
-    for key in ("session_id", "conversation_id", "thread_id", "id"):
-        value = event.get(key)
-        if isinstance(value, str) and value:
-            typ = str(event.get("type", ""))
-            if key != "id" or "session" in typ or "thread" in typ:
-                return value
-    return None
+def _map_approval_mode(config: dict[str, Any]) -> ApprovalMode:
+    """escalation (sandbox 外実行) 承認の扱いを決める。
+
+    SDK 既定の auto_review は escalation を LLM reviewer + 自動承認 handler に
+    委ねるため、preset の sandbox 境界が実質的に破れる。旧 `codex exec` は
+    approval を一切尋ねない (= escalation 拒否) 非対話動作だったので、
+    deny_all (AskForApproval never 相当) を既定にして意味論を維持する。
+    """
+    value = config.get("approval_mode")
+    if value is None:
+        return ApprovalMode.deny_all
+    if value == "deny_all":
+        return ApprovalMode.deny_all
+    if value == "auto_review":
+        return ApprovalMode.auto_review
+    raise ValueError(
+        f"codex provider は approval_mode={value!r} に対応していません (対応: deny_all, auto_review)"
+    )
 
 
-def _extract_text_delta(event: dict[str, Any]) -> str:
-    item = event.get("item")
-    if isinstance(item, dict):
-        if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-            return item["text"]
-        nested = _extract_text_delta(item)
-        if nested:
-            return nested
-
-    for key in ("delta", "text", "content"):
-        value = event.get(key)
-        if isinstance(value, str):
-            return value
-
-    message = event.get("message")
-    if isinstance(message, str):
-        return message
-    if isinstance(message, dict):
-        content = message.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts = [
-                item.get("text", "")
-                for item in content
-                if isinstance(item, dict) and isinstance(item.get("text"), str)
-            ]
-            return "".join(parts)
-
-    return ""
+# route 層 (chat.py `_extract_tokens`) が読む usage dict のキー。
+_USAGE_KEYS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+)
 
 
-def _extract_usage(event: dict[str, Any]) -> dict | None:
-    usage = event.get("usage")
-    if isinstance(usage, dict):
-        return usage
-    return None
+def _per_turn_usage(first: Any, latest: Any) -> dict[str, int] | None:
+    """thread 累積の ThreadTokenUsage snapshot 群から当 turn 分の usage を切り出す。
+
+    `total` は thread 全体の累積で、resume を跨いでも増え続けることを実機確認済み。
+    そのまま返すと 2 turn 目以降の会話で累積値を毎リクエスト報告してしまい、
+    interactions の token 集計が二重三重に膨らむ。turn 内の最初の snapshot が
+    「累積 + 当 turn 1 回目の request (= first.last)」である性質を使い、
+    latest.total - first.total + first.last で当 turn の全 request 合計を得る。
+    (snapshot が 1 回だけの turn では first.last がそのまま当 turn 分になる)
+    """
+    if latest is None or first is None:
+        return None
+    return {
+        key: getattr(latest.total, key) - getattr(first.total, key) + getattr(first.last, key)
+        for key in _USAGE_KEYS
+    }
 
 
 def _tomlish_value(value: Any) -> str:
@@ -297,8 +348,8 @@ _HEADER_TEMPLATE_MARKER = "{{header:"
 
 
 def _codex_mcp_config_entries(name: str, server: dict[str, Any]) -> list[tuple[str, str]]:
-    """harness 形式の 1 MCP server 設定を `--config mcp_servers.<name>.*` の dotted
-    key/value 群に変換する。
+    """harness 形式の 1 MCP server 設定を `mcp_servers.<name>.*` の dotted key/value
+    群に変換する (CodexConfig.config_overrides の `f"{key}={value}"` として使う)。
 
     stdio (command/args/env/cwd) と http (url/headers) のみ対応。sse や未知の type は
     codex 側に相当する起動フラグが無いため、silent ignore せず ValueError にする。
