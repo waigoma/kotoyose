@@ -258,6 +258,9 @@ models:
   secretary-chat:
     bare: true
     cwd: ~/harness/secretary-workspace
+    # hooks / MCP を含まない harness worker 専用 bundle から、日本語表記規約だけを有効化する。
+    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
+    skills: [jp-text-formatting]
     mcp_refs: [memory_gateway]
     deny:
     - Bash(rm -rf*)
@@ -275,6 +278,19 @@ models:
     #   3. user.md        → ユーザープロフィール (semi-mutable)
     #   4. memory.md      → 動的メモリ (weekly refresh で更新)
     prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
+
+  # Open WebUI / airi も secretary-chat と同じ slim bundle を使う。
+  ow-secretary-chat:
+    bare: true
+    cwd: ~/harness/secretary-workspace
+    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
+    skills: [jp-text-formatting]
+
+  airi-nahida:
+    bare: true
+    cwd: ~/harness/airi-workspace
+    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
+    skills: [jp-text-formatting]
 
   # secretary-cron: 週次 memory.md refresh 用。crontab から POST /v1/chat/completions で呼び出される
   # NOTE: companion crontab エントリは harness config では管理されない。
@@ -446,6 +462,10 @@ models:
         headers:
           Authorization: Bearer <ai-task-hub-mcp-token>
     prompt_file_refs: [taskhub-coding]
+    # 対象 repo の gates.yml 作成規約と、共通の開発規約だけを明示的に有効化する。
+    # bundle は hooks / MCP を持たないため、worker の隔離設定へ副作用を加えない。
+    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
+    skills: [gates-authoring, code-comment-rule, git-conventions, jp-text-formatting, model-playbooks]
     agents:
       researcher:
         description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
