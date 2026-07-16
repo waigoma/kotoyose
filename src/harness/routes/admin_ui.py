@@ -270,6 +270,20 @@ body{
 .settings-clear-btn{padding:6px 10px;background:transparent;color:var(--text-lo);border:1px solid var(--border);font-size:12px}
 .settings-clear-btn:hover{color:var(--text-md);border-color:var(--text-dim);background:rgba(139,148,158,.08)}
 .model-source{color:var(--text-dim);font-size:11px;margin-top:7px;min-height:17px}
+.model-combobox{position:relative;min-width:0;flex:1}
+.model-options-panel{
+  position:absolute;z-index:25;top:calc(100% + 5px);left:0;width:100%;max-height:280px;overflow-y:auto;
+  padding:6px;border:1px solid var(--border-hi);border-radius:8px;background:var(--bg-panel);
+  box-shadow:0 14px 36px rgba(0,0,0,.5)
+}
+.model-option{
+  display:block;width:100%;padding:8px 10px;border:1px solid transparent;border-radius:6px;
+  background:transparent;color:var(--text-md);text-align:left;cursor:pointer
+}
+.model-option:hover,.model-option.active{background:rgba(88,166,255,.12);border-color:rgba(88,166,255,.32)}
+.model-option-id{display:block;color:var(--text-hi);font:500 12px 'Fira Code','Fira Mono',monospace}
+.model-option-label{display:block;margin-top:2px;color:var(--text-dim);font-size:11px;line-height:1.35}
+.model-options-empty{padding:12px 10px;color:var(--text-dim);font-size:12px;text-align:center}
 .provider-card{border-color:rgba(88,166,255,.45);background:linear-gradient(135deg,rgba(37,99,235,.12),var(--bg-card))}
 .advanced-card{border-style:dashed}
 .advanced-card.advanced-collapsed{display:none}
@@ -1183,6 +1197,25 @@ function replaceResourceRefs(type,oldName,newName){
   replace(cfg.defaults);Object.keys(cfg.models).forEach(function(modelId){replace(cfg.models[modelId]);});
 }
 
+function handleResourceClone(type){
+  if(type!=='runtime_model'||!cur||cur.type!==type)return;
+  if(!confirmDiscardChanges())return;
+  const resources=cfg&&cfg.runtime_models?cfg.runtime_models:{};
+  const src=resources[cur.id];
+  if(!src){showErr('複製元の runtime model が見つかりません');return;}
+  const cloned=JSON.parse(JSON.stringify(src));
+  const baseName=cur.id+'-copy';
+  let newName=baseName;
+  let n=2;
+  while(resources[newName]){newName=baseName+n;n++;}
+  cur={type:type,id:'__new__',cloneResource:cloned};
+  renderResourceForm(type,'',cloned,true);
+  const name=document.getElementById('resource-name');
+  if(name)name.value=newName;
+  renderSidebar();
+  markDirty();
+}
+
 function renderResourceForm(type,id,resource,isNew){
   promptContentRequestToken+=1;
   promptContentSaveRequestToken+=1;
@@ -1204,9 +1237,12 @@ function renderResourceForm(type,id,resource,isNew){
   if(type==='prompt_file'){
     const contentSave=document.createElement('button');contentSave.className='btn btn-save';contentSave.id='prompt-content-save';contentSave.textContent='本文を保存';contentSave.addEventListener('click',handlePromptContentSave);buttons.appendChild(contentSave);
   }
-  if(!isNew){const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',function(){handleResourceDelete(type);});buttons.appendChild(del);}
+  if(!isNew){
+    const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',function(){handleResourceDelete(type);});buttons.appendChild(del);
+    if(type==='runtime_model'){const clone=document.createElement('button');clone.className='btn btn-cancel';clone.textContent='複製';clone.addEventListener('click',function(){handleResourceClone(type);});buttons.appendChild(clone);}
+  }
   header.appendChild(buttons);
-  const grid=document.createElement('div');grid.className='fields-grid';if(type!=='runtime_model')grid.appendChild(mkSection(resourceLabel(type)));
+  const grid=document.createElement('div');grid.className='fields-grid'+(type==='runtime_model'?' model-fields-grid':'');if(type!=='runtime_model')grid.appendChild(mkSection(resourceLabel(type)));
   let runtimeModelTargets=null;
   if(type!=='runtime_model'){
     const descBlock=mkBlock(true);descBlock.appendChild(mkLabel('DESCRIPTION'));const desc=document.createElement('input');desc.className='field-input';desc.id='resource-description';desc.value=data.description||'';desc.addEventListener('input',type==='prompt_file'?markPromptDefinitionDirty:markDirty);descBlock.appendChild(desc);grid.appendChild(descBlock);
@@ -1222,13 +1258,15 @@ function renderResourceForm(type,id,resource,isNew){
 
     const modelBlock=mkBlock(false);modelBlock.appendChild(mkLabel('MODEL ID'));
     const modelRow=document.createElement('div');modelRow.className='field-inline';
-    const model=document.createElement('input');model.className='field-input';model.id='resource-runtime-model';model.type='text';model.setAttribute('list','runtime-model-options');model.placeholder='候補から選択、または Model ID を手入力';model.value=data.model||'';model.addEventListener('input',markDirty);
-    const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';refreshModels.addEventListener('click',function(){loadProviderModels(provider.value,true,runtimeModelTargets);});
-    const modelOptions=document.createElement('datalist');modelOptions.id='runtime-model-options';
-    modelRow.appendChild(model);modelRow.appendChild(refreshModels);modelBlock.appendChild(modelRow);modelBlock.appendChild(modelOptions);
+    const modelCombo=document.createElement('div');modelCombo.className='model-combobox';
+    const model=document.createElement('input');model.className='field-input';model.id='resource-runtime-model';model.type='text';model.placeholder='候補から選択、または Model ID を手入力';model.value=data.model||'';model.setAttribute('autocomplete','off');model.setAttribute('spellcheck','false');model.addEventListener('input',markDirty);
+    const modelOptions=document.createElement('div');modelOptions.className='model-options-panel hidden';modelOptions.id='runtime-model-options';modelOptions.setAttribute('role','listbox');modelOptions.setAttribute('aria-label','利用可能モデル');
+    modelCombo.appendChild(model);modelCombo.appendChild(modelOptions);initializeModelCombobox(model,modelOptions,runtimeModelTargets);
+    const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.type='button';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';refreshModels.addEventListener('click',function(){loadProviderModels(provider.value,true,runtimeModelTargets);});
+    modelRow.appendChild(modelCombo);modelRow.appendChild(refreshModels);modelBlock.appendChild(modelRow);
     const modelMode=document.createElement('div');modelMode.className='toggle-group';modelMode.style.marginTop='8px';
-    const modelPick=document.createElement('button');modelPick.className='tbtn active';modelPick.id='runtime-model-mode-pick';modelPick.textContent='候補から選択';modelPick.addEventListener('click',function(){setModelInputMode('pick',runtimeModelTargets);});
-    const modelManual=document.createElement('button');modelManual.className='tbtn';modelManual.id='runtime-model-mode-manual';modelManual.textContent='手入力';modelManual.addEventListener('click',function(){setModelInputMode('manual',runtimeModelTargets);});
+    const modelPick=document.createElement('button');modelPick.className='tbtn model-mode-btn active';modelPick.id='runtime-model-mode-pick';modelPick.textContent='候補から選択';modelPick.addEventListener('click',function(){setModelInputMode('pick',runtimeModelTargets);});
+    const modelManual=document.createElement('button');modelManual.className='tbtn model-mode-btn';modelManual.id='runtime-model-mode-manual';modelManual.textContent='手入力';modelManual.addEventListener('click',function(){setModelInputMode('manual',runtimeModelTargets);});
     modelMode.appendChild(modelPick);modelMode.appendChild(modelManual);modelBlock.appendChild(modelMode);
     const modelSource=document.createElement('div');modelSource.className='model-source';modelSource.id='runtime-model-source';modelSource.textContent='候補を取得しています…';modelBlock.appendChild(modelSource);
     modelBlock.appendChild(mkHelp('候補にない ID も入力できます。候補取得の失敗は保存を妨げません。'));grid.appendChild(modelBlock);
@@ -1405,16 +1443,18 @@ function renderForm(type,id,p,isNew){
   mb.appendChild(mkLabel('MODEL ID'));
   const modelRow=document.createElement('div');modelRow.className='field-inline';
   const mi=document.createElement('input');
-  mi.className='field-input';mi.type='text';mi.id='f-model';mi.setAttribute('list','provider-model-options');
+  mi.className='field-input';mi.type='text';mi.id='f-model';mi.setAttribute('autocomplete','off');mi.setAttribute('spellcheck','false');
   mi.placeholder='候補から選択、または Model ID を手入力';
   mi.value=p.model||'';
-  const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';
+  const modelCombo=document.createElement('div');modelCombo.className='model-combobox';
+  const modelOptions=document.createElement('div');modelOptions.className='model-options-panel hidden';modelOptions.id='provider-model-options';modelOptions.setAttribute('role','listbox');modelOptions.setAttribute('aria-label','利用可能モデル');
+  modelCombo.appendChild(mi);modelCombo.appendChild(modelOptions);initializeModelCombobox(mi,modelOptions,{});
+  const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.type='button';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';
   refreshModels.addEventListener('click',function(){loadProviderModels(effectivePresetProvider(),true);});
-  const modelOptions=document.createElement('datalist');modelOptions.id='provider-model-options';
-  modelRow.appendChild(mi);modelRow.appendChild(refreshModels);mb.appendChild(modelRow);mb.appendChild(modelOptions);
+  modelRow.appendChild(modelCombo);modelRow.appendChild(refreshModels);mb.appendChild(modelRow);
   const modelMode=document.createElement('div');modelMode.className='toggle-group';modelMode.style.marginTop='8px';
-  const modelPick=document.createElement('button');modelPick.className='tbtn active';modelPick.id='model-mode-pick';modelPick.textContent='候補から選択';
-  const modelManual=document.createElement('button');modelManual.className='tbtn';modelManual.id='model-mode-manual';modelManual.textContent='手入力';
+  const modelPick=document.createElement('button');modelPick.className='tbtn model-mode-btn active';modelPick.id='model-mode-pick';modelPick.textContent='候補から選択';
+  const modelManual=document.createElement('button');modelManual.className='tbtn model-mode-btn';modelManual.id='model-mode-manual';modelManual.textContent='手入力';
   modelPick.addEventListener('click',function(){setModelInputMode('pick');});
   modelManual.addEventListener('click',function(){setModelInputMode('manual');});
   modelMode.appendChild(modelPick);modelMode.appendChild(modelManual);mb.appendChild(modelMode);
@@ -2015,12 +2055,13 @@ function collectSelectedResources(id){
 
 // Dropdown らしい light dismiss を補い、編集フォーム上へ開いた panel を残さない。
 document.addEventListener('click',function(event){
-  if(event.target.closest('.resource-add-picker'))return;
-  document.querySelectorAll('.resource-add-picker[open]').forEach(function(picker){picker.open=false;});
+  if(!event.target.closest('.resource-add-picker'))document.querySelectorAll('.resource-add-picker[open]').forEach(function(picker){picker.open=false;});
+  if(!event.target.closest('.model-combobox')&&!event.target.closest('.model-mode-btn'))document.querySelectorAll('.model-options-panel:not(.hidden)').forEach(function(list){const input=list.closest('.model-combobox').querySelector('[role="combobox"]');closeModelOptions(list,input);});
 });
 document.addEventListener('keydown',function(event){
   if(event.key!=='Escape')return;
   document.querySelectorAll('.resource-add-picker[open]').forEach(function(picker){picker.open=false;picker.querySelector('.resource-add-trigger').focus();});
+  document.querySelectorAll('.model-options-panel:not(.hidden)').forEach(function(list){const input=list.closest('.model-combobox').querySelector('[role="combobox"]');closeModelOptions(list,input);});
 });
 
 function setMemEnabled(v){
@@ -2092,25 +2133,71 @@ function validateMcp(){
   catch(e){el.classList.add('error');return false;}
 }
 
+function closeModelOptions(list,input){
+  if(!list||!input)return;
+  list.classList.add('hidden');list._activeIndex=-1;
+  input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');
+}
+
+function renderModelOptions(list,input,query){
+  const needle=(query===undefined?input.value:query||'').trim().toLowerCase();
+  const items=(list._modelItems||[]).filter(function(item){return !needle||item.id.toLowerCase().includes(needle)||(item.label||'').toLowerCase().includes(needle);});
+  while(list.firstChild)list.removeChild(list.firstChild);
+  list._activeIndex=-1;
+  if(!items.length){const empty=document.createElement('div');empty.className='model-options-empty';empty.textContent=needle?'一致する候補はありません':'利用可能な候補はありません';list.appendChild(empty);return;}
+  items.forEach(function(item,index){
+    const option=document.createElement('button');option.type='button';option.tabIndex=-1;option.className='model-option';option.id=list.id+'-option-'+index;option.setAttribute('role','option');option.setAttribute('aria-selected','false');option.dataset.value=item.id;
+    const id=document.createElement('span');id.className='model-option-id';id.textContent=item.id;option.appendChild(id);
+    if(item.label&&item.label!==item.id){const label=document.createElement('span');label.className='model-option-label';label.textContent=item.label;option.appendChild(label);}
+    option.addEventListener('pointerdown',function(event){event.preventDefault();});
+    option.addEventListener('click',function(){input.value=item.id;markDirty();closeModelOptions(list,input);input.focus();});
+    list.appendChild(option);
+  });
+}
+
+function openModelOptions(list,input,filterCurrent){
+  const manual=document.getElementById(input.dataset.manualId||'model-mode-manual');
+  if(manual&&manual.classList.contains('active'))return;
+  renderModelOptions(list,input,filterCurrent?input.value:'');list.classList.remove('hidden');input.setAttribute('aria-expanded','true');
+}
+
+function moveModelOption(list,input,direction){
+  const options=Array.from(list.querySelectorAll('.model-option'));
+  if(!options.length)return;
+  list._activeIndex=list._activeIndex<0?(direction>0?0:options.length-1):(list._activeIndex+direction+options.length)%options.length;
+  options.forEach(function(option,index){const active=index===list._activeIndex;option.classList.toggle('active',active);option.setAttribute('aria-selected',String(active));});
+  const active=options[list._activeIndex];input.setAttribute('aria-activedescendant',active.id);active.scrollIntoView({block:'nearest'});
+}
+
+function initializeModelCombobox(input,list,targets){
+  targets=targets||{};list._modelItems=[];list._activeIndex=-1;
+  input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-haspopup','listbox');input.setAttribute('aria-controls',list.id);input.setAttribute('aria-expanded','false');input.dataset.manualId=targets.manualId||'model-mode-manual';
+  input.addEventListener('focus',function(){openModelOptions(list,input,false);});
+  input.addEventListener('click',function(){openModelOptions(list,input,false);});
+  input.addEventListener('input',function(){openModelOptions(list,input,true);});
+  input.addEventListener('keydown',function(event){
+    if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();if(list.classList.contains('hidden'))openModelOptions(list,input,false);moveModelOption(list,input,event.key==='ArrowDown'?1:-1);}
+    else if(event.key==='Enter'&&!list.classList.contains('hidden')&&list._activeIndex>=0){event.preventDefault();const active=list.querySelectorAll('.model-option')[list._activeIndex];if(active)active.click();}
+    else if(event.key==='Escape'||event.key==='Tab'){closeModelOptions(list,input);}
+  });
+}
+
 async function loadProviderModels(provider,force,targets){
   targets=targets||{};
   const generation=++modelDiscoveryGeneration;
   const list=document.getElementById(targets.listId||'provider-model-options');
   const status=document.getElementById(targets.statusId||'model-source');
   const providerId=targets.providerId||'f-provider';
-  if(!list||!status)return;
+  const input=document.getElementById(targets.inputId||'f-model');
+  if(!list||!status||!input)return;
+  closeModelOptions(list,input);list._modelItems=[];
   status.textContent='候補を取得しています…';
   try{
     const data=await api('/admin/providers/'+encodeURIComponent(provider)+'/models'+(force?'?refresh=true':''));
     const currentProvider=(document.getElementById(providerId)||{}).value;
     if(generation!==modelDiscoveryGeneration||currentProvider!==provider)return;
-    while(list.firstChild)list.removeChild(list.firstChild);
-    (data.models||[]).forEach(function(item){
-      const opt=document.createElement('option');
-      opt.value=typeof item==='string'?item:item.id;
-      if(item.label)opt.label=item.label;
-      list.appendChild(opt);
-    });
+    list._modelItems=(data.models||[]).map(function(item){return typeof item==='string'?{id:item,label:''}:{id:item.id,label:item.label||''};});
+    renderModelOptions(list,input);
     status.textContent=(data.warning?'⚠ '+data.warning:'取得元: '+(data.source||'unknown'));
   }catch(err){
     const currentProvider=(document.getElementById(providerId)||{}).value;
@@ -2138,14 +2225,13 @@ function setModelInputMode(mode,targets){
   const input=document.getElementById(targets.inputId||'f-model');
   const pick=document.getElementById(targets.pickId||'model-mode-pick');
   const manual=document.getElementById(targets.manualId||'model-mode-manual');
-  const listId=targets.listId||'provider-model-options';
+  const list=document.getElementById(targets.listId||'provider-model-options');
   if(!input||!pick||!manual)return;
   const usePicker=mode==='pick';
-  if(usePicker)input.setAttribute('list',listId);
-  else input.removeAttribute('list');
   input.placeholder=usePicker?'候補から選択、または候補を検索':'Model ID を直接入力';
   pick.classList.toggle('active',usePicker);
   manual.classList.toggle('active',!usePicker);
+  if(usePicker)openModelOptions(list,input,false);else closeModelOptions(list,input);
   input.focus();
 }
 
@@ -2377,6 +2463,7 @@ async function handleResourceSave(type){
   if(!name){showErr(resourceLabel(type)+' name を入力してください');return;}
   // 本文 PUT が参照する path を途中で切り替えないよう、prompt 定義は保存完了後に更新する。
   if(type==='prompt_file'&&promptContentSaveInFlight){showErr('prompt の本文を保存中です。完了後に定義を保存してください');return;}
+  const existingRuntime=type==='runtime_model'?(cur.id==='__new__'?cur.cloneResource:((cfg.runtime_models||{})[cur.id])):null;
   let definition=type==='runtime_model'?{}:{description:((document.getElementById('resource-description')||{}).value||'').trim()};
   try{
     if(type==='skill'){
@@ -2391,7 +2478,11 @@ async function handleResourceSave(type){
         const mpId=document.getElementById('resource-runtime-mp-id').value.trim();
         const mpBaseUrl=document.getElementById('resource-runtime-mp-base-url').value.trim();
         const mpEnvKey=document.getElementById('resource-runtime-mp-env-key').value.trim();
-        if(mpBaseUrl){definition.model_provider={id:mpId||'custom',base_url:mpBaseUrl};if(mpEnvKey)definition.model_provider.env_key=mpEnvKey;}
+        if(mpBaseUrl){
+          const existingMp=existingRuntime&&existingRuntime.model_provider&&typeof existingRuntime.model_provider==='object'?existingRuntime.model_provider:{};
+          definition.model_provider=Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl});
+          if(mpEnvKey)definition.model_provider.env_key=mpEnvKey;else delete definition.model_provider.env_key;
+        }
         else if(mpId)definition.model_provider=mpId;
       }else if(definition.provider==='claude'){
         const baseUrl=document.getElementById('resource-runtime-anthropic-base-url').value.trim();

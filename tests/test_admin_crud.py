@@ -706,6 +706,16 @@ def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolate
     assert "providerSelect.disabled=!!definition;mi.disabled=!!definition" in body
     assert "applyRuntimeRefSelection(false)" in body
     assert "runtime model 定義にも model_provider がある場合" in body
+    assert "handleResourceClone(type)" in body
+    assert "type==='runtime_model'" in body
+    assert "複製元の runtime model が見つかりません" in body
+    assert "const baseName=cur.id+'-copy'" in body
+    clone_handler = body[body.index("function handleResourceClone"):body.index("function renderResourceForm")]
+    assert "cloneResource:cloned" in clone_handler
+    assert "Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl})" in body
+    assert "model-fields-grid" in body
+    assert "model-options-panel" in body
+    assert "role','combobox'" in body
 
 
 def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
