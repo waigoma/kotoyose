@@ -162,6 +162,13 @@ models:
       # timeout: 600               # 無出力が続いた場合のタイムアウト (秒、省略時 600)
       # profile: myprofile         # config.toml の profile 選択
       # approval_mode: deny_all    # escalation (sandbox 外実行) の扱い。deny_all (既定) = 拒否 / auto_review = LLM reviewer が自動承認
+      # 任意の Responses API endpoint へ向ける (課金はサブスク枠でなく endpoint 側の API キー):
+      #   文字列 = ユーザー config.toml 定義済み provider の選択 (例: model_provider: ollama)
+      #   object = custom endpoint 定義 (wire_api は responses 固定 — chat は codex 0.144 で廃止)
+      # model_provider:
+      #   id: myproxy
+      #   base_url: http://localhost:4000/v1
+      #   env_key: MYPROXY_API_KEY    # API キーを読む env 変数名 (省略可)
       # config:
       #   reasoning.effort: high
       # 旧 CLI 実装の skip_git_repo_check / ignore_user_config / ignore_rules は不要 (指定しても無視される)

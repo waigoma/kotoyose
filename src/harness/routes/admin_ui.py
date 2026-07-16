@@ -876,7 +876,7 @@ const PROVIDER_CAPABILITIES={
 // (フラグ / 初回ターン前置 / 設定ファイル自動検出) ため、挙動を選択時に明示する。
 const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
-  codex:'Prompt Files は --config developer_instructions として、MCP (stdio / http) は --config mcp_servers.* として CLI へ注入します。sse type と {{header:...}} は非対応 (リクエスト時エラー)。',
+  codex:'Prompt Files は thread の developer_instructions として、MCP (stdio / http) は app-server 起動時の --config mcp_servers.* として注入します。sse type と {{header:...}} は非対応 (リクエスト時エラー)。バイナリは codex_bin > PATH > SDK 同梱の順で解決されます。',
   cursor:'MCP (stdio / http / sse) は SDK の mcp_servers へ注入します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。',
   gemini:'Prompt Files / MCP の注入は未対応。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
@@ -907,7 +907,10 @@ const FIELD_HELP={
   'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: JSON object で指定します。',
-  'CODEX':'用途: Codex CLI 固有設定。既定: 空。適用: Codex。注意: CLI の対応 key のみ指定します。',
+  'CODEX':'用途: Codex SDK 固有設定 (sandbox / timeout / codex_bin / approval_mode / profile / config)。既定: 空。適用: Codex。注意: model_provider は専用欄 (Codex Endpoint) で編集します。',
+  'ENDPOINT PROVIDER ID':'用途: Responses API endpoint の provider id。既定: 空 (未設定)。適用: Codex。注意: BASE URL 未指定時は config.toml 定義済み provider の選択になります。',
+  'ENDPOINT BASE URL':'用途: custom endpoint の base URL。既定: 空 (OpenAI 既定 / サブスク)。適用: Codex。注意: 指定すると model_provider が object 定義になり、wire_api は responses 固定です。',
+  'ENDPOINT ENV KEY':'用途: custom endpoint の API キーを読む環境変数名。既定: 空 (未設定)。適用: Codex。注意: BASE URL 指定時のみ有効です。',
   'CURSOR':'用途: Cursor CLI 固有設定。既定: 空。適用: Cursor。注意: CLI の対応 key のみ指定します。',
   'GEMINI':'用途: Gemini CLI 固有設定。既定: 空。適用: Gemini。注意: CLI の対応 key のみ指定します。',
   'ANTIGRAVITY':'用途: Antigravity CLI 固有設定。既定: 空。適用: Antigravity。注意: CLI の対応 key のみ指定します。',
@@ -1325,7 +1328,7 @@ function renderForm(type,id,p,isNew){
   providerBlock.appendChild(mkLabel('PROVIDER'));
   const providerSelect=document.createElement('select');
   providerSelect.className='field-input';providerSelect.id='f-provider';
-  [['claude','Claude Agent SDK'],['codex','Codex CLI'],['cursor','Cursor SDK'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
+  [['claude','Claude Agent SDK'],['codex','Codex SDK'],['cursor','Cursor SDK'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];providerSelect.appendChild(o);});
   providerSelect.value=p.provider||'claude';
   providerSelect.addEventListener('change',function(){markDirty();loadProviderModels(providerSelect.value);applyProviderVisibility(providerSelect.value);});
@@ -1355,6 +1358,43 @@ function renderForm(type,id,p,isNew){
   const modelSource=document.createElement('div');modelSource.className='model-source';modelSource.id='model-source';modelSource.textContent='候補を取得しています…';mb.appendChild(modelSource);
   mb.appendChild(mkHelp('候補にない ID も入力できます。候補取得の失敗は保存を妨げません。'));
   grid.appendChild(mb);
+
+  // Codex の Responses API endpoint 差し替え。model_provider は文字列 (config.toml 定義済み provider の id)
+  // または object (custom endpoint 定義) を取るため、専用欄に分けて single source of truth とする。
+  grid.appendChild(requireCapability(mkSection('Codex Endpoint'),'codex'));
+  const cmpb=mkBlock(false);
+  requireCapability(cmpb,'codex');
+  const codexMp=(p.codex||{}).model_provider;
+  let codexMpId='',codexMpBaseUrl='',codexMpEnvKey='';
+  if(typeof codexMp==='string'){codexMpId=codexMp;}
+  else if(codexMp&&typeof codexMp==='object'){
+    codexMpId=codexMp.id||'';codexMpBaseUrl=codexMp.base_url||'';codexMpEnvKey=codexMp.env_key||'';
+  }
+  cmpb.appendChild(mkLabel('ENDPOINT PROVIDER ID'));
+  const cmpIdInput=document.createElement('input');
+  cmpIdInput.className='field-input';cmpIdInput.type='text';cmpIdInput.id='f-codex-mp-id';
+  cmpIdInput.placeholder='custom（または config.toml 定義済み provider の id）';
+  cmpIdInput.value=codexMpId;
+  cmpIdInput.addEventListener('input',markDirty);
+  cmpb.appendChild(cmpIdInput);
+  const cmpBaseUrlLabel=mkLabel('ENDPOINT BASE URL');cmpBaseUrlLabel.style.marginTop='12px';
+  cmpb.appendChild(cmpBaseUrlLabel);
+  const cmpBaseUrlInput=document.createElement('input');
+  cmpBaseUrlInput.className='field-input';cmpBaseUrlInput.type='text';cmpBaseUrlInput.id='f-codex-mp-base-url';
+  cmpBaseUrlInput.placeholder='http://localhost:4000/v1（空 = OpenAI 既定 / サブスク）';
+  cmpBaseUrlInput.value=codexMpBaseUrl;
+  cmpBaseUrlInput.addEventListener('input',markDirty);
+  cmpb.appendChild(cmpBaseUrlInput);
+  const cmpEnvKeyLabel=mkLabel('ENDPOINT ENV KEY');cmpEnvKeyLabel.style.marginTop='12px';
+  cmpb.appendChild(cmpEnvKeyLabel);
+  const cmpEnvKeyInput=document.createElement('input');
+  cmpEnvKeyInput.className='field-input';cmpEnvKeyInput.type='text';cmpEnvKeyInput.id='f-codex-mp-env-key';
+  cmpEnvKeyInput.placeholder='API キーを読む環境変数名（省略可）';
+  cmpEnvKeyInput.value=codexMpEnvKey;
+  cmpEnvKeyInput.addEventListener('input',markDirty);
+  cmpb.appendChild(cmpEnvKeyInput);
+  cmpb.appendChild(mkHelp('BASE URL を指定すると model_provider 定義として注入されます（wire_api は responses 固定 — chat は codex 0.144 で廃止）。ID だけ指定した場合は config.toml 定義済み provider の選択になります。課金はサブスク枠ではなく指定 endpoint 側の API キーになります。'));
+  grid.appendChild(cmpb);
 
   grid.appendChild(mkSection('Runtime Defaults'));
   // BARE と request ごとの CWD 上書きは実行時の既定動作を決めるため、同じセクションに置く。
@@ -1603,6 +1643,13 @@ function renderForm(type,id,p,isNew){
   pcb.appendChild(mkLabel('ADVANCED PROVIDER CONFIG'));
   const pcGrid=document.createElement('div');
   pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
+  // codex.model_provider は専用欄 (Codex Endpoint) が single source of truth なので、
+  // JSON textarea 側の表示・編集対象からは除外する。
+  const codexJsonValue=(function(){
+    const rest=Object.assign({},p.codex||{});
+    delete rest.model_provider;
+    return rest;
+  })();
   [['plugins','f-plugins-config','claude'],['skills','f-skills-config','claude'],['agents','f-agents-config','claude'],['codex','f-codex-config','codex'],['cursor','f-cursor-config','cursor'],['gemini','f-gemini-config','gemini'],['antigravity','f-antigravity-config','antigravity']].forEach(function(pair){
     const name=pair[0], id=pair[1];
     const wrap=document.createElement('div');
@@ -1611,7 +1658,7 @@ function renderForm(type,id,p,isNew){
     const lbl=mkLabel(name.toUpperCase());
     const ta=document.createElement('textarea');
     ta.className='field-input';ta.id=id;
-    ta.value=JSON.stringify(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name],null,2);
+    ta.value=JSON.stringify(name==='codex'?codexJsonValue:(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name]),null,2);
     ta.addEventListener('input',function(){autoResizeTextarea(ta);markDirty();});
     wrap.appendChild(lbl);wrap.appendChild(ta);pcGrid.appendChild(wrap);
   });
@@ -2136,6 +2183,9 @@ function collectPreset(){
   if(ssRaw==='__null__'){ssVal=null;}
   else if(ssRaw==='__empty__'){ssVal=[];}
   else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
+  // codex.model_provider の合成に既存 preset の object 定義 (wire_api 明示や http_headers 等、
+  // API 経由でのみ設定された未知キー) を参照するため、preset 本体より先に解決しておく。
+  const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
   const preset={
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
@@ -2169,14 +2219,30 @@ function collectPreset(){
     plugins:parseJsonField('f-plugins-config',[]),
     skills:parseJsonField('f-skills-config',null),
     agents:parseJsonField('f-agents-config',{}),
-    codex:parseJsonField('f-codex-config',{}),
+    codex:(function(){
+      const codexBase=parseJsonField('f-codex-config',{});
+      const mpId=((document.getElementById('f-codex-mp-id')||{}).value||'').trim();
+      const mpBaseUrl=((document.getElementById('f-codex-mp-base-url')||{}).value||'').trim();
+      const mpEnvKey=((document.getElementById('f-codex-mp-env-key')||{}).value||'').trim();
+      if(mpBaseUrl){
+        // 既存 preset が object 形式だった場合、専用欄に無い未知キーを保持しつつ id/base_url/env_key を上書きする。
+        const existingMp=(existing&&existing.codex&&existing.codex.model_provider&&typeof existing.codex.model_provider==='object')?existing.codex.model_provider:{};
+        const mp=Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl});
+        if(mpEnvKey){mp.env_key=mpEnvKey;}else{delete mp.env_key;}
+        codexBase.model_provider=mp;
+      }else if(mpId){
+        codexBase.model_provider=mpId;
+      }else{
+        delete codexBase.model_provider;
+      }
+      return codexBase;
+    })(),
     cursor:parseJsonField('f-cursor-config',{}),
     gemini:parseJsonField('f-gemini-config',{}),
     antigravity:parseJsonField('f-antigravity-config',{}),
   };
   // UI 未提供の advanced field も、既存 preset の編集で消さないよう保持する。
-  // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。
-  const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
+  // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。(existing は preset 定義より前で解決済み)
   if(existing){
     ['timeout_seconds','permission_mode','required_request_headers'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];

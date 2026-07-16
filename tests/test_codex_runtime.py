@@ -31,8 +31,10 @@ from harness.runtime.codex import (
     CodexRuntimeSession,
     Sandbox,
     _codex_mcp_config_entries,
+    _dotted_config_entries,
     _map_approval_mode,
     _map_sandbox,
+    _model_provider_overrides,
     _per_turn_usage,
     _resolve_codex_bin,
     build_codex_session,
@@ -605,6 +607,110 @@ def test_build_config_overrides_includes_mcp_and_profile_and_config():
     assert 'reasoning.effort=high' in overrides or any(o.startswith("reasoning.effort=") for o in overrides)
     assert 'profile="myprofile"' in overrides
     assert 'mcp_servers.tool.command="npx"' in overrides
+
+
+
+# ---------------------------------------------------------------------------
+# _dotted_config_entries / _model_provider_overrides (model_provider 一級キー化)
+# ---------------------------------------------------------------------------
+
+
+def test_dotted_config_entries_scalar():
+    """dict でない value は 1 entry の TOML 値表現になる。"""
+    assert _dotted_config_entries("model_providers.custom.wire_api", "responses") == [
+        'model_providers.custom.wire_api="responses"'
+    ]
+
+
+def test_dotted_config_entries_recurses_into_nested_dict():
+    """dict value は TOML inline table 非対応のため dotted key へ再帰展開する。"""
+    entries = _dotted_config_entries("model_providers.custom.http_headers", {"X-Token": "t"})
+    assert entries == ['model_providers.custom.http_headers.X-Token="t"']
+
+
+def test_model_provider_overrides_none_is_empty():
+    """未指定なら overrides に何も追加しない。"""
+    assert _model_provider_overrides({}) == []
+
+
+def test_model_provider_overrides_str_selects_existing_provider():
+    """str: ユーザーの config.toml 側で定義済みの provider を id で選択するだけ。"""
+    assert _model_provider_overrides({"model_provider": "ollama"}) == ['model_provider="ollama"']
+
+
+def test_model_provider_overrides_dict_full_form():
+    """dict フル形式: id/base_url/env_key/name の 4 値 + model_provider 選択の計 5 entries。"""
+    entries = _model_provider_overrides(
+        {
+            "model_provider": {
+                "id": "myproxy",
+                "base_url": "http://127.0.0.1:59999/v1",
+                "env_key": "MYPROXY_API_KEY",
+                "name": "My Proxy",
+            }
+        }
+    )
+    assert len(entries) == 5
+    assert 'model_providers.myproxy.name="My Proxy"' in entries
+    assert 'model_providers.myproxy.base_url="http://127.0.0.1:59999/v1"' in entries
+    assert 'model_providers.myproxy.wire_api="responses"' in entries
+    assert 'model_providers.myproxy.env_key="MYPROXY_API_KEY"' in entries
+    assert 'model_provider="myproxy"' in entries
+
+
+def test_model_provider_overrides_dict_minimal_form_defaults():
+    """dict 最小形式 (base_url のみ): id/name は既定 'custom'、wire_api は既定 'responses'。"""
+    entries = _model_provider_overrides(
+        {"model_provider": {"base_url": "http://127.0.0.1:59999/v1"}}
+    )
+    assert len(entries) == 4
+    assert 'model_providers.custom.name="custom"' in entries
+    assert 'model_providers.custom.base_url="http://127.0.0.1:59999/v1"' in entries
+    assert 'model_providers.custom.wire_api="responses"' in entries
+    assert 'model_provider="custom"' in entries
+
+
+def test_model_provider_overrides_rejects_wire_api_chat():
+    """stable 0.144.4 で廃止済みの wire_api="chat" は silent ignore せず ValueError。"""
+    with pytest.raises(ValueError, match="chat"):
+        _model_provider_overrides({"model_provider": {"base_url": "http://x", "wire_api": "chat"}})
+
+
+def test_model_provider_overrides_requires_base_url():
+    """base_url 欠落は ValueError (組み込み provider の選択だけなら文字列で id を指定)。"""
+    with pytest.raises(ValueError, match="base_url"):
+        _model_provider_overrides({"model_provider": {"id": "myproxy"}})
+
+
+def test_model_provider_overrides_rejects_invalid_id_chars():
+    """id は TOML キーとして安全な文字列のみ許可する。"""
+    with pytest.raises(ValueError, match="id"):
+        _model_provider_overrides({"model_provider": {"id": "my proxy", "base_url": "http://x"}})
+
+
+def test_model_provider_overrides_passthrough_nested_extra_keys():
+    """id/base_url/wire_api/name/env_key 以外の残余 key は dotted key で passthrough する。"""
+    entries = _model_provider_overrides(
+        {
+            "model_provider": {
+                "base_url": "http://x",
+                "http_headers": {"X-Token": "t"},
+            }
+        }
+    )
+    assert 'model_providers.custom.http_headers.X-Token="t"' in entries
+
+
+def test_build_config_overrides_includes_model_provider():
+    """_build_config_overrides() 統合: config.model_provider の展開結果が含まれる。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        config={"model_provider": {"id": "myproxy", "base_url": "http://127.0.0.1:59999/v1"}},
+    )
+    overrides = session._build_config_overrides()
+    assert 'model_provider="myproxy"' in overrides
+    assert any(o.startswith("model_providers.myproxy.base_url=") for o in overrides)
 
 
 def test_ignored_cli_keys_do_not_reach_sdk(patch_async_codex):

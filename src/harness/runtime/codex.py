@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -215,6 +216,8 @@ class CodexRuntimeSession:
             for key, value in _codex_mcp_config_entries(name, server):
                 overrides.append(f"{key}={value}")
 
+        overrides.extend(_model_provider_overrides(self.config))
+
         return tuple(overrides)
 
 
@@ -340,6 +343,86 @@ def _tomlish_value(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     return json.dumps(value, ensure_ascii=False)
+
+
+def _dotted_config_entries(prefix: str, value: Any) -> list[str]:
+    """1 つの config 値を `key=value` (TOML overrides) の entry 群へ変換する。
+
+    dict は TOML の inline table として表現できない (json.dumps の `{"a": "b"}`
+    は不正な TOML 値) ため、必ず `f"{prefix}.{key}..."` の dotted key へ再帰展開する。
+    dict でなければ 1 entry ("{prefix}={_tomlish_value(value)}") を返す。
+    """
+    if isinstance(value, dict):
+        entries: list[str] = []
+        for key, child in value.items():
+            entries.extend(_dotted_config_entries(f"{prefix}.{key}", child))
+        return entries
+    return [f"{prefix}={_tomlish_value(value)}"]
+
+
+# provider id は TOML の dotted key として素通しするため、ドット注入等で意図しない
+# key を作られないよう英数字/'_'/'-' のみに限定する。
+_PROVIDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# codex stable 0.144.4 で廃止された wire_api 値。エラー文言は本家の廃止告知
+# (https://github.com/openai/codex/discussions/7782) に合わせ、代替を明示する。
+_UNSUPPORTED_WIRE_API = "chat"
+
+
+def _model_provider_overrides(config: dict[str, Any]) -> list[str]:
+    """preset config の `model_provider` を config_overrides の entry 群へ展開する。
+
+    codex は `model_providers.<id>.*` (base_url 等) + `model_provider = "<id>"` で
+    任意の Responses API endpoint を指せる (実機検証済み)。str は config.toml 側で
+    定義済みの provider を id で選ぶだけ、dict はその場で custom provider を定義する。
+    """
+    value = config.get("model_provider")
+    if value is None:
+        return []
+    if isinstance(value, str):
+        if not value:
+            raise ValueError("codex provider の model_provider (str) は空にできません")
+        return [f"model_provider={_tomlish_value(value)}"]
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"codex provider は model_provider={value!r} に対応していません (対応: str, dict)"
+        )
+
+    remaining = dict(value)
+    provider_id = remaining.pop("id", "custom")
+    if not isinstance(provider_id, str) or not _PROVIDER_ID_PATTERN.match(provider_id):
+        raise ValueError(
+            f"codex provider は model_provider.id={provider_id!r} に対応していません"
+            " (使用可能文字: 英数字 / '_' / '-')"
+        )
+    base_url = remaining.pop("base_url", None)
+    if not isinstance(base_url, str) or not base_url:
+        raise ValueError(
+            "codex provider の model_provider (dict) には base_url が必須です"
+            " (組み込み provider を選ぶだけなら文字列で id を指定してください)"
+        )
+    wire_api = remaining.pop("wire_api", "responses")
+    if wire_api == _UNSUPPORTED_WIRE_API:
+        raise ValueError(
+            'codex stable (0.144.4~) では wire_api = "chat" は廃止されました。'
+            ' wire_api = "responses" を指定してください'
+            " (参照: https://github.com/openai/codex/discussions/7782)"
+        )
+    name = remaining.pop("name", provider_id)
+    env_key = remaining.pop("env_key", None)
+
+    prefix = f"model_providers.{provider_id}"
+    entries = [
+        f"{prefix}.name={_tomlish_value(name)}",
+        f"{prefix}.base_url={_tomlish_value(base_url)}",
+        f"{prefix}.wire_api={_tomlish_value(wire_api)}",
+    ]
+    if isinstance(env_key, str) and env_key:
+        entries.append(f"{prefix}.env_key={_tomlish_value(env_key)}")
+    for key, child in remaining.items():
+        entries.extend(_dotted_config_entries(f"{prefix}.{key}", child))
+    entries.append(f"model_provider={_tomlish_value(provider_id)}")
+    return entries
 
 
 # Claude 専用の request header 注入テンプレート。codex には解決手段が無いため、

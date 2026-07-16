@@ -146,3 +146,7 @@ vision: |
   - `developer_instructions` / `thread_resume` / 型付き delta notification / usage 正規化を SDK 一級 API へ移行 (JSONL 当て推量パースを廃止)
   - 認証は `~/.codex/auth.json` を app-server が共有 = ChatGPT サブスク枠のまま (実機確認済み)
   - 同梱バイナリは 0.137.0-alpha.4 で新 model 非対応のため stable CLI 優先。related: docs/superpowers/plans/2026-07-16-codex-sdk-migration.md
+- [x] codex `model_provider` の一級キー化と admin UI「Codex Endpoint」欄 ✅ 2026-07-16
+  - str = config.toml 定義済み provider の選択 / dict = custom Responses API endpoint 定義 (`model_providers.<id>.*` へ展開、wire_api は responses 固定 — chat は codex 0.144 で廃止)
+  - admin UI に ENDPOINT PROVIDER ID / BASE URL / ENV KEY 専用欄 (model_provider の single source of truth。JSON textarea からは除外)。headless chrome で表示切替・保存 payload 合成を検証済み
+  - 課金注意: custom endpoint はサブスク枠でなく endpoint 側 API キー課金
