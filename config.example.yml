@@ -20,6 +20,17 @@ mcps:
       # リモート接続時: https://memory.waigoma.net/mcp/
       headers:
         Authorization: "Bearer <MEMORY_GATEWAY_TOKEN>"
+  # Task Hub 用は専用 device token (device_id: ai-task-hub) を発行して共用する。
+  # memory-gateway は Bearer token から device_id を解決するため、Task Hub 由来の
+  # 書き込みを識別でき、gardener が重点監査できる。read/write の分離は
+  # preset 側 deny (mcp__memory-taskhub__remember) で表現する
+  memory-taskhub:
+    description: Memory Gateway MCP (Task Hub preset 共用 device token。coding 側は deny で read 専用)
+    server:
+      type: http
+      url: "http://127.0.0.1:8101/mcp/"
+      headers:
+        Authorization: "Bearer <MEMORY_GATEWAY_TASKHUB_TOKEN>"
 
 prompt_files:
   secretary-identity:
@@ -40,6 +51,9 @@ prompt_files:
   jp-text-formatting:
     description: 日本語表記規約 (半角優先・スペース規則)。正本 = ai-prompt-sets の skill
     path: /home/user/programming/ai-prompt-sets/plugins/waigoma-dev-settings/skills/jp-text-formatting/SKILL.md
+  memory-gateway-discipline:
+    description: memory-gateway 保存・検索規律。正本 = ai-prompt-sets の skill
+    path: /home/user/programming/ai-prompt-sets/plugins/waigoma-dev-settings/skills/memory-gateway/SKILL.md
   memory-refresh:
     description: Memory refresh task
     path: ~/programming/agent-harness-server/prompts/memory/refresh.md
@@ -475,6 +489,10 @@ models:
     - Workflow
     - PushNotification
     - DesignSync
+    # coding worker は記憶の読み取り専用: 学びの正本はリポの CLAUDE.md / run 報告の
+    # 「保存候補」であり、vault への直接書き込みは許可しない (作業ログ汚染防止)
+    - mcp__memory-taskhub__remember
+    mcp_refs: [memory-taskhub]
     mcp_servers:
       ai-task-hub:
         type: http
@@ -537,13 +555,16 @@ models:
     - DesignSync
     permission_mode: bypassPermissions
     required_request_headers: [X-Pm-Mcp-Token]
+    # PM は remember 可 (裁定・好み・引き継ぎの蒸留先)。保存規律は
+    # memory-gateway skill の SKILL.md を prompt 注入して常時適用する
+    mcp_refs: [memory-taskhub]
     mcp_servers:
       ai-task-hub-pm:
         type: http
         url: http://localhost:8200/mcp/pm
         headers:
           Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
-    prompt_file_refs: [taskhub-pm]
+    prompt_file_refs: [taskhub-pm, memory-gateway-discipline]
 
   taskhub-sidecar-research-gemini:
     provider: gemini
