@@ -94,6 +94,7 @@ app.include_router(admin.router)
 app.include_router(admin_ui.router)
 app.include_router(observability.router)
 app.include_router(playground.router)
+app.include_router(playground.ui_router)
 
 
 @app.exception_handler(HTTPException)
