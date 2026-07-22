@@ -661,6 +661,7 @@ models:
     cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
     prompt_file_refs: [taskhub-reviewer-tests]
     codex:
+      codex_bin: ~/.local/bin/codex
       sandbox: read-only
       timeout: 600
 
@@ -672,6 +673,7 @@ models:
     cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
     prompt_file_refs: [taskhub-reviewer-tests]
     codex:
+      codex_bin: ~/.local/bin/codex
       sandbox: read-only
       timeout: 600
 
