@@ -81,6 +81,15 @@ prompt_files:
   taskhub-sidecar-review:
     description: Task Hub review sidecar
     path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-review.md
+  taskhub-reviewer-bugs:
+    description: Task Hub bugs reviewer
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-bugs.md
+  taskhub-reviewer-tests:
+    description: Task Hub tests reviewer
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-tests.md
+  taskhub-reviewer-quality:
+    description: Task Hub quality reviewer
+    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-quality.md
   taskhub-sidecar-risk:
     description: Task Hub risk_check sidecar
     path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-risk.md
@@ -621,6 +630,72 @@ models:
     codex:
       sandbox: read-only
       timeout: 300
+
+  taskhub-reviewer-bugs-std:
+    model: cc/claude-sonnet-5
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-bugs]
+    timeout_seconds: 600
+    permission_mode: plan
+    deny: *taskhub_deny
+
+  taskhub-reviewer-bugs-max:
+    model: cc/claude-opus-4-8
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-bugs]
+    timeout_seconds: 600
+    permission_mode: plan
+    deny: *taskhub_deny
+
+  taskhub-reviewer-tests-std:
+    provider: codex
+    model: gpt-5.6-terra
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-tests]
+    codex:
+      sandbox: read-only
+      timeout: 600
+
+  taskhub-reviewer-tests-max:
+    provider: codex
+    model: gpt-5.6-sol
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-tests]
+    codex:
+      sandbox: read-only
+      timeout: 600
+
+  taskhub-reviewer-quality-std:
+    model: cc/claude-sonnet-5
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-quality]
+    timeout_seconds: 600
+    permission_mode: plan
+    deny: *taskhub_deny
+
+  taskhub-reviewer-quality-max:
+    model: cc/claude-opus-4-8
+    bare: true
+    cwd: ~/harness-workspace
+    allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
+    prompt_file_refs: [taskhub-reviewer-quality]
+    timeout_seconds: 600
+    permission_mode: plan
+    deny: *taskhub_deny
 
   # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
   # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に
