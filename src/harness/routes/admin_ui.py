@@ -604,14 +604,28 @@ textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow
   white-space:pre-wrap;word-break:break-word;color:var(--text-hi);
   font-family:'Fira Code',monospace;font-size:12px;max-height:300px;overflow-y:auto
 }
-.obs-timeline{display:flex;flex-direction:column;gap:6px;margin-top:8px}
-.obs-event-row{display:grid;grid-template-columns:84px 24px minmax(0,1fr);gap:8px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)}
+.obs-timeline{
+  display:flex;flex-direction:column;gap:2px;margin-top:8px;
+  max-height:50vh;overflow-y:auto;padding-right:6px;scrollbar-gutter:stable
+}
+.obs-event-row{display:grid;grid-template-columns:84px 20px minmax(90px,140px) minmax(0,1fr);gap:8px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)}
 .obs-event-time{color:var(--text-dim);font:11px 'Fira Code',monospace}
 .obs-event-icon{color:var(--blue-hi);text-align:center}
-.obs-event-body{min-width:0}
-.obs-event-tool{color:var(--text-hi);font:600 12px 'Fira Code',monospace}
-.obs-event-summary{color:var(--text-lo);font-size:12px;overflow-wrap:anywhere}
+.obs-event-tool{color:var(--text-hi);font:600 12px 'Fira Code',monospace;overflow-wrap:anywhere}
+.obs-event-summary{
+  color:var(--text-lo);font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden
+}
+.obs-event-summary.is-expandable{cursor:pointer}
+.obs-event-summary.is-expandable:hover{color:var(--text-md)}
+.obs-event-summary.is-expanded{display:block;overflow:visible}
+.obs-event-row.is-result .obs-event-icon{color:var(--text-dim)}
 .obs-event-row.is-error .obs-event-icon,.obs-event-row.is-error .obs-event-tool{color:var(--red-hi)}
+.obs-event-running{
+  color:var(--text-lo);font:12px 'Fira Code',monospace;padding:8px 0 4px 92px
+}
+.obs-event-running-dot{display:inline-block;color:var(--blue-hi);animation:obs-pulse 1.2s ease-in-out infinite}
+@keyframes obs-pulse{0%,100%{opacity:.3}50%{opacity:1}}
 
 /* ── Interaction detail drawer ────────────────────────── */
 .obs-drawer-overlay{
@@ -2674,6 +2688,7 @@ applySidebarCollapseState();
 // ── Observability handlers (textContent + createElement only) ──
 let obsPollHandle=null;
 let interactionEventSource=null;
+let activeInteractionId=null;
 
 function fmtTime(iso){
   if(!iso)return '';
@@ -2818,6 +2833,7 @@ function makeDetailSection(label,content){
 
 async function selectInteractionDetail(id){
   stopInteractionEvents();
+  activeInteractionId=id;
   try{
     const results=await Promise.all([
       api('/admin/interactions/'+id),
@@ -2833,18 +2849,26 @@ async function selectInteractionDetail(id){
 
     const pane=document.createElement('div');
     pane.appendChild(makeDetailSection('PROMPT',it.prompt));
-    pane.appendChild(makeDetailSection('RESPONSE',it.response||'(no response)'));
+    const statusSection=makeDetailSection('STATUS',it.status);
+    const responseSection=makeDetailSection('RESPONSE',it.response||'(no response)');
+    const statusContent=statusSection.querySelector('.obs-detail-content');
+    const responseContent=responseSection.querySelector('.obs-detail-content');
+    pane.appendChild(statusSection);
+    pane.appendChild(responseSection);
     if(it.error_message)pane.appendChild(makeDetailSection('ERROR',it.error_message));
-    pane.appendChild(makeDetailSection('META',
-      'request_id: '+it.request_id+'\n'+
-      'session_event: '+(it.session_event||'')+'\n'+
-      'streamed: '+it.streamed+'\n'+
-      'received_at: '+it.received_at+'\n'+
-      'completed_at: '+(it.completed_at||'')+'\n'+
-      'duration_ms: '+(it.duration_ms||'')+'\n'+
-      'tokens: '+(it.tokens_source==='estimated'?'~':'')+
-        (it.tokens_in||0)+' in / '+(it.tokens_out||0)+' out'
-    ));
+    function formatMeta(detail){
+      return 'request_id: '+detail.request_id+'\n'+
+        'session_event: '+(detail.session_event||'')+'\n'+
+        'streamed: '+detail.streamed+'\n'+
+        'received_at: '+detail.received_at+'\n'+
+        'completed_at: '+(detail.completed_at||'')+'\n'+
+        'duration_ms: '+(detail.duration_ms||'')+'\n'+
+        'tokens: '+(detail.tokens_source==='estimated'?'~':'')+
+          (detail.tokens_in||0)+' in / '+(detail.tokens_out||0)+' out';
+    }
+    const metaSection=makeDetailSection('META',formatMeta(it));
+    const metaContent=metaSection.querySelector('.obs-detail-content');
+    pane.appendChild(metaSection);
     const timelineSection=document.createElement('div');
     timelineSection.className='obs-detail-section';
     const timelineLabel=document.createElement('div');
@@ -2855,42 +2879,113 @@ async function selectInteractionDetail(id){
 
     const seen=new Set();
     let lastSeq=-1;
+    let runningIndicator=null;
+    let detailFinalized=false;
+    function isNearTimelineEnd(){
+      return timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<=40;
+    }
+    function followTimeline(){
+      timeline.scrollTop=timeline.scrollHeight;
+    }
+    function markExpandable(summary){
+      requestAnimationFrame(function(){
+        if(summary.scrollHeight>summary.clientHeight+1){
+          summary.classList.add('is-expandable');
+        }
+      });
+    }
     function appendEvent(ev){
       if(seen.has(ev.seq))return;
+      const shouldFollow=isNearTimelineEnd();
       seen.add(ev.seq);lastSeq=Math.max(lastSeq,ev.seq);
       const row=document.createElement('div');
-      row.className='obs-event-row'+(ev.kind==='error'?' is-error':'');
+      row.className='obs-event-row'+
+        (ev.kind==='tool_result'?' is-result':'')+
+        (ev.kind==='error'?' is-error':'');
       const time=document.createElement('div');time.className='obs-event-time';
       time.textContent=ev.ts?new Date(ev.ts).toLocaleTimeString('ja-JP'):'';
       const icon=document.createElement('div');icon.className='obs-event-icon';
       icon.textContent=ev.kind==='tool_use'?'▶':ev.kind==='tool_result'?'✓':ev.kind==='error'?'✗':'•';
-      const eventBody=document.createElement('div');eventBody.className='obs-event-body';
       const tool=document.createElement('div');tool.className='obs-event-tool';
       tool.textContent=ev.tool_name||ev.kind;
       const summary=document.createElement('div');summary.className='obs-event-summary';
-      summary.textContent=ev.summary||'';
-      eventBody.appendChild(tool);eventBody.appendChild(summary);
-      row.appendChild(time);row.appendChild(icon);row.appendChild(eventBody);
-      timeline.appendChild(row);
+      summary.textContent=ev.summary||'';summary.title=ev.summary||'';
+      summary.addEventListener('click',function(){
+        if(!summary.classList.contains('is-expandable'))return;
+        summary.classList.toggle('is-expanded');
+      });
+      row.appendChild(time);row.appendChild(icon);row.appendChild(tool);row.appendChild(summary);
+      timeline.insertBefore(row,runningIndicator);
+      markExpandable(summary);
+      if(shouldFollow)followTimeline();
+    }
+    function addRunningIndicator(){
+      runningIndicator=document.createElement('div');
+      runningIndicator.className='obs-event-running';
+      const dot=document.createElement('span');dot.className='obs-event-running-dot';
+      dot.textContent='●';
+      runningIndicator.appendChild(dot);
+      runningIndicator.appendChild(document.createTextNode(' 実行中…'));
+      timeline.appendChild(runningIndicator);
+    }
+    function removeRunningIndicator(){
+      if(runningIndicator&&runningIndicator.parentNode){
+        runningIndicator.parentNode.removeChild(runningIndicator);
+      }
+      runningIndicator=null;
+    }
+    async function finalizeDetail(){
+      if(detailFinalized||activeInteractionId!==id)return;
+      try{
+        const finalDetail=await api('/admin/interactions/'+id);
+        if(activeInteractionId!==id)return;
+        if(finalDetail.status==='in_progress'){
+          subscribeInteractionEvents();
+          return;
+        }
+        detailFinalized=true;
+        stopInteractionEvents();
+        statusContent.textContent=finalDetail.status||'';
+        responseContent.textContent=finalDetail.response||'(no response)';
+        metaContent.textContent=formatMeta(finalDetail);
+        removeRunningIndicator();
+        if(document.getElementById('obs-recent').classList.contains('active')){
+          await loadInteractions();
+        }
+      }catch(e){showErr(e.message);}
+    }
+    function subscribeInteractionEvents(){
+      if(detailFinalized||activeInteractionId!==id)return;
+      stopInteractionEvents();
+      const source=new EventSource(
+        '/admin/interactions/'+id+'/events/stream?after_seq='+lastSeq
+      );
+      interactionEventSource=source;
+      source.addEventListener('activity',function(event){
+        appendEvent(JSON.parse(event.data));
+      });
+      source.onerror=function(){
+        source.close();
+        if(interactionEventSource===source)interactionEventSource=null;
+        finalizeDetail();
+      };
     }
     initialEvents.forEach(appendEvent);
+    if(it.status==='in_progress')addRunningIndicator();
     body.appendChild(pane);
+    requestAnimationFrame(followTimeline);
 
     document.getElementById('obs-drawer-overlay').classList.add('open');
     document.getElementById('obs-drawer').classList.add('open');
     if(it.status==='in_progress'){
-      interactionEventSource=new EventSource(
-        '/admin/interactions/'+id+'/events/stream?after_seq='+lastSeq
-      );
-      interactionEventSource.addEventListener('activity',function(event){
-        appendEvent(JSON.parse(event.data));
-      });
+      subscribeInteractionEvents();
     }
   }catch(e){showErr(e.message);}
 }
 
 function closeDrawer(){
   stopInteractionEvents();
+  activeInteractionId=null;
   document.getElementById('obs-drawer-overlay').classList.remove('open');
   document.getElementById('obs-drawer').classList.remove('open');
 }
