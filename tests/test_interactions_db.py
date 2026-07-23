@@ -44,6 +44,53 @@ async def test_init_db_creates_interactions_table():
 
 
 @pytest.mark.asyncio
+async def test_init_db_prunes_only_old_interaction_events():
+    """14 日超でも interaction は残し、期限切れ event だけを削除する。"""
+    state = {
+        "interactions": [{"id": 1, "age_days": 30}],
+        "interaction_events": [
+            {"id": 10, "interaction_id": 1, "age_days": 30},
+            {"id": 11, "interaction_id": 1, "age_days": 1},
+        ],
+    }
+
+    async def execute(sql):
+        normalized = " ".join(sql.split())
+        if normalized.startswith("DELETE FROM harness.interactions "):
+            state["interactions"].clear()
+            state["interaction_events"].clear()
+        elif normalized.startswith("DELETE FROM harness.interaction_events "):
+            state["interaction_events"] = [
+                event for event in state["interaction_events"] if event["age_days"] <= 14
+            ]
+
+    fake_conn = MagicMock()
+    fake_conn.execute = AsyncMock(side_effect=execute)
+    fake_pool = MagicMock()
+    fake_pool.acquire.return_value.__aenter__ = AsyncMock(return_value=fake_conn)
+    fake_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    with (
+        patch("harness.db.DATABASE_URL", "postgresql://fake/url"),
+        patch("harness.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
+    ):
+        await db.init_db()
+
+    assert state["interactions"] == [{"id": 1, "age_days": 30}]
+    assert state["interaction_events"] == [
+        {"id": 11, "interaction_id": 1, "age_days": 1}
+    ]
+    prune_sql = [
+        call.args[0]
+        for call in fake_conn.execute.await_args_list
+        if "DELETE FROM harness." in call.args[0]
+    ]
+    assert len(prune_sql) == 1
+    assert "DELETE FROM harness.interaction_events" in prune_sql[0]
+    assert "WHERE ts < NOW() - INTERVAL '14 days'" in prune_sql[0]
+
+
+@pytest.mark.asyncio
 async def test_record_event_swallows_db_failure():
     """event DB が不調でも runtime 応答側へ例外を返さない。"""
     fake_pool = MagicMock()

@@ -158,8 +158,8 @@ async def init_db() -> None:
                 WHERE deleted_at IS NULL
         """)
         await conn.execute("""
-            DELETE FROM harness.interactions
-            WHERE received_at < NOW() - INTERVAL '14 days'
+            DELETE FROM harness.interaction_events
+            WHERE ts < NOW() - INTERVAL '14 days'
         """)
     log.info("db.ready")
 
