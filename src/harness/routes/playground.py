@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ..auth import require_api_key, require_basic_auth
 from ..config import HarnessConfig, ModelPreset, get_config
+from ..runtime.base import RuntimeEvent
 from ..session import SDKConnectionError, get_or_resume_client, stream_claude
 
 router = APIRouter(
@@ -186,6 +187,8 @@ async def playground_chat(
             async for item in stream_claude(client, body.message):
                 if isinstance(item, tuple):
                     _, usage, _ = item
+                    continue
+                if isinstance(item, RuntimeEvent):
                     continue
                 yield _sse({"type": "text", "text": item})
             yield _sse({"type": "done", "usage": usage})

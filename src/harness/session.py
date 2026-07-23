@@ -25,7 +25,7 @@ from .config import ModelPreset, build_options, get_config
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .runtime.antigravity import build_antigravity_session
-from .runtime.base import RuntimeResult, RuntimeSession
+from .runtime.base import RuntimeEvent, RuntimeResult, RuntimeSession
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
@@ -334,6 +334,8 @@ async def stream_claude(client: RuntimeSession, prompt: str):
     async for item in client.stream(prompt):
         if isinstance(item, RuntimeResult):
             yield (None, item.usage, item.runtime_session_id)
+        elif isinstance(item, RuntimeEvent):
+            yield item
         else:
             yield item
 

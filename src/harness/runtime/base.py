@@ -8,6 +8,16 @@ from typing import Protocol, runtime_checkable
 
 
 @dataclass(slots=True)
+class RuntimeEvent:
+    """runtime 内の進捗を route 層へ伝える構造化イベント。"""
+
+    kind: str
+    tool_name: str | None = None
+    summary: str | None = None
+    payload: dict | None = None
+
+
+@dataclass(slots=True)
 class RuntimeResult:
     """provider 実行結果を route 層向けに正規化した値。"""
 
@@ -31,6 +41,6 @@ class RuntimeSession(Protocol):
         """非ストリーミング実行結果を正規化して返す。"""
         ...
 
-    def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
-        """テキスト chunk と最後の RuntimeResult を順に返す。"""
+    def stream(self, prompt: str) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        """テキスト chunk、進捗イベント、最後の実行結果を順に返す。"""
         ...

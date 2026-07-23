@@ -4,9 +4,15 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from claude_agent_sdk import AssistantMessage, TextBlock
+from claude_agent_sdk import (
+    AssistantMessage,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 
-from harness.runtime.base import RuntimeSession
+from harness.runtime.base import RuntimeEvent, RuntimeSession
 from harness.runtime.claude import ClaudeRuntimeSession
 from harness.session import ask_claude, stream_claude
 
@@ -93,6 +99,8 @@ async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
     async for item in stream_claude(runtime, "hi"):
         if isinstance(item, tuple):
             _, final_usage, final_session_id = item
+        elif isinstance(item, RuntimeEvent):
+            continue
         else:
             chunks.append(item)
     assert chunks == ["お", "答え"]
@@ -167,8 +175,69 @@ async def test_claude_stream_does_not_timeout_while_sse_client_is_slow():
     runtime = ClaudeRuntimeSession(client=fake_client, timeout_seconds=0.01)
     response = runtime.stream("hi")
 
-    assert await anext(response) == "A"
+    while isinstance(item := await anext(response), RuntimeEvent):
+        pass
+    assert item == "A"
     await asyncio.sleep(0.02)
-    assert await anext(response) == "B"
+    while isinstance(item := await anext(response), RuntimeEvent):
+        pass
+    assert item == "B"
     assert runtime.invalidated is False
     fake_client.disconnect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_claude_runtime_emits_structured_activity_events():
+    """tool use/result、text、turn を本文 chunk と独立した event に変換する。"""
+    async def fake_receive():
+        yield AssistantMessage(
+            content=[
+                TextBlock(text="確認します"),
+                ToolUseBlock(id="tool-1", name="Bash", input={"command": "pnpm -r test"}),
+            ],
+            model="sonnet",
+        )
+        yield UserMessage(
+            content=[
+                ToolResultBlock(
+                    tool_use_id="tool-1",
+                    content="all tests passed",
+                    is_error=False,
+                )
+            ]
+        )
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+
+    items = [item async for item in ClaudeRuntimeSession(client=fake_client).stream("test")]
+    events = [item for item in items if isinstance(item, RuntimeEvent)]
+
+    assert [event.kind for event in events] == ["turn", "text", "tool_use", "tool_result"]
+    assert events[0].payload == {"turn": 1}
+    assert events[2].tool_name == "Bash"
+    assert events[2].summary == '{"command": "pnpm -r test"}'
+    assert events[3].tool_name == "Bash"
+    assert events[3].payload["is_error"] is False
+    assert "確認します" in items
+
+
+@pytest.mark.asyncio
+async def test_runtime_event_summaries_are_single_line_and_truncated():
+    """event の summary と payload 断片は改行を除き 500 文字以内に制限する。"""
+    async def fake_receive():
+        yield AssistantMessage(
+            content=[ToolUseBlock(id="tool-1", name="Write", input={"content": "a\n" * 400})],
+            model="sonnet",
+        )
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+
+    items = [item async for item in ClaudeRuntimeSession(client=fake_client).stream("test")]
+    event = next(item for item in items if isinstance(item, RuntimeEvent) and item.kind == "tool_use")
+    assert len(event.summary) <= 500
+    assert "\n" not in event.summary
+    assert len(event.payload["input"]) <= 500
