@@ -87,6 +87,20 @@ async def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_interactions_source
                 ON harness.interactions (source, received_at DESC);
 
+            CREATE TABLE IF NOT EXISTS harness.interaction_events (
+                id             BIGSERIAL PRIMARY KEY,
+                interaction_id BIGINT NOT NULL
+                               REFERENCES harness.interactions(id) ON DELETE CASCADE,
+                seq            INT NOT NULL,
+                ts             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                kind           TEXT NOT NULL,
+                tool_name      TEXT,
+                summary        TEXT,
+                payload        JSONB
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_interaction_events_interaction_seq
+                ON harness.interaction_events (interaction_id, seq);
+
             -- NOTE: must stay in sync with src/harness/session_store.py PostgresSessionStore.create_schema
             CREATE TABLE IF NOT EXISTS harness.claude_session_store (
                 project_key  TEXT NOT NULL,
@@ -142,6 +156,10 @@ async def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_interactions_visible_session
                 ON harness.interactions (conversation_key, claude_session_id, received_at DESC)
                 WHERE deleted_at IS NULL
+        """)
+        await conn.execute("""
+            DELETE FROM harness.interactions
+            WHERE received_at < NOW() - INTERVAL '14 days'
         """)
     log.info("db.ready")
 

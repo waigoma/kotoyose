@@ -60,6 +60,98 @@ def test_get_interaction_detail_404():
     assert res.status_code == 404
 
 
+def test_get_interaction_events_passes_after_seq():
+    """admin JSON API は after_seq より後の公開 event fields を返す。"""
+    row = {
+        "seq": 4,
+        "ts": "2026-07-23T10:00:00+00:00",
+        "kind": "tool_use",
+        "tool_name": "Bash",
+        "summary": "pytest",
+        "payload": {"secret": "not exposed"},
+    }
+    with (
+        patch(
+            "harness.routes.observability.get_interaction",
+            new=AsyncMock(return_value={"id": 7, "status": "completed"}),
+        ),
+        patch(
+            "harness.routes.observability.list_interaction_events",
+            new=AsyncMock(return_value=[row]),
+        ) as list_events,
+    ):
+        res = client.get("/admin/interactions/7/events?after_seq=3")
+
+    assert res.status_code == 200
+    assert res.json()["items"] == [{
+        "seq": 4,
+        "ts": "2026-07-23T10:00:00+00:00",
+        "kind": "tool_use",
+        "tool_name": "Bash",
+        "summary": "pytest",
+    }]
+    list_events.assert_awaited_once_with(7, after_seq=3)
+
+
+def test_admin_interaction_events_stream_is_sse():
+    """admin live tail は activity event の SSE として返す。"""
+    rows = [{
+        "seq": 0,
+        "ts": "2026-07-23T10:00:00+00:00",
+        "kind": "turn",
+        "tool_name": None,
+        "summary": "Turn 1",
+    }]
+    with (
+        patch(
+            "harness.routes.observability.get_interaction",
+            new=AsyncMock(side_effect=[{"id": 7}, {"id": 7, "status": "completed"}, {"id": 7, "status": "completed"}]),
+        ),
+        patch(
+            "harness.routes.chat.list_interaction_events",
+            new=AsyncMock(side_effect=[rows, [], []]),
+        ),
+    ):
+        res = client.get("/admin/interactions/7/events/stream")
+
+    assert res.status_code == 200
+    assert "text/event-stream" in res.headers["content-type"]
+    assert "event: activity" in res.text
+    assert '"kind": "turn"' in res.text
+
+
+def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
+    """bearer 面は conversation key の対象 interaction を after_seq 付きで流す。"""
+    rows = [{
+        "seq": 6,
+        "ts": "2026-07-23T10:00:00+00:00",
+        "kind": "tool_result",
+        "tool_name": "Bash",
+        "summary": "ok: passed",
+    }]
+    with (
+        patch(
+            "harness.routes.chat.get_interaction_for_conversation",
+            new=AsyncMock(return_value={"id": 12, "status": "completed"}),
+        ) as target,
+        patch(
+            "harness.routes.chat.list_interaction_events",
+            new=AsyncMock(side_effect=[rows, [], []]),
+        ) as list_events,
+        patch(
+            "harness.routes.chat.get_interaction",
+            new=AsyncMock(return_value={"id": 12, "status": "completed"}),
+        ),
+    ):
+        res = client.get("/v1/conversations/taskhub:task:1:run:2/events/stream?after_seq=5")
+
+    assert res.status_code == 200
+    assert "event: activity" in res.text
+    assert '"seq": 6' in res.text
+    target.assert_awaited_once_with("taskhub:task:1:run:2")
+    assert list_events.await_args_list[0].kwargs == {"after_seq": 5}
+
+
 def test_get_sessions_envelope():
     with patch(
         "harness.routes.observability.list_sessions",

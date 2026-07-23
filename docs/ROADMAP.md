@@ -61,6 +61,7 @@ vision: |
 
 ## Phase 6: 監視・観測 (Subproject B)
 - [ ] Observability Layer (interactions ログの集計 / ダッシュボード)
+- [x] TaskHub session activity events (RuntimeEvent / SSE / admin timeline) ✅ 2026-07-23
 - [ ] Recent Requests UI のフィルタ強化 (preset / source / status)
 - [ ] エラー率 / token 消費の可視化
 

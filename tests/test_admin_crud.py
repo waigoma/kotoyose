@@ -1055,6 +1055,11 @@ def test_admin_ui_contains_observability_section(isolated_config):
     assert "Recent Requests" in body
     assert "loadInteractions" in body
     assert "/admin/interactions" in body
+    assert "EventSource" in body
+    assert "/events/stream" in body
+    assert "obs-timeline" in body
+    assert "event_count" in body
+    assert "fmtElapsed" in body
 
 
 def test_admin_ui_does_not_use_innerhtml(isolated_config):

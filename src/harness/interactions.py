@@ -11,6 +11,8 @@ DATABASE_URL 未設定の環境では全関数が no-op 相当 (record_received 
 
 from __future__ import annotations
 
+import json
+
 import structlog
 
 from . import db
@@ -154,17 +156,95 @@ async def backfill_conversation_key(interaction_id: int | None, conversation_key
         log.warning("interactions.backfill_conversation_key.failed", error=str(e))
 
 
+async def record_event(
+    interaction_id: int | None,
+    seq: int,
+    kind: str,
+    tool_name: str | None,
+    summary: str | None,
+    payload: dict | None,
+) -> None:
+    """構造化 runtime event を保存する。DB 障害は応答へ波及させない。"""
+    pool = _get_pool()
+    if pool is None or interaction_id is None:
+        return
+    try:
+        await pool.execute(
+            """
+            INSERT INTO harness.interaction_events
+                (interaction_id, seq, kind, tool_name, summary, payload)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+            ON CONFLICT (interaction_id, seq) DO NOTHING
+            """,
+            interaction_id,
+            seq,
+            kind,
+            tool_name,
+            summary[:500] if summary else None,
+            json.dumps(payload, ensure_ascii=False) if payload is not None else None,
+        )
+    except Exception as e:
+        log.warning(
+            "interactions.record_event.failed",
+            interaction_id=interaction_id,
+            seq=seq,
+            error=str(e),
+        )
+
+
+async def list_interaction_events(
+    interaction_id: int,
+    *,
+    after_seq: int = -1,
+) -> list[dict]:
+    """interaction のイベントを指定 seq より後から昇順で返す。"""
+    pool = _get_pool()
+    if pool is None:
+        return []
+    rows = await pool.fetch(
+        """
+        SELECT seq, ts, kind, tool_name, summary, payload
+        FROM harness.interaction_events
+        WHERE interaction_id = $1 AND seq > $2
+        ORDER BY seq ASC
+        """,
+        interaction_id,
+        after_seq,
+    )
+    return [dict(row) for row in rows]
+
+
+async def get_interaction_for_conversation(conversation_key: str) -> dict | None:
+    """会話キーの進行中 interaction、なければ最新 interaction を返す。"""
+    pool = _get_pool()
+    if pool is None:
+        return None
+    row = await pool.fetchrow(
+        """
+        SELECT id, status
+        FROM harness.interactions
+        WHERE conversation_key = $1
+          AND deleted_at IS NULL
+        ORDER BY (status = 'in_progress') DESC, received_at DESC
+        LIMIT 1
+        """,
+        conversation_key,
+    )
+    return dict(row) if row else None
+
+
 # ── クエリ系 (admin API 用) ─────────────────────────────────────
 
 
 _LIST_BASE_COLS = """
-    id, request_id, conversation_key, provider, runtime_session_id, claude_session_id, model, source,
-    received_at, completed_at, duration_ms,
-    prompt_chars, response_chars,
-    tokens_in, tokens_out, tokens_source,
-    streamed, session_event, status, error_message,
-    LEFT(prompt, 200) AS prompt_preview,
-    LEFT(COALESCE(response, ''), 200) AS response_preview
+    i.id, i.request_id, i.conversation_key, i.provider, i.runtime_session_id,
+    i.claude_session_id, i.model, i.source, i.received_at, i.completed_at,
+    i.duration_ms, i.prompt_chars, i.response_chars, i.tokens_in, i.tokens_out,
+    i.tokens_source, i.streamed, i.session_event, i.status, i.error_message,
+    LEFT(i.prompt, 200) AS prompt_preview,
+    LEFT(COALESCE(i.response, ''), 200) AS response_preview,
+    COALESCE(activity.event_count, 0) AS event_count,
+    activity.latest_kind, activity.latest_tool_name, activity.latest_summary
 """
 
 
@@ -208,7 +288,18 @@ async def list_interactions(
 
     list_sql = f"""
         SELECT {_LIST_BASE_COLS}
-        FROM harness.interactions
+        FROM harness.interactions i
+        LEFT JOIN LATERAL (
+            SELECT
+                COUNT(*) OVER () AS event_count,
+                e.kind AS latest_kind,
+                e.tool_name AS latest_tool_name,
+                e.summary AS latest_summary
+            FROM harness.interaction_events e
+            WHERE e.interaction_id = i.id
+            ORDER BY e.seq DESC
+            LIMIT 1
+        ) activity ON TRUE
         {where_sql}
         ORDER BY received_at DESC
         LIMIT {int(limit)} OFFSET {int(offset)}

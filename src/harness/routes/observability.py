@@ -10,15 +10,18 @@ GET  /admin/stats                      24h / 7d 集計
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from ..auth import require_basic_auth
 from ..interactions import (
     compute_stats,
     get_interaction,
     get_session_turns,
+    list_interaction_events,
     list_interactions,
     list_sessions,
 )
+from .chat import _activity_data, _activity_stream
 
 log = structlog.get_logger()
 
@@ -61,6 +64,38 @@ async def get_interaction_detail(interaction_id: int) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
     return row
+
+
+@router.get("/interactions/{interaction_id}/events")
+async def get_interaction_events(
+    interaction_id: int,
+    after_seq: int = Query(-1, ge=-1),
+) -> dict:
+    """interaction の蓄積済み activity event を返す。"""
+    if await get_interaction(interaction_id) is None:
+        raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
+    rows = await list_interaction_events(interaction_id, after_seq=after_seq)
+    return {"items": [_activity_data(row) for row in rows]}
+
+
+@router.get("/interactions/{interaction_id}/events/stream")
+async def stream_interaction_events(
+    interaction_id: int,
+    after_seq: int = Query(-1, ge=-1),
+):
+    """interaction の activity event を SSE で live tail する。"""
+    interaction = await get_interaction(interaction_id)
+    if interaction is None:
+        raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
+    return StreamingResponse(
+        _activity_stream(
+            interaction_id,
+            after_seq,
+            live=interaction.get("status") == "in_progress",
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get(

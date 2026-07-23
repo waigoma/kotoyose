@@ -7,6 +7,8 @@
 どちらのパスも get_or_resume_client(lookup_key, model) に統合されている。
 """
 
+import asyncio
+import json
 import os
 import time
 import uuid
@@ -22,7 +24,16 @@ from ..conversation_key import (
     derive_storage_key,
 )
 from ..db import upsert_session
-from ..interactions import backfill_conversation_key, record_completed, record_failed, record_received
+from ..interactions import (
+    backfill_conversation_key,
+    get_interaction,
+    get_interaction_for_conversation,
+    list_interaction_events,
+    record_completed,
+    record_event,
+    record_failed,
+    record_received,
+)
 from ..models import (
     ChatCompletionChoice,
     ChatCompletionChunk,
@@ -35,6 +46,7 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
+from ..runtime.base import RuntimeEvent
 from ..session import (
     SDKConnectionError,
     ask_claude,
@@ -48,6 +60,99 @@ from ..session import (
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 log = structlog.get_logger()
+_EVENT_LIMIT = 5000
+_event_writer_tasks: set[asyncio.Task] = set()
+
+
+def _start_event_writer(interaction_id: int | None):
+    """interaction ごとのイベントを seq 順に fire-and-forget で保存する。"""
+    queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
+
+    async def _write() -> None:
+        seq = 0
+        truncated = False
+        while (event := await queue.get()) is not None:
+            if seq < _EVENT_LIMIT - 1:
+                await record_event(
+                    interaction_id,
+                    seq,
+                    event.kind,
+                    event.tool_name,
+                    event.summary,
+                    event.payload,
+                )
+                seq += 1
+            elif not truncated:
+                truncated = True
+                await record_event(
+                    interaction_id,
+                    seq,
+                    "error",
+                    None,
+                    f"activity event limit reached ({_EVENT_LIMIT})",
+                    {"limit": _EVENT_LIMIT},
+                )
+                seq += 1
+
+    task = asyncio.create_task(_write())
+    _event_writer_tasks.add(task)
+    def _finished(done: asyncio.Task) -> None:
+        _event_writer_tasks.discard(done)
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(_finished)
+    return queue
+
+
+def _activity_data(row: dict) -> dict:
+    """SSE 公開フィールドだけを JSON 化可能な形へ整える。"""
+    ts = row.get("ts")
+    return {
+        "seq": row["seq"],
+        "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
+        "kind": row["kind"],
+        "tool_name": row.get("tool_name"),
+        "summary": row.get("summary"),
+    }
+
+
+async def _activity_stream(interaction_id: int, after_seq: int, *, live: bool = True):
+    """蓄積済みイベントを流し、進行中なら完了まで live tail する。"""
+    cursor = after_seq
+    terminal_empty_polls = 0
+    while True:
+        rows = await list_interaction_events(interaction_id, after_seq=cursor)
+        for row in rows:
+            cursor = max(cursor, row["seq"])
+            yield "event: activity\ndata: " + json.dumps(
+                _activity_data(row), ensure_ascii=False
+            ) + "\n\n"
+        if not live:
+            return
+        interaction = await get_interaction(interaction_id)
+        if interaction is None or interaction.get("status") != "in_progress":
+            terminal_empty_polls = terminal_empty_polls + 1 if not rows else 0
+            if terminal_empty_polls >= 2:
+                return
+        await asyncio.sleep(0.25)
+
+
+@router.get("/v1/conversations/{conversation_key}/events/stream")
+async def stream_conversation_events(conversation_key: str, after_seq: int = -1):
+    """進行中、または最新の interaction activity を SSE で返す。"""
+    interaction = await get_interaction_for_conversation(conversation_key)
+    if interaction is None:
+        return StreamingResponse(iter(()), media_type="text/event-stream")
+    return StreamingResponse(
+        _activity_stream(
+            interaction["id"],
+            after_seq,
+            live=interaction.get("status") == "in_progress",
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post(
@@ -279,6 +384,7 @@ async def chat_completions(
     if req.stream:
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
+        event_queue = _start_event_writer(interaction_id)
 
         async def _sse():
             first = ChatCompletionChunk(
@@ -296,10 +402,15 @@ async def chat_completions(
             full: list[str] = []
             usage: dict | None = None
             runtime_session_id: str | None = None
+            runtime_error_emitted = False
             try:
                 async for item in stream_claude(client, latest_prompt):
                     if isinstance(item, tuple):
                         _, usage, runtime_session_id = item
+                        continue
+                    if isinstance(item, RuntimeEvent):
+                        runtime_error_emitted = runtime_error_emitted or item.kind == "error"
+                        event_queue.put_nowait(item)
                         continue
                     text = item
                     full.append(text)
@@ -316,6 +427,8 @@ async def chat_completions(
                     yield f"data: {chunk.model_dump_json()}\n\n"
             except Exception as e:
                 log.error("sdk.error", error=str(e))
+                if not runtime_error_emitted:
+                    event_queue.put_nowait(RuntimeEvent(kind="error", summary=str(e)[:500]))
                 await record_failed(interaction_id, str(e))
                 err_chunk = ChatCompletionChunk(
                     id=chunk_id,
@@ -331,6 +444,8 @@ async def chat_completions(
                 yield f"data: {err_chunk.model_dump_json()}\n\n"
                 yield "data: [DONE]\n\n"
                 return
+            finally:
+                event_queue.put_nowait(None)
 
             final = ChatCompletionChunk(
                 id=chunk_id,

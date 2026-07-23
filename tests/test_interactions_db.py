@@ -38,6 +38,39 @@ async def test_init_db_creates_interactions_table():
     assert "status" in sql_executed
     # インデックス DDL も実行されること
     assert "idx_interactions_received_at" in sql_executed
+    assert "harness.interaction_events" in sql_executed
+    assert "idx_interaction_events_interaction_seq" in sql_executed
+    assert "INTERVAL '14 days'" in sql_executed
+
+
+@pytest.mark.asyncio
+async def test_record_event_swallows_db_failure():
+    """event DB が不調でも runtime 応答側へ例外を返さない。"""
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(side_effect=RuntimeError("event table missing"))
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.record_event(42, 0, "tool_use", "Bash", "pytest", {})
+
+
+@pytest.mark.asyncio
+async def test_list_interaction_events_applies_after_seq():
+    """蓄積取得は after_seq を SQL へ渡し、seq 昇順を保証する。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[{"seq": 3, "kind": "text"}])
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        rows = await interactions.list_interaction_events(42, after_seq=2)
+
+    assert rows == [{"seq": 3, "kind": "text"}]
+    sql, interaction_id, after_seq = fake_pool.fetch.await_args.args
+    assert "seq > $2" in sql
+    assert "ORDER BY seq ASC" in sql
+    assert (interaction_id, after_seq) == (42, 2)
 
 
 @pytest.mark.asyncio

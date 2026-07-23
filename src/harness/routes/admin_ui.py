@@ -604,6 +604,14 @@ textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow
   white-space:pre-wrap;word-break:break-word;color:var(--text-hi);
   font-family:'Fira Code',monospace;font-size:12px;max-height:300px;overflow-y:auto
 }
+.obs-timeline{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.obs-event-row{display:grid;grid-template-columns:84px 24px minmax(0,1fr);gap:8px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)}
+.obs-event-time{color:var(--text-dim);font:11px 'Fira Code',monospace}
+.obs-event-icon{color:var(--blue-hi);text-align:center}
+.obs-event-body{min-width:0}
+.obs-event-tool{color:var(--text-hi);font:600 12px 'Fira Code',monospace}
+.obs-event-summary{color:var(--text-lo);font-size:12px;overflow-wrap:anywhere}
+.obs-event-row.is-error .obs-event-icon,.obs-event-row.is-error .obs-event-tool{color:var(--red-hi)}
 
 /* ── Interaction detail drawer ────────────────────────── */
 .obs-drawer-overlay{
@@ -2665,6 +2673,7 @@ applySidebarCollapseState();
 
 // ── Observability handlers (textContent + createElement only) ──
 let obsPollHandle=null;
+let interactionEventSource=null;
 
 function fmtTime(iso){
   if(!iso)return '';
@@ -2675,6 +2684,12 @@ function fmtTime(iso){
   if(diffSec<3600)return Math.floor(diffSec/60)+'m ago';
   if(diffSec<86400)return Math.floor(diffSec/3600)+'h ago';
   return d.toLocaleString('ja-JP');
+}
+function fmtElapsed(ms){
+  const sec=Math.max(0,Math.floor(ms/1000));
+  if(sec<60)return sec+'s';
+  if(sec<3600)return Math.floor(sec/60)+'m '+(sec%60)+'s';
+  return Math.floor(sec/3600)+'h '+Math.floor((sec%3600)/60)+'m';
 }
 function statusClass(s){
   if(s==='completed')return 'obs-status-ok';
@@ -2699,6 +2714,9 @@ function clearActive(){
 
 function stopObsPoll(){
   if(obsPollHandle){clearInterval(obsPollHandle);obsPollHandle=null;}
+}
+function stopInteractionEvents(){
+  if(interactionEventSource){interactionEventSource.close();interactionEventSource=null;}
 }
 
 function makeHeaderRow(labels){
@@ -2734,7 +2752,7 @@ function renderInteractions(items){
   tbl.className='obs-table';
 
   const thead=document.createElement('thead');
-  thead.appendChild(makeHeaderRow(['Time','Source','Model','Status','Prompt','Tokens','Duration']));
+  thead.appendChild(makeHeaderRow(['Time','Source','Model','Status','Prompt','Activity','Tokens','Duration']));
   tbl.appendChild(thead);
 
   const body=document.createElement('tbody');
@@ -2762,6 +2780,16 @@ function renderInteractions(items){
     const tdPrompt=document.createElement('td');
     tdPrompt.textContent=(it.prompt_preview||'').slice(0,80);tr.appendChild(tdPrompt);
 
+    const tdActivity=document.createElement('td');
+    if(it.status==='in_progress'){
+      const activity=[
+        (it.event_count||0)+' events',
+        it.latest_tool_name?it.latest_tool_name+': '+(it.latest_summary||''):(it.latest_summary||'')
+      ].filter(Boolean);
+      tdActivity.textContent=activity.join(' · ');
+    }
+    tr.appendChild(tdActivity);
+
     const tdTok=document.createElement('td');tdTok.className='obs-cell-mono';
     const inT=it.tokens_in==null?'?':it.tokens_in;
     const outT=it.tokens_out==null?'?':it.tokens_out;
@@ -2769,7 +2797,10 @@ function renderInteractions(items){
     tdTok.textContent=prefix+inT+'/'+outT;tr.appendChild(tdTok);
 
     const tdDur=document.createElement('td');tdDur.className='obs-cell-mono';
-    tdDur.textContent=it.duration_ms==null?'':it.duration_ms+'ms';tr.appendChild(tdDur);
+    tdDur.textContent=it.status==='in_progress'
+      ?fmtElapsed(Date.now()-new Date(it.received_at).getTime())
+      :(it.duration_ms==null?'':fmtElapsed(it.duration_ms));
+    tr.appendChild(tdDur);
 
     body.appendChild(tr);
   });
@@ -2786,8 +2817,14 @@ function makeDetailSection(label,content){
 }
 
 async function selectInteractionDetail(id){
+  stopInteractionEvents();
   try{
-    const it=await api('/admin/interactions/'+id);
+    const results=await Promise.all([
+      api('/admin/interactions/'+id),
+      api('/admin/interactions/'+id+'/events')
+    ]);
+    const it=results[0];
+    const initialEvents=results[1].items||[];
     const body=document.getElementById('obs-drawer-body');
     const titleEl=document.getElementById('obs-drawer-title');
     if(!body||!titleEl)return;
@@ -2808,14 +2845,52 @@ async function selectInteractionDetail(id){
       'tokens: '+(it.tokens_source==='estimated'?'~':'')+
         (it.tokens_in||0)+' in / '+(it.tokens_out||0)+' out'
     ));
+    const timelineSection=document.createElement('div');
+    timelineSection.className='obs-detail-section';
+    const timelineLabel=document.createElement('div');
+    timelineLabel.className='obs-detail-label';timelineLabel.textContent='TIMELINE';
+    const timeline=document.createElement('div');timeline.className='obs-timeline';
+    timelineSection.appendChild(timelineLabel);timelineSection.appendChild(timeline);
+    pane.appendChild(timelineSection);
+
+    const seen=new Set();
+    let lastSeq=-1;
+    function appendEvent(ev){
+      if(seen.has(ev.seq))return;
+      seen.add(ev.seq);lastSeq=Math.max(lastSeq,ev.seq);
+      const row=document.createElement('div');
+      row.className='obs-event-row'+(ev.kind==='error'?' is-error':'');
+      const time=document.createElement('div');time.className='obs-event-time';
+      time.textContent=ev.ts?new Date(ev.ts).toLocaleTimeString('ja-JP'):'';
+      const icon=document.createElement('div');icon.className='obs-event-icon';
+      icon.textContent=ev.kind==='tool_use'?'▶':ev.kind==='tool_result'?'✓':ev.kind==='error'?'✗':'•';
+      const eventBody=document.createElement('div');eventBody.className='obs-event-body';
+      const tool=document.createElement('div');tool.className='obs-event-tool';
+      tool.textContent=ev.tool_name||ev.kind;
+      const summary=document.createElement('div');summary.className='obs-event-summary';
+      summary.textContent=ev.summary||'';
+      eventBody.appendChild(tool);eventBody.appendChild(summary);
+      row.appendChild(time);row.appendChild(icon);row.appendChild(eventBody);
+      timeline.appendChild(row);
+    }
+    initialEvents.forEach(appendEvent);
     body.appendChild(pane);
 
     document.getElementById('obs-drawer-overlay').classList.add('open');
     document.getElementById('obs-drawer').classList.add('open');
+    if(it.status==='in_progress'){
+      interactionEventSource=new EventSource(
+        '/admin/interactions/'+id+'/events/stream?after_seq='+lastSeq
+      );
+      interactionEventSource.addEventListener('activity',function(event){
+        appendEvent(JSON.parse(event.data));
+      });
+    }
   }catch(e){showErr(e.message);}
 }
 
 function closeDrawer(){
+  stopInteractionEvents();
   document.getElementById('obs-drawer-overlay').classList.remove('open');
   document.getElementById('obs-drawer').classList.remove('open');
 }
