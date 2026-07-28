@@ -44,7 +44,11 @@ run_step() {
     sync-deps) echo "==> pip install -e ."
                "$REPO_ROOT/.venv/bin/python" -m pip install -e . || return 1 ;;
     restart)   echo "==> restart $SERVICE_UNIT"
-               systemctl restart --no-block "$SERVICE_UNIT" || return 1 ;;
+               # --no-block にしない: ジョブ投入だけで返ると、再起動後に
+               # サービスが起動失敗しても終了コード 0 になり、UI が偽の成功を
+               # 表示する。巻き添えは deploy 専用の独立 cgroup が防いでいるため、
+               # ブロッキングで待っても deadlock は起きない。
+               systemctl restart "$SERVICE_UNIT" || return 1 ;;
     *)         echo "不明な工程: $step" >&2; return 1 ;;
   esac
 }
@@ -69,7 +73,7 @@ main() {
   local before after changed
   before="$(git rev-parse HEAD)"
   if ! git pull --ff-only; then
-    echo "git pull --ff-only に失敗しました (履歴が分岐している可能性があります)。" >&2
+    echo "git pull --ff-only に失敗しました (upstream が設定されていないか、履歴が分岐している可能性があります)。" >&2
     exit 2
   fi
   after="$(git rev-parse HEAD)"
