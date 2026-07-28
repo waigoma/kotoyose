@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+#
+# scripts/deploy.sh
+#
+# git pull → 依存の再同期 (必要時のみ) → サービス再起動。
+#
+#   ./scripts/deploy.sh            差分があるときだけ再起動する
+#   ./scripts/deploy.sh --force    差分がなくても再起動する
+#   ./scripts/deploy.sh --dry-run  実行せず、行う工程だけを表示する
+#
+# 依存同期に uv ではなく pip を使うのは、実機の .venv が python -m venv +
+# pip の editable 導入で構成されており、unit の ExecStart が
+# .venv/bin/uvicorn を直接指しているため。
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVICE_UNIT="harness.service"
+
+plan_steps() {
+  local changed="$1"
+  local force="${2:-0}"
+
+  if [[ -z "$changed" && "$force" != "1" ]]; then
+    echo "no-change"
+    return
+  fi
+
+  if grep -qE '^(pyproject\.toml|uv\.lock)$' <<<"$changed"; then
+    echo "sync-deps"
+  fi
+  echo "restart"
+}
+
+# 1 工程を実行する。失敗したら 1 を返す。
+#
+# set -e はコマンド自身の終了コードでスクリプトを抜けるため、そのままでは
+# systemctl の 5 などが外へ漏れ、「1 = 実行時失敗」という約束が破れる。
+# ここで 1 に揃える。
+run_step() {
+  local step="$1"
+  case "$step" in
+    no-change) echo "変更はありません。再起動しません。" ;;
+    sync-deps) echo "==> pip install -e ."
+               "$REPO_ROOT/.venv/bin/python" -m pip install -e . || return 1 ;;
+    restart)   echo "==> restart $SERVICE_UNIT"
+               systemctl restart --no-block "$SERVICE_UNIT" || return 1 ;;
+    *)         echo "不明な工程: $step" >&2; return 1 ;;
+  esac
+}
+
+main() {
+  local force=0 dry=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --force) force=1 ;;
+      --dry-run) dry=1 ;;
+      *) echo "不明なオプション: $arg" >&2; exit 2 ;;
+    esac
+  done
+
+  cd "$REPO_ROOT"
+
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "作業ツリーに未コミットの変更があります。中止します。" >&2
+    exit 2
+  fi
+
+  local before after changed
+  before="$(git rev-parse HEAD)"
+  if ! git pull --ff-only; then
+    echo "git pull --ff-only に失敗しました (履歴が分岐している可能性があります)。" >&2
+    exit 2
+  fi
+  after="$(git rev-parse HEAD)"
+
+  if [[ "$before" == "$after" ]]; then
+    changed=""
+  else
+    changed="$(git diff --name-only "$before".."$after")"
+  fi
+
+  local steps step
+  steps="$(plan_steps "$changed" "$force")"
+
+  if [[ "$dry" == "1" ]]; then
+    echo "$steps"
+    return 0
+  fi
+
+  while IFS= read -r step; do
+    run_step "$step" || exit 1
+  done <<<"$steps"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi
