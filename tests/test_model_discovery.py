@@ -199,6 +199,11 @@ async def test_discover_models_nonzero_exit_is_warning(monkeypatch):
     assert result["error_code"] == "nonzero_exit"
 
 
+def test_claude_bundled_catalog_includes_current_opus_model():
+    """Claude の bundled catalog に公式の Opus 5 model ID を含める。"""
+    assert "claude-opus-5" in BUNDLED_CATALOGS["claude"]
+
+
 def test_provider_models_endpoint_returns_bundled_catalog_for_gemini():
     """一覧手段を持たない gemini は常に保守的な bundled catalog を返す。"""
     response = client.get("/admin/providers/gemini/models")
