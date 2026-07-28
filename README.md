@@ -64,7 +64,7 @@ mkdir -p ~/harness-workspace
 リリース時の手順:
 
 1. `psql "$DATABASE_URL" -f scripts/migrate_session_store.sql`
-2. harness.service を再起動
+2. `./scripts/deploy.sh` で `harness.service` を再起動する (sudo 不要。詳細は [docs/runbooks/systemd-deploy.md](./docs/runbooks/systemd-deploy.md))
 
 進行中の会話は次のリクエストで新規セッションとして再開されます。
 admin-ui の過去ログ (`harness.interactions`) は影響を受けません。
@@ -97,6 +97,10 @@ uvicorn harness.app:app --host 0.0.0.0 --port 8000 --reload
 ```bash
 bash dev.sh
 ```
+
+## デプロイ (本番運用)
+
+本番運用は systemd で常駐させます。初回セットアップは `./scripts/install.sh`、日々の更新は `./scripts/deploy.sh` (sudo 不要) です。手順の詳細は [docs/runbooks/systemd-deploy.md](./docs/runbooks/systemd-deploy.md) を参照してください。
 
 ## 設定 (config.yml)
 
