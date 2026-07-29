@@ -9,7 +9,9 @@ Description=Deploy Agent Harness Server (git pull + restart)
 Type=oneshot
 User=__DEPLOY_USER__
 WorkingDirectory=__REPO_ROOT__
-Environment=PATH=__DEPLOY_HOME__/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/snap/bin
+# install.sh が組み立てた PATH を harness.service と同じ値で埋める。
+# 片方だけ違うと、同じ工程が起動元によって成否を変える罠になる。
+Environment=PATH=__SERVICE_PATH__
 ExecStart=__REPO_ROOT__/scripts/deploy.sh
 StandardOutput=journal
 StandardError=journal
