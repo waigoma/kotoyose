@@ -104,90 +104,106 @@ bash dev.sh
 
 ## 設定 (config.yml)
 
-`config.yml` でモデルごとのプリセットを定義します。`/v1/models` が返すモデル一覧はこのファイルで決まります。
-`provider` で利用する runtime を選択できます。未指定の既存 preset は `claude` として扱われます。
+`config.yml` でモデルごとの preset を定義します。`models` のキーがそのまま `/v1/models` が返すモデル名になります。
 
-Provider の認証情報は Admin UI の `Settings > Provider Credentials` から保存できます。優先順位は `config.yml` の `settings`、環境変数、Claude の OAuth (`~/.claude/.credentials.json`) の順です。secret は取得 API で設定有無と末尾 4 文字だけを返し、UI からは write-only です。
+このファイルは gitignore 対象で、認証トークンが平文で同居します。`config.example.yml` をコピーして作成してください。
+
+```bash
+cp config.example.yml config.yml
+```
+
+### トップレベル 8 セクション
+
+| セクション | 役割 |
+|---|---|
+| `models` | preset の実体。キーが公開モデル名になる |
+| `defaults` | `models` に**無い**モデル名が来たときの fallback preset |
+| `mcps` | 共有 MCP server 定義。`mcp_refs` で参照 |
+| `prompt_files` | 共有 system prompt file。`prompt_file_refs` で参照 |
+| `skill_definitions` | 共有 Skill 定義。`skill_refs` で参照 |
+| `agent_definitions` | 共有 subagent 定義。`agent_refs` で参照 |
+| `runtime_models` | provider + model + 接続先の組。`runtime_ref` で参照 |
+| `settings` | provider 認証情報。Admin UI の Settings 画面が書き込む |
+
+共有リソースは `*_refs` に**記載した順**で合成され、preset 内の inline 設定が最後に勝ちます。
+
+> **`defaults` は継承機構ではありません。**
+> `models` に載っている preset は `defaults` の値を一切受け取らず、書かなかったキーは
+> クラス既定値になります。preset に必要な値は 1 つ残らずその preset 自身へ書いてください。
+
+### 最小例
 
 ```yaml
-defaults:
-  provider: claude
-  bare: true                      # CLAUDE.md/MCP/skills の自動検出を無効化
-  cwd: ~/harness-workspace        # Claude の作業ディレクトリ
-  deny: []                        # 拒否するツールパターン
-  prompt_file_refs: []            # システムプロンプトに追記する named prompt file
-  mcp_servers: {}                 # MCP サーバー設定
-
-settings:
-  cursor_api_key: "..."           # Cursor SDK 認証 (環境変数 CURSOR_API_KEY より優先)
-  anthropic_auth_token: "..."     # Claude 認証 (ANTHROPIC_AUTH_TOKEN より優先)
-  anthropic_base_url: "https://proxy.example/v1"  # Claude endpoint (任意)
+mcps:
+  example-mcp:
+    description: HTTP 型 MCP の例
+    server:
+      type: http
+      url: "http://127.0.0.1:9000/mcp/"
+      headers:
+        Authorization: "Bearer <YOUR_MCP_TOKEN>"
 
 models:
   harness-chat:
     provider: claude
-    model: claude-sonnet-5        # Claude モデル ID
-    cwd: ~/harness-workspace
+    model: claude-sonnet-5
+    cwd: ~/harness-workspace        # 省略すると ~ が未展開のまま渡るため必ず明示する
+    bare: true                      # CLAUDE.md / MCP / skills の自動検出を無効化
+    permission_mode: bypassPermissions
     deny:
       - "Bash(rm -rf*)"
-      - "Bash(curl*)"
-    mcp_servers:
-      mem0:
-        type: http
-        url: "http://mem0-host:3001/mcp"
+    mcp_refs: [example-mcp]
 
   codex-coding:
     provider: codex
     model: gpt-5.1-codex
     cwd: ~/harness-workspace
     allow_cwd_override: true
+    cwd_allowed_roots: [~/harness-workspace]   # allow_cwd_override とセットで必須
     codex:
       sandbox: workspace-write
-      skip_git_repo_check: false
-
-  cursor-coding:
-    provider: cursor
-    model: gpt-5.1
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cursor:
-      output_format: stream-json
-      stream_partial_output: true
-      force: false
-
-  gemini-coding:
-    provider: gemini
-    model: gemini-2.5-flash
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    gemini:
-      output_format: stream-json
-      skip_trust: true
-      approval_mode: plan
-
-  antigravity-coding:
-    provider: antigravity
-    model: "Gemini 3.5 Flash (High)"
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    antigravity:
-      print_timeout: 5m0s
-      dangerously_skip_permissions: false
-      sandbox: false
+      codex_bin: ~/.local/bin/codex
 ```
 
-`provider: codex` はローカルの `codex exec --json` を subprocess で呼び出します。
-PATH 上に `codex` CLI があり、ChatGPT 認証済みであることが前提です。
-`provider: cursor` はローカルの `cursor-agent -p --output-format stream-json --workspace <cwd>` を subprocess で呼び出します。
-PATH 上に `cursor-agent` CLI があり、Cursor 認証済みであることが前提です。
-`provider: gemini` はローカルの `gemini --prompt <prompt> --output-format stream-json` を subprocess で呼び出します。
-PATH 上に `gemini` CLI があり、Google / Gemini CLI 認証済みであることが前提です。
-headless 実行では workspace trust が必要なため、例では `gemini.skip_trust: true` を明示しています。
-`provider: antigravity` はローカルの `agy --print <prompt>` を subprocess で呼び出します。
-Google AI Pro / Ultra など個人サブスク枠では、Gemini CLI より Antigravity CLI の利用を推奨します。
-Antigravity CLI は現状 JSON stream 出力ではなく plain text 出力のため、streaming API では最終応答を 1 chunk として返します。
+provider 別の最小形 (`claude` / `codex` / `cursor` / `gemini` / `antigravity`) と参照機構の
+実演は [config.example.yml](./config.example.yml) にあります。
 
-変更後はサーバーを再起動するか、`POST /admin/reload` で即時反映できます。
+Task Hub / secretary / memory 系のように隔離・deny・認証ヘッダを作り込んだ実戦的な preset の形は
+[config.recipes.yml](./config.recipes.yml) に、秘密情報を伏せた状態でまとめてあります
+(`config.yml` は gitignore 対象のため、本番 preset の形を version 管理下に残す場所を兼ねています)。
+
+### 詳細ドキュメント
+
+キーの網羅的な仕様と、過去に踏まれた事故は skill 束の側にまとめてあります。
+
+| 知りたいこと | 読む先 |
+|---|---|
+| キーの意味・型・既定値・解決順序・起動時に落ちる不変条件の一覧 | [references/schema.md](./skills/harness-config-bundle/skills/harness-config/references/schema.md) |
+| 沈黙して間違う罠と過去の事故録 | [references/pitfalls.md](./skills/harness-config-bundle/skills/harness-config/references/pitfalls.md) |
+| skill 束の作り方 | [skills/README.md](./skills/README.md) |
+
+正本は `src/harness/config.py` です。ドキュメントと食い違ったら実装を信じてください。
+
+### 検証と反映
+
+`config.py` は import 時に設定を読み込んで全検証を走らせます。
+
+```bash
+HARNESS_CONFIG=config.yml .venv/bin/python -c "import harness.config as c; c.get_config()"
+```
+
+無言で終了すれば通過、`ValidationError` なら該当キーとともに理由が出ます。
+**検証を通してから** サーバーを再起動するか、`POST /admin/reload` で即時反映してください。
+設定だけの変更に再起動は不要です。
+
+### provider ごとの前提
+
+- `provider: codex` — ローカルの Codex を SDK 経由で呼びます。認証は `codex login` と共有 (`~/.codex/auth.json`)
+- `provider: cursor` — Cursor SDK の local agent を呼びます。**SDK 移行済み (2026-07-14) のため、CLI 時代の `output_format` / `stream_partial_output` / `force` / `command` / `args` / `resume_flag` は黙って無視されます**
+- `provider: gemini` — `gemini --output-format stream-json` を subprocess で呼びます。headless 実行には workspace trust が要るため `gemini.skip_trust: true` を明示してください
+- `provider: antigravity` — `agy --print` を subprocess で呼びます。Google AI Pro / Ultra など個人サブスク枠では Gemini CLI よりこちらを推奨します。plain text 出力のため、streaming API では最終応答を 1 chunk として返します
+
+Provider の認証情報は Admin UI の `Settings > Provider Credentials` からも保存できます。優先順位は `config.yml` の `settings`、環境変数、Claude の OAuth (`~/.claude/.credentials.json`) の順です。secret は取得 API で設定有無と末尾 4 文字だけを返し、UI からは write-only です。
 
 ## 環境変数 (.env)
 

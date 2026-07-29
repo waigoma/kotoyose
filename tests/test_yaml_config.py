@@ -1762,10 +1762,35 @@ def test_agents_none_when_not_configured(tmp_path):
 
 
 def test_config_example_loads_and_validates():
-    """コミット済み config.example.yml が HarnessConfig として検証を通る。"""
+    """コミット済み config.example.yml (最小スターター) が検証を通り、導線を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
     example = repo_root / "config.example.yml"
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(example)}):
+        config = _load_yaml_config()
+
+    # provider ごとの最小形が 1 つずつ揃っていること (README がここへ導いている)
+    assert {preset.provider for preset in config.models.values()} == {
+        "claude", "codex", "cursor", "gemini", "antigravity",
+    }
+
+    # 参照機構の実演 preset が 4 種の *_refs すべてを実際に解決できること
+    refs_demo = config.models["harness-with-refs"]
+    plugins, skills, mcp_servers = config.resolve_resources(refs_demo)
+    assert plugins and skills and mcp_servers
+    assert list(config.resolve_agents(refs_demo)) == ["researcher"]
+    assert config.resolve_prompt_files(refs_demo)
+
+    # cwd を省くと expand_cwd が走らず ~ が未展開のまま SDK へ渡る。
+    # 展開済み = 全 preset が cwd を明示している証左。
+    for name, preset in config.models.items():
+        assert not preset.cwd.startswith("~"), f"{name}.cwd が明示されていない"
+
+
+def test_config_recipes_loads_and_validates():
+    """本番 preset の形を残す config.recipes.yml が検証を通り、隔離契約を保つ。"""
+    repo_root = Path(__file__).resolve().parents[1]
+    recipes = repo_root / "config.recipes.yml"
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(recipes)}):
         config = _load_yaml_config()
     assert "taskhub-coding" in config.models
     coding = config.models["taskhub-coding"]

@@ -1,751 +1,174 @@
-# Agent Harness Server モデル設定
-# このファイルをコピーして config.yml を作成してください (gitignore 対象)
-# HARNESS_CONFIG 環境変数でパスを変更できます
-# models のキーが /v1/models エンドポイントで返るモデル一覧になります
+# Agent Harness Server 設定サンプル (最小スターター)
+#
+# このファイルをコピーして config.yml を作成してください (config.yml は gitignore 対象)。
+#   cp config.example.yml config.yml
+# パスは HARNESS_CONFIG 環境変数で変更できます。
+#
+# ここに置くのは provider ごとの最小形と参照機構の実演だけです。
+# キーの網羅的な意味・型・既定値・不変条件は下記を参照してください。
+#   skills/harness-config-bundle/skills/harness-config/references/schema.md
+#   skills/harness-config-bundle/skills/harness-config/references/pitfalls.md
+#
+# 検証 (書き込み後に必ず走らせる):
+#   HARNESS_CONFIG=config.yml .venv/bin/python -c "import harness.config as c; c.get_config()"
+#
+# 相対パス (./skills/... など) はサーバーの作業ディレクトリ = リポジトリ直下から解決されます
+# (systemd の WorkingDirectory / dev.sh いずれもリポジトリ直下)。
 
-# Skills / agents / MCP / prompt files は個別リソースとして定義し、複数の model から
-# 参照順に再利用できます (model 内の inline 設定が最後に優先されます)。
+# ---------------------------------------------------------------------------
+# 共有リソース — 複数の preset から *_refs で再利用する
+# ---------------------------------------------------------------------------
+
+# skill_refs で参照する。plugin は束ディレクトリ、skill は束の中の skill 名。
+# 束の作り方は skills/README.md を参照。
 skill_definitions:
   hello-harness:
-    description: 開発時の動作確認用 Hello Skill
+    description: skills 配線の動作確認用サンプル
     plugin: ./skills/example-bundle
     skill: hello-harness
 
-# preset の inline agents と同じ形式で、参照名がそのまま subagent 名になります。
-# 同じ subagent を複数 preset で使うなら、ここに 1 つだけ置いて agent_refs で参照します。
+# agent_refs で参照する。参照名がそのまま subagent 名になる。
 agent_definitions:
   researcher:
-    description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
+    description: 読み取り専用の調査係。要点のみを簡潔に報告する。
     prompt: |-
-      あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
+      あなたは読み取り専用の調査 subagent。指示された調査を実施し、
+      結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
       ファイルの作成・変更・削除、状態を変える操作は行わない。
-      Bash は使わず、許可された読み取り系ツールだけで調査する。
-    # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
-    tools:
-      - Read
-      - Grep
-      - Glob
-      - WebFetch
-      - WebSearch
-    model: haiku                   # haiku | sonnet | opus | inherit (既定: inherit = 親と同じ)
+    # tools を省くと親セッションの全ツール (Bash 含む) を継承するため、
+    # read-only 用途では必ず明示する
+    tools: [Read, Grep, Glob, WebFetch, WebSearch]
+    model: haiku                   # haiku | sonnet | opus | inherit (既定: inherit)
 
+# mcp_refs で参照する。server は inline mcp_servers と同一スキーマ。
+#   type: http / sse -> url 必須
+#   type: stdio      -> command 必須
 mcps:
-  memory_gateway:
-    description: Memory Gateway MCP (会話ログの記憶・検索)
+  example-mcp:
+    description: HTTP 型 MCP の例 (URL とトークンは自分の環境のものに置き換える)
     server:
       type: http
-      url: "http://127.0.0.1:8101/mcp/"
-      # リモート接続時: https://memory.waigoma.net/mcp/
+      url: "http://127.0.0.1:9000/mcp/"
       headers:
-        Authorization: "Bearer <MEMORY_GATEWAY_TOKEN>"
-  # Task Hub 用は専用 device token (device_id: ai-task-hub) を発行して共用する。
-  # memory-gateway は Bearer token から device_id を解決するため、Task Hub 由来の
-  # 書き込みを識別でき、gardener が重点監査できる。read/write の分離は
-  # preset 側 deny (mcp__memory-taskhub__remember) で表現する
-  memory-taskhub:
-    description: Memory Gateway MCP (Task Hub preset 共用 device token。coding 側は deny で read 専用)
-    server:
-      type: http
-      url: "http://127.0.0.1:8101/mcp/"
-      headers:
-        Authorization: "Bearer <MEMORY_GATEWAY_TASKHUB_TOKEN>"
+        Authorization: "Bearer <YOUR_MCP_TOKEN>"
 
+# prompt_file_refs で参照する。本文が system prompt へ append される。
+# 注意: path の実在は検証されない。存在しなければ黙ってスキップされる。
 prompt_files:
-  secretary-identity:
-    description: Secretary の persona
-    path: ~/harness/secretary-workspace/prompts/identity.md
-  secretary-principles:
-    description: Secretary の行動原則
-    path: ~/harness/secretary-workspace/prompts/principles.md
-  secretary-user:
-    description: Secretary のユーザープロフィール
-    path: ~/harness/secretary-workspace/prompts/user.md
-  secretary-memory:
-    description: Secretary の動的メモリ
-    path: ~/harness/secretary-workspace/prompts/memory.md
-  # 常時適用の表記規約は skill でなく system prompt 注入で配る。
-  # bare: true の preset には Skill ツールが生成されず、plugin skill は起動できない
-  # (2026-07-17 E2E 実証)。正本は ai-prompt-sets の skill を直接参照する。
-  jp-text-formatting:
-    description: 日本語表記規約 (半角優先・スペース規則)。正本 = ai-prompt-sets の skill
-    path: /home/user/programming/ai-prompt-sets/plugins/waigoma-dev-settings/skills/jp-text-formatting/SKILL.md
-  memory-gateway-discipline:
-    description: memory-gateway 保存・検索規律。正本 = ai-prompt-sets の skill
-    path: /home/user/programming/ai-prompt-sets/plugins/waigoma-dev-settings/skills/memory-gateway/SKILL.md
-  memory-refresh:
-    description: Memory refresh task
-    path: ~/programming/agent-harness-server/prompts/memory/refresh.md
-  taskhub-structurer:
-    description: Task Hub structurer
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-structurer.md
-  taskhub-task-agent:
-    description: Task Hub task agent
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-task-agent.md
-  taskhub-decomposer:
-    description: Task Hub decomposer
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-decomposer.md
-  taskhub-coding:
-    description: Task Hub coding agent
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-coding.md
-  taskhub-pm:
-    description: Task Hub PM agent
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-pm.md
-  taskhub-sidecar-research:
-    description: Task Hub research sidecar
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-research.md
-  taskhub-sidecar-prepare:
-    description: Task Hub prepare sidecar
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-prepare.md
-  taskhub-sidecar-review:
-    description: Task Hub review sidecar
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-review.md
-  taskhub-reviewer-bugs:
-    description: Task Hub bugs reviewer
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-bugs.md
-  taskhub-reviewer-tests:
-    description: Task Hub tests reviewer
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-tests.md
-  taskhub-reviewer-quality:
-    description: Task Hub quality reviewer
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-reviewer-quality.md
-  taskhub-sidecar-risk:
-    description: Task Hub risk_check sidecar
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-risk.md
-  taskhub-sidecar-consult:
-    description: Task Hub consult sidecar (セカンドオピニオン)
-    path: ~/programming/agent-harness-server/prompts/task-hub/task-hub-sidecar-consult.md
+  example-prompt:
+    description: system prompt へ追記する指示書の例
+    path: ./prompts/irodori-tts/emoji-annotations.md
 
+# runtime_ref で参照する。provider + model + 接続先の組に名前を付ける。
+# definition 側の provider / model が preset の同名フィールドを上書きする。
+runtime_models:
+  claude-sonnet:
+    provider: claude
+    model: claude-sonnet-5
+  codex-default:
+    provider: codex
+    model: gpt-5.1-codex
+
+# ---------------------------------------------------------------------------
+# defaults — models に "無い" モデル名が来たときの fallback preset
+#
+# 重要: これは継承機構では「ありません」。models に載っている preset は
+# defaults の値を一切受け取らず、書かなかったキーはクラス既定値になります。
+# preset に必要な値は 1 つ残らずその preset 自身へ書いてください。
+# ---------------------------------------------------------------------------
 defaults:
-  provider: claude                # claude | codex | cursor | gemini | antigravity
-  # どのモデルにも一致しない場合のデフォルト設定
-  # bare: true がデフォルト → CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
-  # 全てこの config.yml で明示的に制御する
-  bare: true
-  cwd: ~/harness-workspace     # Claude の作業ディレクトリ
-  deny: []                       # 拒否するツールパターン (空 = 制限なし)
-  prompt_file_refs: []           # システムプロンプトに追記する named prompt file (任意)
-  mcp_servers: {}                # MCP サーバー設定 (空 = なし)
-  fixed_conversation_key: null   # 既定: ヘッダなしは v2 ハッシュパス。固定したい場合のみ指定
+  provider: claude
+  bare: true                       # CLAUDE.md / MCP / skills の自動検出を無効化
+  cwd: ~/harness-workspace         # cwd は必ず明示する (省略すると ~ が未展開のまま渡る)
+  permission_mode: bypassPermissions
+  deny: []
 
-  # Thinking / effort 設定 (任意; 省略時は SDK のデフォルト):
-  #   thinking:
-  #     adaptive  → Opus 4.6+ / Sonnet 4.6+ 推奨。Claude が思考量を自動決定。
-  #     enabled   → 旧形式の固定 budget。Sonnet 5 では 400 になるため使用不可。
-  #     disabled  → Haiku 4.5 など adaptive 非対応モデル向け。
-  #   thinking_budget_tokens: thinking="enabled" のときのみ必須。
-  #   effort:
-  #     low | medium | high | xhigh | max
-  #     xhigh は Opus 4.7 で追加 (high と max の間)。
-  #     Sonnet 5 / Opus 4.8 / Opus 4.7 / Opus 4.6 / Sonnet 4.6 で使用可能。
-  #     Haiku 4.5 / Sonnet 4.5 は effort 非対応。
-  # thinking: adaptive
-  # effort: high
-
+# ---------------------------------------------------------------------------
+# models — キーがそのまま /v1/models で返るモデル名になる
+# ---------------------------------------------------------------------------
 models:
+
+  # --- claude: 最小構成 -----------------------------------------------------
   harness-chat:
     provider: claude
-    model: claude-sonnet-5  # Claude モデル ID (省略時は SDK デフォルト)
+    model: claude-sonnet-5
     cwd: ~/harness-workspace
-    skill_refs: [hello-harness]    # 上で定義した個別 Skill を注入
-    mcp_refs: [memory_gateway]     # 上で定義した個別 MCP を注入
-    # 上で定義した個別 agent を subagent として注入する。inline agents と併用でき、
-    # 名前が衝突した場合は inline を優先する (記載順は agent_refs → inline)
-    # agent_refs: [researcher]
-    # 任意の prompt file を top-level の prompt_files に定義し、ここで参照する
-    # prompt_file_refs: [my-claude-instructions]
+    bare: true
+    permission_mode: bypassPermissions
     deny:
-      - "Bash(rm -rf*)"          # 危険な削除コマンドを拒否
-      - "Bash(curl*)"            # 外部通信を制限
-      - "Bash(wget*)"
-      - "Write(/etc/*)"          # /etc への書き込みを拒否
+      - "Bash(rm -rf*)"
+      - "Bash(curl*)"
 
-    # MCP サーバーの設定例:
-    # mcp_servers:
-    #   mem0:                        # サーバー名 (任意)
-    #     type: http                 # http | sse | stdio
-    #     url: "http://mem0-host:3001/mcp"
-    #   memU:
-    #     type: http
-    #     url: "http://memu-host:3002/mcp"
-    #   local-tool:                  # stdio 型の例
-    #     command: "npx"
-    #     args: ["-y", "some-mcp-server"]
-    #     env:
-    #       API_KEY: "xxx"
-
-    # 例: Memory Gateway (127.0.0.1:8101/mcp/) を登録
-    # mcp_servers:
-    #   memory_gateway:
-    #     type: http
-    #     url: "http://127.0.0.1:8101/mcp/"
-    #     headers:
-    #       Authorization: "Bearer ${MEMORY_GATEWAY_TOKEN}"
-
-  harness-dev:
+  # --- claude: 共有リソースの参照実演 ---------------------------------------
+  # *_refs は記載順に合成され、preset 内の inline 設定が最後に勝つ。
+  harness-with-refs:
     provider: claude
-    bare: false                       # 個人設定を有効化 (CLAUDE.md/MCP/skills も読む)
-    cwd: ~/dev-workspace
-    deny: []                          # 開発用: 制限なし
+    model: claude-sonnet-5
+    cwd: ~/harness-workspace
+    bare: true
+    skill_refs: [hello-harness]    # plugins と skills を同時に組み立てる
+    agent_refs: [researcher]       # 参照名 = subagent 名
+    mcp_refs: [example-mcp]
+    prompt_file_refs: [example-prompt]
+    # runtime_ref を使うと provider / model をここに書かずに済む
+    # runtime_ref: claude-sonnet
 
-  # ── Codex プリセット ────────────────────────────────────────────────
-  # 公式 Python SDK `openai-codex` (app-server) を runtime provider として使う。
-  # バイナリは preset の `codex_bin` > PATH 上の `codex` > SDK 同梱の順で解決されるため、
-  # CLI 未インストールでも動作する (認証 ~/.codex/auth.json は `codex login` と共有)。
+  # --- codex ---------------------------------------------------------------
+  # ローカルの Codex を SDK 経由で呼ぶ。認証は `codex login` と共有 (~/.codex/auth.json)。
   codex-coding:
     provider: codex
     model: gpt-5.1-codex
     cwd: ~/harness-workspace
     allow_cwd_override: true
-    cwd_allowed_roots:
-      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
-      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
-    # prompt_file_refs / mcp_refs は provider 非依存 (config.py の ModelPreset に共通定義)。
-    # codex では以下のように変換される:
-    #   prompt_file_refs → 本文を結合し thread の `developer_instructions` として注入
-    #   mcp_refs / mcp_servers → app-server 起動時の `--config mcp_servers.*` dotted key へ変換して注入。
-    #                            sse type と {{header:...}} は非対応 (リクエスト時エラー)
-    # prompt_file_refs: [taskhub-coding]
-    # mcp_refs: [memory_gateway]
+    cwd_allowed_roots: [~/harness-workspace]   # allow_cwd_override とセットで必須
     codex:
-      sandbox: workspace-write     # read-only | workspace-write | danger-full-access
-      # codex_bin: ~/.local/bin/codex  # バイナリ明示 (省略時: PATH → SDK 同梱の順)
-      # timeout: 600               # 無出力が続いた場合のタイムアウト (秒、省略時 600)
-      # profile: myprofile         # config.toml の profile 選択
-      # approval_mode: deny_all    # escalation (sandbox 外実行) の扱い。deny_all (既定) = 拒否 / auto_review = LLM reviewer が自動承認
-      # 任意の Responses API endpoint へ向ける (課金はサブスク枠でなく endpoint 側の API キー):
-      #   文字列 = ユーザー config.toml 定義済み provider の選択 (例: model_provider: ollama)
-      #   object = custom endpoint 定義 (wire_api は responses 固定 — chat は codex 0.144 で廃止)
-      # model_provider:
-      #   id: myproxy
-      #   base_url: http://localhost:4000/v1
-      #   env_key: MYPROXY_API_KEY    # API キーを読む env 変数名 (省略可)
-      # config:
-      #   reasoning.effort: high
-      # 旧 CLI 実装の skip_git_repo_check / ignore_user_config / ignore_rules は不要 (指定しても無視される)
-    deny: []  # Codex の tool 制御は codex 側 sandbox / config を使う
+      sandbox: workspace-write
+      # 省略時の解決順は PATH -> SDK 同梱。環境で揺れるため固定を推奨
+      codex_bin: ~/.local/bin/codex
 
-  # ── Cursor プリセット ───────────────────────────────────────────────
-  # cursor-agent CLI (`cursor-agent -p --output-format stream-json`) を
-  # runtime provider として使う。Cursor にログイン済みのローカル CLI が PATH 上に必要。
+  # --- cursor --------------------------------------------------------------
+  # SDK 移行済み (2026-07-14)。CLI 時代のキー (output_format / stream_partial_output /
+  # force / command / args / resume_flag) は黙って無視されるので書かないこと。
   cursor-coding:
     provider: cursor
     model: gpt-5.1
     cwd: ~/harness-workspace
     allow_cwd_override: true
-    cwd_allowed_roots:
-      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
-      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
-    # prompt_file_refs は cursor-agent に system prompt フラグが無いため、新規会話の
-    # 初回ターンにだけ本文をユーザー prompt の先頭へ前置する (--resume 済み会話には前置しない)。
-    # mcp_refs / mcp_servers は cursor-agent に MCP 起動フラグが無いため未対応 (設定しても無視され、起動時 warning ログのみ)。
-    # prompt_file_refs: [taskhub-coding]
-    cursor:
-      output_format: stream-json
-      stream_partial_output: true
-      force: false
-      # command: cursor-agent
-      # args: []
-      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
-      # options:
-      #   max-turns: 20
-    deny: []  # Cursor の tool 制御は cursor-agent 側の設定 / CLI option を使う
+    cwd_allowed_roots: [~/harness-workspace]
 
-  # ── Gemini プリセット ───────────────────────────────────────────────
-  # gemini CLI (`gemini --prompt ... --output-format stream-json`) を
-  # runtime provider として使う。Google / Gemini CLI 認証済みのローカル CLI が PATH 上に必要。
+  # --- gemini --------------------------------------------------------------
+  # `gemini` CLI を subprocess で呼ぶ。headless 実行には workspace trust が要るため
+  # skip_trust: true を明示する。
   gemini-coding:
     provider: gemini
     model: gemini-2.5-flash
     cwd: ~/harness-workspace
     allow_cwd_override: true
-    cwd_allowed_roots:
-      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
-      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
+    cwd_allowed_roots: [~/harness-workspace]
     gemini:
       output_format: stream-json
       skip_trust: true
       approval_mode: plan
-      # command: gemini
-      # args: []
-      # timeout: 600            # 無出力が続いた場合のタイムアウト (秒、省略時 600)
-      # options:
-      #   raw-output: true
-    deny: []  # Gemini の tool 制御は gemini 側 policy / approval-mode / sandbox を使う
 
-  # ── Antigravity プリセット ───────────────────────────────────────────
-  # Antigravity CLI (`agy --print`) を runtime provider として使う。
-  # Google AI Pro / Ultra など個人サブスク枠では Gemini CLI よりこちらを推奨。
+  # --- antigravity ---------------------------------------------------------
+  # `agy` CLI を subprocess で呼ぶ。plain text 出力のため streaming では
+  # 最終応答を 1 chunk として返す。
   antigravity-coding:
     provider: antigravity
     model: "Gemini 3.5 Flash (High)"
     cwd: ~/harness-workspace
     allow_cwd_override: true
-    cwd_allowed_roots:
-      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
-      - /tmp/worktrees               # または /tmp/worktrees 配下のみ
-    # prompt_file_refs は agy に system prompt フラグが無いため、新規会話 (session_id /
-    # conversation / --continue のいずれも未設定) の初回ターンにだけ本文を前置する。
-    # mcp_refs / mcp_servers は agy に MCP 起動フラグが無いため未対応 (設定しても無視され、起動時 warning ログのみ)。
-    # prompt_file_refs: [taskhub-coding]
+    cwd_allowed_roots: [~/harness-workspace]
     antigravity:
       print_timeout: 5m0s
       dangerously_skip_permissions: false
       sandbox: false
-      # timeout: 600            # harness 側の無出力タイムアウト (秒、省略時 600)。
-      #                         # print_timeout (agy 自体の --print-timeout 文字列) とは別物。
-      #                         # 数値ではなく文字列を渡すと警告ログが出て default に
-      #                         # フォールバックする (print_timeout 側で消費されるため)
-      # command: agy
-      # args: []
-      # project: <antigravity-project-id>
-      # conversation: <conversation-id>
-      # options:
-      #   log-file: /tmp/agy.log
-    deny: []  # Antigravity の tool 制御は agy 側 permission / sandbox を使う
 
-  # ── Secretary プリセット ──────────────────────────────────────────────
-  # secretary-chat: 対話型 AI secretary。persona → 原則 → ユーザー情報 → 動的メモリの順に読み込む
-  secretary-chat:
-    bare: true
-    cwd: ~/harness/secretary-workspace
-    mcp_refs: [memory_gateway]
-    deny:
-    - Bash(rm -rf*)
-    - Bash(curl*)
-    - Bash(wget*)
-    - Write(/etc/*)
-    mcp_servers:
-      mem0:                     # 長期記憶ストア (mem0 MCP)
-        type: http
-        url: http://mem0-host:3001/mcp
-    model: cc/claude-sonnet-5
-    # prompt_file_refs の読み込み順:
-    #   1. identity.md    → persona (immutable)
-    #   2. principles.md  → 行動原則 (immutable)
-    #   3. user.md        → ユーザープロフィール (semi-mutable)
-    #   4. memory.md      → 動的メモリ (weekly refresh で更新)
-    #   5. jp-text-formatting → 日本語表記規約 (bare 下では skill が使えないため prompt 注入)
-    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory, jp-text-formatting]
-
-  # Open WebUI / airi にも同じ表記規約を prompt 注入で配る。
-  ow-secretary-chat:
-    bare: true
-    cwd: ~/harness/secretary-workspace
-    prompt_file_refs: [jp-text-formatting]
-
-  airi-nahida:
-    bare: true
-    cwd: ~/harness/airi-workspace
-    prompt_file_refs: [jp-text-formatting]
-
-  # secretary-cron: 週次 memory.md refresh 用。crontab から POST /v1/chat/completions で呼び出される
-  # NOTE: companion crontab エントリは harness config では管理されない。
-  #       crontab に別途追加が必要。スケジュール設計の詳細は
-  #       docs/2026-04-22-memory-foundation-design.md §8 を参照。
-  secretary-cron:
-    bare: true
-    cwd: ~/harness/secretary-workspace  # memory/, prompts/memory.md, memo/ へのアクセスに必要
-    mcp_refs: [memory_gateway]
-    deny:
-    - Bash(rm -rf*)
-    - Bash(curl*)
-    - Bash(wget*)
-    - Write(/etc/*)
-    - Write(~/harness/secretary-workspace/prompts/identity.md)    # refresh.md はこれらを書き換えてはならない
-    - Write(~/harness/secretary-workspace/prompts/principles.md)  # belt-and-suspenders
-    - Write(~/harness/secretary-workspace/prompts/user.md)
-    mcp_servers:
-      mem0:                     # refresh.md が mem0 から記憶を読み込む
-        type: http
-        url: http://mem0-host:3001/mcp
-    model: cc/claude-sonnet-5  # haiku は多ファイル合成が苦手; secretary-chat と同じ sonnet を使用
-    prompt_file_refs: [memory-refresh]
-
-  # ── airi 用 preset (カスタムヘッダを送れないクライアント) ─────────────────
-  # secretary-airi: airi など、X-Memory-Source ヘッダを送れないクライアント向け。
-  # 会話ログは harness.interactions を session sync が索引する。remember への自動転送は行わない。
-  secretary-airi:
-    bare: true
-    cwd: ~/harness/secretary-workspace
-    mcp_refs: [memory_gateway]
-    deny:
-    - Bash(rm -rf*)
-    - Bash(curl*)
-    - Bash(wget*)
-    - Write(/etc/*)
-    fixed_conversation_key: airi:default  # ヘッダなしでも v1 固定パスに合流させ SDK セッションを永続化
-    mcp_servers:
-      mem0:
-        type: http
-        url: http://mem0-host:3001/mcp
-    model: cc/claude-sonnet-5
-    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
-
-  # ── Task Hub プリセット ───────────────────────────────────────────────
-  # task-hub-structurer: memo → tasks 構造化エンジン (AI Task Hub Worker から呼ばれる)
-  # JSON のみ返す厳格なフォーマッタ。MCP も memory も使わない。
-  task-hub-structurer:
-    bare: true
-    cwd: ~/harness-workspace
-    deny:
-    - Bash(*)        # 構造化のみ。シェル不要。
-    - Write(*)       # 出力は HTTP レスポンスのみ。ファイル書き込み不要。
-    model: cc/claude-haiku-4-5  # haiku で十分; 速度・コスト優先
-    thinking: disabled  # haiku は adaptive thinking / effort 非対応
-    prompt_file_refs: [taskhub-structurer]
-
-  # taskhub-task-agent: 1 タスクに伴走するコパイロット。Task Hub から
-  # POST /v1/chat/completions + X-Conversation-Key: taskhub:task:<id>:chat で呼ばれる。
-  taskhub-task-agent:
-    allow_cwd_override: false
-    bare: false
-    require_isolation: true  # bare:false + setting_sources:[] の手戻り (null/省略) を拒否する
-    cwd: ~/harness/taskhub-workspace
-    deny: &taskhub_deny
-    - Bash(rm -rf*)
-    - Write(/etc/*)
-    - RemoteTrigger
-    - CronCreate
-    - CronDelete
-    - CronList
-    - ScheduleWakeup
-    - Monitor
-    - EnterWorktree
-    - ExitWorktree
-    - SendMessage
-    - TaskOutput
-    - TaskStop
-    - Workflow
-    - Skill
-    - PushNotification
-    - DesignSync
-    effort: null
-    fixed_conversation_key: null
-    mcp_servers:
-      ai-task-hub:
-        type: http
-        url: http://localhost:8200/mcp
-        headers:
-          Authorization: Bearer <ai-task-hub-mcp-token>
-    memory_channel: null
-    memory_sender: null
-    memory_source: null
-    model: cc/claude-sonnet-5
-    setting_sources: []
-    prompt_file_refs: [taskhub-task-agent]
-    agents:
-      researcher:
-        description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
-        prompt: |-
-          あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
-          ファイルの作成・変更・削除、状態を変える操作は行わない。
-          Bash は使わず、許可された読み取り系ツールだけで調査する。
-        # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
-        tools:
-        - Read
-        - Grep
-        - Glob
-        - WebFetch
-        - WebSearch
-        model: haiku
-    thinking: null
-    thinking_budget_tokens: null
-
-  # taskhub-decomposer: プロジェクト goal を子タスク群 (DAG) へ分解するエンジン (AI Task Hub Phase 4d)。
-  # Task Hub から POST /v1/chat/completions + X-Conversation-Key:
-  #   taskhub:project:<projectId>:decompose:<decompositionId> で呼ばれる (same-key で refine 継続)。
-  # JSON のみ返す厳格なフォーマッタ。MCP も memory も使わない。
-  # NOTE: response_format は中継層で無視されるため、JSON 強制はシステムプロンプトのみが担保する。
-  taskhub-decomposer:
-    allow_cwd_override: false
-    bare: true
-    cwd: ~/harness/taskhub-workspace
-    tools: []          # 純テキスト (goal→JSON) 職。built-in ツールは全面封鎖
-    deny:               # 二重防壁として維持 (漂流検知の canary を兼ねる)
-    - Bash(*)
-    - Write(*)
-    - Edit(*)
-    model: cc/claude-sonnet-5  # DAG 分解は推論が重い; sonnet で品質確保
-    thinking: null               # adaptive (推論向き)。haiku 系に下げる場合は disabled 必須
-    prompt_file_refs: [taskhub-decomposer]
-
-  # ── TaskHub coding preset (並列オーケストレーション用) ─────────────────────
-  # TaskHub の coding_run worker が run ごとの git worktree を body の cwd フィールドで指定して呼ぶ。
-  #
-  # 設計判断:
-  #   bare: false + setting_sources: []
-  #                 — Agent tool を露出させて researcher 委譲を有効化しつつ、
-  #                    run worktree 側の CLAUDE.md / .claude/agents / .claude/commands
-  #                    (project スコープ、未信頼 worktree 由来) の自動検出を無効化する。
-  #   allow_cwd_override: true
-  #                 — TaskHub worker が worktree パスを request body の cwd で指定できるようにする。
-  #                    他 preset は false のまま (誤送信を 400 で検知)。
-  #   cwd: ~/harness-workspace
-  #                 — fallback (通常は request cwd で上書きされる)。
-  #   model: cc/claude-sonnet-5
-  #                 — 他 preset と統一。config.yml でいつでも変更可。
-  #   deny           — 破壊的操作とシステムファイル書き込みのみ拒否。開発に必要な操作は通す。
-  #
-  # NOTE: setting_sources: [] は隔離の要。null に戻すと project (未信頼 worktree スコープ) 設定が
-  #       読み込まれるため禁止。require_isolation: true により、この不変条件は ModelPreset
-  #       バリデータで (admin API 経由の更新も含めて) 強制される。
-  taskhub-coding:
-    bare: false
-    setting_sources: []
-    require_isolation: true  # bare:false + setting_sources:[] の手戻り (null/省略) を拒否する
-    allow_cwd_override: true
-    cwd_allowed_roots:
-      - ~/harness-workspace          # per-request cwd は~/harness-workspace 配下のみ許可
-    cwd: ~/harness-workspace   # fallback (通常は request cwd で上書きされる)
-    model: cc/claude-sonnet-5
-    thinking: null
-    thinking_budget_tokens: null
-    # taskhub_deny anchor は使わない: あちらは Skill を deny しており、deny に
-    # Skill が入ると plugin skill が全滅する (2026-07-17 E2E 実証)。
-    deny:
-    - Bash(rm -rf*)
-    - Write(/etc/*)
-    - RemoteTrigger
-    - CronCreate
-    - CronDelete
-    - CronList
-    - ScheduleWakeup
-    - Monitor
-    - EnterWorktree
-    - ExitWorktree
-    - SendMessage
-    - TaskOutput
-    - TaskStop
-    - Workflow
-    - PushNotification
-    - DesignSync
-    # coding worker は記憶の読み取り専用: 学びの正本はリポの CLAUDE.md / run 報告の
-    # 「保存候補」であり、vault への直接書き込みは許可しない (作業ログ汚染防止)
-    - mcp__memory-taskhub__remember
-    mcp_refs: [memory-taskhub]
-    mcp_servers:
-      ai-task-hub:
-        type: http
-        url: http://localhost:8200/mcp
-        headers:
-          Authorization: Bearer <ai-task-hub-mcp-token>
-    prompt_file_refs: [taskhub-coding]
-    # 対象 repo の gates.yml 作成規約と、共通の開発規約だけを明示的に有効化する。
-    # bundle は hooks / MCP を持たないため、worker の隔離設定へ副作用を加えない。
-    # 前提: skill を使う preset は bare: false であること + deny に Skill を入れないこと。
-    plugins: [/home/user/programming/ai-prompt-sets/plugins/harness-skills]
-    skills: [gates-authoring, code-comment-rule, git-conventions, jp-text-formatting, model-playbooks]
-    agents:
-      researcher:
-        description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
-        prompt: |-
-          あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
-          ファイルの作成・変更・削除、状態を変える操作は行わない。
-          Bash は使わず、許可された読み取り系ツールだけで調査する。
-        # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
-        tools:
-        - Read
-        - Grep
-        - Glob
-        - WebFetch
-        - WebSearch
-        model: haiku
-
-  taskhub-pm:
-    bare: false
-    setting_sources: []
-    require_isolation: true
-    model: cc/claude-opus-4-6
-    cwd: ~/harness/taskhub-workspace
-    # permission_mode: plan は使わない — SDK 上「no tool execution」の意味であり、
-    # PM 自身の /mcp/pm ツール (apply_decomposition 等) の呼び出しまで塞いでしまう。
-    # 会話専任 (filesystem 不要) という制約は deny リストの側 (Bash/Write/Edit の
-    # 全面禁止) で表現する。taskhub_deny の内容をここでは共有せず全展開している
-    # (YAML の sequence merge は無いため、アンカー参照 + 追加要素の混在はネストした
-    # リストになり pydantic の list[str] 検証で壊れる)。
-    tools: []          # built-in ツール全面封鎖。道具は MCP (ai-task-hub-pm) のみ
-    deny:               # 二重防壁として維持 (漂流検知の canary を兼ねる)
-    - Bash(*)   # PM はシェルを直接使わない。実作業は run/MCP 経由。
-    - Write(*)  # PM は自らファイルを書かない。
-    - Edit(*)   # 同上。
-    - RemoteTrigger
-    - CronCreate
-    - CronDelete
-    - CronList
-    - ScheduleWakeup
-    - Monitor
-    - EnterWorktree
-    - ExitWorktree
-    - SendMessage
-    - TaskOutput
-    - TaskStop
-    - Workflow
-    - Skill
-    - PushNotification
-    - DesignSync
-    permission_mode: bypassPermissions
-    required_request_headers: [X-Pm-Mcp-Token]
-    # PM は remember 可 (裁定・好み・引き継ぎの蒸留先)。保存規律は
-    # memory-gateway skill の SKILL.md を prompt 注入して常時適用する
-    mcp_refs: [memory-taskhub]
-    mcp_servers:
-      ai-task-hub-pm:
-        type: http
-        url: http://localhost:8200/mcp/pm
-        headers:
-          Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
-    prompt_file_refs: [taskhub-pm, memory-gateway-discipline]
-
-  taskhub-sidecar-research-gemini:
-    provider: gemini
-    model: gemini-2.5-flash
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    prompt_file_refs: [taskhub-sidecar-research]
-    gemini:
-      approval_mode: plan
-      skip_trust: true
-      timeout: 600
-
-  taskhub-sidecar-prepare-sonnet:
-    model: cc/claude-sonnet-5
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    prompt_file_refs: [taskhub-sidecar-prepare]
-    timeout_seconds: 600
-    permission_mode: bypassPermissions
-    deny: *taskhub_deny
-
-  taskhub-sidecar-review-sonnet:
-    model: cc/claude-sonnet-5
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    prompt_file_refs: [taskhub-sidecar-review]
-    timeout_seconds: 300
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  taskhub-sidecar-risk-sonnet:
-    model: cc/claude-sonnet-5
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    prompt_file_refs: [taskhub-sidecar-risk]
-    timeout_seconds: 300
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  taskhub-sidecar-consult-gpt56:
-    provider: codex
-    model: gpt-5.6
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    prompt_file_refs: [taskhub-sidecar-consult]
-    codex:
-      sandbox: read-only
-      timeout: 300
-
-  taskhub-reviewer-bugs-std:
-    model: cc/claude-sonnet-5
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-bugs]
-    timeout_seconds: 600
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  taskhub-reviewer-bugs-max:
-    model: cc/claude-opus-4-8
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-bugs]
-    timeout_seconds: 600
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  taskhub-reviewer-tests-std:
-    provider: codex
-    model: gpt-5.6-terra
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-tests]
-    codex:
-      codex_bin: ~/.local/bin/codex
-      sandbox: read-only
-      timeout: 600
-
-  taskhub-reviewer-tests-max:
-    provider: codex
-    model: gpt-5.6-sol
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-tests]
-    codex:
-      codex_bin: ~/.local/bin/codex
-      sandbox: read-only
-      timeout: 600
-
-  taskhub-reviewer-quality-std:
-    model: cc/claude-sonnet-5
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-quality]
-    timeout_seconds: 600
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  taskhub-reviewer-quality-max:
-    model: cc/claude-opus-4-8
-    bare: true
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace, ~/.task-hub/workspaces]
-    prompt_file_refs: [taskhub-reviewer-quality]
-    timeout_seconds: 600
-    permission_mode: plan
-    deny: *taskhub_deny
-
-  # task-hub-secretary: 対話型 secretary。Task Hub MCP を併用してタスク管理をする。
-  # secretary-chat と同じ persona / principles / user / memory を読み込んだ上に
-  # task-hub の操作ガイダンスを supplement で重ねる。
-  task-hub-secretary:
-    bare: true
-    cwd: ~/harness/secretary-workspace
-    mcp_refs: [memory_gateway]
-    deny:
-    - Bash(rm -rf*)
-    - Bash(curl*)
-    - Bash(wget*)
-    - Write(/etc/*)
-    mcp_servers:
-      mem0:
-        type: http
-        url: http://mem0-host:3001/mcp
-      # task_hub:                # AI Task Hub MCP server
-      #   type: http             # Phase 0.3 で MCP server が立ち上がってから有効化
-      #   url: http://127.0.0.1:8200/mcp/
-    model: cc/claude-sonnet-5
-    prompt_file_refs: [secretary-identity, secretary-principles, secretary-user, secretary-memory]
-
-  # --- skills 束の使用例 (plugins=パス読み込み / skills=名前フィルタ) ---
-  # dev-example:
-  #   bare: true
-  #   model: cc/claude-sonnet-5
-  #   plugins:
-  #     - /home/user/programming/agent-harness-server/skills/example-bundle
-  #   skills: ["hello-harness"]   # "all" で束の全 skill を有効化
+# ---------------------------------------------------------------------------
+# settings — provider 認証。Admin UI の Settings 画面が書き込む
+# 環境変数より settings が優先される (resolve_setting)
+# ---------------------------------------------------------------------------
+settings:
+  cursor_api_key: null             # CURSOR_API_KEY より優先
+  anthropic_auth_token: null       # ANTHROPIC_AUTH_TOKEN より優先
+  anthropic_base_url: null

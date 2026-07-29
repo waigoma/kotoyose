@@ -130,8 +130,8 @@ def test_pm_request_without_mcp_token_is_rejected_before_runtime(
 def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
     """PM の filesystem 操作は deny で全面禁止し (plan は MCP tool call も塞ぐため
     不採用)、coding MCP の認証例も task-agent と揃える。"""
-    example_path = Path(__file__).parents[1] / "config.example.yml"
-    models = yaml.safe_load(example_path.read_text())["models"]
+    recipes_path = Path(__file__).parents[1] / "config.recipes.yml"
+    models = yaml.safe_load(recipes_path.read_text())["models"]
 
     pm = models["taskhub-pm"]
     # plan は「no tool execution」— PM 自身の /mcp/pm ツール呼び出しまで塞いでしまうため使わない。

@@ -1,0 +1,5 @@
+{
+  "name": "harness-config-bundle",
+  "version": "0.1.0",
+  "description": "agent-harness-server の config.yml を安全に編集するための規約と仕様表。"
+}
