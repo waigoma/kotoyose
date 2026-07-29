@@ -113,6 +113,49 @@ models:
     # runtime_ref を使うと provider / model をここに書かずに済む
     # runtime_ref: claude-sonnet
 
+  # --- claude: 一発分類 preset の例 (secretary-core) -------------------------
+  # secretary-core (app/classifier.py) が捕捉した一言ごとに 1 回だけ叩く
+  # プリセット。会話でもコーディングでもなく「JSON 一発仕分け」なので、
+  # 何往復もする対話用の重いモデルは過剰 — haiku で足りるモデル層は低くてよい。
+  #
+  # bare: true なので Skill ツール自体が生成されず、CLAUDE.md / MCP / skills /
+  # agents の自動検出もされない。deny に "Skill" を足さないこと —
+  # bare: true では元々不要な上に、deny に Skill を入れると preset 全体で
+  # plugin skill が全滅する既知の罠がある (docs/ROADMAP.md Phase 14 参照)。
+  #
+  # memory_enabled: false — 分類は会話ではないので memory hook (旧仕様の
+  # round-trip 用キー) 側の記憶に混ぜてはいけない。
+  #
+  # 参考: 呼び出し側 (secretary-core) が /v1/chat/completions の system role で
+  # 毎回送ってくる文面そのもの (app/classifier.py の SYSTEM_PROMPT)。
+  # 変更するときは両者を同期させること。「判断に迷った場合は必ず work を選ぶ」は
+  # 業務情報が私物の memory store へ漏れ込まないための安全側デフォルト。
+  #
+  #   あなたは投げ込まれた一言を仕分ける分類器です。JSON のみを出力してください。
+  #
+  #   kind:
+  #     event      — 起きた出来事の記述
+  #     learning   — 学んだこと・知識
+  #     want       — やりたいこと・作りたいもの
+  #     watch      — 価格や株価など、条件が整うまで見張りたいもの
+  #     delegation — 他者に渡した仕事
+  #
+  #   scope:
+  #     private — 私生活
+  #     work    — 業務に関わるもの。判断に迷った場合は必ず work を選ぶこと
+  #
+  #   出力形式:
+  #   {"kind": "...", "scope": "...", "confidence": 0.0-1.0, "summary": "80 字以内"}
+  secretary-classify:
+    provider: claude
+    model: haiku
+    cwd: ~/harness-workspace
+    bare: true
+    tools: []                      # Bash も含め built-in tool 一切不要 (JSON 一発仕分けのみ)
+    deny: []                       # ← ここに "Skill" を足さない (上記コメント参照)
+    permission_mode: bypassPermissions
+    memory_enabled: false
+
   # --- codex ---------------------------------------------------------------
   # ローカルの Codex を SDK 経由で呼ぶ。認証は `codex login` と共有 (~/.codex/auth.json)。
   codex-coding:
