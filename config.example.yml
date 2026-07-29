@@ -146,10 +146,27 @@ models:
   #
   #   出力形式:
   #   {"kind": "...", "scope": "...", "confidence": 0.0-1.0, "summary": "80 字以内"}
+  #
+  # 既知のギャップ (2026-07-30 Task 11 で判明): このハーネスの /v1/chat/completions は
+  # request.messages の role="system" を実際には一切使わない。build_options() の
+  # system_prompt は preset.prompt_file_refs だけから組み立てられ (config.py
+  # _build_system_prompt)、chat.py は role=="user" のメッセージしか SDK へ渡さない。
+  # そのため上記 SYSTEM_PROMPT を secretary-core が毎回 system role で送っても、
+  # モデルは Claude Code 既定の system prompt (無指定) を受け取るだけで分類器として
+  # 振る舞わない (JSON を返さず雑談してしまう)。secretary-core 側は classify() が
+  # JSON parse に失敗した捕捉を status='needs_review' に落とすため実害はないが、
+  # 分類自体は機能しない。恒久対処は次のいずれか:
+  #   (a) chat.py 側で role="system" のメッセージを system_prompt の append に
+  #       反映する (harness コード変更、要レビュー)
+  #   (b) この preset に prompt_file_refs で同内容のプロンプトファイルを追加する
+  #       (secretary-core の SYSTEM_PROMPT と二重管理になる欠点はあるが今すぐ効く)
+  # cwd は実在するワークスペースを指すこと。このリポジトリでは
+  # /home/user/harness/{airi,cron,oneshot,secretary,taskhub}-workspace が実在し、
+  # secretary-core 関連なので secretary-workspace を使う。
   secretary-classify:
     provider: claude
     model: haiku
-    cwd: ~/harness-workspace
+    cwd: /home/user/harness/secretary-workspace
     bare: true
     tools: []                      # Bash も含め built-in tool 一切不要 (JSON 一発仕分けのみ)
     deny: []                       # ← ここに "Skill" を足さない (上記コメント参照)
