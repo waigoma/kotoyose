@@ -15,7 +15,7 @@ import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -23,6 +23,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from ..auth import require_basic_auth
 from ..config import (
+    AgentPreset,
     McpDefinition,
     ModelPreset,
     PromptFileDefinition,
@@ -108,6 +109,7 @@ def _config_to_dict() -> dict[str, Any]:
             "plugins": preset.plugins,
             "skill_refs": preset.skill_refs,
             "skills": preset.skills,
+            "agent_refs": preset.agent_refs,
             "agents": {
                 name: agent.model_dump()
                 for name, agent in preset.agents.items()
@@ -129,6 +131,10 @@ def _config_to_dict() -> dict[str, Any]:
         "skill_definitions": {
             name: definition.model_dump()
             for name, definition in cfg.skill_definitions.items()
+        },
+        "agent_definitions": {
+            name: definition.model_dump()
+            for name, definition in cfg.agent_definitions.items()
         },
         "mcps": {name: definition.model_dump() for name, definition in cfg.mcps.items()},
         "prompt_files": {
@@ -501,6 +507,31 @@ async def delete_skill(name: str):
     return {"status": "ok", "name": name}
 
 
+@router.post("/agents/{name}", summary="個別 agent 追加")
+async def create_agent(name: str, definition: AgentPreset):
+    return await _save_resource("agent_definitions", name, definition, False)
+
+
+@router.put("/agents/{name}", summary="個別 agent 更新")
+async def update_agent(name: str, definition: AgentPreset):
+    return await _save_resource("agent_definitions", name, definition, True)
+
+
+@router.delete("/agents/{name}", summary="個別 agent 削除")
+async def delete_agent(name: str):
+    cfg = get_config()
+    if name not in cfg.agent_definitions:
+        raise HTTPException(status_code=404, detail=f"agent '{name}' not found")
+    if references := _resource_references("agent_refs", name):
+        raise HTTPException(
+            status_code=409, detail=f"agent '{name}' is referenced by: {', '.join(references)}"
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.agent_definitions[name]
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "name": name}
+
+
 @router.post("/mcps/{name}", summary="個別 MCP 追加")
 async def create_mcp(name: str, definition: McpDefinition):
     return await _save_resource("mcps", name, definition, False)
@@ -591,6 +622,15 @@ class McpRenameRequest(ResourceRenameRequest):
     server: dict[str, object] | None = None
 
 
+class AgentRenameRequest(ResourceRenameRequest):
+    """個別 agent の参照名と定義を変更するリクエスト。"""
+
+    description: str | None = None
+    prompt: str | None = None
+    tools: list[str] | None = None
+    model: Literal["haiku", "sonnet", "opus", "inherit"] | None = None
+
+
 class RuntimeModelRenameRequest(ResourceRenameRequest):
     """runtime model の参照名と定義を変更するリクエスト。"""
 
@@ -668,6 +708,25 @@ async def rename_mcp(name: str, body: McpRenameRequest):
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return await _rename_resource("mcps", "mcp_refs", "MCP", name, body.new_name, mutate)
+
+
+@router.post("/agents/{name}/rename", summary="個別 agent の名前変更")
+async def rename_agent(name: str, body: AgentRenameRequest):
+    """agent 名と全 preset の agent_refs を 1 回の保存で変更する。"""
+    def mutate(definition: AgentPreset) -> AgentPreset:
+        values = definition.model_dump()
+        # tools:null (継承) と「送っていない」を区別するため model_fields_set で判定する。
+        for field in ("description", "prompt", "tools", "model"):
+            if field in body.model_fields_set:
+                values[field] = getattr(body, field)
+        try:
+            return AgentPreset.model_validate(values)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return await _rename_resource(
+        "agent_definitions", "agent_refs", "agent", name, body.new_name, mutate
+    )
 
 
 @router.post("/runtime-models/{name}/rename", summary="runtime model の名前変更")

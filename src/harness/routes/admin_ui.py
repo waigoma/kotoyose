@@ -858,6 +858,15 @@ textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow
         </div>
         <div class="sidebar-section-body" id="skills-list"></div>
       </div>
+      <div class="sidebar-section" id="section-agents">
+        <div class="sidebar-section-header" id="section-agents-header" tabindex="0" role="button" aria-expanded="true">
+          <span class="sidebar-arrow">&#x25B8;</span>
+          <span class="sidebar-section-title">AGENTS</span>
+          <span class="sidebar-count" id="count-agents">(0)</span>
+          <button class="sidebar-add-btn" id="add-agent-btn" title="agent 追加" aria-label="agent 追加">&#xFF0B;</button>
+        </div>
+        <div class="sidebar-section-body" id="agents-list"></div>
+      </div>
       <div class="sidebar-section" id="section-mcps">
         <div class="sidebar-section-header" id="section-mcps-header" tabindex="0" role="button" aria-expanded="true">
           <span class="sidebar-arrow">&#x25B8;</span>
@@ -953,7 +962,7 @@ const FIELD_HELP={
   'FIXED CONVERSATION KEY':'用途: header 未指定時の会話 key。既定: 未指定。適用: 全 Provider。注意: 同じ key は同じ session に集約されます。',
   'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
-  'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: JSON object で指定します。',
+  'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: 個別 agent resource を推奨します (inline は JSON object)。',
   'CODEX':'用途: Codex SDK 固有設定 (sandbox / timeout / codex_bin / approval_mode / profile / config)。既定: 空。適用: Codex。注意: model_provider は専用欄 (Codex Endpoint) で編集します。',
   'ENDPOINT PROVIDER ID':'用途: Responses API endpoint の provider id。既定: 空 (未設定)。適用: Codex。注意: BASE URL 未指定時は config.toml 定義済み provider の選択になります。',
   'ENDPOINT BASE URL':'用途: custom endpoint の base URL。既定: 空 (OpenAI 既定 / サブスク)。適用: Codex。注意: 指定すると model_provider が object 定義になり、wire_api は responses 固定です。',
@@ -1032,7 +1041,7 @@ async function loadConfig(){
 // プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護する。
 const SIDEBAR_COLLAPSE_KEY='harness-admin-sidebar-collapsed';
 const SIDEBAR_COLLAPSE_DEFAULTS={
-  models:false,runtime_models:false,skills:false,mcps:false,prompt_files:false,
+  models:false,runtime_models:false,skills:false,agents:false,mcps:false,prompt_files:false,
 };
 const SIDEBAR_SECTIONS=[
   {key:'models',type:'model',cfgKey:'models',wrapperId:'section-models',headerId:'section-models-header',countId:'count-models',addBtnId:'add-model-btn',
@@ -1041,6 +1050,8 @@ const SIDEBAR_SECTIONS=[
     onAdd:function(){handleNewResource('runtime_model');}},
   {key:'skills',type:'skill',cfgKey:'skill_definitions',wrapperId:'section-skills',headerId:'section-skills-header',countId:'count-skills',addBtnId:'add-skill-btn',
     onAdd:function(){handleNewResource('skill');}},
+  {key:'agents',type:'agent',cfgKey:'agent_definitions',wrapperId:'section-agents',headerId:'section-agents-header',countId:'count-agents',addBtnId:'add-agent-btn',
+    onAdd:function(){handleNewResource('agent');}},
   {key:'mcps',type:'mcp',cfgKey:'mcps',wrapperId:'section-mcps',headerId:'section-mcps-header',countId:'count-mcps',addBtnId:'add-mcp-btn',
     onAdd:function(){handleNewResource('mcp');}},
   {key:'prompt_files',type:'prompt_file',cfgKey:'prompt_files',wrapperId:'section-prompt-files',headerId:'section-prompt-files-header',countId:'count-prompt-files',addBtnId:'add-prompt-file-btn',
@@ -1102,6 +1113,7 @@ function renderSidebar(){
     list.appendChild(el);
   });
   renderResourceSidebar('skill','skills-list',cfg.skill_definitions||{});
+  renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{});
   renderResourceSidebar('runtime_model','runtime-models-list',cfg.runtime_models||{});
   renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
@@ -1144,8 +1156,8 @@ function selectItem(type,id){
   if(sectionKey)expandSidebarSection(sectionKey);
   if(type==='settings'){
     renderSettingsForm();
-  }else if(type==='skill'||type==='mcp'||type==='prompt_file'||type==='runtime_model'){
-    const resources=type==='skill'?cfg.skill_definitions:type==='mcp'?cfg.mcps:type==='runtime_model'?cfg.runtime_models:cfg.prompt_files;
+  }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'||type==='runtime_model'){
+    const resources=cfg[RESOURCE_CONFIG[type].collection]||{};
     renderResourceForm(type,id,resources[id],false);
   }else{
     const p=type==='defaults'?cfg.defaults:cfg.models[id];
@@ -1192,7 +1204,7 @@ async function handleSettingsSave(){
 function handleNewResource(type){
   if(!confirmDiscardChanges())return;
   cur={type:type,id:'__new__'};
-  const blank=type==='skill'?{description:'',plugin:'',skill:''}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
+  const blank=type==='skill'?{description:'',plugin:'',skill:''}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
   renderResourceForm(type,'',blank,true);
   renderSidebar();
 }
@@ -1205,7 +1217,7 @@ function promptDefaultPath(name){
   return (dir==='.'?'':dir+'/')+'prompts/'+name+'.md';
 }
 
-const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
+const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},agent:{collection:'agent_definitions',refsField:'agent_refs',base:'/admin/agents',label:'agent'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
 function resourceBase(type){return RESOURCE_CONFIG[type].base;}
 function resourceLabel(type){return RESOURCE_CONFIG[type].label;}
 
@@ -1249,7 +1261,7 @@ function renderResourceForm(type,id,resource,isNew){
   const data=JSON.parse(JSON.stringify(resource||{}));
   const header=document.createElement('div');header.className='panel-header';
   const title=document.createElement('input');title.className='panel-title-input';title.id='resource-name';title.type='text';
-  title.value=isNew?'':id;title.placeholder=type==='runtime_model'?'daily-coding':resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
+  title.value=isNew?'':id;title.placeholder=type==='runtime_model'?'daily-coding':resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model'&&type!=='agent';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
   if(type==='runtime_model'){
     const titleGroup=document.createElement('div');titleGroup.appendChild(mkLabel('NAME'));titleGroup.appendChild(title);titleGroup.appendChild(mkHelp('preset 側から runtime_ref で参照する名前です。モデル更新時はこの定義を 1 箇所書き換えるだけで、参照する全 preset に反映されます。'));header.appendChild(titleGroup);
   }else header.appendChild(title);
@@ -1271,6 +1283,10 @@ function renderResourceForm(type,id,resource,isNew){
   }
   if(type==='skill'){
     [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(false);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
+  }else if(type==='agent'){
+    const pb=mkBlock(true);pb.appendChild(mkLabel('PROMPT'));const prompt=document.createElement('textarea');prompt.className='field-input';prompt.id='resource-agent-prompt';prompt.value=data.prompt||'';prompt.addEventListener('input',function(){autoResizeTextarea(prompt);markDirty();});pb.appendChild(prompt);pb.appendChild(mkHelp('subagent へ渡す system prompt です。'));grid.appendChild(pb);
+    const tb=mkBlock(false);tb.appendChild(mkLabel('TOOLS (JSON)'));const tools=document.createElement('textarea');tools.className='field-input';tools.id='resource-agent-tools';tools.value=JSON.stringify(data.tools===undefined?null:data.tools,null,2);tools.addEventListener('input',function(){autoResizeTextarea(tools);markDirty();});tb.appendChild(tools);tb.appendChild(mkHelp('null なら親の tool 構成を継承します。["Read","Grep"] のように列挙すると絞り込めます。'));grid.appendChild(tb);
+    const mb=mkBlock(false);mb.appendChild(mkLabel('MODEL'));const model=document.createElement('select');model.className='field-input';model.id='resource-agent-model';[['inherit','inherit (親と同じ)'],['haiku','haiku'],['sonnet','sonnet'],['opus','opus']].forEach(function(option){const el=document.createElement('option');el.value=option[0];el.textContent=option[1];model.appendChild(el);});model.value=data.model||'inherit';model.addEventListener('change',markDirty);mb.appendChild(model);grid.appendChild(mb);
   }else if(type==='mcp'){
     const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);
   }else if(type==='runtime_model'){
@@ -1379,6 +1395,7 @@ function renderForm(type,id,p,isNew){
   deny=(p.deny||[]).slice();
   resourceRefs={
     'skill-ref-choices':(p.skill_refs||[]).slice(),
+    'agent-ref-choices':(p.agent_refs||[]).slice(),
     'mcp-ref-choices':(p.mcp_refs||[]).slice(),
     'prompt-file-ref-choices':(p.prompt_file_refs||[]).slice(),
   };
@@ -1749,9 +1766,10 @@ function renderForm(type,id,p,isNew){
   grid.appendChild(db);
 
   // 個別リソースは参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
-  // セクション見出しは子要素 (SKILLS/MCPS/PROMPT FILES) のいずれかが表示される Provider で出す。
+  // セクション見出しは子要素 (SKILLS/AGENTS/MCPS/PROMPT FILES) のいずれかが表示される Provider で出す。
   grid.appendChild(requireCapability(mkSection('Individual resources'),'claude mcp prompt-files'));
   grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill','claude'));
+  grid.appendChild(mkResourceChoices('AGENTS (individual)','agent-ref-choices',cfg.agent_definitions||{},'individual agent','claude'));
   grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},'individual MCP','mcp'));
   grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},'individual prompt file','prompt-files'));
 
@@ -2408,6 +2426,7 @@ function collectPreset(){
     deny:deny.slice(),
     prompt_file_refs:collectSelectedResources('prompt-file-ref-choices'),
     skill_refs:collectSelectedResources('skill-ref-choices'),
+    agent_refs:collectSelectedResources('agent-ref-choices'),
     mcp_refs:collectSelectedResources('mcp-ref-choices'),
     mcp_servers:JSON.parse(document.getElementById('f-mcp').value||'{}'),
     memory_enabled:!!(document.getElementById('mem-on')&&document.getElementById('mem-on').classList.contains('active')),
@@ -2516,6 +2535,10 @@ async function handleResourceSave(type){
     if(type==='skill'){
       definition.plugin=document.getElementById('resource-plugin').value.trim();
       definition.skill=document.getElementById('resource-skill').value.trim();
+    }else if(type==='agent'){
+      definition.prompt=document.getElementById('resource-agent-prompt').value;
+      definition.tools=JSON.parse(document.getElementById('resource-agent-tools').value||'null');
+      definition.model=document.getElementById('resource-agent-model').value;
     }else if(type==='mcp'){
       definition.server=JSON.parse(document.getElementById('resource-server').value||'{}');
     }else if(type==='runtime_model'){
@@ -2540,7 +2563,7 @@ async function handleResourceSave(type){
     }else{
       definition.path=document.getElementById('resource-path').value.trim()||promptDefaultPath(name);
     }
-  }catch(e){showErr(type==='mcp'?'MCP server の JSON が不正です: '+e.message:e.message);return;}
+  }catch(e){showErr(type==='mcp'?'MCP server の JSON が不正です: '+e.message:type==='agent'?'TOOLS の JSON が不正です: '+e.message:e.message);return;}
   const base=resourceBase(type);
   let sourceId=cur.id;
   const definitionRevision=promptDefinitionEditRevision;

@@ -366,6 +366,110 @@ def test_individual_skill_crud_and_model_selection(isolated_config, tmp_path):
     assert client.delete("/admin/skills/debug").status_code == 200
 
 
+def test_admin_ui_exposes_individual_agent_section_and_chooser(isolated_config):
+    """AGENTS は sidebar の収蔵庫と preset の chooser の両方から扱える。"""
+    body = client.get("/admin/ui").text
+    assert 'id="section-agents"' in body
+    assert 'id="agents-list"' in body
+    assert 'id="add-agent-btn"' in body
+    assert "renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{})" in body
+    assert (
+        "agent:{collection:'agent_definitions',refsField:'agent_refs',"
+        "base:'/admin/agents',label:'agent'}"
+    ) in body
+    # 定義編集フォーム (prompt / tools / model) と preset 側の選択欄。
+    assert "resource-agent-prompt" in body
+    assert "resource-agent-tools" in body
+    assert "resource-agent-model" in body
+    assert (
+        "mkResourceChoices('AGENTS (individual)','agent-ref-choices',"
+        "cfg.agent_definitions||{},'individual agent','claude')"
+    ) in body
+    assert "agent_refs:collectSelectedResources('agent-ref-choices')" in body
+
+
+def test_individual_agent_crud_and_model_selection(isolated_config):
+    """個別 agent は CRUD でき、Model から参照でき、参照中は削除を拒否する。"""
+    payload = {
+        "description": "調査担当",
+        "prompt": "リポジトリを調べて要点だけ返す",
+        "tools": ["Read", "Grep"],
+        "model": "sonnet",
+    }
+    assert client.post("/admin/agents/researcher", json=payload).status_code == 200
+    assert client.post("/admin/agents/researcher", json=payload).status_code == 409
+    assert client.put(
+        "/admin/agents/researcher", json={**payload, "description": "更新後"}
+    ).status_code == 200
+    assert client.put("/admin/agents/ghost", json=payload).status_code == 404
+
+    assert client.post("/admin/models", json={
+        "model_id": "agent-model", "preset": {"agent_refs": ["researcher"]},
+    }).status_code == 200
+    config = client.get("/admin/config").json()
+    assert config["agent_definitions"]["researcher"]["description"] == "更新後"
+    assert config["agent_definitions"]["researcher"]["tools"] == ["Read", "Grep"]
+    assert config["models"]["agent-model"]["agent_refs"] == ["researcher"]
+
+    assert client.delete("/admin/agents/researcher").status_code == 409
+    assert client.delete("/admin/models/agent-model").status_code == 200
+    assert client.delete("/admin/agents/researcher").status_code == 200
+    assert client.delete("/admin/agents/researcher").status_code == 404
+
+
+def test_model_with_unknown_agent_ref_is_rejected_without_saving(isolated_config):
+    """未定義 agent への agent_refs 参照は 422 とし、不正な Model を保存しない。"""
+    response = client.post(
+        "/admin/models",
+        json={"model_id": "broken", "preset": {"agent_refs": ["missing"]}},
+    )
+
+    assert response.status_code == 422
+    assert "broken" not in client.get("/admin/config").json()["models"]
+
+
+def test_agent_rename_updates_all_references_atomically(isolated_config):
+    """agent rename は定義と全 preset の agent_refs を 1 回の保存で書き換える。"""
+    payload = {"description": "調査担当", "prompt": "調べる"}
+    assert client.post("/admin/agents/researcher", json=payload).status_code == 200
+    assert client.put("/admin/defaults", json={"agent_refs": ["researcher"]}).status_code == 200
+    assert client.post("/admin/models", json={
+        "model_id": "coding", "preset": {"agent_refs": ["researcher"]},
+    }).status_code == 200
+
+    response = client.post(
+        "/admin/agents/researcher/rename",
+        json={"new_name": "explorer", "prompt": "深く調べる"},
+    )
+
+    assert response.status_code == 200
+    config = client.get("/admin/config").json()
+    assert "researcher" not in config["agent_definitions"]
+    assert config["agent_definitions"]["explorer"]["prompt"] == "深く調べる"
+    # 送っていない field は元の定義を維持する。
+    assert config["agent_definitions"]["explorer"]["description"] == "調査担当"
+    assert config["defaults"]["agent_refs"] == ["explorer"]
+    assert config["models"]["coding"]["agent_refs"] == ["explorer"]
+    with open(isolated_config) as file:
+        saved = yaml.safe_load(file)
+    assert saved["defaults"]["agent_refs"] == ["explorer"]
+    assert saved["models"]["coding"]["agent_refs"] == ["explorer"]
+
+
+def test_agent_rename_validates_names_and_allows_noop(isolated_config):
+    """agent rename は存在・重複・空白を判定し、同名は成功扱いにする。"""
+    payload = {"description": "調査担当", "prompt": "調べる"}
+    assert client.post("/admin/agents/researcher", json=payload).status_code == 200
+    assert client.post("/admin/agents/reviewer", json=payload).status_code == 200
+    assert client.post("/admin/agents/missing/rename", json={"new_name": "new"}).status_code == 404
+    assert client.post("/admin/agents/researcher/rename", json={"new_name": "reviewer"}).status_code == 409
+    assert client.post("/admin/agents/researcher/rename", json={"new_name": "  "}).status_code == 422
+    assert client.post("/admin/agents/researcher/rename", json={"new_name": "nested/name"}).status_code == 422
+    response = client.post("/admin/agents/researcher/rename", json={"new_name": "researcher"})
+    assert response.status_code == 200
+    assert client.get("/admin/config").json()["agent_definitions"]["researcher"]["prompt"] == "調べる"
+
+
 def test_prompt_file_content_is_created_only_below_managed_root(isolated_config, tmp_path):
     """新規 prompt は config と同階層の prompts directory に安全に作成する。"""
     managed = tmp_path / "prompts" / "identity.md"

@@ -186,9 +186,12 @@ class ModelPreset(BaseModel):
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
 
+    agent_refs: list[str] = Field(default_factory=list)  # HarnessConfig.agent_definitions の参照名
+
     # Claude SDK にプログラマティック定義として渡す subagent 群。
     # bare:true でもファイル自動検出に頼らず明示的に注入できるため、
     # 信頼境界を保ったまま preset ごとの補助 agent を構成できる。
+    # agent_refs との合成は HarnessConfig.resolve_agents が担い、同名は inline を優先する。
     agents: dict[str, AgentPreset] = Field(default_factory=dict)
 
     # provider 固有設定。codex / cursor / gemini / antigravity の CLI adapter が参照する。
@@ -213,7 +216,7 @@ class ModelPreset(BaseModel):
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
 
-    @field_validator("skill_refs", "mcp_refs", "prompt_file_refs")
+    @field_validator("skill_refs", "mcp_refs", "prompt_file_refs", "agent_refs")
     @classmethod
     def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
         """同じ参照の二重指定による plugin / skill の重複注入を拒否する。"""
@@ -463,6 +466,7 @@ class HarnessConfig(BaseModel):
     models: dict[str, ModelPreset] = {}
     runtime_models: dict[str, RuntimeModelDefinition] = Field(default_factory=dict)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
+    agent_definitions: dict[str, AgentPreset] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
@@ -483,6 +487,9 @@ class HarnessConfig(BaseModel):
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
+            for resource_name in preset.agent_refs:
+                if resource_name not in self.agent_definitions:
+                    raise ValueError(f"{preset_name}.agent_refs: 不明な agent '{resource_name}' です")
             for resource_name in preset.mcp_refs:
                 if resource_name not in self.mcps:
                     raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
@@ -583,6 +590,16 @@ class HarnessConfig(BaseModel):
     def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
         """個別 prompt file を選択順で解決する。"""
         return [self.prompt_files[name].path for name in preset.prompt_file_refs]
+
+    def resolve_agents(self, preset: ModelPreset) -> dict[str, AgentPreset]:
+        """agent_refs を記載順で合成し、最後に inline agents を適用する。
+
+        参照名がそのまま subagent 名になる (mcp_refs と同じ流儀)。同名の inline 定義が
+        あれば inline を優先し、位置は最初に現れた順を保つ。
+        """
+        agents = {name: self.agent_definitions[name] for name in preset.agent_refs}
+        agents.update(preset.agents)
+        return agents
 
 
 def _migrate_legacy_system_prompt_files(data: dict) -> None:
@@ -894,9 +911,13 @@ def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
     return None
 
 
-def _build_agents(p: ModelPreset) -> dict[str, AgentDefinition] | None:
-    """ModelPreset の subagent 設定を SDK の AgentDefinition へ変換する。"""
-    if not p.agents:
+def _build_agents(agents: dict[str, AgentPreset]) -> dict[str, AgentDefinition] | None:
+    """合成済みの subagent 設定を SDK の AgentDefinition へ変換する。
+
+    参照と inline の合成は HarnessConfig.resolve_agents が済ませている前提で、
+    ここは型変換だけを担う。
+    """
+    if not agents:
         return None
     return {
         name: AgentDefinition(
@@ -905,7 +926,7 @@ def _build_agents(p: ModelPreset) -> dict[str, AgentDefinition] | None:
             tools=agent.tools,
             model=agent.model,
         )
-        for name, agent in p.agents.items()
+        for name, agent in agents.items()
     }
 
 
@@ -973,7 +994,7 @@ def build_options(
         # bare:true / setting_sources=["project"] のままでも skill が読まれる。
         plugins=[{"type": "local", "path": pth} for pth in plugins],
         skills=skills,
-        agents=_build_agents(p),
+        agents=_build_agents(_config.resolve_agents(p)),
         thinking=_build_thinking(p),
         effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
         session_store=get_default_store(),  # DB 未設定時は None で従来動作

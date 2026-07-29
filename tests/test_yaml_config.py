@@ -1348,6 +1348,83 @@ def test_individual_refs_resolve_in_order_and_inline_wins(tmp_path):
     }
 
 
+def test_agent_refs_resolve_in_order_and_inline_wins(tmp_path):
+    """agent_refs を記載順で合成し、同名の inline agent 定義を優先する。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        agent_definitions:
+          researcher:
+            description: 収蔵庫の researcher
+            prompt: shared research prompt
+            tools: [Read, Grep]
+            model: sonnet
+          reviewer:
+            description: 収蔵庫の reviewer
+            prompt: shared review prompt
+        models:
+          referenced:
+            agent_refs: [researcher, reviewer]
+            agents:
+              reviewer:
+                description: inline reviewer
+                prompt: inline review prompt
+                model: opus
+              extra:
+                description: inline extra
+                prompt: inline extra prompt
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        opts = build_options("referenced")
+
+    assert list(opts.agents) == ["researcher", "reviewer", "extra"]
+    assert opts.agents["researcher"].prompt == "shared research prompt"
+    assert opts.agents["researcher"].tools == ["Read", "Grep"]
+    assert opts.agents["researcher"].model == "sonnet"
+    # 同名は inline が勝ち、位置だけ refs の記載順を保つ。
+    assert opts.agents["reviewer"].prompt == "inline review prompt"
+    assert opts.agents["reviewer"].model == "opus"
+    assert opts.agents["extra"].prompt == "inline extra prompt"
+
+
+def test_inline_agents_without_refs_keep_existing_behaviour(tmp_path):
+    """agent_refs を使わない preset の agents は従来どおり inline だけで組み立てる。"""
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text(textwrap.dedent("""
+        agent_definitions:
+          researcher:
+            description: 参照されない収蔵庫の agent
+            prompt: unused prompt
+        models:
+          inline-only:
+            agents:
+              helper:
+                description: inline helper
+                prompt: inline helper prompt
+          no-agents:
+            bare: true
+    """))
+
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    with patch("harness.config._config", config):
+        inline_only = build_options("inline-only")
+        no_agents = build_options("no-agents")
+
+    # 収蔵庫に定義があっても、参照しない preset へは一切注入されない。
+    assert list(inline_only.agents) == ["helper"]
+    assert inline_only.agents["helper"].prompt == "inline helper prompt"
+    assert no_agents.agents is None
+
+
+def test_duplicate_agent_refs_rejected():
+    """同じ agent の二重参照は保存前に拒否する。"""
+    with pytest.raises(ValueError, match="重複"):
+        ModelPreset(agent_refs=["researcher", "researcher"])
+
+
 @pytest.mark.parametrize(
     ("mcp_configuration", "model_configuration", "expected_header"),
     [
@@ -1423,6 +1500,7 @@ def test_mcp_header_template_accepts_case_insensitive_declared_request_header(tm
     [
         ("skill_refs", "skill_definitions: {}"),
         ("mcp_refs", "mcps: {}"),
+        ("agent_refs", "agent_definitions: {}"),
     ],
 )
 def test_unknown_resource_reference_rejected_at_config_load(
