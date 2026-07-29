@@ -147,7 +147,7 @@ models:
   harness-chat:
     provider: claude
     model: claude-sonnet-5
-    cwd: ~/harness-workspace        # 省略すると ~ が未展開のまま渡るため必ず明示する
+    cwd: ~/harness-workspace        # 作業ディレクトリ (省略時もこの値。~ は展開される)
     bare: true                      # CLAUDE.md / MCP / skills の自動検出を無効化
     permission_mode: bypassPermissions
     deny:

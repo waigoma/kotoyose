@@ -79,7 +79,7 @@ runtime_models:
 defaults:
   provider: claude
   bare: true                       # CLAUDE.md / MCP / skills の自動検出を無効化
-  cwd: ~/harness-workspace         # cwd は必ず明示する (省略すると ~ が未展開のまま渡る)
+  cwd: ~/harness-workspace         # 省略時もこの値が使われる (~ は展開される)
   permission_mode: bypassPermissions
   deny: []
 

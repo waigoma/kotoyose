@@ -92,7 +92,7 @@ preset が `null` のときだけ definition の値が使われる。
 | `provider` | `claude` \| `codex` \| `cursor` \| `gemini` \| `antigravity` | `claude` | 全 | |
 | `model` | `str \| null` | `null` | 全 | provider ごとのモデル ID |
 | `runtime_ref` | `str \| null` | `null` | 全 | §3 参照 |
-| `cwd` | `str` | `~/harness-workspace` | 全 | **必ず明示すること** (§5 の落とし穴) |
+| `cwd` | `str` | `~/harness-workspace` | 全 | 明示・省略いずれも `expanduser` される |
 | `timeout_seconds` | `float > 0 \| null` | `null` | claude | CLI provider は各 provider 設定の timeout が優先 |
 | `fixed_conversation_key` | `str \| null` | `null` | 全 | ヘッダ無しでも会話キーを固定する |
 

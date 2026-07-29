@@ -1761,6 +1761,35 @@ def test_agents_none_when_not_configured(tmp_path):
     assert opts.agents is None
 
 
+def test_omitted_cwd_is_expanded_like_explicit_cwd(tmp_path):
+    """cwd 省略時も ~ を展開して SDK へ渡す。
+
+    Pydantic は既定値にバリデータを走らせないため、以前は cwd を省いた preset だけ
+    expand_cwd が動かず、文字列 '~/harness-workspace' がそのまま SDK に渡っていた。
+    SDK は起動前に Path(cwd).exists() を検査するため
+    'Working directory does not exist: ~/harness-workspace' で実行時に失敗する。
+    CLI provider は各 adapter が Path(cwd).expanduser() を施しているため
+    claude 経路だけが露出していた。
+    """
+    expected = os.path.expanduser("~/harness-workspace")
+
+    # モデル単体: 明示時と省略時で同じ結果になること
+    assert ModelPreset().cwd == expected
+    assert ModelPreset(cwd="~/harness-workspace").cwd == expected
+
+    # build_options 経由: SDK へ渡る値が展開済みであること
+    yaml_file = tmp_path / "config.yml"
+    yaml_file.write_text("models:\n  omitted-cwd:\n    model: claude-sonnet-5\n")
+    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+        config = _load_yaml_config()
+    assert config.models["omitted-cwd"].cwd == expected
+    with patch("harness.config._config", config), \
+         patch("harness.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
+        opts = build_options("omitted-cwd")
+    assert opts.cwd == expected
+
+
 def test_config_example_loads_and_validates():
     """コミット済み config.example.yml (最小スターター) が検証を通り、導線を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
@@ -1780,10 +1809,11 @@ def test_config_example_loads_and_validates():
     assert list(config.resolve_agents(refs_demo)) == ["researcher"]
     assert config.resolve_prompt_files(refs_demo)
 
-    # cwd を省くと expand_cwd が走らず ~ が未展開のまま SDK へ渡る。
-    # 展開済み = 全 preset が cwd を明示している証左。
-    for name, preset in config.models.items():
-        assert not preset.cwd.startswith("~"), f"{name}.cwd が明示されていない"
+    # 読み手がエージェントの作業場所を推測せずに済むよう、全 preset が cwd を明示する。
+    # (省略しても既定値で動くが、例示としては明示していることに意味がある)
+    raw_models = yaml.safe_load(example.read_text())["models"]
+    for name, raw in raw_models.items():
+        assert "cwd" in raw, f"{name} が cwd を明示していない"
 
 
 def test_config_recipes_loads_and_validates():

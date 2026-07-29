@@ -32,19 +32,29 @@ models:
 **対処**: 設定の意図を `config.yml` の中に書かない。本 skill の references か
 `config.example.yml` に書く。`config.example.yml` は `save_config` の対象外なので安全。
 
-## 3. `cwd` を省くと `~` が展開されないまま SDK へ渡る
+## 3. 既定値にはバリデータが走らない (2026-07-30 に 1 件修正済み)
 
-`ModelPreset.cwd` の既定値は文字列 `~/harness-workspace`。`expand_cwd` バリデータは
-**明示的に書かれた値にしか走らない** (Pydantic は既定値を検証しない)。
+Pydantic v2 は **既定値をバリデータに通さない**。`Field(..., validate_default=True)` を
+付けない限り、値を省略したときだけ正規化が飛ぶ。
+
+実際にこれで壊れていた箇所: `ModelPreset.cwd` の既定値 `~/harness-workspace` は
+`expand_cwd` を通らず、`cwd` を省いた `provider: claude` の preset で
+文字列 `~/harness-workspace` がそのまま SDK へ渡っていた。SDK は起動前に
+`Path(cwd).exists()` を検査するため、リクエスト時に
 
 ```
-cwd を書かない preset  -> build_options().cwd == '~/harness-workspace'  (未展開)
-cwd: ~/foo と書く      -> build_options().cwd == '/home/<user>/foo'      (展開済み)
+Working directory does not exist: ~/harness-workspace
 ```
 
-`config.py:961` のコメントは「既にバリデータ済み」と述べているが、省略時は成り立たない。
+で失敗する。CLI provider (codex / cursor / gemini / antigravity) は各 adapter が
+`Path(cwd).expanduser()` を自前で施していたため、claude 経路だけが露出していた。
 
-**対処**: `cwd` は常に明示する。
+現在は `cwd` に `validate_default=True` を付けて修正済み
+(`test_omitted_cwd_is_expanded_like_explicit_cwd` でロック)。
+
+**対処**: `ModelPreset` に「既定値を持ち、かつバリデータで正規化されるフィールド」を
+新設するときは `validate_default=True` を必ず付ける。付け忘れても型検査は通り、
+値を明示している限りテストも通るため、**省略したときだけ本番で壊れる**。
 
 ## 4. `cursor:` ブロックの CLI 由来キーは黙って無視される
 
