@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from ..auth import require_api_key, require_basic_auth
+from ..auth import require_playground_auth
 from ..config import HarnessConfig, ModelPreset, get_config
 from ..runtime.base import RuntimeEvent
 from ..session import SDKConnectionError, get_or_resume_client, stream_claude
@@ -18,7 +18,7 @@ from ..session import SDKConnectionError, get_or_resume_client, stream_claude
 router = APIRouter(
     prefix="/internal/playground",
     tags=["playground"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_playground_auth)],
 )
 
 
@@ -202,7 +202,7 @@ async def playground_chat(
 
 ui_router = APIRouter(
     tags=["playground"],
-    dependencies=[Depends(require_basic_auth)],
+    dependencies=[Depends(require_playground_auth)],
 )
 
 
@@ -238,5 +238,5 @@ preset.addEventListener('change',function(){clearFail();renderMeta(selected());l
 @ui_router.get("/playground", response_class=HTMLResponse, include_in_schema=False)
 @ui_router.get("/internal/playground/ui", response_class=HTMLResponse, include_in_schema=False)
 async def playground_ui() -> str:
-    """Playground HTML を返す。認証は Basic 認証 dependency が行う。"""
+    """Playground HTML を返す。認証は Bearer / Basic 認証 dependency が行う。"""
     return _PLAYGROUND_HTML
