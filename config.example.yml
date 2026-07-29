@@ -3,13 +3,31 @@
 # HARNESS_CONFIG 環境変数でパスを変更できます
 # models のキーが /v1/models エンドポイントで返るモデル一覧になります
 
-# Skills / MCP / prompt files は個別リソースとして定義し、複数の model から
+# Skills / agents / MCP / prompt files は個別リソースとして定義し、複数の model から
 # 参照順に再利用できます (model 内の inline 設定が最後に優先されます)。
 skill_definitions:
   hello-harness:
     description: 開発時の動作確認用 Hello Skill
     plugin: ./skills/example-bundle
     skill: hello-harness
+
+# preset の inline agents と同じ形式で、参照名がそのまま subagent 名になります。
+# 同じ subagent を複数 preset で使うなら、ここに 1 つだけ置いて agent_refs で参照します。
+agent_definitions:
+  researcher:
+    description: 読み取り専用の調査係。コードベース調査・ファイル探索・リモート情報の下調べを担当し、要点のみを簡潔に報告する。
+    prompt: |-
+      あなたは読み取り専用の調査 subagent。指示された調査を実施し、結論と根拠 (ファイルパス・バージョン・URL) を簡潔に報告する。
+      ファイルの作成・変更・削除、状態を変える操作は行わない。
+      Bash は使わず、許可された読み取り系ツールだけで調査する。
+    # tools 省略時は親セッションの全ツール (Bash 含む) を継承するため、read-only 用途では必ず明示する
+    tools:
+      - Read
+      - Grep
+      - Glob
+      - WebFetch
+      - WebSearch
+    model: haiku                   # haiku | sonnet | opus | inherit (既定: inherit = 親と同じ)
 
 mcps:
   memory_gateway:
@@ -130,6 +148,9 @@ models:
     cwd: ~/harness-workspace
     skill_refs: [hello-harness]    # 上で定義した個別 Skill を注入
     mcp_refs: [memory_gateway]     # 上で定義した個別 MCP を注入
+    # 上で定義した個別 agent を subagent として注入する。inline agents と併用でき、
+    # 名前が衝突した場合は inline を優先する (記載順は agent_refs → inline)
+    # agent_refs: [researcher]
     # 任意の prompt file を top-level の prompt_files に定義し、ここで参照する
     # prompt_file_refs: [my-claude-instructions]
     deny:
