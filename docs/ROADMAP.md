@@ -62,6 +62,11 @@ vision: |
 ## Phase 6: 監視・観測 (Subproject B)
 - [ ] Observability Layer (interactions ログの集計 / ダッシュボード)
 - [x] TaskHub session activity events (RuntimeEvent / SSE / admin timeline) ✅ 2026-07-23
+- [x] session_event を応答ヘッダ `X-Session-Event` として公開 ✅ 2026-08-06
+  - 呼び出し側が「既存の鍵を送ったのに `created`」で harness 側の文脈喪失を
+    検知できるようにするため。session 管理・DB schema は不変
+  - 同期成功パスは `Response` 注入、streaming と SDK 500 は `headers=` で個別に付与
+  - related: ai-task-hub/docs/superpowers/specs/2026-08-06-session-context-repair-design.md
 - [ ] Recent Requests UI のフィルタ強化 (preset / source / status)
 - [ ] エラー率 / token 消費の可視化
 

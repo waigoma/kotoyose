@@ -14,7 +14,7 @@ import time
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..auth import require_api_key
@@ -60,6 +60,13 @@ from ..session import (
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 log = structlog.get_logger()
+
+# session_event (cache_hit / resumed / created / first) を応答へ公開する header。
+# 既存の鍵を送ったのに created が返ったことを、呼び出し側が「harness 側の文脈が
+# 失われた」と判ずるための唯一の signal である。生の was_resumed は正常な
+# インメモリ cache hit でも False になるため、この 4 値だけが使える。
+SESSION_EVENT_HEADER = "X-Session-Event"
+
 _EVENT_LIMIT = 5000
 _event_writer_tasks: set[asyncio.Task] = set()
 
@@ -165,7 +172,12 @@ async def stream_conversation_events(conversation_key: str, after_seq: int = -1)
         "(例: `discord:channel:9876`, `cron:morning-briefing:2026-04-10`)\n"
         "- ヘッダなし: messages 履歴のハッシュで自動生成 (Open WebUI 用)\n\n"
         "**ストリーミング:**\n"
-        '`"stream": true` で SSE レスポンスを返します。'
+        '`"stream": true` で SSE レスポンスを返します。\n\n'
+        "**応答ヘッダ:**\n"
+        "`X-Session-Event` にセッションの解決結果 "
+        "(`cache_hit` / `resumed` / `created` / `first`) を返します。"
+        "既存の `X-Conversation-Key` を送ったのに `created` が返った場合、"
+        "harness 側の会話履歴が失われています。"
     ),
     response_model=ChatCompletionResponse,
     responses={
@@ -178,6 +190,7 @@ async def stream_conversation_events(conversation_key: str, after_seq: int = -1)
 async def chat_completions(
     req: ChatCompletionRequest,
     request: Request,
+    response: Response,
     x_conversation_key: str | None = Header(default=None),
 ):
     request_id = getattr(request.state, "request_id", "unknown")
@@ -380,6 +393,10 @@ async def chat_completions(
         # 戻り値の bool を信用する。
         session_event = "resumed" if was_resumed else "created"
 
+    # 注入された response の header が効くのは pydantic を返す同期成功パスだけ。
+    # Response を直接返す streaming / エラーパスには個別に headers= を渡す。
+    response.headers[SESSION_EVENT_HEADER] = session_event
+
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -500,7 +517,11 @@ async def chat_completions(
 
             log.info("response.completed", answer_length=len(answer), streamed=True)
 
-        return StreamingResponse(_sse(), media_type="text/event-stream")
+        return StreamingResponse(
+            _sse(),
+            media_type="text/event-stream",
+            headers={SESSION_EVENT_HEADER: session_event},
+        )
 
     # ── 同期レスポンス ──────────────────────────────────────────
     runtime_session_id: str | None = None
@@ -518,6 +539,7 @@ async def chat_completions(
                     request_id=request_id,
                 )
             ).model_dump(),
+            headers={SESSION_EVENT_HEADER: session_event},
         )
 
     tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
