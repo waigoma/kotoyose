@@ -46,7 +46,12 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
-from ..runtime.base import RuntimeEvent
+from ..runtime.base import (
+    RuntimeEvent,
+    prompt_audit_text,
+    prompt_image_urls,
+    prompt_text,
+)
 from ..session import (
     SDKConnectionError,
     ask_claude,
@@ -69,6 +74,7 @@ SESSION_EVENT_HEADER = "X-Session-Event"
 
 _EVENT_LIMIT = 5000
 _event_writer_tasks: set[asyncio.Task] = set()
+_IMAGE_INPUT_PROVIDERS = {"claude", "codex", "cursor"}
 
 
 def _start_event_writer(interaction_id: int | None):
@@ -173,6 +179,10 @@ async def stream_conversation_events(conversation_key: str, after_seq: int = -1)
         "- ヘッダなし: messages 履歴のハッシュで自動生成 (Open WebUI 用)\n\n"
         "**ストリーミング:**\n"
         '`"stream": true` で SSE レスポンスを返します。\n\n'
+        "**画像入力:**\n"
+        "OpenAI 互換の `content` parts (`text` / `image_url`) を受理します。"
+        "Claude / Codex / Cursor provider で利用でき、Codex は base64 data URL "
+        "のみ対応します。runtime へ送るのは最新の user message です。\n\n"
         "**応答ヘッダ:**\n"
         "`X-Session-Event` にセッションの解決結果 "
         "(`cache_hit` / `resumed` / `created` / `first`) を返します。"
@@ -288,13 +298,13 @@ async def chat_completions(
         model=req.model,
         provider=provider,
         conversation_key_source="header" if x_conversation_key else "hash",
-        msg_length=sum(len(m.content) for m in req.messages),
+        msg_length=sum(len(m.text_content()) for m in req.messages),
     )
     log.debug(
         "request.detail",
         msg_count=len(req.messages),
         msg_roles=[m.role for m in req.messages],
-        msg_lengths=[len(m.content) for m in req.messages],
+        msg_lengths=[len(m.text_content()) for m in req.messages],
         stream=req.stream,
     )
 
@@ -311,7 +321,37 @@ async def chat_completions(
             ).model_dump(),
         )
 
-    latest_prompt = user_messages[-1].content
+    latest_prompt = user_messages[-1].runtime_prompt()
+    latest_text = prompt_text(latest_prompt)
+    request_image_urls = [
+        url
+        for message in req.messages
+        for url in prompt_image_urls(message.runtime_prompt())
+    ]
+    if request_image_urls and provider not in _IMAGE_INPUT_PROVIDERS:
+        return JSONResponse(
+            status_code=400,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    message=f"provider '{provider}' does not support image input",
+                    type="invalid_request_error",
+                    request_id=request_id,
+                )
+            ).model_dump(),
+        )
+    if provider == "codex" and any(
+        not url.startswith("data:") for url in request_image_urls
+    ):
+        return JSONResponse(
+            status_code=400,
+            content=ErrorResponse(
+                error=ErrorDetail(
+                    message="provider 'codex' requires image_url.url to be a base64 data URL",
+                    type="invalid_request_error",
+                    request_id=request_id,
+                )
+            ).model_dump(),
+        )
 
     # lookup_key は record_received より前に計算する。
     # OW (x_conversation_key=None) でも 2 ターン目以降は hash key が record_received に渡る。
@@ -329,7 +369,7 @@ async def chat_completions(
         lookup_key=lookup_key,
         source="header" if x_conversation_key else "hash",
         history_count=len(req.messages) - 1 if len(req.messages) > 1 else 0,
-        first_msg_preview=req.messages[0].content[:80] if req.messages else "",
+        first_msg_preview=req.messages[0].text_content()[:80] if req.messages else "",
     )
     requested_session_identity = _cache_identity(
         provider,
@@ -352,7 +392,7 @@ async def chat_completions(
         provider=provider,
         model=req.model,
         source=request.headers.get("x-memory-source"),
-        prompt=latest_prompt,
+        prompt=prompt_audit_text(latest_prompt),
         streamed=req.stream,
     )
 
@@ -479,7 +519,7 @@ async def chat_completions(
             yield "data: [DONE]\n\n"
 
             answer = "".join(full)
-            tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+            tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_text, answer)
             claude_session_id = runtime_session_id if provider == "claude" else None
             await record_completed(
                 interaction_id=interaction_id,
@@ -542,7 +582,7 @@ async def chat_completions(
             headers={SESSION_EVENT_HEADER: session_event},
         )
 
-    tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_prompt, answer)
+    tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_text, answer)
     claude_session_id = runtime_session_id if provider == "claude" else None
     await record_completed(
         interaction_id=interaction_id,

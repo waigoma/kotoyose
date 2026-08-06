@@ -37,6 +37,10 @@ vision: |
 - [x] task-hub-structurer preset 追加 ✅ 2026-04-30
 
 ## Phase 5: クライアント互換性
+- [x] Open WebUI の画像付き Chat Completions 入力対応 ✅ 2026-08-06
+  - OpenAI 互換 `text` / `image_url` content parts を Claude / Codex / Cursor の native 画像入力へ変換
+  - Gemini / Antigravity と Codex remote URL は画像を破棄せず `400` で明示拒否
+  - base64 / URL は interaction ログへ保存せず `[image]` marker のみ記録
 - [x] preset 単位の固定 conversation_key + セッション clear API ✅ 2026-05-04
   - related: docs/features/fixed-conversation-key.md
 - [x] セッション境界識別 (interactions.claude_session_id) ✅ 2026-05-04

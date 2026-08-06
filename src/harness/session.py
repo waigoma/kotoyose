@@ -25,7 +25,7 @@ from .config import ModelPreset, build_options, get_config
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .runtime.antigravity import build_antigravity_session
-from .runtime.base import RuntimeEvent, RuntimeResult, RuntimeSession
+from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeSession, prompt_text
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
@@ -316,21 +316,21 @@ async def _build_registered_runtime_session(
 # ── runtime 呼び出し ────────────────────────────────────────────────
 
 
-async def ask_claude(client: RuntimeSession, prompt: str) -> tuple[str, dict | None, str | None]:
+async def ask_claude(client: RuntimeSession, prompt: RuntimePrompt) -> tuple[str, dict | None, str | None]:
     """runtime に質問して (応答テキスト, usage_dict_or_None, session_id) を返す。"""
     _ensure_runtime_session(client)
-    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
+    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt_text(prompt)))
     result = await client.ask(prompt)
     return result.text, result.usage, result.runtime_session_id
 
 
-async def stream_claude(client: RuntimeSession, prompt: str):
+async def stream_claude(client: RuntimeSession, prompt: RuntimePrompt):
     """
     runtime の応答をテキストチャンクとして逐次 yield する非同期ジェネレータ。
     最後に (None, usage_dict_or_None, session_id) のタプルを 1 回だけ yield する。
     """
     _ensure_runtime_session(client)
-    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt))
+    log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt_text(prompt)))
     async for item in client.stream(prompt):
         if isinstance(item, RuntimeResult):
             yield (None, item.usage, item.runtime_session_id)

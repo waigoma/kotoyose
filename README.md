@@ -247,6 +247,12 @@ curl http://localhost:8000/v1/chat/completions \
   --no-buffer \
   -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "長めの返答をお願いします"}], "stream": true}'
 
+# 画像入力 (OpenAI / Open WebUI 互換 content parts)
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"harness-chat","messages":[{"role":"user","content":[{"type":"text","text":"この画像を説明してください"},{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}]}]}'
+
 # 会話継続 (会話キー指定)
 curl http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer $HARNESS_TOKEN" \
@@ -264,6 +270,7 @@ Settings → Connections → OpenAI API:
 
 保存するとモデル選択に `config.yml` で定義したモデルが表示されます。  
 Open WebUI はストリーミングに対応しており、タイピング表示でリアルタイムに応答が流れます。
+画像添付も `image_url` content part として受け取れます。画像入力に対応する provider は Claude / Codex / Cursor です。Codex は base64 data URL のみ対応します。
 
 ## 管理 Web UI
 

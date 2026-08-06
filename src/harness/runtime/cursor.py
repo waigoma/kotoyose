@@ -11,12 +11,20 @@ from typing import Any
 
 from cursor_sdk import (
     AgentOptions, AsyncAgent, AsyncClient, HttpMcpServerConfig,
-    LocalAgentOptions, SseMcpServerConfig, StdioMcpServerConfig, TokenUsage,
+    LocalAgentOptions, SDKImage, SseMcpServerConfig, StdioMcpServerConfig,
+    TokenUsage, UserMessage,
 )
 
 from ..config import get_config
 from ..logging_setup import log
-from .base import RuntimeResult
+from .base import (
+    RuntimeImageInput,
+    RuntimePrompt,
+    RuntimeResult,
+    RuntimeTextInput,
+    image_data_url_parts,
+    prompt_text,
+)
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
@@ -47,7 +55,7 @@ class CursorRuntimeSession:
                 await self._client.aclose()
                 self._client = None
 
-    async def ask(self, prompt: str) -> RuntimeResult:
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream の最終結果を非ストリーミング呼び出しへ集約する。"""
         chunks: list[str] = []
         result: RuntimeResult | None = None
@@ -59,16 +67,19 @@ class CursorRuntimeSession:
         assert result is not None
         return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
 
-    async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
+    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeResult]:
         """SDK assistant text だけを流し、終端で usage を含む結果を返す。"""
         agent = await self._ensure_agent()
         if self.system_preamble and self.session_id is None:
-            prompt = f"{self.system_preamble}\n\n{prompt}"
+            if isinstance(prompt, str):
+                prompt = f"{self.system_preamble}\n\n{prompt}"
+            else:
+                prompt = [RuntimeTextInput(self.system_preamble), *prompt]
         timeout = _resolve_timeout(self.config)
         chunks: list[str] = []
         try:
             async with asyncio.timeout(timeout) as timeout_cm:
-                run = await agent.send(prompt)
+                run = await agent.send(_cursor_user_message(prompt))
                 async for event in run.events():
                     timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     message = getattr(event, "sdk_message", None)
@@ -113,6 +124,23 @@ class CursorRuntimeSession:
             self._client = None
             raise
         return self._agent
+
+
+def _cursor_user_message(prompt: RuntimePrompt):
+    """runtime 共通入力を Cursor SDK の UserMessage へ変換する。"""
+    if isinstance(prompt, str):
+        return prompt
+    images: list[SDKImage] = []
+    for part in prompt:
+        if not isinstance(part, RuntimeImageInput):
+            continue
+        data_url = image_data_url_parts(part.url)
+        if data_url is None:
+            images.append(SDKImage.from_url(part.url))
+        else:
+            media_type, data = data_url
+            images.append(SDKImage.from_data(data, media_type))
+    return UserMessage(text=prompt_text(prompt), images=images)
 
 
 def build_cursor_session(preset, cwd_override: str | None, session_id: str | None) -> CursorRuntimeSession:

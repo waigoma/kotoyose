@@ -17,7 +17,14 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from .base import RuntimeEvent, RuntimeResult
+from .base import (
+    RuntimeEvent,
+    RuntimeImageInput,
+    RuntimePrompt,
+    RuntimeResult,
+    RuntimeTextInput,
+    image_data_url_parts,
+)
 
 _SUMMARY_LIMIT = 500
 
@@ -34,7 +41,7 @@ class ClaudeRuntimeSession:
     async def disconnect(self) -> None:
         await self.client.disconnect()
 
-    async def ask(self, prompt: str) -> RuntimeResult:
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """Claude SDK 応答を RuntimeResult に正規化して返す。"""
         chunks: list[str] = []
         usage: dict | None = None
@@ -54,7 +61,7 @@ class ClaudeRuntimeSession:
             provider=self.provider,
         )
 
-    async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """Claude SDK の message stream を runtime 共通形式へ変換する。
 
         SSE client の消費待ち中に timeout cancellation が caller task へ届くのを
@@ -64,7 +71,7 @@ class ClaudeRuntimeSession:
             yield item
 
     async def _stream(
-        self, prompt: str, *, enforce_timeout: bool
+        self, prompt: RuntimePrompt, *, enforce_timeout: bool
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """Claude SDK の応答を変換し、非ストリーミング時だけ idle timeout を適用する。"""
         usage: dict | None = None
@@ -159,11 +166,46 @@ class ClaudeRuntimeSession:
             provider=self.provider,
         )
 
-    async def query(self, prompt: str) -> None:
-        await self.client.query(prompt)
+    async def query(self, prompt: RuntimePrompt) -> None:
+        """文字列または画像 content blocks を Claude SDK へ送る。"""
+        await self.client.query(_claude_query_input(prompt))
 
     def receive_response(self):
         return self.client.receive_response()
+
+
+def _claude_query_input(prompt: RuntimePrompt):
+    """runtime 共通入力を Claude streaming input protocol へ変換する。"""
+    if isinstance(prompt, str):
+        return prompt
+
+    async def _messages():
+        content: list[dict[str, object]] = []
+        for part in prompt:
+            if isinstance(part, RuntimeTextInput):
+                content.append({"type": "text", "text": part.text})
+                continue
+            assert isinstance(part, RuntimeImageInput)
+            data_url = image_data_url_parts(part.url)
+            source: dict[str, str]
+            if data_url is None:
+                source = {"type": "url", "url": part.url}
+            else:
+                media_type, data = data_url
+                source = {
+                    "type": "base64",
+                    "media_type": media_type,
+                    "data": data,
+                }
+            content.append({"type": "image", "source": source})
+        yield {
+            "type": "user",
+            "session_id": "",
+            "message": {"role": "user", "content": content},
+            "parent_tool_use_id": None,
+        }
+
+    return _messages()
 
 
 def _is_result_message(message) -> bool:

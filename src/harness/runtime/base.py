@@ -4,7 +4,69 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypeAlias, runtime_checkable
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeTextInput:
+    """provider へ渡すユーザーテキスト。"""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeImageInput:
+    """provider へ渡す OpenAI 互換の画像 URL。"""
+
+    url: str
+    detail: str | None = None
+
+
+RuntimeInputPart: TypeAlias = RuntimeTextInput | RuntimeImageInput
+RuntimePrompt: TypeAlias = str | list[RuntimeInputPart]
+
+
+def prompt_text(prompt: RuntimePrompt) -> str:
+    """runtime prompt からテキスト部分だけを順序どおり連結して返す。"""
+    if isinstance(prompt, str):
+        return prompt
+    return "\n".join(
+        part.text for part in prompt if isinstance(part, RuntimeTextInput)
+    )
+
+
+def prompt_has_images(prompt: RuntimePrompt) -> bool:
+    """runtime prompt に画像が 1 件以上含まれるかを返す。"""
+    return not isinstance(prompt, str) and any(
+        isinstance(part, RuntimeImageInput) for part in prompt
+    )
+
+
+def prompt_image_urls(prompt: RuntimePrompt) -> list[str]:
+    """runtime prompt に含まれる画像 URL を入力順に返す。"""
+    if isinstance(prompt, str):
+        return []
+    return [
+        part.url for part in prompt if isinstance(part, RuntimeImageInput)
+    ]
+
+
+def prompt_audit_text(prompt: RuntimePrompt) -> str:
+    """画像本体や URL を保存せず、監査ログ向けの入力概要を返す。"""
+    if isinstance(prompt, str):
+        return prompt
+    return "\n".join(
+        part.text if isinstance(part, RuntimeTextInput) else "[image]"
+        for part in prompt
+    )
+
+
+def image_data_url_parts(url: str) -> tuple[str, str] | None:
+    """base64 image data URL を media type とデータへ分解する。"""
+    if not url.startswith("data:"):
+        return None
+    header, data = url.split(",", 1)
+    return header.removeprefix("data:").removesuffix(";base64"), data
 
 
 @dataclass(slots=True)
@@ -37,10 +99,10 @@ class RuntimeSession(Protocol):
         """セッションの接続・子プロセス等を解放する。"""
         ...
 
-    async def ask(self, prompt: str) -> RuntimeResult:
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """非ストリーミング実行結果を正規化して返す。"""
         ...
 
-    def stream(self, prompt: str) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+    def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """テキスト chunk、進捗イベント、最後の実行結果を順に返す。"""
         ...

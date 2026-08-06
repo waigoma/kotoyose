@@ -35,7 +35,7 @@ def derive_conversation_key(
     if not messages:
         return "stateless"
 
-    first = {"role": messages[0].role, "content": messages[0].content}
+    first = {"role": messages[0].role, "content": messages[0].canonical_content()}
     digest = hashlib.sha256(json.dumps(first, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return f"webui:{digest[:12]}"
 
@@ -58,7 +58,10 @@ def derive_lookup_key(messages: list[ChatMessage]) -> str | None:
     """
     if len(messages) <= 1:
         return None
-    prior = [{"role": m.role, "content": m.content} for m in messages[:-1]]
+    prior = [
+        {"role": m.role, "content": m.canonical_content()}
+        for m in messages[:-1]
+    ]
     return _hash_messages(prior)
 
 
@@ -69,6 +72,9 @@ def derive_storage_key(messages: list[ChatMessage], assistant_response: str) -> 
     messages 全件 + assistant の応答をハッシュ化する。
     次ターンの derive_lookup_key がこのキーと一致する。
     """
-    full = [{"role": m.role, "content": m.content} for m in messages]
+    full = [
+        {"role": m.role, "content": m.canonical_content()}
+        for m in messages
+    ]
     full.append({"role": "assistant", "content": assistant_response})
     return _hash_messages(full)

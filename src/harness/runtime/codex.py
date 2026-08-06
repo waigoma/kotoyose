@@ -18,7 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from openai_codex import ApprovalMode, AsyncCodex, CodexConfig, Sandbox
+from openai_codex import (
+    ApprovalMode,
+    AsyncCodex,
+    CodexConfig,
+    ImageInput,
+    Sandbox,
+    TextInput,
+)
 from openai_codex.models import (
     AgentMessageDeltaNotification,
     ErrorNotification,
@@ -28,13 +35,25 @@ from openai_codex.models import (
 from openai_codex.generated.v2_all import TurnStatus
 
 from ..logging_setup import log
-from .base import RuntimeResult
+from .base import RuntimeImageInput, RuntimePrompt, RuntimeResult, RuntimeTextInput
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
 
 # codex CLI 時代のフラグで、app-server (SDK) には相当する概念が無いキー。
 # silent ignore はせず debug ログだけ残す (cursor.py の _IGNORED_CLI_KEYS と同型)。
 _IGNORED_CLI_KEYS = {"skip_git_repo_check", "ignore_user_config", "ignore_rules"}
+
+
+def _codex_turn_input(prompt: RuntimePrompt):
+    """runtime 共通入力を Codex SDK の turn input へ変換する。"""
+    if isinstance(prompt, str):
+        return prompt
+    return [
+        TextInput(part.text)
+        if isinstance(part, RuntimeTextInput)
+        else ImageInput(part.url)
+        for part in prompt
+    ]
 
 
 @dataclass(slots=True)
@@ -64,7 +83,7 @@ class CodexRuntimeSession:
             self._codex = None
             self._thread = None
 
-    async def ask(self, prompt: str) -> RuntimeResult:
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
         chunks: list[str] = []
         result: RuntimeResult | None = None
@@ -76,7 +95,7 @@ class CodexRuntimeSession:
         assert result is not None
         return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
 
-    async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
+    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeResult]:
         """codex app-server の型付き notification を OpenAI SSE 用のテキスト chunk に変換する。"""
         timeout = _resolve_timeout(self.config)
         full_text: list[str] = []
@@ -93,7 +112,7 @@ class CodexRuntimeSession:
                 # app-server がここでハングした場合も無期限待ちにしないため
                 # (旧 CLI 実装では subprocess 生成自体も timeout 内だった)。
                 thread = await self._ensure_thread()
-                handle = await thread.turn(prompt)
+                handle = await thread.turn(_codex_turn_input(prompt))
                 async for notification in handle.stream():
                     # notification を受信するたびに idle timeout の期限を延長する。
                     # 壁時計のハードキャップだと健全な長時間ストリームまで殺して

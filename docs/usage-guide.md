@@ -64,7 +64,30 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 SSE (Server-Sent Events) 形式で `data: {...}` が順次返されます。
 最後に `data: [DONE]` が送信されます。
 
-### 3.3 会話キー指定 (セッション継続)
+### 3.3 画像入力
+
+Open WebUI と同じ OpenAI 互換の `image_url` content part を送信できます。
+Claude / Codex / Cursor provider が対応し、Codex は base64 data URL のみ受理します。
+Gemini / Antigravity provider は画像を黙って破棄せず `400` を返します。
+1 画像は最大 20 MiB、1 message は最大 20 画像です。runtime へ送るのは最新の user message で、過去履歴は session から復元されます。
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "harness-chat",
+    "messages": [{
+      "role": "user",
+      "content": [
+        {"type": "text", "text": "この画像を説明してください"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/image.png"}}
+      ]
+    }]
+  }'
+```
+
+### 3.4 会話キー指定 (セッション継続)
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \

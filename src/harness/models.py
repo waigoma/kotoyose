@@ -5,12 +5,123 @@ OpenAI の /v1/chat/completions が期待する JSON 形式を定義。
 必要最小限のフィールドのみ。
 """
 
-from pydantic import BaseModel, ConfigDict
+import base64
+import binascii
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .runtime.base import RuntimeImageInput, RuntimePrompt, RuntimeTextInput
+
+
+_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$"
+)
+_MAX_IMAGE_DATA_BYTES = 20 * 1024 * 1024
+_MAX_IMAGES_PER_MESSAGE = 20
+
+
+class ImageURL(BaseModel):
+    """OpenAI Chat Completions の image_url オブジェクト。"""
+
+    url: str
+    detail: Literal["auto", "low", "high"] | None = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        """provider が扱える HTTPS / HTTP / base64 data URL だけを受理する。"""
+        if value.startswith(("https://", "http://")):
+            return value
+        match = _IMAGE_DATA_URL_RE.fullmatch(value)
+        if match is None:
+            raise ValueError(
+                "image_url.url must be an http(s) URL or a base64 JPEG/PNG/GIF/WebP data URL"
+            )
+        encoded = match.group(2)
+        if len(encoded) > 4 * ((_MAX_IMAGE_DATA_BYTES + 2) // 3):
+            raise ValueError("image_url.url exceeds the 20 MiB image limit")
+        try:
+            decoded = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("image_url.url contains invalid base64 data") from exc
+        if len(decoded) > _MAX_IMAGE_DATA_BYTES:
+            raise ValueError("image_url.url exceeds the 20 MiB image limit")
+        return value
+
+
+class TextContentPart(BaseModel):
+    """Chat Completions のテキスト content part。"""
+
+    type: Literal["text"]
+    text: str
+
+
+class ImageURLContentPart(BaseModel):
+    """Chat Completions の画像 content part。"""
+
+    type: Literal["image_url"]
+    image_url: ImageURL
+
+
+ChatContentPart = Annotated[
+    TextContentPart | ImageURLContentPart,
+    Field(discriminator="type"),
+]
 
 
 class ChatMessage(BaseModel):
+    """文字列または OpenAI 互換 content parts を持つチャットメッセージ。"""
+
     role: str       # "user" / "assistant" / "system"
-    content: str
+    content: str | list[ChatContentPart]
+
+    @model_validator(mode="after")
+    def validate_image_count(self) -> "ChatMessage":
+        """1 message の画像数を provider の現実的な上限内に制限する。"""
+        if isinstance(self.content, list):
+            image_count = sum(
+                isinstance(part, ImageURLContentPart) for part in self.content
+            )
+            if image_count > _MAX_IMAGES_PER_MESSAGE:
+                raise ValueError("content contains more than 20 images")
+        return self
+
+    def text_content(self) -> str:
+        """ログ・token 推定用に、画像データを除いたテキストだけを返す。"""
+        if isinstance(self.content, str):
+            return self.content
+        return "\n".join(
+            part.text for part in self.content if isinstance(part, TextContentPart)
+        )
+
+    def runtime_prompt(self) -> RuntimePrompt:
+        """ユーザー content を provider 共通の runtime 入力へ変換する。"""
+        if isinstance(self.content, str):
+            return self.content
+        result: list[RuntimeTextInput | RuntimeImageInput] = []
+        for part in self.content:
+            if isinstance(part, TextContentPart):
+                result.append(RuntimeTextInput(text=part.text))
+            else:
+                result.append(
+                    RuntimeImageInput(
+                        url=part.image_url.url,
+                        detail=part.image_url.detail,
+                    )
+                )
+        if not any(isinstance(part, RuntimeImageInput) for part in result):
+            return "\n".join(
+                part.text for part in result if isinstance(part, RuntimeTextInput)
+            )
+        return result
+
+    def canonical_content(self) -> str | list[dict[str, object]]:
+        """会話キー計算用に JSON 化可能な安定表現を返す。"""
+        if isinstance(self.content, str):
+            return self.content
+        return [part.model_dump(mode="json", exclude_none=True) for part in self.content]
 
 
 class ChatCompletionRequest(BaseModel):
