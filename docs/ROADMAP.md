@@ -177,8 +177,26 @@ vision: |
     (2) **bare: true の preset には Skill ツールが生成されず plugin skill は起動不能** — tools preset は無関係
   - 会話系 (secretary-chat / ow-secretary-chat / airi-nahida) は上記 (2) により skill 配線を撤回し、
     jp-text-formatting を prompt_files + prompt_file_refs の system prompt 注入へ切替 (E2E で規約の適用を確認)
-- [ ] codex runtime へ skill 注入対応
+- [x] codex runtime へ skill 注入対応 ✅ 2026-08-12
   - openai-codex SDK は thread_start に plugins 引数が無く、`SkillInput(name, path)` を turn input に積む方式 (2026-07-17 実物調査)
-  - `skill_refs` / preset `skills` を SkillInput へ変換して turn input に前置する改修。現状 codex runtime は skill_refs/plugins を無視 (runtime/codex.py)
+  - `skill_refs` / preset `skills` を `SKILL.md` の絶対パスへ解決し、各 turn の先頭へ `SkillInput` として注入
 - [ ] cursor runtime の plugin 対応検討
   - cursor-sdk 0.1.9 は `setting_sources` に "plugins" を指定できるのみ (パス注入不可)。ホストへの plugin install が前提のため、採否から検討
+
+## Phase 15: SDK 更新と runtime 性能調査
+- [x] Claude / Codex SDK 更新と 9router 経路の遅延分析 ✅ 2026-08-12
+  - `claude-agent-sdk` 0.2.135、`openai-codex` / 同梱 CLI 0.144.4 へ更新
+  - Codex は明示 `codex_bin` がない限り SDK と version が揃う同梱 runtime を使用
+  - 9router 経由の GPT-5.6 Terra は Claude SDK で初回文字まで 12.73 秒。Codex SDK 直結は Responses API の `text` field 非対応で 400 となるため、9router 側の互換対応が必要
+  - `config.yml` は変更せず、非互換時の AHS error message だけを具体化
+
+## Phase 16: provider 共通設定の翻訳
+
+- [x] prompt / MCP / Skill / agent / effort / timeout の共通中間表現を追加 ✅ 2026-08-12
+- [x] Codex SDK の `SkillInput` と turn `effort` を配線 ✅ 2026-08-12
+- [x] 共通 agent 定義を Codex custom role へ変換し、一時資源を lifecycle 管理 ✅ 2026-08-12
+- [x] request header template を Codex / Cursor の MCP にも request 単位で適用 ✅ 2026-08-12
+- [x] Gemini の `prompt_file_refs` と全非 Claude provider の `timeout_seconds` を適用 ✅ 2026-08-12
+- [x] Admin UI で Codex の Skill / agent / effort と Gemini の Prompt Files を選択可能化 ✅ 2026-08-12
+- [x] `codex-luna` / `codex-sol` / `codex-terra` を 9router custom endpoint から Codex 直接認証へ移行 ✅ 2026-08-12
+- [ ] Cursor / Gemini / Antigravity の Skill / agent native API が公開された時点で warning fallback を置換

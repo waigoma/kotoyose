@@ -19,6 +19,7 @@ from typing import Any
 
 from ..logging_setup import log
 from .base import RuntimeResult
+from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
 
@@ -31,6 +32,7 @@ class GeminiRuntimeSession:
     cwd: str
     config: dict[str, Any] = field(default_factory=dict)
     session_id: str | None = None
+    system_preamble: str | None = None
     provider: str = "gemini"
 
     async def disconnect(self) -> None:
@@ -57,6 +59,8 @@ class GeminiRuntimeSession:
 
     async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
         """Gemini CLI の JSON / JSONL / text 出力を OpenAI SSE chunk に変換する。"""
+        if self.system_preamble and self.session_id is None and not self.config.get("session_id"):
+            prompt = f"{self.system_preamble}\n\n{prompt}"
         cmd = self._build_command(prompt)
         executable = shutil.which(cmd[0])
         if executable is None:
@@ -184,14 +188,38 @@ class GeminiRuntimeSession:
         return cmd
 
 
-def build_gemini_session(preset, cwd_override: str | None, session_id: str | None) -> GeminiRuntimeSession:
-    """ModelPreset から GeminiRuntimeSession を構築する。"""
+def build_gemini_session(
+    preset,
+    cwd_override: str | None,
+    session_id: str | None,
+    request_headers: dict[str, str] | None = None,
+) -> GeminiRuntimeSession:
+    """共通設定を解決して GeminiRuntimeSession を構築する。"""
+    from ..config import get_config
+
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
+    translated = translate_runtime_config(get_config(), preset, request_headers)
+    if (
+        translated.mcp_servers
+        or translated.plugin_paths
+        or translated.skills
+        or translated.agents
+        or translated.unsupported_fields
+    ):
+        log.warning(
+            "gemini.runtime_resources_unsupported",
+            mcp_servers=list(translated.mcp_servers),
+            plugins=list(translated.plugin_paths),
+            skills=[skill.name for skill in translated.skills],
+            agents=list(translated.agents),
+            fields=list(translated.unsupported_fields),
+        )
     return GeminiRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
-        config=dict(preset.gemini or {}),
+        config=apply_common_timeout(dict(preset.gemini or {}), translated.timeout_seconds),
         session_id=session_id or None,
+        system_preamble=translated.instructions,
     )
 
 

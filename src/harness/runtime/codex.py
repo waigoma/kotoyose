@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ from openai_codex import (
     CodexConfig,
     ImageInput,
     Sandbox,
+    SkillInput,
     TextInput,
 )
 from openai_codex.models import (
@@ -36,6 +38,7 @@ from openai_codex.generated.v2_all import TurnStatus
 
 from ..logging_setup import log
 from .base import RuntimeImageInput, RuntimePrompt, RuntimeResult, RuntimeTextInput
+from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
 
@@ -44,15 +47,19 @@ _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn
 _IGNORED_CLI_KEYS = {"skip_git_repo_check", "ignore_user_config", "ignore_rules"}
 
 
-def _codex_turn_input(prompt: RuntimePrompt):
+def _codex_turn_input(prompt: RuntimePrompt, skills: tuple[RuntimeSkill, ...] = ()):
     """runtime 共通入力を Codex SDK の turn input へ変換する。"""
-    if isinstance(prompt, str):
+    if isinstance(prompt, str) and not skills:
         return prompt
-    return [
+    prompt_items = [TextInput(prompt)] if isinstance(prompt, str) else [
         TextInput(part.text)
         if isinstance(part, RuntimeTextInput)
         else ImageInput(part.url)
         for part in prompt
+    ]
+    return [
+        *(SkillInput(name=skill.name, path=skill.path) for skill in skills),
+        *prompt_items,
     ]
 
 
@@ -71,6 +78,10 @@ class CodexRuntimeSession:
     # provider 非依存の mcp_refs / mcp_servers から解決した harness 形式の設定。
     # _build_config_overrides() で mcp_servers.<name>.* の dotted key へ変換する。
     mcp_servers: dict[str, dict] = field(default_factory=dict)
+    skills: tuple[RuntimeSkill, ...] = ()
+    effort: str | None = None
+    agents: dict[str, Any] = field(default_factory=dict)
+    _agent_role_dir: str | None = field(default=None, init=False, repr=False)
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
 
@@ -82,6 +93,9 @@ class CodexRuntimeSession:
         finally:
             self._codex = None
             self._thread = None
+            if self._agent_role_dir is not None:
+                shutil.rmtree(self._agent_role_dir, ignore_errors=True)
+                self._agent_role_dir = None
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
@@ -112,7 +126,10 @@ class CodexRuntimeSession:
                 # app-server がここでハングした場合も無期限待ちにしないため
                 # (旧 CLI 実装では subprocess 生成自体も timeout 内だった)。
                 thread = await self._ensure_thread()
-                handle = await thread.turn(_codex_turn_input(prompt))
+                handle = await thread.turn(
+                    _codex_turn_input(prompt, self.skills),
+                    effort=self.effort,
+                )
                 async for notification in handle.stream():
                     # notification を受信するたびに idle timeout の期限を延長する。
                     # 壁時計のハードキャップだと健全な長時間ストリームまで殺して
@@ -145,7 +162,7 @@ class CodexRuntimeSession:
                             # 切り詰めに気付けないため (SDK の TurnResult.status 相当)。
                             error = turn.error
                             raise RuntimeError(
-                                error.message if error and error.message
+                                _format_turn_error(error.message) if error and error.message
                                 else f"codex turn が {turn.status.value} で終了しました"
                             )
                         turn_completed = True
@@ -179,17 +196,17 @@ class CodexRuntimeSession:
         """client (AsyncCodex) と thread を lazy 生成し、2 回目以降は再利用する。"""
         if self._thread is not None:
             return self._thread
-        if self._codex is None:
-            self._codex = AsyncCodex(
-                CodexConfig(
-                    codex_bin=_resolve_codex_bin(self.config),
-                    cwd=self.cwd,
-                    config_overrides=self._build_config_overrides(),
-                )
-            )
-        sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
-        approval_mode = _map_approval_mode(self.config)
         try:
+            if self._codex is None:
+                self._codex = AsyncCodex(
+                    CodexConfig(
+                        codex_bin=_resolve_codex_bin(self.config),
+                        cwd=self.cwd,
+                        config_overrides=self._build_config_overrides(),
+                    )
+                )
+            sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
+            approval_mode = _map_approval_mode(self.config)
             if self.session_id:
                 self._thread = await self._codex.thread_resume(
                     self.session_id,
@@ -236,23 +253,73 @@ class CodexRuntimeSession:
                 overrides.append(f"{key}={value}")
 
         overrides.extend(_model_provider_overrides(self.config))
+        overrides.extend(self._agent_config_overrides())
 
         return tuple(overrides)
 
+    def _agent_config_overrides(self) -> list[str]:
+        """共通 agent 定義を Codex の role file + config override へ変換する。"""
+        if not self.agents:
+            return []
+        if self._agent_role_dir is None:
+            self._agent_role_dir = tempfile.mkdtemp(prefix="ahs-codex-agents-")
 
-def build_codex_session(preset, cwd_override: str | None, session_id: str | None) -> CodexRuntimeSession:
+        overrides: list[str] = []
+        for name, agent in self.agents.items():
+            if not _PROVIDER_ID_PATTERN.match(name):
+                raise ValueError(
+                    f"codex agent 名 {name!r} は英数字 / '_' / '-' で指定してください"
+                )
+            role_file = Path(self._agent_role_dir) / f"{name}.toml"
+            role_file.write_text(_codex_agent_role_toml(name, agent.prompt), encoding="utf-8")
+            overrides.extend(
+                [
+                    f"agents.{name}.description={_tomlish_value(agent.description)}",
+                    f"agents.{name}.config_file={_tomlish_value(str(role_file))}",
+                ]
+            )
+            if agent.tools:
+                log.warning(
+                    "codex.agent.tools_unsupported",
+                    agent=name,
+                    tools=agent.tools,
+                )
+            if agent.model != "inherit":
+                log.warning(
+                    "codex.agent.model_alias_unsupported",
+                    agent=name,
+                    model=agent.model,
+                )
+        return overrides
+
+
+def build_codex_session(
+    preset,
+    cwd_override: str | None,
+    session_id: str | None,
+    request_headers: dict[str, str] | None = None,
+) -> CodexRuntimeSession:
     """ModelPreset から CodexRuntimeSession を構築する。
 
-    provider 非依存の prompt_file_refs / mcp_refs / mcp_servers を解決して
-    instructions / mcp_servers に載せる (skill_refs/plugins は codex 未対応のため無視)。
+    provider 非依存設定を中間表現へ解決し、Codex SDK の native 機能へ変換する。
     """
-    from ..config import get_config, resolve_prompt_texts  # 循環 import 回避のため関数内 import
+    from ..config import get_config  # 循環 import 回避のため関数内 import
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
-    texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
-    _, _, mcp_servers = cfg.resolve_resources(preset)
-    codex_config = dict(preset.codex or {})
+    translated = translate_runtime_config(cfg, preset, request_headers)
+    if translated.plugin_paths:
+        log.warning(
+            "codex.plugin_partially_translated",
+            plugins=list(translated.plugin_paths),
+            translated="skills only",
+        )
+    if translated.unsupported_fields:
+        log.warning(
+            "codex.common_settings_unsupported",
+            fields=list(translated.unsupported_fields),
+        )
+    codex_config = apply_common_timeout(dict(preset.codex or {}), translated.timeout_seconds)
     for key in _IGNORED_CLI_KEYS & set(codex_config.keys()):
         log.debug("codex.cli_config.ignored", key=key)
     return CodexRuntimeSession(
@@ -260,8 +327,11 @@ def build_codex_session(preset, cwd_override: str | None, session_id: str | None
         cwd=str(Path(cwd).expanduser()),
         config=codex_config,
         session_id=session_id or None,
-        instructions="\n".join(texts) or None,
-        mcp_servers=mcp_servers,
+        instructions=translated.instructions,
+        mcp_servers=translated.mcp_servers,
+        skills=translated.skills,
+        effort=translated.effort,
+        agents=translated.agents,
     )
 
 
@@ -273,18 +343,26 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
     return _DEFAULT_TIMEOUT_SECONDS
 
 
-def _resolve_codex_bin(config: dict[str, Any]) -> str | None:
-    """codex バイナリの解決順: preset config > PATH 上の codex > None (SDK 同梱)。
+def _format_turn_error(message: str) -> str:
+    """custom endpoint の既知の protocol 不整合を実行可能な説明へ変換する。"""
+    if "Unknown parameter: 'text'" in message:
+        return (
+            "codex custom Responses API endpoint が `text` parameter に未対応です。"
+            " endpoint 側で current Responses API の `text` field を受理または除去してください"
+        )
+    return message
 
-    同梱バイナリ (0.137.0-alpha.4) は新しい model で 400 を返すことが実機確認
-    済みのため、stable な CLI が PATH にあればそちらを優先する。
+
+def _resolve_codex_bin(config: dict[str, Any]) -> str | None:
+    """明示指定がなければ SDK と同じ version の同梱 codex を使う。
+
+    stable SDK は互換 runtime を依存関係として固定している。PATH 上の別 version を
+    自動選択すると SDK / app-server protocol のずれを再導入するため、特定のローカル
+    binary を意図して試す場合にだけ `codex_bin` を指定する。
     """
     codex_bin = config.get("codex_bin")
     if isinstance(codex_bin, str) and codex_bin:
         return os.path.expanduser(codex_bin)
-    which = shutil.which("codex")
-    if which:
-        return which
     return None
 
 
@@ -362,6 +440,14 @@ def _tomlish_value(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     return json.dumps(value, ensure_ascii=False)
+
+
+def _codex_agent_role_toml(name: str, prompt: str) -> str:
+    """Codex agent role file の必須項目を安全な TOML 文字列として組み立てる。"""
+    return (
+        f"name = {_tomlish_value(name)}\n"
+        f"developer_instructions = {_tomlish_value(prompt)}\n"
+    )
 
 
 def _dotted_config_entries(prefix: str, value: Any) -> list[str]:

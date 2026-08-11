@@ -96,13 +96,14 @@ async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
                 provider="codex",
                 model="gpt-5-codex",
                 cwd=str(tmp_path),
+                required_request_headers=["X-Token"],
             )
         }
     )
-    built: list[tuple[ModelPreset, str | None, str | None]] = []
+    built: list[tuple[ModelPreset, str | None, str | None, dict[str, str] | None]] = []
 
-    def probe_builder(preset, cwd_override, session_id):
-        built.append((preset, cwd_override, session_id))
+    def probe_builder(preset, cwd_override, session_id, request_headers):
+        built.append((preset, cwd_override, session_id, request_headers))
         return _RegistryProbeSession(session_id)
 
     original = RUNTIME_PROVIDER_REGISTRY["codex"]
@@ -116,6 +117,7 @@ async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
                 "conv:registry",
                 "codex-coding",
                 cwd_override=str(tmp_path),
+                request_headers={"X-Token": "secret"},
             )
     finally:
         RUNTIME_PROVIDER_REGISTRY["codex"] = original
@@ -124,7 +126,14 @@ async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
     assert isinstance(client, _RegistryProbeSession)
     assert client.session_id == "thread_123"
     assert was_resumed is True
-    assert built == [(config.models["codex-coding"], str(tmp_path), "thread_123")]
+    assert built == [
+        (
+            config.models["codex-coding"],
+            str(tmp_path),
+            "thread_123",
+            {"X-Token": "secret"},
+        )
+    ]
     assert sessions["conv:registry"] is client
 
 

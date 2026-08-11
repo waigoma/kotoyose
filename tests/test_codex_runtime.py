@@ -7,6 +7,8 @@ notification は本物の pydantic model で組み立てる (adapter が isinsta
 from __future__ import annotations
 
 import asyncio
+import tomllib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +20,7 @@ from openai_codex.models import (
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
 )
+from openai_codex import SkillInput, TextInput
 from openai_codex.generated.v2_all import (
     ThreadTokenUsage,
     TokenUsageBreakdown,
@@ -32,6 +35,7 @@ from harness.runtime.codex import (
     Sandbox,
     _codex_mcp_config_entries,
     _dotted_config_entries,
+    _format_turn_error,
     _map_approval_mode,
     _map_sandbox,
     _model_provider_overrides,
@@ -39,6 +43,8 @@ from harness.runtime.codex import (
     _resolve_codex_bin,
     build_codex_session,
 )
+from harness.runtime.translation import RuntimeSkill
+from harness.config import AgentPreset
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +153,47 @@ def test_build_codex_session_defaults_instructions_to_none_without_prompt_file_r
 
     assert session.instructions is None
     assert session.mcp_servers == {}
+
+
+def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_path, monkeypatch):
+    """builder が共通設定を Codex session の native field へまとめて載せる。"""
+    import json
+
+    from harness.config import HarnessConfig, ModelPreset, SkillDefinition
+
+    bundle = tmp_path / "bundle"
+    skill_dir = bundle / "skills" / "debug"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# debug", encoding="utf-8")
+    (bundle / ".claude-plugin").mkdir()
+    (bundle / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "bundle", "version": "1.0.0"}), encoding="utf-8"
+    )
+    cfg = HarnessConfig(
+        skill_definitions={
+            "debug": SkillDefinition(plugin=str(bundle), skill="debug")
+        }
+    )
+    preset = ModelPreset(
+        provider="codex",
+        cwd=str(tmp_path),
+        skill_refs=["debug"],
+        effort="xhigh",
+        timeout_seconds=90,
+        agents={
+            "reviewer": AgentPreset(description="review", prompt="review carefully")
+        },
+    )
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+
+    assert session.skills == (
+        RuntimeSkill(name="debug", path=str((skill_dir / "SKILL.md").resolve())),
+    )
+    assert session.effort == "xhigh"
+    assert session.config["timeout"] == 90
+    assert list(session.agents) == ["reviewer"]
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +352,29 @@ async def test_stream_yields_deltas_and_final_result(patch_async_codex):
     assert result.text == "hello"
     assert result.usage["input_tokens"] == 16035
     assert result.runtime_session_id == "thread_abc"
+
+
+async def test_stream_injects_skills_and_effort_into_turn(patch_async_codex, tmp_path):
+    """共通 Skill と effort を Codex SDK の native turn 引数へ変換する。"""
+    skill_file = tmp_path / "SKILL.md"
+    skill_file.write_text("# skill", encoding="utf-8")
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        skills=(RuntimeSkill(name="debug", path=str(skill_file)),),
+        effort="high",
+    )
+
+    async for _ in session.stream("find the bug"):
+        pass
+
+    turn_input, kwargs = _FakeCodex.last_instance.thread.turn_calls[0]
+    assert turn_input == [
+        SkillInput(name="debug", path=str(skill_file)),
+        TextInput("find the bug"),
+    ]
+    assert kwargs["effort"] == "high"
 
 
 async def test_ask_carries_over_usage_from_stream(patch_async_codex):
@@ -571,15 +641,25 @@ async def test_second_stream_reuses_thread(patch_async_codex):
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_codex_bin_prefers_config_then_which(monkeypatch):
-    """3 段 fallback: config codex_bin > shutil.which > None (SDK 同梱)。"""
-    monkeypatch.setattr("harness.runtime.codex.shutil.which", lambda _: "/usr/bin/codex")
-
+def test_resolve_codex_bin_uses_pinned_runtime_unless_explicitly_overridden():
+    """明示指定だけを優先し、省略時は SDK が固定した同梱 runtime へ委ねる。"""
     assert _resolve_codex_bin({"codex_bin": "~/.local/bin/codex"}).endswith("/.local/bin/codex")
-    assert _resolve_codex_bin({}) == "/usr/bin/codex"
-
-    monkeypatch.setattr("harness.runtime.codex.shutil.which", lambda _: None)
     assert _resolve_codex_bin({}) is None
+
+
+def test_format_turn_error_explains_unsupported_responses_text_parameter():
+    """Responses API 非互換 proxy の生 JSON を endpoint 側で直せる説明へ変換する。"""
+    raw = "upstream failed: Unknown parameter: 'text'"
+
+    message = _format_turn_error(raw)
+
+    assert "custom Responses API endpoint" in message
+    assert "`text` parameter" in message
+
+
+def test_format_turn_error_preserves_unknown_errors():
+    """既知でない SDK error は情報を失わずそのまま返す。"""
+    assert _format_turn_error("boom") == "boom"
 
 
 def test_map_sandbox_values():
@@ -607,6 +687,54 @@ def test_build_config_overrides_includes_mcp_and_profile_and_config():
     assert 'reasoning.effort=high' in overrides or any(o.startswith("reasoning.effort=") for o in overrides)
     assert 'profile="myprofile"' in overrides
     assert 'mcp_servers.tool.command="npx"' in overrides
+
+
+@pytest.mark.asyncio
+async def test_agent_config_overrides_create_valid_role_and_disconnect_removes_it(tmp_path):
+    """共通 agent は Codex role file へ変換し、session 終了時に一時資源を消す。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd=str(tmp_path),
+        agents={
+            "reviewer": AgentPreset(
+                description="レビュー担当",
+                prompt="変更理由を確認する。\n安全性も確認する。",
+            )
+        },
+    )
+
+    overrides = session._build_config_overrides()
+    role_dir = session._agent_role_dir
+    assert role_dir is not None
+    role_file = next(Path(role_dir).glob("*.toml"))
+    parsed = tomllib.loads(role_file.read_text(encoding="utf-8"))
+    assert parsed == {
+        "name": "reviewer",
+        "developer_instructions": "変更理由を確認する。\n安全性も確認する。",
+    }
+    assert any(item.startswith("agents.reviewer.config_file=") for item in overrides)
+
+    await session.disconnect()
+    assert not Path(role_dir).exists()
+
+
+async def test_agent_role_temp_dir_is_removed_when_thread_setup_fails(
+    patch_async_codex, tmp_path
+):
+    """agent role 作成後の設定エラーでも一時ディレクトリを残さない。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd=str(tmp_path),
+        config={"sandbox": "invalid"},
+        agents={
+            "reviewer": AgentPreset(description="review", prompt="review carefully")
+        },
+    )
+
+    with pytest.raises(ValueError, match="sandbox"):
+        await session._ensure_thread()
+
+    assert session._agent_role_dir is None
 
 
 

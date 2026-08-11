@@ -1,0 +1,117 @@
+"""provider 共通の ModelPreset を runtime 向け中間表現へ解決する。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..config import (
+    AgentPreset,
+    HarnessConfig,
+    ModelPreset,
+    _inject_mcp_request_headers,
+    resolve_prompt_texts,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeSkill:
+    """runtime へ明示注入できる 1 Skill。path は SKILL.md の絶対パス。"""
+
+    name: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class TranslatedRuntimeConfig:
+    """provider 固有 SDK へ渡す前の、解決済み共通設定。"""
+
+    instructions: str | None
+    plugin_paths: tuple[str, ...]
+    mcp_servers: dict[str, dict]
+    skills: tuple[RuntimeSkill, ...]
+    agents: dict[str, AgentPreset]
+    effort: str | None
+    timeout_seconds: float | None
+    unsupported_fields: tuple[str, ...]
+
+
+def translate_runtime_config(
+    config: HarnessConfig,
+    preset: ModelPreset,
+    request_headers: dict[str, str] | None = None,
+) -> TranslatedRuntimeConfig:
+    """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
+    plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
+    return TranslatedRuntimeConfig(
+        instructions="\n".join(
+            resolve_prompt_texts(config.resolve_prompt_files(preset))
+        ) or None,
+        plugin_paths=tuple(plugin_paths),
+        mcp_servers=_inject_mcp_request_headers(mcp_servers, request_headers or {}),
+        skills=tuple(_resolve_skills(plugin_paths, skill_filter)),
+        agents=config.resolve_agents(preset),
+        effort=preset.effort,
+        timeout_seconds=preset.timeout_seconds,
+        unsupported_fields=_unsupported_fields(preset),
+    )
+
+
+def apply_common_timeout(
+    provider_config: dict[str, Any], timeout_seconds: float | None
+) -> dict[str, Any]:
+    """provider 固有 timeout を優先し、未指定時だけ共通 timeout を補う。"""
+    resolved = dict(provider_config)
+    if timeout_seconds is not None and "timeout" not in resolved:
+        resolved["timeout"] = timeout_seconds
+    return resolved
+
+
+def _resolve_skills(
+    plugin_paths: list[str], skill_filter: list[str] | str | None
+) -> list[RuntimeSkill]:
+    """Claude plugin bundle 内の Skill を Codex 等でも使える明示参照へ変換する。"""
+    discovered: dict[str, Path] = {}
+    for plugin_path in plugin_paths:
+        skills_dir = Path(plugin_path) / "skills"
+        if not skills_dir.is_dir():
+            continue
+        for skill_file in sorted(skills_dir.glob("*/SKILL.md")):
+            discovered.setdefault(skill_file.parent.name, skill_file.resolve())
+
+    if skill_filter == []:
+        return []
+    selected = list(discovered) if skill_filter in (None, "all") else list(skill_filter)
+    missing = [name for name in selected if name not in discovered]
+    if missing:
+        raise ValueError(
+            "選択された Skill の SKILL.md が plugin bundle にありません: "
+            + ", ".join(missing)
+        )
+    return [RuntimeSkill(name=name, path=str(discovered[name])) for name in selected]
+
+
+def _unsupported_fields(preset: ModelPreset) -> tuple[str, ...]:
+    """選択 provider で等価に強制できない明示設定を列挙する。"""
+    if preset.provider == "claude":
+        return ()
+
+    unsupported: list[str] = []
+    if preset.tools is not None:
+        unsupported.append("tools")
+    if preset.deny:
+        unsupported.append("deny")
+    if preset.thinking is not None or preset.thinking_budget_tokens is not None:
+        unsupported.append("thinking")
+    if preset.effort is not None and preset.provider != "codex":
+        unsupported.append("effort")
+    if "permission_mode" in preset.model_fields_set:
+        unsupported.append("permission_mode")
+    if "bare" in preset.model_fields_set:
+        unsupported.append("bare")
+    if preset.setting_sources is not None:
+        unsupported.append("setting_sources")
+    if preset.require_isolation:
+        unsupported.append("require_isolation")
+    return tuple(unsupported)

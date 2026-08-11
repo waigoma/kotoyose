@@ -19,6 +19,7 @@ from typing import Any
 
 from ..logging_setup import log
 from .base import RuntimeResult
+from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
 _STDOUT_CHUNK_SIZE = 65536  # idle timeout を効かせるため全読みではなくチャンク単位で読む
@@ -202,32 +203,48 @@ class AntigravityRuntimeSession:
         return cmd
 
 
-def build_antigravity_session(preset, cwd_override: str | None, session_id: str | None) -> AntigravityRuntimeSession:
+def build_antigravity_session(
+    preset,
+    cwd_override: str | None,
+    session_id: str | None,
+    request_headers: dict[str, str] | None = None,
+) -> AntigravityRuntimeSession:
     """ModelPreset から AntigravityRuntimeSession を構築する。
 
     prompt_file_refs は初回ターン前置用の system_preamble に解決する。agy には
     MCP 起動フラグが無いため、mcp_refs / mcp_servers が設定されていても注入せず、
     設定ミスに気づけるよう warning ログのみ出す (preset を壊さないよう ValueError にはしない)。
     """
-    from ..config import get_config, resolve_prompt_texts  # 循環 import 回避のため関数内 import
+    from ..config import get_config  # 循環 import 回避のため関数内 import
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
-    texts = resolve_prompt_texts(cfg.resolve_prompt_files(preset))
+    translated = translate_runtime_config(cfg, preset, request_headers)
 
-    if preset.mcp_refs or preset.mcp_servers:
+    if (
+        translated.mcp_servers
+        or translated.plugin_paths
+        or translated.skills
+        or translated.agents
+        or translated.unsupported_fields
+    ):
         log.warning(
-            "antigravity.mcp_refs_unsupported",
-            mcp_refs=preset.mcp_refs,
-            mcp_servers=list(preset.mcp_servers.keys()),
+            "antigravity.runtime_resources_unsupported",
+            mcp_servers=list(translated.mcp_servers),
+            plugins=list(translated.plugin_paths),
+            skills=[skill.name for skill in translated.skills],
+            agents=list(translated.agents),
+            fields=list(translated.unsupported_fields),
         )
 
     return AntigravityRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
-        config=dict(preset.antigravity or {}),
+        config=apply_common_timeout(
+            dict(preset.antigravity or {}), translated.timeout_seconds
+        ),
         session_id=session_id or None,
-        system_preamble="\n".join(texts) or None,
+        system_preamble=translated.instructions,
     )
 
 

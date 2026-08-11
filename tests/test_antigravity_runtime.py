@@ -375,4 +375,4 @@ def test_build_antigravity_session_warns_when_mcp_refs_present(tmp_path, monkeyp
         build_antigravity_session(preset, None, None)
 
     warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
-    assert any(entry.get("event") == "antigravity.mcp_refs_unsupported" for entry in warnings)
+    assert any(entry.get("event") == "antigravity.runtime_resources_unsupported" for entry in warnings)

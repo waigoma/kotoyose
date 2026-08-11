@@ -25,6 +25,7 @@ from .base import (
     image_data_url_parts,
     prompt_text,
 )
+from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
@@ -143,19 +144,44 @@ def _cursor_user_message(prompt: RuntimePrompt):
     return UserMessage(text=prompt_text(prompt), images=images)
 
 
-def build_cursor_session(preset, cwd_override: str | None, session_id: str | None) -> CursorRuntimeSession:
+def build_cursor_session(
+    preset,
+    cwd_override: str | None,
+    session_id: str | None,
+    request_headers: dict[str, str] | None = None,
+) -> CursorRuntimeSession:
     """preset の prompt/MCP resource を Cursor SDK の設定へ変換する。"""
-    from ..config import get_config, resolve_prompt_texts
+    from ..config import get_config
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
-    _, _, servers = cfg.resolve_resources(preset)
+    translated = translate_runtime_config(cfg, preset, request_headers)
+    if (
+        translated.plugin_paths
+        or translated.skills
+        or translated.agents
+        or translated.unsupported_fields
+    ):
+        log.warning(
+            "cursor.runtime_resources_unsupported",
+            plugins=list(translated.plugin_paths),
+            skills=[skill.name for skill in translated.skills],
+            agents=list(translated.agents),
+            fields=list(translated.unsupported_fields),
+        )
     for key in _IGNORED_CLI_KEYS & set((preset.cursor or {}).keys()):
         log.debug("cursor.cli_config.ignored", key=key)
     return CursorRuntimeSession(
-        model=preset.model, cwd=str(Path(cwd).expanduser()), config=dict(preset.cursor or {}),
-        session_id=session_id or None, system_preamble="\n".join(resolve_prompt_texts(cfg.resolve_prompt_files(preset))) or None,
-        mcp_servers={name: mapped for name, server in servers.items() if (mapped := _to_sdk_mcp(name, server)) is not None},
+        model=preset.model,
+        cwd=str(Path(cwd).expanduser()),
+        config=apply_common_timeout(dict(preset.cursor or {}), translated.timeout_seconds),
+        session_id=session_id or None,
+        system_preamble=translated.instructions,
+        mcp_servers={
+            name: mapped
+            for name, server in translated.mcp_servers.items()
+            if (mapped := _to_sdk_mcp(name, server)) is not None
+        },
     )
 
 

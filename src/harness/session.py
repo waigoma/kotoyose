@@ -46,7 +46,9 @@ class SDKConnectionError(Exception):
     """Claude SDK の接続失敗を示す例外。503 を返すために使用する。"""
 
 
-RuntimeSessionBuilder = Callable[[ModelPreset, str | None, str | None], RuntimeSession]
+RuntimeSessionBuilder = Callable[
+    [ModelPreset, str | None, str | None, dict[str, str] | None], RuntimeSession
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +197,7 @@ async def get_or_resume_client(
             model=model,
             preset=preset,
             cwd_override=cwd_override,
+            request_headers=request_headers,
             allow_persisted_resume=not identity_mismatch,
             session_identity=requested_identity[2],
         )
@@ -288,6 +291,7 @@ async def _build_registered_runtime_session(
     model: str,
     preset: ModelPreset,
     cwd_override: str | None,
+    request_headers: dict[str, str] | None,
     allow_persisted_resume: bool,
     session_identity: str | None,
 ) -> tuple[RuntimeSession, bool]:
@@ -301,7 +305,7 @@ async def _build_registered_runtime_session(
             model=model,
             session_identity=session_identity,
         )
-    client = spec.builder(preset, cwd_override, existing_session_id)
+    client = spec.builder(preset, cwd_override, existing_session_id, request_headers)
     if lookup_key:
         sessions[lookup_key] = client
         _touch(lookup_key)

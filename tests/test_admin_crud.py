@@ -383,8 +383,9 @@ def test_admin_ui_exposes_individual_agent_section_and_chooser(isolated_config):
     assert "resource-agent-model" in body
     assert (
         "mkResourceChoices('AGENTS (individual)','agent-ref-choices',"
-        "cfg.agent_definitions||{},'individual agent','claude')"
+        "cfg.agent_definitions||{},'individual agent','agents')"
     ) in body
+    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in body
     assert "agent_refs:collectSelectedResources('agent-ref-choices')" in body
 
 

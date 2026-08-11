@@ -920,19 +920,19 @@ let modelDiscoveryGeneration=0;
 
 // 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
 const PROVIDER_CAPABILITIES={
-  claude:new Set(['claude','prompt-files','mcp']),
-  codex:new Set(['codex','prompt-files','mcp']),
+  claude:new Set(['claude','prompt-files','mcp','skills','agents','effort']),
+  codex:new Set(['codex','prompt-files','mcp','skills','agents','effort']),
   cursor:new Set(['cursor','prompt-files','mcp']),
-  gemini:new Set(['gemini']),
+  gemini:new Set(['gemini','prompt-files']),
   antigravity:new Set(['antigravity','prompt-files']),
 };
 // Provider ごとの Prompt Files / MCP 注入の実現方法。注入経路が CLI ごとに異なる
 // (フラグ / 初回ターン前置 / 設定ファイル自動検出) ため、挙動を選択時に明示する。
 const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
-  codex:'Prompt Files は thread の developer_instructions として、MCP (stdio / http) は app-server 起動時の --config mcp_servers.* として注入します。sse type と {{header:...}} は非対応 (リクエスト時エラー)。バイナリは codex_bin > PATH > SDK 同梱の順で解決されます。',
+  codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
   cursor:'MCP (stdio / http / sse) は SDK の mcp_servers へ注入します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。',
-  gemini:'Prompt Files / MCP の注入は未対応。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
+  gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
 };
 const FIELD_HELP={
@@ -1653,7 +1653,7 @@ function renderForm(type,id,p,isNew){
 
   // EFFORT セレクト
   const efb=mkBlock(false);
-  requireCapability(efb,'claude');
+  requireCapability(efb,'effort');
   efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
   const efs=document.createElement('select');
   efs.className='field-input';efs.id='f-effort';
@@ -1767,9 +1767,9 @@ function renderForm(type,id,p,isNew){
 
   // 個別リソースは参照名だけを保存し、定義変更を各 Model へ一括反映できるようにする。
   // セクション見出しは子要素 (SKILLS/AGENTS/MCPS/PROMPT FILES) のいずれかが表示される Provider で出す。
-  grid.appendChild(requireCapability(mkSection('Individual resources'),'claude mcp prompt-files'));
-  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill','claude'));
-  grid.appendChild(mkResourceChoices('AGENTS (individual)','agent-ref-choices',cfg.agent_definitions||{},'individual agent','claude'));
+  grid.appendChild(requireCapability(mkSection('Individual resources'),'skills agents mcp prompt-files'));
+  grid.appendChild(mkResourceChoices('SKILLS (individual)','skill-ref-choices',cfg.skill_definitions||{},'individual Skill','skills'));
+  grid.appendChild(mkResourceChoices('AGENTS (individual)','agent-ref-choices',cfg.agent_definitions||{},'individual agent','agents'));
   grid.appendChild(mkResourceChoices('MCPS (individual)','mcp-ref-choices',cfg.mcps||{},'individual MCP','mcp'));
   grid.appendChild(mkResourceChoices('PROMPT FILES (individual)','prompt-file-ref-choices',cfg.prompt_files||{},'individual prompt file','prompt-files'));
 
