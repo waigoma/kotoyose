@@ -12,14 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from openai_codex.models import (
-    AgentMessageDeltaNotification,
-    ErrorNotification,
-    Notification,
-    ThreadTokenUsageUpdatedNotification,
-    TurnCompletedNotification,
-)
 from openai_codex import SkillInput, TextInput
 from openai_codex.generated.v2_all import (
     ThreadTokenUsage,
@@ -28,7 +20,18 @@ from openai_codex.generated.v2_all import (
     TurnError,
     TurnStatus,
 )
+from openai_codex.models import (
+    AgentMessageDeltaNotification,
+    ErrorNotification,
+    ItemCompletedNotification,
+    ItemStartedNotification,
+    Notification,
+    ThreadTokenUsageUpdatedNotification,
+    TurnCompletedNotification,
+)
 
+from harness.config import AgentPreset
+from harness.runtime.base import RuntimeEvent
 from harness.runtime.codex import (
     ApprovalMode,
     CodexRuntimeSession,
@@ -44,8 +47,6 @@ from harness.runtime.codex import (
     build_codex_session,
 )
 from harness.runtime.translation import RuntimeSkill
-from harness.config import AgentPreset
-
 
 # ---------------------------------------------------------------------------
 # _codex_mcp_config_entries (維持対象・既存のまま)
@@ -106,6 +107,25 @@ def test_codex_mcp_config_entries_defaults_stdio_when_command_present():
     """type 未指定でも command があれば stdio として扱う (既存挙動)。"""
     entries = _codex_mcp_config_entries("tool", {"command": "npx"})
     assert ("mcp_servers.tool.command", '"npx"') in entries
+
+
+def test_codex_mcp_config_entries_forwards_native_tool_filters():
+    """Codex native の MCP tool filter と timeout を落とさず渡す。"""
+    entries = _codex_mcp_config_entries(
+        "memory",
+        {
+            "command": "memory-mcp",
+            "enabled_tools": ["search", "read"],
+            "disabled_tools": ["remember"],
+            "tool_timeout_sec": 30,
+            "required": True,
+        },
+    )
+
+    assert ("mcp_servers.memory.enabled_tools", '["search", "read"]') in entries
+    assert ("mcp_servers.memory.disabled_tools", '["remember"]') in entries
+    assert ("mcp_servers.memory.tool_timeout_sec", "30") in entries
+    assert ("mcp_servers.memory.required", "true") in entries
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +216,63 @@ def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_pat
     assert list(session.agents) == ["reviewer"]
 
 
+def test_build_codex_session_translates_isolation_and_mcp_deny(tmp_path, monkeypatch):
+    """共通の隔離設定と MCP deny を Codex native config へ変換する。"""
+    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+
+    cfg = HarnessConfig(
+        mcps={"memory-taskhub": McpDefinition(server={"command": "memory-mcp"})}
+    )
+    preset = ModelPreset(
+        provider="codex",
+        cwd=str(tmp_path),
+        bare=False,
+        setting_sources=[],
+        mcp_refs=["memory-taskhub"],
+        deny=["mcp__memory-taskhub__remember", "CronCreate"],
+    )
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+
+    assert session.config["config"]["project_doc_max_bytes"] == 0
+    assert session.mcp_servers["memory-taskhub"]["disabled_tools"] == ["remember"]
+
+
+def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
+    tmp_path, monkeypatch
+):
+    """共通 agent の model tier を Codex runtime model ID と read-only role へ変換する。"""
+    from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
+
+    cfg = HarnessConfig(
+        runtime_models={
+            "codex-luna": RuntimeModelDefinition(provider="codex", model="gpt-test-luna")
+        }
+    )
+    preset = ModelPreset(
+        provider="codex",
+        cwd=str(tmp_path),
+        agents={
+            "researcher": AgentPreset(
+                description="research",
+                prompt="read only",
+                model="haiku",
+                tools=["Read", "Grep", "Glob", "WebFetch", "WebSearch"],
+            )
+        },
+    )
+
+    monkeypatch.setattr("harness.config._config", cfg)
+    session = build_codex_session(preset, None, None)
+    session._build_config_overrides()
+    role_file = next(Path(session._agent_role_dir).glob("*.toml"))
+    parsed = tomllib.loads(role_file.read_text(encoding="utf-8"))
+
+    assert parsed["model"] == "gpt-test-luna"
+    assert parsed["sandbox_mode"] == "read-only"
+
+
 # ---------------------------------------------------------------------------
 # SDK fake 群
 # ---------------------------------------------------------------------------
@@ -246,8 +323,8 @@ class _FakeCodex:
     ため、インスタンス化のたびに消費するクラス変数で受け渡す。
     """
 
-    last_instance: "_FakeCodex | None" = None
-    next_handle: "_FakeHandle | None" = None
+    last_instance: _FakeCodex | None = None
+    next_handle: _FakeHandle | None = None
     next_turn_delay: float = 0
 
     def __init__(self, config=None) -> None:
@@ -317,6 +394,22 @@ def _error_notification(will_retry: bool, message: str = "boom", turn_id="turn_1
     )
 
 
+def _item_started(item: dict, turn_id="turn_1", thread_id="thread_abc") -> Notification:
+    return _notification(
+        ItemStartedNotification.model_validate(
+            {"threadId": thread_id, "turnId": turn_id, "startedAtMs": 1, "item": item}
+        )
+    )
+
+
+def _item_completed(item: dict, turn_id="turn_1", thread_id="thread_abc") -> Notification:
+    return _notification(
+        ItemCompletedNotification.model_validate(
+            {"threadId": thread_id, "turnId": turn_id, "completedAtMs": 2, "item": item}
+        )
+    )
+
+
 @pytest.fixture
 def patch_async_codex(monkeypatch):
     """harness.runtime.codex.AsyncCodex を _FakeCodex に差し替える。"""
@@ -352,6 +445,89 @@ async def test_stream_yields_deltas_and_final_result(patch_async_codex):
     assert result.text == "hello"
     assert result.usage["input_tokens"] == 16035
     assert result.runtime_session_id == "thread_abc"
+
+
+async def test_stream_yields_command_and_mcp_runtime_events(patch_async_codex):
+    """Codex item lifecycle を共通 tool_use / tool_result event として公開する。"""
+    command = {
+        "type": "commandExecution",
+        "id": "cmd-1",
+        "command": "rg TODO src",
+        "cwd": "/tmp/work",
+        "status": "inProgress",
+        "commandActions": [],
+    }
+    mcp = {
+        "type": "mcpToolCall",
+        "id": "mcp-1",
+        "server": "memory-taskhub",
+        "tool": "search",
+        "arguments": {"query": "x"},
+        "status": "completed",
+        "result": {"content": []},
+    }
+    _FakeCodex.next_handle = _FakeHandle(
+        [
+            _item_started(command),
+            _item_completed({**command, "status": "completed", "exitCode": 0}),
+            _item_started({**mcp, "status": "inProgress", "result": None}),
+            _item_completed(mcp),
+            _turn_completed(TurnStatus.completed),
+        ]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    items = [item async for item in session.stream("hi")]
+    events = [item for item in items if isinstance(item, RuntimeEvent)]
+
+    assert [(event.kind, event.tool_name) for event in events] == [
+        ("tool_use", "Bash"),
+        ("tool_result", "Bash"),
+        ("tool_use", "mcp__memory-taskhub__search"),
+        ("tool_result", "mcp__memory-taskhub__search"),
+    ]
+    assert events[0].summary == "rg TODO src"
+    assert events[1].payload["exitCode"] == 0
+
+
+async def test_stream_ignores_item_event_from_another_turn(patch_async_codex):
+    """resume 直後に残った別 turn の item notification は timeline へ混ぜない。"""
+    command = {
+        "type": "commandExecution",
+        "id": "cmd-old",
+        "command": "pwd",
+        "cwd": "/tmp/work",
+        "status": "inProgress",
+        "commandActions": [],
+    }
+    _FakeCodex.next_handle = _FakeHandle(
+        [_item_started(command, turn_id="turn_old"), _turn_completed(TurnStatus.completed)]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    items = [item async for item in session.stream("hi")]
+
+    assert not any(isinstance(item, RuntimeEvent) for item in items)
+
+
+async def test_ask_ignores_runtime_events_when_joining_text(patch_async_codex):
+    """非 streaming 集約では tool event を文字列連結せず最終本文だけを返す。"""
+    command = {
+        "type": "commandExecution",
+        "id": "cmd-1",
+        "command": "pwd",
+        "cwd": "/tmp/work",
+        "status": "inProgress",
+        "commandActions": [],
+    }
+    _FakeCodex.next_handle = _FakeHandle(
+        [_item_started(command), _delta("done"), _turn_completed(TurnStatus.completed)]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    result = await session.ask("hi")
+
+    assert result.text == "done"
 
 
 async def test_stream_injects_skills_and_effort_into_turn(patch_async_codex, tmp_path):
@@ -687,6 +863,19 @@ def test_build_config_overrides_includes_mcp_and_profile_and_config():
     assert 'reasoning.effort=high' in overrides or any(o.startswith("reasoning.effort=") for o in overrides)
     assert 'profile="myprofile"' in overrides
     assert 'mcp_servers.tool.command="npx"' in overrides
+
+
+def test_build_config_overrides_flattens_nested_config_tables():
+    """config 内の dict は JSON object にせず Codex の dotted key へ展開する。"""
+    session = CodexRuntimeSession(
+        model="gpt-5.1-codex",
+        cwd="/tmp/work",
+        config={"config": {"sandbox_workspace_write": {"network_access": True}}},
+    )
+
+    assert session._build_config_overrides() == (
+        "sandbox_workspace_write.network_access=true",
+    )
 
 
 @pytest.mark.asyncio

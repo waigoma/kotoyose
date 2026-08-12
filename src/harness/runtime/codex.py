@@ -28,16 +28,23 @@ from openai_codex import (
     SkillInput,
     TextInput,
 )
+from openai_codex.generated.v2_all import (
+    CommandExecutionThreadItem,
+    DynamicToolCallThreadItem,
+    McpToolCallThreadItem,
+    TurnStatus,
+)
 from openai_codex.models import (
     AgentMessageDeltaNotification,
     ErrorNotification,
+    ItemCompletedNotification,
+    ItemStartedNotification,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
 )
-from openai_codex.generated.v2_all import TurnStatus
 
 from ..logging_setup import log
-from .base import RuntimeImageInput, RuntimePrompt, RuntimeResult, RuntimeTextInput
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
@@ -81,6 +88,7 @@ class CodexRuntimeSession:
     skills: tuple[RuntimeSkill, ...] = ()
     effort: str | None = None
     agents: dict[str, Any] = field(default_factory=dict)
+    agent_models: dict[str, str] = field(default_factory=dict)
     _agent_role_dir: str | None = field(default=None, init=False, repr=False)
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
@@ -104,12 +112,14 @@ class CodexRuntimeSession:
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
                 result = item
-            else:
+            elif isinstance(item, str):
                 chunks.append(item)
         assert result is not None
         return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
 
-    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeResult]:
+    async def stream(
+        self, prompt: RuntimePrompt
+    ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """codex app-server の型付き notification を OpenAI SSE 用のテキスト chunk に変換する。"""
         timeout = _resolve_timeout(self.config)
         full_text: list[str] = []
@@ -141,6 +151,12 @@ class CodexRuntimeSession:
                             continue  # 別 turn の delta (resume 直後の残留通知等) は無視する
                         full_text.append(payload.delta)
                         yield payload.delta
+                    elif isinstance(payload, (ItemStartedNotification, ItemCompletedNotification)):
+                        if payload.turn_id != handle.id:
+                            continue
+                        event = _runtime_event_from_item_notification(payload)
+                        if event is not None:
+                            yield event
                     elif isinstance(payload, ThreadTokenUsageUpdatedNotification):
                         if payload.turn_id == handle.id:
                             if first_usage is None:
@@ -242,7 +258,7 @@ class CodexRuntimeSession:
         config_dict = self.config.get("config")
         if isinstance(config_dict, dict):
             for key, value in config_dict.items():
-                overrides.append(f"{key}={_tomlish_value(value)}")
+                overrides.extend(_dotted_config_entries(key, value))
 
         profile = self.config.get("profile")
         if isinstance(profile, str) and profile:
@@ -271,20 +287,29 @@ class CodexRuntimeSession:
                     f"codex agent 名 {name!r} は英数字 / '_' / '-' で指定してください"
                 )
             role_file = Path(self._agent_role_dir) / f"{name}.toml"
-            role_file.write_text(_codex_agent_role_toml(name, agent.prompt), encoding="utf-8")
+            sandbox_mode = _codex_agent_sandbox(agent.tools)
+            role_file.write_text(
+                _codex_agent_role_toml(
+                    name,
+                    agent.prompt,
+                    model=self.agent_models.get(name),
+                    sandbox_mode=sandbox_mode,
+                ),
+                encoding="utf-8",
+            )
             overrides.extend(
                 [
                     f"agents.{name}.description={_tomlish_value(agent.description)}",
                     f"agents.{name}.config_file={_tomlish_value(str(role_file))}",
                 ]
             )
-            if agent.tools:
+            if agent.tools and sandbox_mode is None:
                 log.warning(
                     "codex.agent.tools_unsupported",
                     agent=name,
                     tools=agent.tools,
                 )
-            if agent.model != "inherit":
+            if agent.model != "inherit" and name not in self.agent_models:
                 log.warning(
                     "codex.agent.model_alias_unsupported",
                     agent=name,
@@ -320,6 +345,9 @@ def build_codex_session(
             fields=list(translated.unsupported_fields),
         )
     codex_config = apply_common_timeout(dict(preset.codex or {}), translated.timeout_seconds)
+    codex_config, mcp_servers = _translate_codex_common_settings(
+        preset, codex_config, translated.mcp_servers
+    )
     for key in _IGNORED_CLI_KEYS & set(codex_config.keys()):
         log.debug("codex.cli_config.ignored", key=key)
     return CodexRuntimeSession(
@@ -328,10 +356,11 @@ def build_codex_session(
         config=codex_config,
         session_id=session_id or None,
         instructions=translated.instructions,
-        mcp_servers=translated.mcp_servers,
+        mcp_servers=mcp_servers,
         skills=translated.skills,
         effort=translated.effort,
         agents=translated.agents,
+        agent_models=_resolve_codex_agent_models(cfg, translated.agents),
     )
 
 
@@ -442,12 +471,117 @@ def _tomlish_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _codex_agent_role_toml(name: str, prompt: str) -> str:
-    """Codex agent role file の必須項目を安全な TOML 文字列として組み立てる。"""
-    return (
+def _codex_agent_role_toml(
+    name: str,
+    prompt: str,
+    *,
+    model: str | None = None,
+    sandbox_mode: str | None = None,
+) -> str:
+    """Codex agent role file を安全な TOML 文字列として組み立てる。"""
+    lines = (
         f"name = {_tomlish_value(name)}\n"
         f"developer_instructions = {_tomlish_value(prompt)}\n"
     )
+    if model is not None:
+        lines += f"model = {_tomlish_value(model)}\n"
+    if sandbox_mode is not None:
+        lines += f"sandbox_mode = {_tomlish_value(sandbox_mode)}\n"
+    return lines
+
+
+_READ_ONLY_AGENT_TOOLS = frozenset({"Read", "Grep", "Glob", "WebFetch", "WebSearch"})
+
+
+def _codex_agent_sandbox(tools: list[str] | None) -> str | None:
+    """共通 tool allowlist が読取専用なら Codex の filesystem 境界で強制する。"""
+    if tools is not None and set(tools) <= _READ_ONLY_AGENT_TOOLS:
+        return "read-only"
+    return None
+
+
+_CODEX_AGENT_RUNTIME_REFS = {
+    "haiku": "codex-luna",
+    "sonnet": "codex-terra",
+    "opus": "codex-sol",
+}
+
+
+def _resolve_codex_agent_models(config: Any, agents: dict[str, Any]) -> dict[str, str]:
+    """provider 共通の agent tier を Codex runtime model 定義へ解決する。"""
+    resolved: dict[str, str] = {}
+    for name, agent in agents.items():
+        if agent.model == "inherit":
+            continue
+        runtime_ref = _CODEX_AGENT_RUNTIME_REFS[agent.model]
+        definition = config.runtime_models.get(runtime_ref)
+        if definition is not None and definition.provider == "codex":
+            resolved[name] = definition.model
+    return resolved
+
+
+_MCP_DENY_PATTERN = re.compile(r"^mcp__(?P<server>.+?)__(?P<tool>.+)$")
+
+
+def _translate_codex_common_settings(
+    preset: Any,
+    codex_config: dict[str, Any],
+    mcp_servers: dict[str, dict],
+) -> tuple[dict[str, Any], dict[str, dict]]:
+    """共通 preset の隔離・MCP deny を Codex native 設定へ変換する。"""
+    resolved_config = dict(codex_config)
+    config_table = dict(resolved_config.get("config") or {})
+    if preset.bare or preset.setting_sources == [] or preset.require_isolation:
+        config_table["project_doc_max_bytes"] = 0
+    if config_table:
+        resolved_config["config"] = config_table
+
+    resolved_mcp = {name: dict(server) for name, server in mcp_servers.items()}
+    for denied in preset.deny:
+        match = _MCP_DENY_PATTERN.match(denied)
+        if match is None:
+            continue
+        server = resolved_mcp.get(match.group("server"))
+        if server is None:
+            continue
+        disabled = list(server.get("disabled_tools") or [])
+        tool = match.group("tool")
+        if tool not in disabled:
+            disabled.append(tool)
+        server["disabled_tools"] = disabled
+    return resolved_config, resolved_mcp
+
+
+def _runtime_event_from_item_notification(
+    notification: ItemStartedNotification | ItemCompletedNotification,
+) -> RuntimeEvent | None:
+    """Codex item lifecycle の tool 系だけを provider 共通 event へ変換する。"""
+    item = notification.item.root
+    kind = "tool_use" if isinstance(notification, ItemStartedNotification) else "tool_result"
+    payload = item.model_dump(by_alias=True, exclude_none=True, warnings=False)
+    if isinstance(item, CommandExecutionThreadItem):
+        return RuntimeEvent(kind=kind, tool_name="Bash", summary=item.command, payload=payload)
+    if isinstance(item, McpToolCallThreadItem):
+        return RuntimeEvent(
+            kind=kind,
+            tool_name=f"mcp__{item.server}__{item.tool}",
+            summary=_compact_json(item.arguments),
+            payload=payload,
+        )
+    if isinstance(item, DynamicToolCallThreadItem):
+        tool_name = f"{item.namespace}__{item.tool}" if item.namespace else item.tool
+        return RuntimeEvent(
+            kind=kind,
+            tool_name=tool_name,
+            summary=_compact_json(item.arguments),
+            payload=payload,
+        )
+    return None
+
+
+def _compact_json(value: Any) -> str:
+    """tool 引数を timeline 向けの短い 1 行 JSON にする。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))[:500]
 
 
 def _dotted_config_entries(prefix: str, value: Any) -> list[str]:
@@ -489,7 +623,7 @@ def _model_provider_overrides(config: dict[str, Any]) -> list[str]:
             raise ValueError("codex provider の model_provider (str) は空にできません")
         return [f"model_provider={_tomlish_value(value)}"]
     if not isinstance(value, dict):
-        raise ValueError(
+        raise TypeError(
             f"codex provider は model_provider={value!r} に対応していません (対応: str, dict)"
         )
 
@@ -580,6 +714,18 @@ def _codex_mcp_config_entries(name: str, server: dict[str, Any]) -> list[tuple[s
             f"codex provider は mcp_servers['{name}'].type={stype!r} に対応していません"
             " (対応: stdio, http)"
         )
+
+    for key in (
+        "enabled",
+        "required",
+        "startup_timeout_sec",
+        "tool_timeout_sec",
+        "enabled_tools",
+        "disabled_tools",
+        "default_tools_approval_mode",
+    ):
+        if key in server:
+            entries.append((f"{prefix}.{key}", _tomlish_value(server[key])))
 
     return entries
 

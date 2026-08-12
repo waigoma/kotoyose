@@ -183,8 +183,8 @@ models:
     cwd_allowed_roots: [~/harness-workspace]   # allow_cwd_override とセットで必須
     codex:
       sandbox: workspace-write
-      # 省略時の解決順は PATH -> SDK 同梱。環境で揺れるため固定を推奨
-      codex_bin: ~/.local/bin/codex
+      # 省略時は SDK が固定した互換 CLI。別 version を意図して試す場合だけ指定する
+      # codex_bin: ~/.local/bin/codex
 
   # --- cursor --------------------------------------------------------------
   # SDK 移行済み (2026-07-14)。CLI 時代のキー (output_format / stream_partial_output /

@@ -1,6 +1,6 @@
 # Agent Harness Server
 
-Claude Agent SDK / Codex CLI / Cursor Agent CLI / Gemini CLI / Antigravity CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Claude Agent SDK / Codex SDK / Cursor SDK / Gemini CLI / Antigravity CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ## エンドポイント一覧
@@ -25,7 +25,7 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 - Python 3.11 以上
 - `claude` CLI が同じマシンに入っていて、Max サブスクにログイン済みであること  
   (SDK は CLI の認証情報をそのまま使うので API キーは不要)
-- `provider: codex` を使う場合は `codex` CLI が PATH 上にあり、ChatGPT 認証済みであること
+- `provider: codex` を使う場合は ChatGPT 認証済みであること。既定では Python SDK 同梱の互換 Codex CLI を使う
 - `provider: cursor` を使う場合は `cursor-agent` CLI が PATH 上にあり、Cursor 認証済みであること
 - `provider: gemini` を使う場合は `gemini` CLI が PATH 上にあり、Google / Gemini CLI 認証済みであること
 - `provider: antigravity` を使う場合は `agy` CLI が PATH 上にあり、Antigravity 認証済みであること
@@ -162,7 +162,7 @@ models:
     cwd_allowed_roots: [~/harness-workspace]   # allow_cwd_override とセットで必須
     codex:
       sandbox: workspace-write
-      codex_bin: ~/.local/bin/codex
+      # codex_bin: ~/.local/bin/codex  # SDK 同梱版以外を意図して使う場合だけ指定
 ```
 
 provider 別の最小形 (`claude` / `codex` / `cursor` / `gemini` / `antigravity`) と参照機構の
