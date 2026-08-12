@@ -127,3 +127,22 @@ def test_translate_runtime_config_reports_non_equivalent_explicit_fields():
         "setting_sources",
         "require_isolation",
     )
+
+
+def test_cursor_native_fields_are_not_reported_as_unsupported():
+    """Cursor SDK 1.x へ native 変換する field は warning 対象から外す。"""
+    preset = ModelPreset(
+        provider="cursor",
+        tools=["Read"],
+        deny=["Bash"],
+        setting_sources=[],
+        require_isolation=True,
+        bare=False,
+    )
+
+    translated = translate_runtime_config(HarnessConfig(), preset)
+
+    assert "tools" not in translated.unsupported_fields
+    assert "deny" not in translated.unsupported_fields
+    assert "setting_sources" not in translated.unsupported_fields
+    assert "require_isolation" not in translated.unsupported_fields

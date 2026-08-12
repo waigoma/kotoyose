@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from cursor_sdk import (
-    AgentOptions, AsyncAgent, AsyncClient, HttpMcpServerConfig,
+    AgentDefinition, AgentOptions, AsyncAgent, AsyncClient, HttpMcpServerConfig,
     LocalAgentOptions, SDKImage, SseMcpServerConfig, StdioMcpServerConfig,
     TokenUsage, UserMessage,
 )
@@ -41,6 +41,11 @@ class CursorRuntimeSession:
     session_id: str | None = None
     system_preamble: str | None = None
     mcp_servers: dict[str, Any] = field(default_factory=dict)
+    tools: list[str] | None = None
+    disallowed_tools: list[str] = field(default_factory=list)
+    agents: dict[str, Any] = field(default_factory=dict)
+    setting_sources: list[str] | None = None
+    mode: str | None = None
     provider: str = "cursor"
     _client: Any = field(default=None, init=False, repr=False)
     _agent: Any = field(default=None, init=False, repr=False)
@@ -112,8 +117,12 @@ class CursorRuntimeSession:
         options = AgentOptions(
             model={"id": self.model} if self.model else None,
             api_key=api_key,
-            local=LocalAgentOptions(cwd=self.cwd),
+            local=LocalAgentOptions(cwd=self.cwd, setting_sources=self.setting_sources),
             mcp_servers=self.mcp_servers or None,
+            tools=self.tools,
+            disallowed_tools=self.disallowed_tools or None,
+            agents=self.agents or None,
+            mode=self.mode,
         )
         try:
             if self.session_id:
@@ -156,17 +165,17 @@ def build_cursor_session(
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
     translated = translate_runtime_config(cfg, preset, request_headers)
+    cursor_agents = _to_sdk_agents(translated.agents)
+    setting_sources = _cursor_setting_sources(preset.setting_sources)
     if (
         translated.plugin_paths
         or translated.skills
-        or translated.agents
         or translated.unsupported_fields
     ):
         log.warning(
             "cursor.runtime_resources_unsupported",
             plugins=list(translated.plugin_paths),
             skills=[skill.name for skill in translated.skills],
-            agents=list(translated.agents),
             fields=list(translated.unsupported_fields),
         )
     for key in _IGNORED_CLI_KEYS & set((preset.cursor or {}).keys()):
@@ -182,7 +191,48 @@ def build_cursor_session(
             for name, server in translated.mcp_servers.items()
             if (mapped := _to_sdk_mcp(name, server)) is not None
         },
+        tools=preset.tools,
+        disallowed_tools=list(preset.deny),
+        agents=cursor_agents,
+        setting_sources=setting_sources,
+        mode="plan" if preset.permission_mode == "plan" else None,
     )
+
+
+def _to_sdk_agents(agents: dict[str, Any]) -> dict[str, AgentDefinition]:
+    """共通 agent 定義を Cursor SDK 1.x の inline subagent へ変換する。"""
+    resolved: dict[str, AgentDefinition] = {}
+    for name, agent in agents.items():
+        model = agent.model if agent.model == "inherit" else None
+        if agent.model != "inherit":
+            log.warning(
+                "cursor.agent.model_alias_unsupported",
+                agent=name,
+                model=agent.model,
+            )
+        if agent.tools:
+            log.warning(
+                "cursor.agent.tools_unsupported",
+                agent=name,
+                tools=agent.tools,
+            )
+        resolved[name] = AgentDefinition(
+            description=agent.description,
+            prompt=agent.prompt,
+            model=model,
+        )
+    return resolved
+
+
+def _cursor_setting_sources(sources: list[str] | None) -> list[str] | None:
+    """共通 setting source のうち Cursor SDK 1.x と共通する値だけを渡す。"""
+    if sources is None:
+        return None
+    supported = [source for source in sources if source in {"user", "project"}]
+    unsupported = [source for source in sources if source not in {"user", "project"}]
+    if unsupported:
+        log.warning("cursor.setting_sources_unsupported", sources=unsupported)
+    return supported
 
 
 def _to_sdk_mcp(name: str, server: dict[str, Any]) -> Any:

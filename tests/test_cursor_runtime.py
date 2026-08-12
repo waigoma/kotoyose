@@ -5,7 +5,12 @@ from types import SimpleNamespace
 import pytest
 
 from harness.runtime.base import RuntimeResult
-from harness.runtime.cursor import CursorRuntimeSession, _normalize_usage, build_cursor_session
+from harness.runtime.cursor import (
+    CursorRuntimeSession,
+    _cursor_setting_sources,
+    _normalize_usage,
+    build_cursor_session,
+)
 
 
 class FakeClient:
@@ -194,3 +199,64 @@ def test_builder_resolves_preamble_mcp_and_cwd(tmp_path, monkeypatch):
     assert session.cwd == str(tmp_path)
     assert session.system_preamble == "role"
     assert session.mcp_servers["m"].command == "tool"
+
+
+def test_builder_maps_cursor_sdk_1_native_options(tmp_path, monkeypatch):
+    """Cursor SDK 1.x が追加した tool policy、agent、setting source を配線する。"""
+    from harness.config import AgentPreset, HarnessConfig, ModelPreset
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    session = build_cursor_session(
+        ModelPreset(
+            provider="cursor",
+            cwd=str(tmp_path),
+            tools=["Read", "Grep"],
+            deny=["Bash"],
+            setting_sources=["user", "project"],
+            permission_mode="plan",
+            agents={
+                "reviewer": AgentPreset(
+                    description="review",
+                    prompt="review carefully",
+                )
+            },
+        ),
+        None,
+        None,
+    )
+
+    assert session.tools == ["Read", "Grep"]
+    assert session.disallowed_tools == ["Bash"]
+    assert session.setting_sources == ["user", "project"]
+    assert session.mode == "plan"
+    assert session.agents["reviewer"].description == "review"
+    assert session.agents["reviewer"].model == "inherit"
+
+
+async def test_sdk_1_options_are_passed_to_agent_create(sdk):
+    """session の native option が AgentOptions / LocalAgentOptions まで届く。"""
+    _, calls = sdk
+    calls["agent"] = FakeAgent(run=FakeRun([]))
+    session = CursorRuntimeSession(
+        None,
+        "/tmp/work",
+        tools=["Read"],
+        disallowed_tools=["Bash"],
+        agents={"reviewer": {"description": "review", "prompt": "review"}},
+        setting_sources=["project"],
+        mode="plan",
+    )
+
+    await session._ensure_agent()
+
+    options = calls["create"]
+    assert options.tools == ["Read"]
+    assert options.disallowed_tools == ["Bash"]
+    assert "reviewer" in options.agents
+    assert options.local.setting_sources == ["project"]
+    assert options.mode == "plan"
+
+
+def test_cursor_setting_sources_drops_claude_local_scope(caplog):
+    """Cursor に存在しない Claude local layer だけを除外する。"""
+    assert _cursor_setting_sources(["user", "local", "project"]) == ["user", "project"]

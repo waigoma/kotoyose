@@ -189,6 +189,9 @@ vision: |
   - Codex は明示 `codex_bin` がない限り SDK と version が揃う同梱 runtime を使用
   - 9router 経由の GPT-5.6 Terra は Claude SDK で初回文字まで 12.73 秒。Codex SDK 直結は Responses API の `text` field 非対応で 400 となるため、9router 側の互換対応が必要
   - `config.yml` は変更せず、非互換時の AHS error message だけを具体化
+- [x] Cursor SDK 1.0.27 更新と 1.x native option 対応 ✅ 2026-08-13
+  - `cursor-sdk` 0.1.9 から 1.0.27 へ更新し、同梱 bridge の `sdk.v1` 初期化を実機確認
+  - 共通 `agents` / `tools` / `deny` / `setting_sources` を `AgentOptions` / `LocalAgentOptions` へ直接変換
 
 ## Phase 16: provider 共通設定の翻訳
 

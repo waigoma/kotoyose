@@ -98,20 +98,23 @@ def _unsupported_fields(preset: ModelPreset) -> tuple[str, ...]:
         return ()
 
     unsupported: list[str] = []
-    if preset.tools is not None:
+    if preset.tools is not None and preset.provider != "cursor":
         unsupported.append("tools")
-    if preset.deny:
+    if preset.deny and preset.provider != "cursor":
         unsupported.append("deny")
     if preset.thinking is not None or preset.thinking_budget_tokens is not None:
         unsupported.append("thinking")
     if preset.effort is not None and preset.provider != "codex":
         unsupported.append("effort")
-    if "permission_mode" in preset.model_fields_set:
+    if (
+        "permission_mode" in preset.model_fields_set
+        and not (preset.provider == "cursor" and preset.permission_mode == "plan")
+    ):
         unsupported.append("permission_mode")
     if "bare" in preset.model_fields_set:
         unsupported.append("bare")
-    if preset.setting_sources is not None:
+    if preset.setting_sources is not None and preset.provider != "cursor":
         unsupported.append("setting_sources")
-    if preset.require_isolation:
+    if preset.require_isolation and preset.provider != "cursor":
         unsupported.append("require_isolation")
     return tuple(unsupported)
