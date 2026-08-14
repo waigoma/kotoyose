@@ -842,7 +842,7 @@ def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
 
 
 def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
-    """Provider 切替時に古い discovery 応答を捨て、Claude 専用項目を識別する。"""
+    """Provider 切替時に古い discovery 応答を捨て、対応項目を識別する。"""
     body = client.get("/admin/ui").text
     assert "modelDiscoveryGeneration" in body
     assert "generation!==modelDiscoveryGeneration" in body
@@ -850,6 +850,7 @@ def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
     assert "PROVIDER_CAPABILITIES" in body
     assert "data-capability" in body
     assert "FIELD_HELP" in body
+    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in body
 
 
 def test_admin_ui_contains_memory_toggles(isolated_config):
@@ -886,8 +887,12 @@ def test_admin_ui_contains_thinking_effort_fields(isolated_config):
     # enabled/adaptive/disabled の選択肢が存在
     assert "adaptive" in body
     assert "disabled" in body
-    # xhigh の選択肢 (Opus 4.7 対応)
-    assert "xhigh" in body
+    # Effort は Claude / Codex 共通なので、model 固有注記を選択肢へ固定しない。
+    assert "['xhigh','xhigh']" in body
+    assert "['max','max']" in body
+    assert "xhigh (Opus 4.7)" not in body
+    assert "max (Opus tier のみ)" not in body
+    assert "用途: Claude / Codex の推論量" in body
     # enabled モード切替時に budget 表示制御を行う関数
     assert "applyThinkingBudgetVisibility" in body
 

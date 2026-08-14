@@ -946,7 +946,7 @@ const FIELD_HELP={
   'CWD ALLOWED ROOTS':'用途: cwd override の許可範囲。既定: 未指定。適用: 全 Provider。注意: 1 行に 1 path を指定します。',
   'SETTING SOURCES':'用途: Claude 設定の読込元。既定: project。適用: Claude。注意: 空配列は隔離モードです。',
   'THINKING':'用途: Claude の思考モード。既定: SDK 任せ。適用: Claude。注意: enabled は budget が必要です。',
-  'EFFORT':'用途: Claude の思考量。既定: model 既定値。適用: Claude。注意: model 非対応値は実行時に拒否されます。',
+  'EFFORT':'用途: Claude / Codex の推論量。既定: model 既定値。適用: Claude / Codex。注意: 対応値は model ごとに異なり、非対応値は実行時に拒否されます。',
   'THINKING BUDGET TOKENS':'用途: enabled thinking の token 上限。既定: 未指定。適用: Claude。注意: enabled 時のみ有効です。',
   'DENY':'用途: Claude tool の拒否規則。既定: 空。適用: Claude。注意: pattern は SDK の tool 名に一致させます。',
   'SYSTEM PROMPT FILES':'用途: system prompt に加える file。既定: 空。適用: Claude。注意: サーバー側 path です。',
@@ -1654,10 +1654,10 @@ function renderForm(type,id,p,isNew){
   // EFFORT セレクト
   const efb=mkBlock(false);
   requireCapability(efb,'effort');
-  efb.appendChild(mkLabel('EFFORT（思考の深さ / トークン消費量）'));
+  efb.appendChild(mkLabel('EFFORT (推論の深さ / token 消費量)'));
   const efs=document.createElement('select');
   efs.className='field-input';efs.id='f-effort';
-  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh (Opus 4.7)'],['max','max (Opus tier のみ)']]
+  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh'],['max','max']]
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
   efs.value=p.effort||'';
   efs.addEventListener('change',markDirty);
