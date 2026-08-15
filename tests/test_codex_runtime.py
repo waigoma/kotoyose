@@ -28,6 +28,7 @@ from openai_codex.models import (
     Notification,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
+    TurnStartedNotification,
 )
 
 from harness.config import AgentPreset
@@ -448,7 +449,7 @@ async def test_stream_yields_deltas_and_final_result(patch_async_codex):
 
 
 async def test_stream_yields_command_and_mcp_runtime_events(patch_async_codex):
-    """Codex item lifecycle を共通 tool_use / tool_result event として公開する。"""
+    """Codex item lifecycle を Claude 互換 tool event として公開する。"""
     command = {
         "type": "commandExecution",
         "id": "cmd-1",
@@ -487,7 +488,60 @@ async def test_stream_yields_command_and_mcp_runtime_events(patch_async_codex):
         ("tool_result", "mcp__memory-taskhub__search"),
     ]
     assert events[0].summary == "rg TODO src"
-    assert events[1].payload["exitCode"] == 0
+    assert events[0].payload == {"tool_use_id": "cmd-1", "input": '{"command":"rg TODO src"}'}
+    assert events[1].payload == {
+        "tool_use_id": "cmd-1",
+        "is_error": False,
+        "output": "",
+    }
+    assert events[2].payload == {"tool_use_id": "mcp-1", "input": '{"query":"x"}'}
+    assert events[3].payload == {
+        "tool_use_id": "mcp-1",
+        "is_error": False,
+        "output": '{"content":[]}',
+    }
+
+
+async def test_stream_yields_turn_and_completed_agent_message_events(patch_async_codex):
+    """turn 開始と agentMessage 完了を Claude と同じ payload で記録する。"""
+    turn = Turn(id="turn_1", items=[], status=TurnStatus.in_progress)
+    agent_message = {"type": "agentMessage", "id": "message-1", "text": "回答です\n続きです"}
+    _FakeCodex.next_handle = _FakeHandle(
+        [
+            Notification(
+                method="turn/started",
+                payload=TurnStartedNotification(threadId="thread_abc", turn=turn),
+            ),
+            _item_started(agent_message),
+            _item_completed(agent_message),
+            _turn_completed(TurnStatus.completed),
+        ]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    items = [item async for item in session.stream("hi")]
+    events = [item for item in items if isinstance(item, RuntimeEvent)]
+
+    assert [(event.kind, event.payload) for event in events] == [
+        ("turn", {"turn": 1}),
+        ("text", {"text": "回答です\n続きです"}),
+    ]
+    assert events[1].summary == "回答です 続きです"
+
+
+async def test_stream_truncates_agent_message_event_to_500_characters(patch_async_codex):
+    """agentMessage の timeline payload は Claude と同じ 500 文字上限にする。"""
+    agent_message = {"type": "agentMessage", "id": "message-1", "text": "a" * 501}
+    _FakeCodex.next_handle = _FakeHandle(
+        [_item_completed(agent_message), _turn_completed(TurnStatus.completed)]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    items = [item async for item in session.stream("hi")]
+    event = next(item for item in items if isinstance(item, RuntimeEvent) and item.kind == "text")
+
+    assert len(event.summary) == 500
+    assert len(event.payload["text"]) == 500
 
 
 async def test_stream_ignores_item_event_from_another_turn(patch_async_codex):
@@ -569,15 +623,39 @@ async def test_ask_carries_over_usage_from_stream(patch_async_codex):
 
 
 async def test_stream_raises_on_failed_turn(patch_async_codex):
-    """turn.failed: RuntimeError(error.message) を送出し、client を close する。"""
+    """turn.failed は Claude 互換 error event を出してから例外にする。"""
     _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.failed, error=TurnError(message="boom"))])
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+    events = []
 
     with pytest.raises(RuntimeError, match="boom"):
-        async for _ in session.stream("hi"):
-            pass
+        async for item in session.stream("hi"):
+            if isinstance(item, RuntimeEvent):
+                events.append(item)
 
+    assert [(event.kind, event.payload) for event in events] == [("error", {"error": "boom"})]
     assert _FakeCodex.last_instance.closed is True
+
+
+async def test_stream_does_not_duplicate_terminal_error_notification(patch_async_codex):
+    """non-retry error 後の failed turn は timeline error を二重記録しない。"""
+    _FakeCodex.next_handle = _FakeHandle(
+        [
+            _error_notification(will_retry=False, message="quota exceeded"),
+            _turn_completed(TurnStatus.failed, error=TurnError(message="quota exceeded")),
+        ]
+    )
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+    events = []
+
+    with pytest.raises(RuntimeError, match="quota exceeded"):
+        async for item in session.stream("hi"):
+            if isinstance(item, RuntimeEvent):
+                events.append(item)
+
+    assert [(event.kind, event.payload) for event in events] == [
+        ("error", {"error": "quota exceeded"})
+    ]
 
 
 async def test_stream_ignores_other_turn_deltas(patch_async_codex):

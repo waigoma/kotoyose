@@ -29,6 +29,7 @@ from openai_codex import (
     TextInput,
 )
 from openai_codex.generated.v2_all import (
+    AgentMessageThreadItem,
     CommandExecutionThreadItem,
     DynamicToolCallThreadItem,
     McpToolCallThreadItem,
@@ -41,6 +42,7 @@ from openai_codex.models import (
     ItemStartedNotification,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
+    TurnStartedNotification,
 )
 
 from ..logging_setup import log
@@ -129,6 +131,7 @@ class CodexRuntimeSession:
         latest_usage: Any = None
         turn_completed = False
         last_error: str | None = None
+        runtime_error_emitted = False
         completed = False
         try:
             async with asyncio.timeout(timeout) as timeout_cm:
@@ -146,7 +149,15 @@ class CodexRuntimeSession:
                     # しまうため、「最後の出力から timeout 秒」の意味論にしている。
                     timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     payload = notification.payload
-                    if isinstance(payload, AgentMessageDeltaNotification):
+                    if isinstance(payload, TurnStartedNotification):
+                        if payload.turn.id != handle.id:
+                            continue
+                        yield RuntimeEvent(
+                            kind="turn",
+                            summary="Assistant turn 1",
+                            payload={"turn": 1},
+                        )
+                    elif isinstance(payload, AgentMessageDeltaNotification):
                         if payload.turn_id != handle.id:
                             continue  # 別 turn の delta (resume 直後の残留通知等) は無視する
                         full_text.append(payload.delta)
@@ -170,6 +181,8 @@ class CodexRuntimeSession:
                         # TurnCompletedNotification が届く想定 (実測) だが、それが
                         # 届かず stream が切れるケースに備えてメッセージを控えておく。
                         last_error = payload.error.message
+                        runtime_error_emitted = True
+                        yield _error_event(last_error)
                     elif isinstance(payload, TurnCompletedNotification):
                         turn = payload.turn
                         if turn.status != TurnStatus.completed:
@@ -177,10 +190,14 @@ class CodexRuntimeSession:
                             # 途中までの text を正常応答として返すと、クライアントは
                             # 切り詰めに気付けないため (SDK の TurnResult.status 相当)。
                             error = turn.error
-                            raise RuntimeError(
+                            detail = (
                                 _format_turn_error(error.message) if error and error.message
                                 else f"codex turn が {turn.status.value} で終了しました"
                             )
+                            if not runtime_error_emitted:
+                                runtime_error_emitted = True
+                                yield _error_event(detail)
+                            raise RuntimeError(detail)
                         turn_completed = True
                         break
                 if not turn_completed:
@@ -190,9 +207,14 @@ class CodexRuntimeSession:
                     raise RuntimeError(last_error or "codex turn が完了通知なしに終了しました")
             completed = True
         except TimeoutError:
-            raise RuntimeError(
-                f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
-            ) from None
+            detail = f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
+            if not runtime_error_emitted:
+                yield _error_event(detail)
+            raise RuntimeError(detail) from None
+        except Exception as exc:
+            if not runtime_error_emitted:
+                yield _error_event(str(exc))
+            raise
         finally:
             # timeout / 例外 / generator 中断 (GeneratorExit) のどの経路でも
             # app-server subprocess を孤児化させない。正常終了時のみ client を
@@ -555,33 +577,146 @@ def _translate_codex_common_settings(
 def _runtime_event_from_item_notification(
     notification: ItemStartedNotification | ItemCompletedNotification,
 ) -> RuntimeEvent | None:
-    """Codex item lifecycle の tool 系だけを provider 共通 event へ変換する。"""
+    """Codex item lifecycle を provider 共通 event へ変換する。"""
     item = notification.item.root
+    if isinstance(item, AgentMessageThreadItem):
+        if not isinstance(notification, ItemCompletedNotification):
+            return None
+        return RuntimeEvent(
+            kind="text",
+            summary=_summarize(item.text),
+            payload={"text": _truncate(item.text)},
+        )
+
     kind = "tool_use" if isinstance(notification, ItemStartedNotification) else "tool_result"
-    payload = item.model_dump(by_alias=True, exclude_none=True, warnings=False)
     if isinstance(item, CommandExecutionThreadItem):
-        return RuntimeEvent(kind=kind, tool_name="Bash", summary=item.command, payload=payload)
+        return _tool_event(
+            kind,
+            tool_name="Bash",
+            tool_use_id=item.id,
+            input_value={"command": item.command},
+            output_value=getattr(item, "aggregated_output", None) or "",
+            is_error=_item_is_error(item),
+            summary=item.command,
+        )
     if isinstance(item, McpToolCallThreadItem):
         return RuntimeEvent(
-            kind=kind,
-            tool_name=f"mcp__{item.server}__{item.tool}",
-            summary=_compact_json(item.arguments),
-            payload=payload,
+            **_tool_event_args(
+                kind,
+                tool_name=f"mcp__{item.server}__{item.tool}",
+                tool_use_id=item.id,
+                input_value=item.arguments,
+                output_value=_first_non_none(getattr(item, "result", None), getattr(item, "error", None)),
+                is_error=_item_is_error(item),
+                summary=_compact_json(item.arguments),
+            )
         )
     if isinstance(item, DynamicToolCallThreadItem):
         tool_name = f"{item.namespace}__{item.tool}" if item.namespace else item.tool
-        return RuntimeEvent(
-            kind=kind,
+        return _tool_event(
+            kind,
             tool_name=tool_name,
+            tool_use_id=item.id,
+            input_value=item.arguments,
+            output_value=getattr(item, "content_items", None),
+            is_error=_item_is_error(item),
             summary=_compact_json(item.arguments),
-            payload=payload,
         )
     return None
 
 
 def _compact_json(value: Any) -> str:
     """tool 引数を timeline 向けの短い 1 行 JSON にする。"""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))[:500]
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(by_alias=True, exclude_none=True, warnings=False)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)[:500]
+
+
+def _truncate(value: str) -> str:
+    """イベントへ保存する文字列を上限内へ切り詰める。"""
+    return value[:500]
+
+
+def _summarize(value: str) -> str:
+    """改行を空白へ畳み、人間可読の 1 行要約を作る。"""
+    return _truncate(" ".join(value.split()))
+
+
+def _error_event(detail: str) -> RuntimeEvent:
+    """Claude と同じ error payload を持つ runtime event を作る。"""
+    return RuntimeEvent(kind="error", summary=_summarize(detail), payload={"error": _truncate(detail)})
+
+
+def _item_is_error(item: Any) -> bool:
+    """Codex item の失敗 status を provider 共通の bool へ正規化する。"""
+    status = getattr(item, "status", "")
+    status_value = getattr(status, "value", status)
+    exit_code = getattr(item, "exit_code", None)
+    return (
+        status_value in {"failed", "declined", "error"}
+        or getattr(item, "error", None) is not None
+        or getattr(item, "success", None) is False
+        or (isinstance(exit_code, int) and exit_code != 0)
+    )
+
+
+def _first_non_none(*values: Any) -> Any:
+    """空の dict や文字列を保持したまま最初の非 None 値を返す。"""
+    return next((value for value in values if value is not None), None)
+
+
+def _tool_event(
+    kind: str,
+    *,
+    tool_name: str,
+    tool_use_id: str,
+    input_value: Any,
+    output_value: Any,
+    is_error: bool,
+    summary: str,
+) -> RuntimeEvent:
+    """Claude と共通の tool event payload を組み立てる。"""
+    return RuntimeEvent(**_tool_event_args(
+        kind,
+        tool_name=tool_name,
+        tool_use_id=tool_use_id,
+        input_value=input_value,
+        output_value=output_value,
+        is_error=is_error,
+        summary=summary,
+    ))
+
+
+def _tool_event_args(
+    kind: str,
+    *,
+    tool_name: str,
+    tool_use_id: str,
+    input_value: Any,
+    output_value: Any,
+    is_error: bool,
+    summary: str,
+) -> dict[str, Any]:
+    """開始・完了で異なる Claude 互換 tool payload を返す。"""
+    if kind == "tool_use":
+        return {
+            "kind": kind,
+            "tool_name": tool_name,
+            "summary": _summarize(summary),
+            "payload": {"tool_use_id": tool_use_id, "input": _compact_json(input_value)},
+        }
+    output = output_value if isinstance(output_value, str) else _compact_json(output_value)
+    status = "error" if is_error else "ok"
+    return {
+        "kind": kind,
+        "tool_name": tool_name,
+        "summary": _summarize(f"{status}: {output}"),
+        "payload": {
+            "tool_use_id": tool_use_id,
+            "is_error": is_error,
+            "output": _truncate(output),
+        },
+    }
 
 
 def _dotted_config_entries(prefix: str, value: Any) -> list[str]:
