@@ -9,6 +9,21 @@ from harness.config import reload_config
 client = TestClient(app)
 
 
+def admin_html():
+    """認証済み admin UI の HTML アセットを取得する。"""
+    return client.get("/admin/ui")
+
+
+def admin_css():
+    """認証済み admin UI の CSS アセットを取得する。"""
+    return client.get("/admin/ui/admin.css")
+
+
+def admin_js():
+    """認証済み admin UI の JavaScript アセットを取得する。"""
+    return client.get("/admin/ui/admin.js")
+
+
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path, monkeypatch):
     """各テストを独立した config.yml で実行 (認証もバイパス)。"""
@@ -65,19 +80,47 @@ def test_settings_api_masks_secrets_and_updates_partially(isolated_config):
 
 def test_admin_ui_places_settings_in_sidebar_footer_and_uses_compact_form():
     """Settings は sidebar 最下部に置き、簡素な Settings パネルを表示する。"""
-    response = client.get("/admin/ui")
+    response = admin_html()
+    css = admin_css().text
+    js = admin_js().text
     assert response.status_code == 200
     assert '<div class="sidebar-footer">' in response.text
     assert 'id="item-settings"' in response.text
     assert '&#x2699; Settings' in response.text
     assert '<div class="section-label">SETTINGS</div>' not in response.text
     assert 'Provider Credentials' not in response.text
-    assert 'settings-status-pill' in response.text
-    assert 'settings-clear-btn' in response.text
-    assert '変更しない場合は空のまま' in response.text
-    assert response.text.index("ANTHROPIC BASE URL") < response.text.index("ANTHROPIC AUTH TOKEN") < response.text.index("CURSOR API KEY")
-    assert "Cursor SDK" in response.text
-    assert "Cursor Agent CLI" not in response.text
+    assert 'settings-status-pill' in css
+    assert 'settings-clear-btn' in css
+    assert '変更しない場合は空のまま' in js
+    assert js.index("ANTHROPIC BASE URL") < js.index("ANTHROPIC AUTH TOKEN") < js.index("CURSOR API KEY")
+    assert "Cursor SDK" in js
+    assert "Cursor Agent CLI" not in js
+
+
+def test_admin_ui_serves_split_assets_with_cache_busting(isolated_config):
+    """HTML / CSS / JS を別々に配信し、内容ハッシュでキャッシュを更新する。"""
+    html = admin_html()
+    css = admin_css()
+    js = admin_js()
+
+    assert html.status_code == 200
+    assert "text/html" in html.headers["content-type"]
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert js.status_code == 200
+    assert js.headers["content-type"].startswith("application/javascript")
+    assert "/admin/ui/admin.css?v=" in html.text
+    assert "/admin/ui/admin.js?v=" in html.text
+    assert "__ASSET_VERSION__" not in html.text
+    css_version = html.text.split("/admin/ui/admin.css?v=", 1)[1].split('"', 1)[0]
+    assert css_version
+    assert f"/admin/ui/admin.js?v={css_version}" in html.text
+    assert css.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert js.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert "<style>" not in html.text
+    assert "<script>" not in html.text
+    assert ":root{" in css.text
+    assert "(function(){" in js.text
 
 
 def test_create_model_with_provider_configs(isolated_config):
@@ -206,29 +249,31 @@ def test_model_with_unknown_skill_ref_is_rejected_without_saving(isolated_config
 # ── GET /admin/ui ────────────────────────────────────────────────────────
 
 def test_admin_ui_returns_html(isolated_config):
-    res = client.get("/admin/ui")
+    res = admin_html()
     assert res.status_code == 200
     assert "text/html" in res.headers["content-type"]
     assert "Harness Admin" in res.text
-    assert "loadConfig" in res.text
+    assert "/admin/ui/admin.css?v=" in res.text
+    assert "/admin/ui/admin.js?v=" in res.text
+    assert "loadConfig" in admin_js().text
 
 
 def test_admin_ui_groups_model_runtime_fields_and_themes_scrollbars(isolated_config):
     """モデルの基本設定は 2 カラムで、Claude 思考設定だけを 3 カラム表示にする。"""
-    body = client.get("/admin/ui").text
-    assert "model-fields-grid" in body
-    assert "grid-template-columns:repeat(2,minmax(0,1fr))" in body
-    assert ".fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}" in body
-    assert "model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}" in body
-    assert ".claude-runtime-fields{display:grid;grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}" in body
-    assert "claudeRuntimeFields.appendChild(ssb)" in body
-    assert "claudeRuntimeFields.appendChild(thb)" in body
-    assert "claudeRuntimeFields.appendChild(efb)" in body
-    assert "grid.appendChild(mkSection('Runtime Defaults'))" in body
-    assert "const cb=mkBlock(true);" in body
-    assert body.index("mkLabel('BARE モード") < body.index("mkLabel('CWD（作業ディレクトリ）')")
-    assert "scrollbar-color:var(--text-dim) var(--bg-panel)" in body
-    assert "::-webkit-scrollbar-thumb" in body
+    css = admin_css().text
+    js = admin_js().text
+    assert "model-fields-grid{grid-template-columns:repeat(2,minmax(0,1fr))}" in css
+    assert ".fields-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:0 0 72px}" in css
+    assert ".claude-runtime-fields{display:grid;grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}" in css
+    assert "model-fields-grid" in js
+    assert "claudeRuntimeFields.appendChild(ssb)" in js
+    assert "claudeRuntimeFields.appendChild(thb)" in js
+    assert "claudeRuntimeFields.appendChild(efb)" in js
+    assert "grid.appendChild(mkSection('Runtime Defaults'))" in js
+    assert "const cb=mkBlock(true);" in js
+    assert js.index("mkLabel('BARE モード") < js.index("mkLabel('CWD（作業ディレクトリ）')")
+    assert "scrollbar-color:var(--text-dim) var(--bg-panel)" in css
+    assert "::-webkit-scrollbar-thumb" in css
 
 
 def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
@@ -245,11 +290,11 @@ def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
     assert preset["required_request_headers"] == ["X-Pm-Mcp-Token"]
     assert preset["timeout_seconds"] == 300
     assert preset["permission_mode"] == "plan"
-    body = client.get("/admin/ui").text
-    assert "required_request_headers" in body
-    assert "timeout_seconds" in body
-    assert "permission_mode" in body
-    assert "clonePreset:cloned" in body
+    js = admin_js().text
+    assert "required_request_headers" in js
+    assert "timeout_seconds" in js
+    assert "permission_mode" in js
+    assert "clonePreset:cloned" in js
 
 
 def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(isolated_config):
@@ -368,25 +413,26 @@ def test_individual_skill_crud_and_model_selection(isolated_config, tmp_path):
 
 def test_admin_ui_exposes_individual_agent_section_and_chooser(isolated_config):
     """AGENTS は sidebar の収蔵庫と preset の chooser の両方から扱える。"""
-    body = client.get("/admin/ui").text
-    assert 'id="section-agents"' in body
-    assert 'id="agents-list"' in body
-    assert 'id="add-agent-btn"' in body
-    assert "renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{})" in body
+    html = admin_html().text
+    js = admin_js().text
+    assert 'id="section-agents"' in html
+    assert 'id="agents-list"' in html
+    assert 'id="add-agent-btn"' in html
+    assert "renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{})" in js
     assert (
         "agent:{collection:'agent_definitions',refsField:'agent_refs',"
         "base:'/admin/agents',label:'agent'}"
-    ) in body
+    ) in js
     # 定義編集フォーム (prompt / tools / model) と preset 側の選択欄。
-    assert "resource-agent-prompt" in body
-    assert "resource-agent-tools" in body
-    assert "resource-agent-model" in body
+    assert "resource-agent-prompt" in js
+    assert "resource-agent-tools" in js
+    assert "resource-agent-model" in js
     assert (
         "mkResourceChoices('AGENTS (individual)','agent-ref-choices',"
         "cfg.agent_definitions||{},'individual agent','agents')"
-    ) in body
-    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in body
-    assert "agent_refs:collectSelectedResources('agent-ref-choices')" in body
+    ) in js
+    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in js
+    assert "agent_refs:collectSelectedResources('agent-ref-choices')" in js
 
 
 def test_individual_agent_crud_and_model_selection(isolated_config):
@@ -701,65 +747,67 @@ def test_prompt_file_content_keeps_utf8_behavior(isolated_config, tmp_path):
 
 def test_admin_ui_contains_individual_resource_choices(isolated_config):
     """個別リソース管理 UI が制御要素と API 契約を埋め込む。"""
-    body = client.get("/admin/ui").text
-    assert "skill-ref-choices" in body
-    assert "mcp-ref-choices" in body
-    assert "prompt-file-ref-choices" in body
-    assert "skill_refs:collectSelectedResources" in body
-    assert "Individual resources" in body
-    assert "trigger.textContent='+ '+kind+' を追加'" in body
-    assert "block.classList.add('resource-choice-block')" in body
-    assert "selectionLabel.textContent='設定済み'" in body
-    assert "choices.setAttribute('role','list')" in body
-    assert "row.setAttribute('role','listitem')" in body
-    assert "remove.type='button'" in body
-    assert "renderResourcePickerOptions" in body
-    assert "picker.dataset.disabled=String(!available)" in body
-    assert "trigger.textContent=available?'+ '+resourceKind+' を追加':'追加候補なし'" in body
-    assert "picker.open=false" in body
-    assert "search.type='search'" in body
-    assert "panel.setAttribute('role','dialog')" in body
-    assert "resource-selected-name" in body
-    assert "resource-picker-option" in body
-    assert "const block=requireCapability(mkBlock(true)" in body
-    assert "document.querySelectorAll('.resource-add-picker[open]')" in body
-    assert "input.type='checkbox'" not in body
-    assert "skills-list" in body
-    assert "mcps-list" in body
-    assert "prompt-files-list" in body
-    assert "add-skill-btn" in body
-    assert "add-mcp-btn" in body
-    assert "add-prompt-file-btn" in body
-    assert "resource-content" in body
-    assert "resource-plugin" in body
-    assert "resource-skill" in body
-    assert "resource-server" in body
-    assert "mcp-server-editor" in body
-    assert "resizeMcpServerEditor(editor)" in body
-    assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in body
-    assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model'" in body
-    assert "runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'}" in body
-    assert "function replaceResourceRefs(type,oldName,newName)" in body
-    assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in body
-    assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in body
-    assert "本文を保存" in body
-    assert "定義を保存" in body
-    assert "promptDefaultPath" in body
-    assert "loadPromptContent" in body
-    assert "promptDefinitionDirty" in body
-    assert "promptContentDirty" in body
-    assert "promptDefinitionEditRevision" in body
-    assert "clearPromptDefinitionDirty()" in body
-    assert "clearPromptContentDirty()" in body
-    assert "promptContentEditRevision" in body
-    assert "promptContentStale" in body
-    assert "promptContentSaveRequestToken" in body
-    assert "promptContentSaveInFlight" in body
-    assert "promptContentWritable" in body
-    assert "requestToken!==promptContentRequestToken" in body
-    assert "editRevision!==promptContentEditRevision" in body
-    resource_save = body[body.index("async function handleResourceSave"):body.index("async function handlePromptContentSave")]
-    content_save = body[body.index("async function handlePromptContentSave"):body.index("async function handleResourceDelete")]
+    html = admin_html().text
+    css = admin_css().text
+    js = admin_js().text
+    assert "skills-list" in html
+    assert "mcps-list" in html
+    assert "prompt-files-list" in html
+    assert "add-skill-btn" in html
+    assert "add-mcp-btn" in html
+    assert "add-prompt-file-btn" in html
+    assert "skill-ref-choices" in js
+    assert "mcp-ref-choices" in js
+    assert "prompt-file-ref-choices" in js
+    assert "skill_refs:collectSelectedResources" in js
+    assert "Individual resources" in js
+    assert "trigger.textContent='+ '+kind+' を追加'" in js
+    assert "block.classList.add('resource-choice-block')" in js
+    assert "selectionLabel.textContent='設定済み'" in js
+    assert "choices.setAttribute('role','list')" in js
+    assert "row.setAttribute('role','listitem')" in js
+    assert "remove.type='button'" in js
+    assert "renderResourcePickerOptions" in js
+    assert "picker.dataset.disabled=String(!available)" in js
+    assert "trigger.textContent=available?'+ '+resourceKind+' を追加':'追加候補なし'" in js
+    assert "picker.open=false" in js
+    assert "search.type='search'" in js
+    assert "panel.setAttribute('role','dialog')" in js
+    assert "resource-selected-name" in js
+    assert "resource-picker-option" in js
+    assert "const block=requireCapability(mkBlock(true)" in js
+    assert "document.querySelectorAll('.resource-add-picker[open]')" in js
+    assert "input.type='checkbox'" not in js
+    assert "resource-content" in js
+    assert "resource-plugin" in js
+    assert "resource-skill" in js
+    assert "resource-server" in js
+    assert "mcp-server-editor" in js
+    assert "resizeMcpServerEditor(editor)" in js
+    assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in js
+    assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model'" in js
+    assert "runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'}" in js
+    assert "function replaceResourceRefs(type,oldName,newName)" in js
+    assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in css
+    assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in js
+    assert "本文を保存" in js
+    assert "定義を保存" in js
+    assert "promptDefaultPath" in js
+    assert "loadPromptContent" in js
+    assert "promptDefinitionDirty" in js
+    assert "promptContentDirty" in js
+    assert "promptDefinitionEditRevision" in js
+    assert "clearPromptDefinitionDirty()" in js
+    assert "clearPromptContentDirty()" in js
+    assert "promptContentEditRevision" in js
+    assert "promptContentStale" in js
+    assert "promptContentSaveRequestToken" in js
+    assert "promptContentSaveInFlight" in js
+    assert "promptContentWritable" in js
+    assert "requestToken!==promptContentRequestToken" in js
+    assert "editRevision!==promptContentEditRevision" in js
+    resource_save = js[js.index("async function handleResourceSave"):js.index("async function handlePromptContentSave")]
+    content_save = js[js.index("async function handlePromptContentSave"):js.index("async function handleResourceDelete")]
     assert "definitionRevision===promptDefinitionEditRevision" in resource_save
     assert "type==='prompt_file'&&promptContentSaveInFlight" in resource_save
     assert "if(resourceConfig.refsField&&name!==sourceId)" in resource_save
@@ -778,64 +826,65 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "if(!promptContentWritable)" in content_save
     assert "clearPromptContentDirty();" in content_save
     assert "clearDirty();" not in content_save
-    assert "'/content'" in body
-    assert "本文を読み込めませんでした:" in body
-    assert "本文保存を backend が拒否しました:" in body
-    assert "resourceBase(type)+'/'+encodeURIComponent(sourceId)" in body
-    assert "/admin/prompt-files/" in body
-    load_content = body[body.index("async function loadPromptContent"):body.index("function handleNewModel")]
+    assert "'/content'" in js
+    assert "本文を読み込めませんでした:" in js
+    assert "本文保存を backend が拒否しました:" in js
+    assert "resourceBase(type)+'/'+encodeURIComponent(sourceId)" in js
+    assert "/admin/prompt-files/" in js
+    load_content = js[js.index("async function loadPromptContent"):js.index("function handleNewModel")]
     assert load_content.count("requestToken!==promptContentRequestToken") == 2
     assert "promptContentStale=false;" in load_content
     assert "content.readOnly=!result.writable;" in load_content
     assert "contentSave.disabled=!result.writable;" in load_content
     assert "loadPromptContent(sourceId);" in resource_save
-    assert "promptContentSaveRequestToken+=1;" in body
+    assert "promptContentSaveRequestToken+=1;" in js
 
 
 def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolated_config):
     """admin UI は runtime model の管理フォームと preset 参照制御を埋め込む。"""
-    body = client.get("/admin/ui").text
-    assert "section-runtime-models" in body
-    assert "runtime-models-list" in body
-    assert "add-runtime-model-btn" in body
-    assert "resource-runtime-provider" in body
-    assert "resource-runtime-model" in body
-    assert "resource-runtime-mp-id" in body
-    assert "resource-runtime-mp-base-url" in body
-    assert "resource-runtime-mp-env-key" in body
-    assert "resource-runtime-anthropic-base-url" in body
-    assert "resource-runtime-auth-token-env" in body
-    assert "f-runtime-ref" in body
-    assert "— 直接指定 —" in body
-    assert "runtime_ref:" in body
-    assert "providerBlock.classList.toggle('hidden',usesRuntimeModel)" in body
-    assert "mb.classList.toggle('hidden',usesRuntimeModel)" in body
-    assert "codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in body
-    assert "cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in body
-    assert "if(!usesRuntimeModel)loadProviderModels(provider)" in body
-    assert "applyRuntimeRefSelection(false)" in body
-    assert "runtime model 定義にも model_provider がある場合" in body
-    assert "handleResourceClone(type)" in body
-    assert "type==='runtime_model'" in body
-    assert "複製元の runtime model が見つかりません" in body
-    assert "const baseName=cur.id+'-copy'" in body
-    clone_handler = body[body.index("function handleResourceClone"):body.index("function renderResourceForm")]
+    html = admin_html().text
+    js = admin_js().text
+    assert "section-runtime-models" in html
+    assert "runtime-models-list" in html
+    assert "add-runtime-model-btn" in html
+    assert "resource-runtime-provider" in js
+    assert "resource-runtime-model" in js
+    assert "resource-runtime-mp-id" in js
+    assert "resource-runtime-mp-base-url" in js
+    assert "resource-runtime-mp-env-key" in js
+    assert "resource-runtime-anthropic-base-url" in js
+    assert "resource-runtime-auth-token-env" in js
+    assert "f-runtime-ref" in js
+    assert "— 直接指定 —" in js
+    assert "runtime_ref:" in js
+    assert "providerBlock.classList.toggle('hidden',usesRuntimeModel)" in js
+    assert "mb.classList.toggle('hidden',usesRuntimeModel)" in js
+    assert "codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in js
+    assert "cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in js
+    assert "if(!usesRuntimeModel)loadProviderModels(provider)" in js
+    assert "applyRuntimeRefSelection(false)" in js
+    assert "runtime model 定義にも model_provider がある場合" in js
+    assert "handleResourceClone(type)" in js
+    assert "type==='runtime_model'" in js
+    assert "複製元の runtime model が見つかりません" in js
+    assert "const baseName=cur.id+'-copy'" in js
+    clone_handler = js[js.index("function handleResourceClone"):js.index("function renderResourceForm")]
     assert "cloneResource:cloned" in clone_handler
-    assert "Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl})" in body
-    assert "model-fields-grid" in body
-    assert "model-options-panel" in body
-    assert "role','combobox'" in body
-    assert "endpoint_base_url" in body
-    assert "endpoint_api_key_env" in body
-    assert "modelDiscoveryContext(provider,targets)" in body
-    assert "currentContext.baseUrl!==context.baseUrl" in body
-    assert "if(provider.value==='codex')loadProviderModels" in body
-    assert "if(provider.value==='claude')loadProviderModels" in body
+    assert "Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl})" in js
+    assert "model-fields-grid" in js
+    assert "model-options-panel" in js
+    assert "role','combobox'" in js
+    assert "endpoint_base_url" in js
+    assert "endpoint_api_key_env" in js
+    assert "modelDiscoveryContext(provider,targets)" in js
+    assert "currentContext.baseUrl!==context.baseUrl" in js
+    assert "if(provider.value==='codex')loadProviderModels" in js
+    assert "if(provider.value==='claude')loadProviderModels" in js
 
 
 def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
     """inline MCP JSON は Advanced を開くまで通常フォームへ露出しない。"""
-    body = client.get("/admin/ui").text
+    body = admin_js().text
 
     assert "mcb.classList.add('advanced-card','advanced-collapsed')" in body
     assert "Advanced 設定を表示" in body
@@ -843,7 +892,7 @@ def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):
 
 def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
     """Provider 切替時に古い discovery 応答を捨て、対応項目を識別する。"""
-    body = client.get("/admin/ui").text
+    body = admin_js().text
     assert "modelDiscoveryGeneration" in body
     assert "generation!==modelDiscoveryGeneration" in body
     assert "currentProvider!==provider" in body
@@ -854,8 +903,8 @@ def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
 
 
 def test_admin_ui_contains_memory_toggles(isolated_config):
-    """admin UI HTML に MEMORY HOOK / MEMORY FORCE トグルが埋まっている。"""
-    res = client.get("/admin/ui")
+    """admin UI JavaScript に MEMORY HOOK / MEMORY FORCE トグルの定義がある。"""
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # ラベル文字列
@@ -871,7 +920,7 @@ def test_admin_ui_contains_memory_toggles(isolated_config):
 
 def test_admin_ui_contains_thinking_effort_fields(isolated_config):
     """admin UI に THINKING / THINKING BUDGET / EFFORT 入力フィールドが埋まっている。"""
-    res = client.get("/admin/ui")
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # ラベル
@@ -899,7 +948,7 @@ def test_admin_ui_contains_thinking_effort_fields(isolated_config):
 
 def test_admin_ui_contains_provider_round_trip_fields(isolated_config):
     """admin UI が provider / nested config / plugins / skills / agents を保存対象に含む。"""
-    res = client.get("/admin/ui")
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     assert "f-provider" in body
@@ -1158,32 +1207,30 @@ def test_create_model_with_thinking_enabled_and_budget(isolated_config):
 
 
 def test_admin_ui_contains_observability_section(isolated_config):
-    """admin UI HTML に Observability セクションと Recent Requests タブが埋まっている。"""
-    res = client.get("/admin/ui")
-    body = res.text
-    assert "OBSERVABILITY" in body
-    assert "Recent Requests" in body
-    assert "loadInteractions" in body
-    assert "/admin/interactions" in body
-    assert "EventSource" in body
-    assert "/events/stream" in body
-    assert "obs-timeline" in body
-    assert "event_count" in body
-    assert "fmtElapsed" in body
+    """admin UI の HTML / JavaScript に Observability UI が定義されている。"""
+    html = admin_html().text
+    js = admin_js().text
+    assert "OBSERVABILITY" in html
+    assert "Recent Requests" in html
+    assert "loadInteractions" in js
+    assert "/admin/interactions" in js
+    assert "EventSource" in js
+    assert "/events/stream" in js
+    assert "obs-timeline" in js
+    assert "event_count" in js
+    assert "fmtElapsed" in js
 
 
 def test_admin_ui_does_not_use_innerhtml(isolated_config):
-    """XSS 対策: HTML に innerHTML 代入が含まれない (既存 esc() 内の使用は除く)。"""
-    res = client.get("/admin/ui")
-    body = res.text
+    """XSS 対策: JavaScript に innerHTML 代入が含まれない。"""
+    body = admin_js().text
     # 既存 esc() ヘルパは d.innerHTML を返り値として読み取るのみ (XSS リスクなし)
     # 新規追加コードに代入形 .innerHTML= が含まれないことを確認
     assert ".innerHTML=" not in body or body.count(".innerHTML=") == 0
 
 
 def test_admin_ui_has_sessions_tab(isolated_config):
-    res = client.get("/admin/ui")
-    body = res.text
+    body = admin_js().text
     assert "loadSessions" in body
     assert "/admin/sessions" in body
     assert "openSessionView" in body
@@ -1191,7 +1238,7 @@ def test_admin_ui_has_sessions_tab(isolated_config):
 
 def test_admin_ui_uses_runtime_session_id_for_non_claude_sessions(isolated_config):
     """Sessions UI は provider 固有 runtime session ID を詳細・削除 API へ渡す。"""
-    body = client.get("/admin/ui").text
+    body = admin_js().text
 
     assert "s.runtime_session_id||null,s.provider||null" in body
     assert "runtime_session_id:sessionId" in body
@@ -1199,15 +1246,14 @@ def test_admin_ui_uses_runtime_session_id_for_non_claude_sessions(isolated_confi
 
 
 def test_admin_ui_has_stats_tab(isolated_config):
-    res = client.get("/admin/ui")
-    body = res.text
+    body = admin_js().text
     assert "loadStats" in body
     assert "/admin/stats" in body
 
 
 def test_admin_ui_contains_clone_button(isolated_config):
-    """admin UI HTML に複製ボタンと handleClone 関数が含まれる。"""
-    res = client.get("/admin/ui")
+    """admin UI JavaScript に複製ボタンと handleClone 関数が含まれる。"""
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # 複製ボタンの DOM
@@ -1221,8 +1267,8 @@ def test_admin_ui_contains_clone_button(isolated_config):
 
 
 def test_admin_ui_contains_dirty_guard(isolated_config):
-    """admin UI HTML に未保存警告 (dirty guard) のフックが含まれる。"""
-    res = client.get("/admin/ui")
+    """admin UI JavaScript に未保存警告 (dirty guard) のフックが含まれる。"""
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # 状態管理ヘルパ
@@ -1238,7 +1284,7 @@ def test_admin_ui_contains_dirty_guard(isolated_config):
 
 def test_admin_ui_no_token_prompt(isolated_config):
     """JS 側の HARNESS_TOKEN プロンプト (Bearer 入力) が撤廃されている。"""
-    res = client.get("/admin/ui")
+    res = admin_js()
     body = res.text
     # 旧 prompt フローの痕跡が無いこと
     assert "HARNESS_TOKEN を入力してください" not in body
@@ -1320,7 +1366,7 @@ def test_admin_basic_auth_accepts_correct_credentials(tmp_path, monkeypatch):
 
 
 def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
-    """/admin/ui も Basic 認証で守られ、無認証アクセスは 401 を返す。"""
+    """/admin/ui と CSS / JS が Basic 認証で守られ、無認証アクセスは 401 を返す。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
@@ -1328,13 +1374,16 @@ def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
     monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
     reload_config()
     try:
-        res = client.get("/admin/ui")
-        assert res.status_code == 401
-        assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+        for path in ("/admin/ui", "/admin/ui/admin.css", "/admin/ui/admin.js"):
+            res = client.get(path)
+            assert res.status_code == 401
+            assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
 
         ok = client.get("/admin/ui", auth=("harness-service", "secret-token"))
         assert ok.status_code == 200
         assert "Harness Admin" in ok.text
+        assert client.get("/admin/ui/admin.css", auth=("harness-service", "secret-token")).status_code == 200
+        assert client.get("/admin/ui/admin.js", auth=("harness-service", "secret-token")).status_code == 200
     finally:
         reload_config()
 
@@ -1504,8 +1553,8 @@ def test_put_model_updates_cwd_override_fields(isolated_config):
 
 
 def test_admin_ui_contains_cwd_override_toggle(isolated_config):
-    """admin UI HTML に CWD OVERRIDE トグルが含まれる。"""
-    res = client.get("/admin/ui")
+    """admin UI JavaScript に CWD OVERRIDE トグルが定義されている。"""
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # ラベル
@@ -1518,8 +1567,8 @@ def test_admin_ui_contains_cwd_override_toggle(isolated_config):
 
 
 def test_admin_ui_contains_setting_sources_select(isolated_config):
-    """admin UI HTML に SETTING SOURCES セレクトが含まれる。"""
-    res = client.get("/admin/ui")
+    """admin UI JavaScript に SETTING SOURCES セレクトが定義されている。"""
+    res = admin_js()
     assert res.status_code == 200
     body = res.text
     # ラベル
