@@ -12,12 +12,53 @@ DATABASE_URL 未設定の環境では全関数が no-op 相当 (record_received 
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any
 
 import structlog
 
 from . import db
 
 log = structlog.get_logger()
+
+
+def _event_json_default(value: Any) -> Any:
+    """SDK 固有型を Timeline 保存用の JSON 値へ変換する。"""
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return str(value)
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    # Runtime event は補助的な観測情報です。未知の SDK 型 1 個で Timeline 全体を
+    # 欠落させないよう、最後は人間が読める文字列表現を保存します。
+    return str(value)
+
+
+def _with_output_throughput(row: Any) -> dict:
+    """完了 interaction に E2E output tok/s の派生値を付けて返す。"""
+    item = dict(row)
+    tokens_out = item.get("tokens_out")
+    duration_ms = item.get("duration_ms")
+    measurable = (
+        item.get("status") == "completed"
+        and isinstance(tokens_out, (int, float))
+        and not isinstance(tokens_out, bool)
+        and tokens_out >= 0
+        and isinstance(duration_ms, (int, float))
+        and not isinstance(duration_ms, bool)
+        and duration_ms > 0
+    )
+    item["output_tokens_per_second"] = (
+        round(tokens_out * 1000 / duration_ms, 2) if measurable else None
+    )
+    return item
 
 
 def _get_pool():
@@ -181,7 +222,9 @@ async def record_event(
             kind,
             tool_name,
             summary[:500] if summary else None,
-            json.dumps(payload, ensure_ascii=False) if payload is not None else None,
+            json.dumps(payload, ensure_ascii=False, default=_event_json_default)
+            if payload is not None
+            else None,
         )
     except Exception as e:
         log.warning(
@@ -310,7 +353,7 @@ async def list_interactions(
     total = await pool.fetchval(count_sql, *params)
 
     return {
-        "items": [dict(r) for r in rows],
+        "items": [_with_output_throughput(r) for r in rows],
         "total": total or 0,
         "limit": limit,
         "offset": offset,
@@ -330,7 +373,7 @@ async def get_interaction(interaction_id: int) -> dict | None:
         """,
         interaction_id,
     )
-    return dict(row) if row else None
+    return _with_output_throughput(row) if row else None
 
 
 async def list_sessions(
@@ -451,7 +494,7 @@ async def get_session_turns(
             """,
             conversation_key,
         )
-    return [dict(r) for r in rows]
+    return [_with_output_throughput(r) for r in rows]
 
 
 async def soft_delete_session(

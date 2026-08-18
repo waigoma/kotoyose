@@ -203,3 +203,9 @@ vision: |
 - [x] Admin UI で Codex の Skill / agent / effort と Gemini の Prompt Files を選択可能化 ✅ 2026-08-12
 - [x] `codex-luna` / `codex-sol` / `codex-terra` を 9router custom endpoint から Codex 直接認証へ移行 ✅ 2026-08-12
 - [ ] Cursor / Gemini / Antigravity の Skill / agent native API が公開された時点で warning fallback を置換
+
+## Phase 17: Observability throughput と Timeline 修復
+
+- [x] Recent Requests / 詳細画面へ E2E output tok/s を表示 ✅ 2026-08-18
+- [x] Codex RuntimeEvent payload の JSON 正規化と Timeline 保存修復 ✅ 2026-08-18
+- [x] 境界値・回帰テストと live ログ表示の検証 ✅ 2026-08-18

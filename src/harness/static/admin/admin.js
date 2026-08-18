@@ -1820,6 +1820,13 @@ function fmtElapsed(ms){
   if(sec<3600)return Math.floor(sec/60)+'m '+(sec%60)+'s';
   return Math.floor(sec/3600)+'h '+Math.floor((sec%3600)/60)+'m';
 }
+function fmtOutputThroughput(item){
+  if(item.output_tokens_per_second==null)return '—';
+  const rate=Number(item.output_tokens_per_second);
+  if(!Number.isFinite(rate))return '—';
+  const prefix=item.tokens_source==='estimated'?'~':'';
+  return prefix+rate.toFixed(1)+' tok/s';
+}
 function statusClass(s){
   if(s==='completed')return 'obs-status-ok';
   if(s==='failed')return 'obs-status-fail';
@@ -1881,7 +1888,7 @@ function renderInteractions(items){
   tbl.className='obs-table';
 
   const thead=document.createElement('thead');
-  thead.appendChild(makeHeaderRow(['Time','Source','Model','Status','Prompt','Activity','Tokens','Duration']));
+  thead.appendChild(makeHeaderRow(['Time','Source','Model','Status','Prompt','Activity','Tokens','E2E tok/s','Duration']));
   tbl.appendChild(thead);
 
   const body=document.createElement('tbody');
@@ -1924,6 +1931,13 @@ function renderInteractions(items){
     const outT=it.tokens_out==null?'?':it.tokens_out;
     const prefix=it.tokens_source==='estimated'?'~':'';
     tdTok.textContent=prefix+inT+'/'+outT;tr.appendChild(tdTok);
+
+    const tdRate=document.createElement('td');tdRate.className='obs-cell-mono';
+    tdRate.textContent=fmtOutputThroughput(it);
+    tdRate.title=it.output_tokens_per_second==null
+      ?'完了済みで token と duration がある場合に表示'
+      :'E2E output throughput (tool 実行を含む)';
+    tr.appendChild(tdRate);
 
     const tdDur=document.createElement('td');tdDur.className='obs-cell-mono';
     tdDur.textContent=it.status==='in_progress'
@@ -1976,9 +1990,11 @@ async function selectInteractionDetail(id){
         'streamed: '+detail.streamed+'\n'+
         'received_at: '+detail.received_at+'\n'+
         'completed_at: '+(detail.completed_at||'')+'\n'+
-        'duration_ms: '+(detail.duration_ms||'')+'\n'+
+        'duration_ms: '+(detail.duration_ms==null?'':detail.duration_ms)+'\n'+
         'tokens: '+(detail.tokens_source==='estimated'?'~':'')+
-          (detail.tokens_in||0)+' in / '+(detail.tokens_out||0)+' out';
+          (detail.tokens_in==null?'?':detail.tokens_in)+' in / '+
+          (detail.tokens_out==null?'?':detail.tokens_out)+' out\n'+
+        'E2E tok/s: '+fmtOutputThroughput(detail);
     }
     const metaSection=makeDetailSection('META',formatMeta(it));
     const metaContent=metaSection.querySelector('.obs-detail-content');
@@ -2279,7 +2295,9 @@ async function openSessionView(key,sessionId,provider){
       const inT=t.tokens_in==null?'?':t.tokens_in;
       const outT=t.tokens_out==null?'?':t.tokens_out;
       const prefix=t.tokens_source==='estimated'?'~':'';
-      meta.textContent='tokens: '+prefix+inT+' in / '+prefix+outT+' out, session_event: '+(t.session_event||'');
+      const throughput=fmtOutputThroughput(t);
+      meta.textContent='tokens: '+prefix+inT+' in / '+prefix+outT+' out'+
+        ', E2E: '+throughput+', session_event: '+(t.session_event||'');
       asstBlk.appendChild(meta);
 
       panel.appendChild(asstBlk);

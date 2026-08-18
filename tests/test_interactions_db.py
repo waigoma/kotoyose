@@ -1,5 +1,7 @@
 """harness.interactions テーブル DDL とテーブル操作のテスト。"""
 
+import json
+from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -100,6 +102,32 @@ async def test_record_event_swallows_db_failure():
 
     with patch("harness.interactions._get_pool", return_value=fake_pool):
         await interactions.record_event(42, 0, "tool_use", "Bash", "pytest", {})
+
+
+@pytest.mark.asyncio
+async def test_record_event_serializes_nested_sdk_enum():
+    """SDK 固有 Enum を含む payload も JSON 値へ正規化して保存する。"""
+
+    class CommandSource(Enum):
+        EXEC = "exec"
+
+    fake_pool = MagicMock()
+    fake_pool.execute = AsyncMock(return_value="INSERT 1")
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        await interactions.record_event(
+            42,
+            0,
+            "tool_result",
+            "Bash",
+            "ok",
+            {"metadata": {"source": CommandSource.EXEC}},
+        )
+
+    payload_json = fake_pool.execute.await_args.args[-1]
+    assert json.loads(payload_json) == {"metadata": {"source": "exec"}}
 
 
 @pytest.mark.asyncio
@@ -228,6 +256,29 @@ async def test_list_interactions_filters():
     assert "status = $" in sql
     assert "ORDER BY received_at DESC" in sql
     assert "LIMIT" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_interactions_adds_completed_output_throughput():
+    """完了行だけに E2E output tok/s を付与し、0ms は未計測扱いにする。"""
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[
+        {"id": 1, "status": "completed", "tokens_out": 25, "duration_ms": 2000},
+        {"id": 2, "status": "in_progress", "tokens_out": 25, "duration_ms": 2000},
+        {"id": 3, "status": "completed", "tokens_out": 25, "duration_ms": 0},
+        {"id": 4, "status": "completed", "tokens_out": 0, "duration_ms": 2000},
+    ])
+    fake_pool.fetchval = AsyncMock(return_value=4)
+
+    from harness import interactions
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        result = await interactions.list_interactions()
+
+    assert result["items"][0]["output_tokens_per_second"] == 12.5
+    assert result["items"][1]["output_tokens_per_second"] is None
+    assert result["items"][2]["output_tokens_per_second"] is None
+    assert result["items"][3]["output_tokens_per_second"] == 0.0
 
 
 @pytest.mark.asyncio

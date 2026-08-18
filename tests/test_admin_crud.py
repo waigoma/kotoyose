@@ -1219,6 +1219,8 @@ def test_admin_ui_contains_observability_section(isolated_config):
     assert "obs-timeline" in js
     assert "event_count" in js
     assert "fmtElapsed" in js
+    assert "fmtOutputThroughput" in js
+    assert "E2E tok/s" in js
 
 
 def test_admin_ui_does_not_use_innerhtml(isolated_config):
