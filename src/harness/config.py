@@ -88,6 +88,12 @@ class ModelPreset(BaseModel):
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
+    # codex 専用の隔離弁。bare (= project_doc_max_bytes: 0) が塞ぐのは *project* の
+    # AGENTS.md だけで、$CODEX_HOME/AGENTS.md と $CODEX_HOME/plugins は塞げない
+    # (Claude の --bare と守備範囲が違う)。判定者のように個人の作法を継がせたくない
+    # preset には、専用の CODEX_HOME を与える。auth.json も配下なので、認証を
+    # 引き継ぐには symlink を張った最小構成の home を用意すること。
+    codex_home: str | None = None
     # validate_default: Pydantic は既定値にバリデータを走らせないため、これが無いと
     # cwd を省いた preset だけ expand_cwd が動かず '~/harness-workspace' が未展開のまま
     # SDK へ渡り、"Working directory does not exist: ~/..." で実行時に失敗する。

@@ -83,6 +83,7 @@ def _config_to_dict() -> dict[str, Any]:
             "anthropic_base_url": preset.anthropic_base_url,
             "anthropic_auth_token_env": preset.anthropic_auth_token_env,
             "bare": preset.bare,
+            "codex_home": preset.codex_home,
             "cwd": preset.cwd,
             "cwd_allowed_roots": preset.cwd_allowed_roots,
             "deny": preset.deny,

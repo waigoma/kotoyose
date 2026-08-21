@@ -91,6 +91,8 @@ class CodexRuntimeSession:
     effort: str | None = None
     agents: dict[str, Any] = field(default_factory=dict)
     agent_models: dict[str, str] = field(default_factory=dict)
+    # preset.codex_home を展開したもの。指定時は CODEX_HOME としてのみ渡す。
+    codex_home: str | None = None
     _agent_role_dir: str | None = field(default=None, init=False, repr=False)
     _codex: Any = field(default=None, init=False, repr=False)  # AsyncCodex
     _thread: Any = field(default=None, init=False, repr=False)  # AsyncThread
@@ -241,6 +243,7 @@ class CodexRuntimeSession:
                         codex_bin=_resolve_codex_bin(self.config),
                         cwd=self.cwd,
                         config_overrides=self._build_config_overrides(),
+                        env={"CODEX_HOME": self.codex_home} if self.codex_home else None,
                     )
                 )
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
@@ -383,6 +386,9 @@ def build_codex_session(
         effort=translated.effort,
         agents=translated.agents,
         agent_models=_resolve_codex_agent_models(cfg, translated.agents),
+        codex_home=(
+            str(Path(preset.codex_home).expanduser()) if preset.codex_home else None
+        ),
     )
 
 
