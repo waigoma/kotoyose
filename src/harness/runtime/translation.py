@@ -124,6 +124,8 @@ def _unsupported_fields(preset: ModelPreset) -> tuple[str, ...]:
         unsupported.append("permission_mode")
     if "bare" in preset.model_fields_set and preset.provider != "codex":
         unsupported.append("bare")
+    if preset.codex_home is not None and preset.provider != "codex":
+        unsupported.append("codex_home")
     if preset.setting_sources is not None and preset.provider not in ("codex", "cursor"):
         unsupported.append("setting_sources")
     if preset.require_isolation and preset.provider not in ("codex", "cursor"):

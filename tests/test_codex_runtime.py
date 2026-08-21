@@ -240,6 +240,34 @@ def test_build_codex_session_translates_isolation_and_mcp_deny(tmp_path, monkeyp
     assert session.mcp_servers["memory-taskhub"]["disabled_tools"] == ["remember"]
 
 
+def test_build_codex_session_carries_codex_home(tmp_path, monkeypatch):
+    """codex_home を preset から session へ運ぶ (~ は展開する)。
+
+    bare (= project_doc_max_bytes: 0) が塞ぐのは *project* の AGENTS.md だけで、
+    $CODEX_HOME/AGENTS.md と plugins は塞げない。隔離したい preset に専用の
+    CODEX_HOME を与えられるようにする。
+    """
+    import os
+
+    from harness.config import HarnessConfig, ModelPreset
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    preset = ModelPreset(provider="codex", cwd=str(tmp_path), codex_home="~/.codex-reviewer")
+    session = build_codex_session(preset, None, None)
+
+    assert session.codex_home == os.path.expanduser("~/.codex-reviewer")
+
+
+def test_build_codex_session_leaves_codex_home_unset_by_default(tmp_path, monkeypatch):
+    """既定は None。既存 preset の挙動を変えない。"""
+    from harness.config import HarnessConfig, ModelPreset
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    session = build_codex_session(ModelPreset(provider="codex", cwd=str(tmp_path)), None, None)
+
+    assert session.codex_home is None
+
+
 def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
     tmp_path, monkeypatch
 ):
@@ -446,6 +474,30 @@ async def test_stream_yields_deltas_and_final_result(patch_async_codex):
     assert result.text == "hello"
     assert result.usage["input_tokens"] == 16035
     assert result.runtime_session_id == "thread_abc"
+
+
+async def test_stream_passes_codex_home_to_the_sdk_env(patch_async_codex):
+    """codex_home を CodexConfig.env の CODEX_HOME として渡す。"""
+    _FakeCodex.next_handle = _FakeHandle([_delta("ok"), _turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", codex_home="/tmp/rv-home")
+
+    async for _ in session.stream("hi"):
+        pass
+
+    assert _FakeCodex.last_instance is not None
+    assert _FakeCodex.last_instance.config.env == {"CODEX_HOME": "/tmp/rv-home"}
+
+
+async def test_stream_omits_env_without_codex_home(patch_async_codex):
+    """codex_home 未指定なら env は渡さない (親プロセスの環境をそのまま使う)。"""
+    _FakeCodex.next_handle = _FakeHandle([_delta("ok"), _turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
+
+    async for _ in session.stream("hi"):
+        pass
+
+    assert _FakeCodex.last_instance is not None
+    assert _FakeCodex.last_instance.config.env is None
 
 
 async def test_stream_yields_command_and_mcp_runtime_events(patch_async_codex):

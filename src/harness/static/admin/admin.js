@@ -460,7 +460,7 @@ async function loadPromptContent(name){
 function handleNewModel(){
   if(!confirmDiscardChanges())return;
   cur={type:'new',id:'__new__'};
-  renderForm('model','',{provider:'claude',model:null,bare:true,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
+  renderForm('model','',{provider:'claude',model:null,bare:true,codex_home:null,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
 }
 
@@ -663,6 +663,20 @@ function renderForm(type,id,p,isNew){
   offBtn.className='tbtn'+(!p.bare?' active':'');offBtn.id='bare-off';offBtn.textContent='OFF';
   offBtn.addEventListener('click',function(){setBare(false);});
   tg.appendChild(onBtn);tg.appendChild(offBtn);bb.appendChild(tg);grid.appendChild(bb);
+
+  // CODEX HOME: bare (project_doc_max_bytes=0) が塞ぐのは project の AGENTS.md だけで、
+  // $CODEX_HOME/AGENTS.md と plugins は塞げない。個人の作法を継がせたくない preset 用。
+  const chb=mkBlock(false);
+  requireCapability(chb,'codex');
+  chb.appendChild(mkLabel('CODEX HOME（$CODEX_HOME の差し替え）'));
+  const chi=document.createElement('input');
+  chi.className='field-input';chi.type='text';chi.id='f-codex-home';chi.value=p.codex_home||'';
+  chi.placeholder='例: ~/.codex-reviewer（空欄なら ~/.codex）';
+  chi.title=chi.value;
+  chi.addEventListener('input',function(){chi.title=chi.value;markDirty();});
+  chb.appendChild(chi);
+  chb.appendChild(mkHelp('空欄なら既定の ~/.codex を使います。差し替えると $CODEX_HOME/AGENTS.md と plugins を継承しません（auth.json も配下なので、認証は symlink で引き継いでください）。'));
+  grid.appendChild(chb);
 
   // CWD OVERRIDE トグル (allow_cwd_override: memory_enabled / memory_force と同パターン)
   const cwdOvb=mkBlock(false);
@@ -1513,6 +1527,7 @@ function collectPreset(){
     model:document.getElementById('f-model').value.trim()||null,
     runtime_ref:((document.getElementById('f-runtime-ref')||{}).value||'').trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
+    codex_home:((document.getElementById('f-codex-home')||{}).value||'').trim()||null,
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
     deny:deny.slice(),
     prompt_file_refs:collectSelectedResources('prompt-file-ref-choices'),
