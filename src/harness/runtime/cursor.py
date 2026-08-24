@@ -97,9 +97,10 @@ class CursorRuntimeSession:
                     message = getattr(event, "sdk_message", None)
                     message_type = getattr(message, "type", "")
 
-                    # Cursor は SDKMessage に明示的な turn message を持たないため、
-                    # assistant/tool activity が最初に現れた時点を当 run の turn 開始として扱う。
-                    if not turn_emitted and message_type in {"assistant", "thinking", "tool_call", "task"}:
+                    # Cursor は SDKMessage に明示的な turn message を持たない。
+                    # structured activity がある run だけ turn を補い、従来の
+                    # assistant-text-only stream の item 列は変えない。
+                    if not turn_emitted and message_type in {"thinking", "tool_call", "task"}:
                         turn_emitted = True
                         yield RuntimeEvent(
                             kind="turn",
