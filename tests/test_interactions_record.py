@@ -336,3 +336,72 @@ async def test_chat_503_calls_record_failed():
     assert len(failed_calls) == 1
     assert failed_calls[0]["id"] == 100
     assert "connect refused" in failed_calls[0]["msg"]
+
+
+@pytest.mark.asyncio
+async def test_chat_streaming_records_failed_when_cancelled():
+    """cancel (BaseException) で終わった streaming でも帳簿を終端させる。
+
+    idle timeout は runtime 側の `asyncio.timeout` によるタスク cancel で届く。
+    CancelledError は BaseException 由来なので `except Exception` を通り抜け、
+    record_failed が呼ばれずに interaction が in_progress のまま残っていた。
+    """
+    from harness.app import app
+
+    failed_calls = []
+    completed_calls = []
+
+    async def fake_received(**kw):
+        return 99
+
+    async def fake_completed(**kw):
+        completed_calls.append(kw)
+
+    recorded = asyncio.Event()
+
+    async def fake_failed(interaction_id, error_message):
+        failed_calls.append((interaction_id, error_message))
+        recorded.set()
+
+    async def fake_stream(client, prompt):
+        yield "途中まで"
+        raise asyncio.CancelledError()
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch("harness.routes.chat.stream_claude", new=fake_stream),
+        patch("harness.routes.chat.record_received", new=fake_received),
+        patch("harness.routes.chat.record_completed", new=fake_completed),
+        patch("harness.routes.chat.record_failed", new=fake_failed),
+    ):
+        mock_get.return_value = (AsyncMock(), False)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            try:
+                async with ac.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    json={
+                        "model": "harness-chat",
+                        "messages": [{"role": "user", "content": "ごきげんよう"}],
+                        "stream": True,
+                    },
+                    headers={"X-Conversation-Key": "channel:stream-cancel"},
+                ) as resp:
+                    async for _ in resp.aiter_lines():
+                        pass
+            except (asyncio.CancelledError, Exception):
+                # 中断そのものは呼び出し側へ伝わってよい。帳簿が終端することを見る。
+                pass
+
+    # 終端の記録は呼び出し側の cancel から切り離した task で走るため、完了を待つ。
+    await asyncio.wait_for(recorded.wait(), timeout=5)
+
+    # 完了として記録してはならない。
+    assert completed_calls == []
+    # 中断でも失敗として終端すること。
+    assert len(failed_calls) == 1, f"record_failed が呼ばれていない: {failed_calls}"
+    assert failed_calls[0][0] == 99
+    assert "terminal status" in failed_calls[0][1]
