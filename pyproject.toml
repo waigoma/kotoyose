@@ -8,7 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "claude-agent-sdk>=0.2.135",
+    "claude-agent-sdk>=0.2.143",
     "pydantic>=2.0",
     "python-dotenv>=1.0",
     "structlog>=24.0",
