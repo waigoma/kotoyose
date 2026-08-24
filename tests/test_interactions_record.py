@@ -405,3 +405,53 @@ async def test_chat_streaming_records_failed_when_cancelled():
     assert len(failed_calls) == 1, f"record_failed が呼ばれていない: {failed_calls}"
     assert failed_calls[0][0] == 99
     assert "terminal status" in failed_calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
+    """中断で終わった streaming でも、呼び出し側へ終端の合図を送る。
+
+    sentinel `[Error: stream interrupted]` と `[DONE]` は `except Exception` の中に
+    しか無く、runtime の idle timeout (task cancel) 経路では送られていなかった。
+    合図が届かないと、呼び出し側は自分の timeout まで待たされる。
+    """
+    from harness.app import app
+
+    async def fake_received(**kw):
+        return 123
+
+    async def fake_stream(client, prompt):
+        yield "途中まで"
+        raise asyncio.CancelledError()
+
+    body = ""
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch("harness.routes.chat.stream_claude", new=fake_stream),
+        patch("harness.routes.chat.record_received", new=fake_received),
+        patch("harness.routes.chat.record_completed", new=AsyncMock()),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+    ):
+        mock_get.return_value = (AsyncMock(), False)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            try:
+                async with ac.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    json={
+                        "model": "harness-chat",
+                        "messages": [{"role": "user", "content": "ごきげんよう"}],
+                        "stream": True,
+                    },
+                    headers={"X-Conversation-Key": "channel:stream-cancel-tail"},
+                ) as resp:
+                    async for line in resp.aiter_lines():
+                        body += line + "\n"
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    assert "[Error: stream interrupted]" in body, f"sentinel が届いていない: {body[-300:]}"
+    assert "data: [DONE]" in body, f"[DONE] が届いていない: {body[-300:]}"

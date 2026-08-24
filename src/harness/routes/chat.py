@@ -72,6 +72,11 @@ log = structlog.get_logger()
 # インメモリ cache hit でも False になるため、この 4 値だけが使える。
 SESSION_EVENT_HEADER = "X-Session-Event"
 
+# 中断を呼び出し側へ伝える sentinel。ai-task-hub は「この文言」と
+# 「finish_reason='stop'」の組で中断と判ずる (apps/api/src/harness/client.ts)。
+# 片方でも変えると検知が黙って効かなくなるため、両経路でこの定数を使う。
+STREAM_INTERRUPTED_SENTINEL = "\n[Error: stream interrupted]"
+
 _EVENT_LIMIT = 5000
 _event_writer_tasks: set[asyncio.Task] = set()
 # 中断経路から帳簿を終端させる task の保持先 (GC で消えないよう参照を残す)。
@@ -101,6 +106,27 @@ def _record_failed_detached(interaction_id: int | None, message: str) -> None:
             done.exception()
 
     task.add_done_callback(_finished)
+
+
+def _interrupted_tail(chunk_id: str, created: int, model: str) -> list[str]:
+    """中断を呼び出し側へ伝える終端 chunk と `[DONE]` を組み立てる。
+
+    正常系と同じ形で stream を閉じることが要点である。閉じないと呼び出し側は
+    「まだ来るかもしれない」と解して自分の timeout まで待つ。ai-task-hub の
+    既定は 50 分であり、AHS の idle timeout (10 分) との差がそのまま空費になる。
+    """
+    err_chunk = ChatCompletionChunk(
+        id=chunk_id,
+        created=created,
+        model=model,
+        choices=[
+            ChatCompletionChunkChoice(
+                delta=ChatCompletionChunkDelta(content=STREAM_INTERRUPTED_SENTINEL),
+                finish_reason="stop",
+            )
+        ],
+    )
+    return [f"data: {err_chunk.model_dump_json()}\n\n", "data: [DONE]\n\n"]
 
 
 _IMAGE_INPUT_PROVIDERS = {"claude", "codex", "cursor"}
@@ -517,19 +543,8 @@ async def chat_completions(
                     event_queue.put_nowait(RuntimeEvent(kind="error", summary=str(e)[:500]))
                 await record_failed(interaction_id, str(e))
                 state["terminal"] = True
-                err_chunk = ChatCompletionChunk(
-                    id=chunk_id,
-                    created=created,
-                    model=req.model,
-                    choices=[
-                        ChatCompletionChunkChoice(
-                            delta=ChatCompletionChunkDelta(content="\n[Error: stream interrupted]"),
-                            finish_reason="stop",
-                        )
-                    ],
-                )
-                yield f"data: {err_chunk.model_dump_json()}\n\n"
-                yield "data: [DONE]\n\n"
+                for piece in _interrupted_tail(chunk_id, created, req.model):
+                    yield piece
                 return
             finally:
                 event_queue.put_nowait(None)
@@ -601,6 +616,16 @@ async def chat_completions(
             try:
                 async for piece in _sse_body(state):
                     yield piece
+            except GeneratorExit:
+                # client が去った後。async generator は yield を禁じられているし、
+                # そもそも合図を送る相手がいない。帳簿の終端は finally が行う。
+                raise
+            except BaseException:
+                # runtime 側の cancel (idle timeout 等)。client はまだ待っているので、
+                # 正常系と同じ形で stream を閉じ、「中断された」と判る合図を送る。
+                for piece in _interrupted_tail(chunk_id, created, req.model):
+                    yield piece
+                raise
             finally:
                 if not state["terminal"]:
                     _record_failed_detached(
