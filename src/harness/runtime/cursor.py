@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from cursor_sdk import (
 from ..config import get_config
 from ..logging_setup import log
 from .base import (
+    RuntimeEvent,
     RuntimeImageInput,
     RuntimePrompt,
     RuntimeResult,
@@ -28,6 +30,7 @@ from .base import (
 from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
+_SUMMARY_LIMIT = 500
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
 
 
@@ -68,13 +71,15 @@ class CursorRuntimeSession:
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
                 result = item
-            else:
+            elif isinstance(item, str):
                 chunks.append(item)
         assert result is not None
         return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
 
-    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeResult]:
-        """SDK assistant text だけを流し、終端で usage を含む結果を返す。"""
+    async def stream(
+        self, prompt: RuntimePrompt
+    ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        """Cursor SDK の本文と activity を共通 runtime event へ変換して流す。"""
         agent = await self._ensure_agent()
         if self.system_preamble and self.session_id is None:
             if isinstance(prompt, str):
@@ -83,20 +88,44 @@ class CursorRuntimeSession:
                 prompt = [RuntimeTextInput(self.system_preamble), *prompt]
         timeout = _resolve_timeout(self.config)
         chunks: list[str] = []
+        turn_emitted = False
         try:
             async with asyncio.timeout(timeout) as timeout_cm:
                 run = await agent.send(_cursor_user_message(prompt))
                 async for event in run.events():
                     timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     message = getattr(event, "sdk_message", None)
-                    if getattr(message, "type", "") == "assistant":
+                    message_type = getattr(message, "type", "")
+
+                    # Cursor は SDKMessage に明示的な turn message を持たないため、
+                    # assistant/tool activity が最初に現れた時点を当 run の turn 開始として扱う。
+                    if not turn_emitted and message_type in {"assistant", "thinking", "tool_call", "task"}:
+                        turn_emitted = True
+                        yield RuntimeEvent(
+                            kind="turn",
+                            summary="Assistant turn 1",
+                            payload={"turn": 1},
+                        )
+
+                    activity = _runtime_event_from_message(message)
+                    if activity is not None:
+                        yield activity
+
+                    if message_type == "assistant":
                         for block in getattr(getattr(message, "message", None), "content", ()):
                             text = getattr(block, "text", "")
                             if text:
                                 chunks.append(text)
                                 yield text
-                    if _event_error(event, message):
-                        raise RuntimeError(_event_error(event, message))
+
+                    error = _event_error(event, message)
+                    if error:
+                        yield RuntimeEvent(
+                            kind="error",
+                            summary=_summarize(error),
+                            payload={"error": _truncate(error)},
+                        )
+                        raise RuntimeError(error)
                 usage = _normalize_usage(getattr(run, "usage", None))
         except TimeoutError:
             raise RuntimeError(f"cursor が {timeout:g} 秒間イベントを返しませんでした (idle timeout)") from None
@@ -258,6 +287,60 @@ def _normalize_usage(usage: TokenUsage | Any) -> dict[str, int] | None:
     return {key: int(getattr(usage, key, 0)) for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "total_tokens")}
 
 
+def _runtime_event_from_message(message: Any) -> RuntimeEvent | None:
+    """Cursor SDKMessage を AHS 共通の activity event へ防御的に変換する。"""
+    if message is None:
+        return None
+    message_type = getattr(message, "type", "")
+    if message_type == "tool_call":
+        status = str(getattr(message, "status", "")).lower()
+        tool_name = str(getattr(message, "name", "") or "tool")
+        call_id = getattr(message, "call_id", None)
+        truncated = bool(getattr(message, "truncated", False))
+        if status == "running":
+            args = getattr(message, "args", None)
+            return RuntimeEvent(
+                kind="tool_use",
+                tool_name=tool_name,
+                summary=_summarize(_json_text(args)),
+                payload={
+                    "tool_use_id": call_id,
+                    "input": _truncate_value(args),
+                    "truncated": truncated,
+                },
+            )
+        if status in {"completed", "error", "failed"}:
+            result = getattr(message, "result", None)
+            is_error = status in {"error", "failed"}
+            return RuntimeEvent(
+                kind="tool_result",
+                tool_name=tool_name,
+                summary=_summarize(f"{'error' if is_error else 'ok'}: {_json_text(result)}"),
+                payload={
+                    "tool_use_id": call_id,
+                    "is_error": is_error,
+                    "output": _truncate_value(result),
+                    "truncated": truncated,
+                },
+            )
+    if message_type == "thinking":
+        text = str(getattr(message, "text", "") or "")
+        return RuntimeEvent(
+            kind="thinking",
+            summary=_summarize(text),
+            payload={"text": _truncate(text)},
+        )
+    if message_type == "task":
+        status = str(getattr(message, "status", "") or "")
+        text = str(getattr(message, "text", "") or "")
+        return RuntimeEvent(
+            kind="task",
+            summary=_summarize(f"{status}: {text}" if status else text),
+            payload={"status": status, "text": _truncate(text)},
+        )
+    return None
+
+
 def _event_error(event: Any, message: Any) -> str | None:
     result = getattr(event, "result", None)
     if isinstance(result, dict) and str(result.get("status", "")).lower() in {"error", "failed"}:
@@ -265,3 +348,25 @@ def _event_error(event: Any, message: Any) -> str | None:
     if getattr(message, "type", "") == "status" and str(getattr(message, "status", "")).lower() in {"error", "failed"}:
         return getattr(message, "message", "Cursor SDK error")
     return None
+
+
+def _truncate(value: str) -> str:
+    return value[:_SUMMARY_LIMIT]
+
+
+def _summarize(value: str) -> str:
+    return _truncate(" ".join(value.split()))
+
+
+def _json_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _truncate_value(value: object) -> object:
+    if isinstance(value, str):
+        return _truncate(value)
+    return _truncate(_json_text(value))
