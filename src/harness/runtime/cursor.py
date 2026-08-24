@@ -31,6 +31,7 @@ from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _SUMMARY_LIMIT = 500
+_CURSOR_SETTING_SOURCES = frozenset({"user", "project", "team", "mdm", "plugins", "all"})
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
 
 
@@ -48,6 +49,7 @@ class CursorRuntimeSession:
     disallowed_tools: list[str] = field(default_factory=list)
     agents: dict[str, Any] = field(default_factory=dict)
     setting_sources: list[str] | None = None
+    sandbox_options: dict[str, Any] | None = None
     mode: str | None = None
     provider: str = "cursor"
     _client: Any = field(default=None, init=False, repr=False)
@@ -147,7 +149,11 @@ class CursorRuntimeSession:
         options = AgentOptions(
             model={"id": self.model} if self.model else None,
             api_key=api_key,
-            local=LocalAgentOptions(cwd=self.cwd, setting_sources=self.setting_sources),
+            local=LocalAgentOptions(
+                cwd=self.cwd,
+                setting_sources=self.setting_sources,
+                sandbox_options=self.sandbox_options,
+            ),
             mcp_servers=self.mcp_servers or None,
             tools=self.tools,
             disallowed_tools=self.disallowed_tools or None,
@@ -196,7 +202,24 @@ def build_cursor_session(
     cfg = get_config()
     translated = translate_runtime_config(cfg, preset, request_headers)
     cursor_agents = _to_sdk_agents(translated.agents)
-    setting_sources = _cursor_setting_sources(preset.setting_sources)
+    cursor_config = apply_common_timeout(dict(preset.cursor or {}), translated.timeout_seconds)
+
+    explicit_setting_sources = "setting_sources" in cursor_config
+    raw_setting_sources = (
+        cursor_config.get("setting_sources")
+        if explicit_setting_sources
+        else preset.setting_sources
+    )
+    setting_sources = _cursor_setting_sources(
+        raw_setting_sources,
+        strict=explicit_setting_sources,
+    )
+    if preset.require_isolation and setting_sources:
+        raise ValueError(
+            "cursor provider は require_isolation=True のとき setting_sources を有効化できません"
+        )
+    sandbox_options = _cursor_sandbox_options(cursor_config.get("sandbox_options"))
+
     if (
         translated.plugin_paths
         or translated.skills
@@ -208,12 +231,12 @@ def build_cursor_session(
             skills=[skill.name for skill in translated.skills],
             fields=list(translated.unsupported_fields),
         )
-    for key in _IGNORED_CLI_KEYS & set((preset.cursor or {}).keys()):
+    for key in _IGNORED_CLI_KEYS & set(cursor_config.keys()):
         log.debug("cursor.cli_config.ignored", key=key)
     return CursorRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
-        config=apply_common_timeout(dict(preset.cursor or {}), translated.timeout_seconds),
+        config=cursor_config,
         session_id=session_id or None,
         system_preamble=translated.instructions,
         mcp_servers={
@@ -225,6 +248,7 @@ def build_cursor_session(
         disallowed_tools=list(preset.deny),
         agents=cursor_agents,
         setting_sources=setting_sources,
+        sandbox_options=sandbox_options,
         mode="plan" if preset.permission_mode == "plan" else None,
     )
 
@@ -254,15 +278,42 @@ def _to_sdk_agents(agents: dict[str, Any]) -> dict[str, AgentDefinition]:
     return resolved
 
 
-def _cursor_setting_sources(sources: list[str] | None) -> list[str] | None:
-    """共通 setting source のうち Cursor SDK 1.x と共通する値だけを渡す。"""
+def _cursor_setting_sources(
+    sources: object,
+    *,
+    strict: bool = False,
+) -> list[str] | None:
+    """Cursor local agent が読める ambient setting layer を正規化する。
+
+    共通 ModelPreset.setting_sources 由来では Claude 専用の ``local`` を従来どおり
+    warning + drop する。``cursor.setting_sources`` を明示した場合は Cursor native
+    語彙として扱い、typo を silent ignore せず fail-fast する。
+    """
     if sources is None:
         return None
-    supported = [source for source in sources if source in {"user", "project"}]
-    unsupported = [source for source in sources if source not in {"user", "project"}]
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise ValueError("cursor setting_sources は文字列リストで指定してください")
+    supported = [source for source in sources if source in _CURSOR_SETTING_SOURCES]
+    unsupported = [source for source in sources if source not in _CURSOR_SETTING_SOURCES]
+    if unsupported and strict:
+        raise ValueError(
+            "cursor.setting_sources に未対応の値があります: " + ", ".join(unsupported)
+        )
     if unsupported:
         log.warning("cursor.setting_sources_unsupported", sources=unsupported)
     return supported
+
+
+def _cursor_sandbox_options(value: object) -> dict[str, Any] | None:
+    """Cursor SDK の local.sandbox_options を provider config から安全に受け取る。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("cursor.sandbox_options は object で指定してください")
+    enabled = value.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("cursor.sandbox_options.enabled は boolean で指定してください")
+    return dict(value)
 
 
 def _to_sdk_mcp(name: str, server: dict[str, Any]) -> Any:
