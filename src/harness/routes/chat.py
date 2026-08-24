@@ -74,6 +74,35 @@ SESSION_EVENT_HEADER = "X-Session-Event"
 
 _EVENT_LIMIT = 5000
 _event_writer_tasks: set[asyncio.Task] = set()
+# 中断経路から帳簿を終端させる task の保持先 (GC で消えないよう参照を残す)。
+_terminal_status_tasks: set[asyncio.Task] = set()
+
+
+def _record_failed_detached(interaction_id: int | None, message: str) -> None:
+    """cancel / GeneratorExit の途中でも interaction を failed で終端させる。
+
+    idle timeout は runtime の `asyncio.timeout` による task cancel として届く。
+    `CancelledError` と `GeneratorExit` は `BaseException` 由来なので
+    `except Exception` を通り抜け、record_failed に到達しないまま応答生成器が
+    終わっていた。結果として interaction は in_progress のまま残り続け、
+    「動いているのか死んだのか」を帳簿から判別できなくなる。
+
+    `finally` の中で直に await しないのは、cancel 中の await は自身も即座に
+    cancel され書き込みが落ちるためである。呼び出し側の cancel から切り離す。
+    """
+    if interaction_id is None:
+        return
+    task = asyncio.create_task(record_failed(interaction_id, message))
+    _terminal_status_tasks.add(task)
+
+    def _finished(done: asyncio.Task) -> None:
+        _terminal_status_tasks.discard(done)
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(_finished)
+
+
 _IMAGE_INPUT_PROVIDERS = {"claude", "codex", "cursor"}
 
 
@@ -443,7 +472,7 @@ async def chat_completions(
         created = int(time.time())
         event_queue = _start_event_writer(interaction_id)
 
-        async def _sse():
+        async def _sse_body(state: dict):
             first = ChatCompletionChunk(
                 id=chunk_id,
                 created=created,
@@ -487,6 +516,7 @@ async def chat_completions(
                 if not runtime_error_emitted:
                     event_queue.put_nowait(RuntimeEvent(kind="error", summary=str(e)[:500]))
                 await record_failed(interaction_id, str(e))
+                state["terminal"] = True
                 err_chunk = ChatCompletionChunk(
                     id=chunk_id,
                     created=created,
@@ -556,6 +586,28 @@ async def chat_completions(
                     await backfill_conversation_key(interaction_id, storage_key)
 
             log.info("response.completed", answer_length=len(answer), streamed=True)
+            state["terminal"] = True
+
+        async def _sse():
+            """生成器の終わり方に関わらず、interaction を必ず終端させる薄い覆い。
+
+            `_sse_body` の失敗記録は `except Exception` の中にしかない。client 切断や
+            runtime の idle timeout は `CancelledError` / `GeneratorExit` として届き、
+            それらは `BaseException` 由来なのでその except を通り抜けてしまう。
+            結果、帳簿は in_progress のまま残り、SSE の終端 chunk も送られないため
+            呼び出し側は自分の timeout まで待たされる。
+            """
+            state = {"terminal": False}
+            try:
+                async for piece in _sse_body(state):
+                    yield piece
+            finally:
+                if not state["terminal"]:
+                    _record_failed_detached(
+                        interaction_id,
+                        "stream ended without a terminal status "
+                        "(client disconnect or runtime cancellation)",
+                    )
 
         return StreamingResponse(
             _sse(),
