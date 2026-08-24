@@ -32,6 +32,7 @@ from .translation import apply_common_timeout, translate_runtime_config
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _SUMMARY_LIMIT = 500
 _CURSOR_SETTING_SOURCES = frozenset({"user", "project", "team", "mdm", "plugins", "all"})
+_CURSOR_AGENT_TIERS = frozenset({"haiku", "sonnet", "opus"})
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
 
 
@@ -201,8 +202,9 @@ def build_cursor_session(
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
     translated = translate_runtime_config(cfg, preset, request_headers)
-    cursor_agents = _to_sdk_agents(translated.agents)
     cursor_config = apply_common_timeout(dict(preset.cursor or {}), translated.timeout_seconds)
+    agent_models = _cursor_agent_models(cursor_config.get("agent_models"))
+    cursor_agents = _to_sdk_agents(translated.agents, agent_models)
 
     explicit_setting_sources = "setting_sources" in cursor_config
     raw_setting_sources = (
@@ -253,18 +255,51 @@ def build_cursor_session(
     )
 
 
-def _to_sdk_agents(agents: dict[str, Any]) -> dict[str, AgentDefinition]:
+def _cursor_agent_models(value: object) -> dict[str, str]:
+    """共通 subagent tier を Cursor model ID へ変換する明示マップを検証する。"""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("cursor.agent_models は object で指定してください")
+    if not all(isinstance(tier, str) for tier in value):
+        raise ValueError("cursor.agent_models の tier 名は文字列で指定してください")
+    unsupported = [tier for tier in value if tier not in _CURSOR_AGENT_TIERS]
+    if unsupported:
+        raise ValueError(
+            "cursor.agent_models に未対応の tier があります: "
+            + ", ".join(sorted(unsupported))
+        )
+    resolved: dict[str, str] = {}
+    for tier, model in value.items():
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(
+                f"cursor.agent_models.{tier} は空でない文字列の model ID で指定してください"
+            )
+        resolved[tier] = model.strip()
+    return resolved
+
+
+def _to_sdk_agents(
+    agents: dict[str, Any],
+    model_overrides: dict[str, str] | None = None,
+) -> dict[str, AgentDefinition]:
     """共通 agent 定義を Cursor SDK 1.x の inline subagent へ変換する。"""
     resolved: dict[str, AgentDefinition] = {}
+    model_overrides = model_overrides or {}
     for name, agent in agents.items():
-        model = agent.model if agent.model == "inherit" else None
-        if agent.model != "inherit":
-            log.warning(
-                "cursor.agent.model_alias_unsupported",
-                agent=name,
-                model=agent.model,
-            )
+        if agent.model == "inherit":
+            model: str | None = "inherit"
+        else:
+            model = model_overrides.get(agent.model)
+            if model is None:
+                log.warning(
+                    "cursor.agent.model_alias_unsupported",
+                    agent=name,
+                    model=agent.model,
+                )
         if agent.tools:
+            # Cursor SDK 1.0.27 の AgentDefinition には top-level AgentOptions と
+            # 同型の built-in tool allowlist がないため、ここは偽装せず可視化する。
             log.warning(
                 "cursor.agent.tools_unsupported",
                 agent=name,
