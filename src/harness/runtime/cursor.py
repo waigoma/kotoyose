@@ -43,6 +43,7 @@ class CursorRuntimeSession:
     model: str | None
     cwd: str
     config: dict[str, Any] = field(default_factory=dict)
+    model_params: dict[str, str] = field(default_factory=dict)
     session_id: str | None = None
     system_preamble: str | None = None
     mcp_servers: dict[str, Any] = field(default_factory=dict)
@@ -147,8 +148,16 @@ class CursorRuntimeSession:
         if not api_key:
             raise RuntimeError("Cursor SDK の API key が未設定です。Settings 画面または CURSOR_API_KEY で設定してください")
         self._client = await AsyncClient.launch_bridge(workspace=self.cwd)
+        model_selection = None
+        if self.model:
+            model_selection = {"id": self.model}
+            if self.model_params:
+                model_selection["params"] = [
+                    {"id": key, "value": value}
+                    for key, value in self.model_params.items()
+                ]
         options = AgentOptions(
-            model={"id": self.model} if self.model else None,
+            model=model_selection,
             api_key=api_key,
             local=LocalAgentOptions(
                 cwd=self.cwd,
@@ -221,6 +230,11 @@ def build_cursor_session(
             "cursor provider は require_isolation=True のとき setting_sources を有効化できません"
         )
     sandbox_options = _cursor_sandbox_options(cursor_config.get("sandbox_options"))
+    model_params = _cursor_model_params(cursor_config.get("model_params"))
+    # Common effort is a portable AHS knob. Cursor exposes the same concept as
+    # model parameter id "effort"; an explicit cursor.model_params.effort wins.
+    if translated.effort is not None:
+        model_params.setdefault("effort", translated.effort)
 
     if (
         translated.plugin_paths
@@ -239,6 +253,7 @@ def build_cursor_session(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
         config=cursor_config,
+        model_params=model_params,
         session_id=session_id or None,
         system_preamble=translated.instructions,
         mcp_servers={
@@ -310,6 +325,29 @@ def _to_sdk_agents(
             prompt=agent.prompt,
             model=model,
         )
+    return resolved
+
+
+def _cursor_model_params(value: object) -> dict[str, str]:
+    """Cursor ModelSelection.params 用の key/value を検証・文字列化する。"""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("cursor.model_params は object で指定してください")
+    resolved: dict[str, str] = {}
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError("cursor.model_params の key は空でない文字列で指定してください")
+        key = raw_key.strip()
+        if isinstance(raw_value, bool):
+            text = "true" if raw_value else "false"
+        elif isinstance(raw_value, (str, int, float)):
+            text = str(raw_value)
+        else:
+            raise ValueError(
+                f"cursor.model_params.{key} は string / number / boolean で指定してください"
+            )
+        resolved[key] = text
     return resolved
 
 

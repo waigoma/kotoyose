@@ -115,7 +115,7 @@ def _unsupported_fields(preset: ModelPreset) -> tuple[str, ...]:
         unsupported.append("deny")
     if preset.thinking is not None or preset.thinking_budget_tokens is not None:
         unsupported.append("thinking")
-    if preset.effort is not None and preset.provider != "codex":
+    if preset.effort is not None and preset.provider not in ("codex", "cursor"):
         unsupported.append("effort")
     if (
         "permission_mode" in preset.model_fields_set

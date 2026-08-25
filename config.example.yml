@@ -58,6 +58,12 @@ prompt_files:
   example-prompt:
     description: system prompt へ追記する指示書の例
     path: ./prompts/irodori-tts/emoji-annotations.md
+  taskhub-coding-gates:
+    description: Cursor でも常時適用できる Task Hub gate authoring の最小規範
+    path: ./prompts/task-hub/task-hub-coding-gates.md
+  taskhub-coding-git:
+    description: Cursor でも常時適用できる Task Hub git 運用の最小規範
+    path: ./prompts/task-hub/task-hub-coding-git.md
 
 # runtime_ref で参照する。provider + model + 接続先の組に名前を付ける。
 # definition 側の provider / model が preset の同名フィールドを上書きする。
@@ -195,6 +201,16 @@ models:
     cwd: ~/harness-workspace
     allow_cwd_override: true
     cwd_allowed_roots: [~/harness-workspace]
+    # 共通 effort は Cursor の model parameter id=effort へ変換されます。
+    # model ごとの有効値は Admin UI が Cursor SDK catalog から取得します。
+    # effort: high
+    cursor:
+      # ModelSelection.params へそのまま渡す provider 固有 parameter。
+      # 例: 対応 model では fast: "true"、Router では optimize_for: intelligence。
+      # 有効な key/value は account/model ごとに異なるため catalog を正本にしてください。
+      model_params: {}
+    # Task Hub coding preset では skill_refs の代替として以下を追加できます。
+    # prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]
 
   # --- gemini --------------------------------------------------------------
   # `gemini` CLI を subprocess で呼ぶ。headless 実行には workspace trust が要るため
