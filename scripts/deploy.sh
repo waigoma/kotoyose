@@ -8,9 +8,12 @@
 #   ./scripts/deploy.sh --force    差分がなくても再起動する
 #   ./scripts/deploy.sh --dry-run  実行せず、行う工程だけを表示する
 #
-# 依存同期に uv ではなく pip を使うのは、実機の .venv が python -m venv +
-# pip の editable 導入で構成されており、unit の ExecStart が
-# .venv/bin/uvicorn を直接指しているため。
+# 依存同期は uv を使う。実機の .venv は uv が作ったもの (.venv/pyvenv.cfg に
+# uv のバージョンが記録されている) で pip が入っていない。2026-08-25、
+# claude-agent-sdk 0.2.144 への更新がこの工程で
+# "No module named pip" のまま止まり、依存も再起動も行われなかった。
+# uv が無い環境のために pip へ落ちる道は残してある。
+# unit の ExecStart が .venv/bin/uvicorn を直接指すため、同期先は必ず .venv。
 
 set -euo pipefail
 
@@ -41,8 +44,16 @@ run_step() {
   local step="$1"
   case "$step" in
     no-change) echo "変更はありません。再起動しません。" ;;
-    sync-deps) echo "==> pip install -e ."
-               "$REPO_ROOT/.venv/bin/python" -m pip install -e . || return 1 ;;
+    sync-deps) if command -v uv >/dev/null 2>&1; then
+                 echo "==> uv pip install -e . (.venv へ)"
+                 VIRTUAL_ENV="$REPO_ROOT/.venv" uv pip install -e "$REPO_ROOT" || return 1
+               elif "$REPO_ROOT/.venv/bin/python" -m pip --version >/dev/null 2>&1; then
+                 echo "==> pip install -e ."
+                 "$REPO_ROOT/.venv/bin/python" -m pip install -e . || return 1
+               else
+                 echo "依存を同期できません: uv も .venv の pip も見つかりません" >&2
+                 return 1
+               fi ;;
     restart)   echo "==> restart $SERVICE_UNIT"
                # --no-block にしない: ジョブ投入だけで返ると、再起動後に
                # サービスが起動失敗しても終了コード 0 になり、UI が偽の成功を
