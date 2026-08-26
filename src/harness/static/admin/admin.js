@@ -30,8 +30,8 @@ const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
   codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
   cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応のため、個別 Skill は本文を system prompt へ前置して届けます。',
-  gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
-  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
+  gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。個別 Skill は runtime へ注入できないため、本文を system prompt へ前置して届けます。',
+  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。個別 Skill は runtime へ注入できないため、本文を system prompt へ前置して届けます。',
 };
 const FIELD_HELP={
   'NAME':'用途: リソースの参照名。既定: なし。適用: 全リソース。注意: preset の runtime_ref から参照されます。',
@@ -60,6 +60,7 @@ const FIELD_HELP={
   'MEMORY SENDER':'用途: 廃止済み sender の互換値。既定: default。適用: Claude legacy。注意: 読み取り専用です。',
   'FIXED CONVERSATION KEY':'用途: header 未指定時の会話 key。既定: 未指定。適用: 全 Provider。注意: 同じ key は同じ session に集約されます。',
   'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: 個別 Skill resource を推奨します。',
+  'FALLBACK PROMPT':'用途: skills 非対応 Provider へ前置する本文の path。既定: 未設定 = {plugin}/skills/{skill}/SKILL.md。適用: Cursor / Gemini / Antigravity。注意: 常時前置するため、短い凝縮版を置く欄です。',
   'SKILLS (individual)':'用途: skill_refs で参照する個別 Skill。既定: 空。適用: 全 Provider。注意: Claude / Codex は runtime へ直接注入し、Cursor / Gemini / Antigravity は本文を system prompt へ前置します。',
   'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: 個別 agent resource を推奨します (inline は JSON object)。',
@@ -304,7 +305,7 @@ async function handleSettingsSave(){
 function handleNewResource(type){
   if(!confirmDiscardChanges())return;
   cur={type:type,id:'__new__'};
-  const blank=type==='skill'?{description:'',plugin:'',skill:''}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
+  const blank=type==='skill'?{description:'',plugin:'',skill:'',fallback_prompt:null}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
   renderResourceForm(type,'',blank,true);
   renderSidebar();
 }
@@ -383,6 +384,11 @@ function renderResourceForm(type,id,resource,isNew){
   }
   if(type==='skill'){
     [['PLUGIN PATH','resource-plugin',data.plugin||''],['SKILL NAME','resource-skill',data.skill||'']].forEach(function(item){const b=mkBlock(false);b.appendChild(mkLabel(item[0]));const input=document.createElement('input');input.className='field-input';input.id=item[1];input.value=item[2];input.addEventListener('input',markDirty);b.appendChild(input);grid.appendChild(b);});
+    const fb=mkBlock(true);fb.appendChild(mkLabel('FALLBACK PROMPT (任意)'));
+    const fbInput=document.createElement('input');fbInput.className='field-input';fbInput.id='resource-fallback-prompt';fbInput.value=data.fallback_prompt||'';fbInput.placeholder='未指定なら {PLUGIN PATH}/skills/{SKILL NAME}/SKILL.md';
+    fbInput.addEventListener('input',markDirty);fb.appendChild(fbInput);
+    fb.appendChild(mkHelp('Cursor / Gemini / Antigravity は Skill を runtime へ注入できません。これらの Provider では、この file の本文が system prompt へ内部的に前置されます (先頭の YAML frontmatter は除去)。未指定でも SKILL.md が同じ扱いで使われるため、前置は必ず行われます。SKILL.md は「条件が合ったら読む」体裁で分量も大きいため、常時前置する短い凝縮版を別に置きたいときだけこの欄を使ってください。Claude / Codex は runtime へ直接注入するため、この欄は使いません。'));
+    grid.appendChild(fb);
   }else if(type==='agent'){
     const pb=mkBlock(true);pb.appendChild(mkLabel('PROMPT'));const prompt=document.createElement('textarea');prompt.className='field-input';prompt.id='resource-agent-prompt';prompt.value=data.prompt||'';prompt.addEventListener('input',function(){autoResizeTextarea(prompt);markDirty();});pb.appendChild(prompt);pb.appendChild(mkHelp('subagent へ渡す system prompt です。'));grid.appendChild(pb);
     const tb=mkBlock(false);tb.appendChild(mkLabel('TOOLS (JSON)'));const tools=document.createElement('textarea');tools.className='field-input';tools.id='resource-agent-tools';tools.value=JSON.stringify(data.tools===undefined?null:data.tools,null,2);tools.addEventListener('input',function(){autoResizeTextarea(tools);markDirty();});tb.appendChild(tools);tb.appendChild(mkHelp('null なら親の tool 構成を継承します。["Read","Grep"] のように列挙すると絞り込めます。'));grid.appendChild(tb);
@@ -1763,6 +1769,8 @@ async function handleResourceSave(type){
     if(type==='skill'){
       definition.plugin=document.getElementById('resource-plugin').value.trim();
       definition.skill=document.getElementById('resource-skill').value.trim();
+      // 保存は定義全体の置換。ここで送らないと既存の fallback_prompt が消える。
+      definition.fallback_prompt=(document.getElementById('resource-fallback-prompt').value||'').trim()||null;
     }else if(type==='agent'){
       definition.prompt=document.getElementById('resource-agent-prompt').value;
       definition.tools=JSON.parse(document.getElementById('resource-agent-tools').value||'null');
