@@ -937,8 +937,9 @@ def test_admin_ui_contains_thinking_effort_fields(isolated_config):
     assert "adaptive" in body
     assert "disabled" in body
     # Effort は Claude / Codex 共通なので、model 固有注記を選択肢へ固定しない。
-    assert "['xhigh','xhigh']" in body
-    assert "['max','max']" in body
+    # 選択肢は COMMON_EFFORT_VALUES から生成する (値域の定義箇所を 1 つに保つ)。
+    assert "const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];" in body
+    assert "COMMON_EFFORT_VALUES.map(function(v){return [v,v];})" in body
     assert "xhigh (Opus 4.7)" not in body
     assert "max (Opus tier のみ)" not in body
     assert "用途: Claude / Codex の推論量" in body

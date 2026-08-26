@@ -203,6 +203,8 @@ models:
     cwd_allowed_roots: [~/harness-workspace]
     # 共通 effort は Cursor の model parameter id=effort へ変換されます。
     # model ごとの有効値は Admin UI が Cursor SDK catalog から取得します。
+    # low / medium / high / xhigh 以外を指定した場合も転送はしますが、Cursor 側に
+    # 拒否される可能性があるため cursor.effort_outside_fallback を warning に出します。
     # effort: high
     cursor:
       # ModelSelection.params へそのまま渡す provider 固有 parameter。

@@ -10,6 +10,11 @@ let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
 let cursorModelCatalog={};
 let cursorModelParamsState={};
+// Cursor catalog を取得できないときに共通 effort へ許す値の fallback。正本は
+// model ごとの catalog で、これはその推定値。cursor.py の
+// _CURSOR_FALLBACK_EFFORTS と対で維持すること。
+const CURSOR_EFFORT_FALLBACK=['low','medium','high','xhigh'];
+const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];
 
 // 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
 const PROVIDER_CAPABILITIES={
@@ -773,11 +778,14 @@ function renderForm(type,id,p,isNew){
   efb.appendChild(mkLabel('EFFORT (推論の深さ / token 消費量)'));
   const efs=document.createElement('select');
   efs.className='field-input';efs.id='f-effort';
-  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh'],['max','max']]
+  [['','(default)']].concat(COMMON_EFFORT_VALUES.map(function(v){return [v,v];}))
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
+  // backend (build_cursor_session) は model_params.effort を優先するため、
+  // 表示もそちらを優先しないと実効値と食い違う。保存時は
+  // collectCursorModelParams が model_params 側を落とし、共通 effort 欄へ一本化する。
   const legacyCursorEffort=((p.cursor||{}).model_params||{}).effort;
-  efs.value=p.effort||legacyCursorEffort||'';
-  if(legacyCursorEffort&&!p.effort)delete cursorModelParamsState.effort;
+  efs.value=legacyCursorEffort||p.effort||'';
+  if(legacyCursorEffort)delete cursorModelParamsState.effort;
   efs.addEventListener('change',markDirty);
   efb.appendChild(efs);claudeRuntimeFields.appendChild(efb);
   grid.appendChild(claudeRuntimeFields);
@@ -1282,7 +1290,7 @@ function renderCursorModelParameters(modelId){
   const parameters=detail&&Array.isArray(detail.parameters)?detail.parameters:[];
   const effort=parameters.find(function(parameter){return parameter.id==='effort';});
   if(effort&&Array.isArray(effort.values)&&effort.values.length){setEffortSelectValues(effort.values.map(function(item){return item.value;}));}
-  else if((document.getElementById('f-provider')||{}).value==='cursor'){setEffortSelectValues(['low','medium','high','xhigh']);}
+  else if((document.getElementById('f-provider')||{}).value==='cursor'){setEffortSelectValues(CURSOR_EFFORT_FALLBACK);}
   const visible=parameters.filter(function(parameter){return parameter.id!=='effort';});
   visible.forEach(function(parameter){
     const wrap=document.createElement('div');wrap.className='field-block';wrap.style.marginTop='10px';
@@ -1487,7 +1495,7 @@ function applyProviderVisibility(provider){
   const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
   const note=document.getElementById('provider-behavior-note');
   if(note)note.textContent=PROVIDER_NOTES[provider]||'';
-  if(provider!=='cursor')setEffortSelectValues(['low','medium','high','xhigh','max']);
+  if(provider!=='cursor')setEffortSelectValues(COMMON_EFFORT_VALUES);
   document.querySelectorAll('[data-capability]').forEach(function(el){
     const required=el.getAttribute('data-capability').split(' ');
     const visible=required.some(function(token){return capabilities.has(token);});

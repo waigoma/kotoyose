@@ -34,6 +34,11 @@ _SUMMARY_LIMIT = 500
 _CURSOR_SETTING_SOURCES = frozenset({"user", "project", "team", "mdm", "plugins", "all"})
 _CURSOR_AGENT_TIERS = frozenset({"haiku", "sonnet", "opus"})
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
+# 共通 effort を Cursor へ転送してよいと見なす値の fallback。正本は model ごとの
+# Cursor catalog (model_details.parameters[id="effort"].values) で、これはそれを
+# 引けない session 構築時にだけ使う推定値。admin.js の CURSOR_EFFORT_FALLBACK と
+# 対で維持すること。
+_CURSOR_FALLBACK_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 
 
 @dataclass(slots=True)
@@ -234,6 +239,18 @@ def build_cursor_session(
     # Common effort is a portable AHS knob. Cursor exposes the same concept as
     # model parameter id "effort"; an explicit cursor.model_params.effort wins.
     if translated.effort is not None:
+        if (
+            "effort" not in model_params
+            and translated.effort not in _CURSOR_FALLBACK_EFFORTS
+        ):
+            # catalog を引けない以上 drop は断定が過ぎるため転送はする。ただし
+            # 以前は unsupported として黙殺されていた値なので、実行時に Cursor
+            # 側が拒否したときに原因を辿れるよう警告だけ残す。
+            log.warning(
+                "cursor.effort_outside_fallback",
+                effort=translated.effort,
+                fallback=sorted(_CURSOR_FALLBACK_EFFORTS),
+            )
         model_params.setdefault("effort", translated.effort)
 
     if (

@@ -2,11 +2,27 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from harness.config import HarnessConfig, ModelPreset
 from harness.model_discovery import _cursor_model_details
-from harness.runtime.cursor import CursorRuntimeSession, _cursor_model_params, build_cursor_session
+from harness.runtime.cursor import (
+    _CURSOR_FALLBACK_EFFORTS,
+    CursorRuntimeSession,
+    _cursor_model_params,
+    build_cursor_session,
+)
 from harness.runtime.translation import translate_runtime_config
+
+
+def _fallback_warnings(entries):
+    """capture_logs の記録から effort 値域警告だけを取り出す。"""
+    return [
+        {"effort": entry["effort"]}
+        for entry in entries
+        if entry.get("event") == "cursor.effort_outside_fallback"
+        and entry.get("log_level") == "warning"
+    ]
 
 
 def test_cursor_model_params_normalizes_yaml_scalars():
@@ -132,3 +148,81 @@ def test_admin_ui_and_example_expose_cursor_model_params():
     assert "cursorModelParamsState" in js
     assert "model_params: {}" in example
     assert "prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]" in example
+
+
+def test_cursor_common_effort_outside_fallback_is_forwarded_with_warning(
+    tmp_path, monkeypatch
+):
+    """catalog を引けない値域外 effort は drop せず転送し、警告だけ残す。"""
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    with capture_logs() as cap:
+        session = build_cursor_session(
+            ModelPreset(
+                provider="cursor",
+                model="grok-4.6",
+                cwd=str(tmp_path),
+                effort="max",
+            ),
+            None,
+            None,
+        )
+    # 以前は unsupported として黙殺されていたため、drop すると挙動が戻ってしまう。
+    assert session.model_params["effort"] == "max"
+    assert _fallback_warnings(cap) == [{"effort": "max"}]
+
+
+def test_cursor_common_effort_inside_fallback_is_silent(tmp_path, monkeypatch):
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    with capture_logs() as cap:
+        session = build_cursor_session(
+            ModelPreset(
+                provider="cursor",
+                model="grok-4.6",
+                cwd=str(tmp_path),
+                effort="xhigh",
+            ),
+            None,
+            None,
+        )
+    assert session.model_params["effort"] == "xhigh"
+    assert _fallback_warnings(cap) == []
+
+
+def test_cursor_explicit_model_params_effort_bypasses_fallback_warning(
+    tmp_path, monkeypatch
+):
+    """provider 固有の明示指定は escape hatch なので値域チェックの対象外。"""
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    with capture_logs() as cap:
+        session = build_cursor_session(
+            ModelPreset(
+                provider="cursor",
+                model="grok-4.6",
+                cwd=str(tmp_path),
+                effort="max",
+                cursor={"model_params": {"effort": "max"}},
+            ),
+            None,
+            None,
+        )
+    assert session.model_params["effort"] == "max"
+    assert _fallback_warnings(cap) == []
+
+
+def test_admin_ui_effort_domain_matches_backend_fallback():
+    """effort 値域の仮定を admin.js と cursor.py の 2 つの定数に集約したことを固定する。"""
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "src/harness/static/admin/admin.js").read_text()
+    assert "const CURSOR_EFFORT_FALLBACK=['low','medium','high','xhigh'];" in js
+    assert "const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];" in js
+    # 個別のベタ書き配列が再び生えていないこと。
+    assert js.count("'low','medium','high'") == 2
+    assert sorted(_CURSOR_FALLBACK_EFFORTS) == ["high", "low", "medium", "xhigh"]
+
+
+def test_admin_ui_effort_display_prefers_model_params():
+    """UI の表示優先順位が build_cursor_session の setdefault 契約と一致すること。"""
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "src/harness/static/admin/admin.js").read_text()
+    assert "efs.value=legacyCursorEffort||p.effort||'';" in js
+    assert "if(legacyCursorEffort)delete cursorModelParamsState.effort;" in js
