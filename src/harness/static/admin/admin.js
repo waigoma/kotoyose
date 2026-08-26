@@ -8,12 +8,19 @@ function esc(s){const d=document.createElement('div');d.textContent=s??'';return
 let cfg=null,cur=null,deny=[];
 let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
+let cursorModelCatalog={};
+let cursorModelParamsState={};
+// Cursor catalog を取得できないときに共通 effort へ許す値の fallback。正本は
+// model ごとの catalog で、これはその推定値。cursor.py の
+// _CURSOR_FALLBACK_EFFORTS と対で維持すること。
+const CURSOR_EFFORT_FALLBACK=['low','medium','high','xhigh'];
+const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];
 
 // 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
 const PROVIDER_CAPABILITIES={
   claude:new Set(['claude','prompt-files','mcp','skills','agents','effort']),
   codex:new Set(['codex','prompt-files','mcp','skills','agents','effort']),
-  cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources']),
+  cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources','effort','cursor-model-params']),
   gemini:new Set(['gemini','prompt-files']),
   antigravity:new Set(['antigravity','prompt-files']),
 };
@@ -22,7 +29,7 @@ const PROVIDER_CAPABILITIES={
 const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
   codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
-  cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources を直接注入します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応です。',
+  cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応です。',
   gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
 };
@@ -37,7 +44,8 @@ const FIELD_HELP={
   'CWD ALLOWED ROOTS':'用途: cwd override の許可範囲。既定: 未指定。適用: 全 Provider。注意: 1 行に 1 path を指定します。',
   'SETTING SOURCES':'用途: Claude 設定の読込元。既定: project。適用: Claude。注意: 空配列は隔離モードです。',
   'THINKING':'用途: Claude の思考モード。既定: SDK 任せ。適用: Claude。注意: enabled は budget が必要です。',
-  'EFFORT':'用途: Claude / Codex の推論量。既定: model 既定値。適用: Claude / Codex。注意: 対応値は model ごとに異なり、非対応値は実行時に拒否されます。',
+  'EFFORT':'用途: Claude / Codex の推論量。Cursor でも同じ共通欄を model parameter `effort` へ変換します。既定: model 既定値。適用: Claude / Codex / Cursor。注意: Cursor は選択モデルの catalog が effort を公開する場合、その候補へ動的に絞り込みます。',
+  'CURSOR MODEL PARAMETERS':'用途: Cursor SDK の ModelSelection.params。既定: model 既定値。適用: Cursor。注意: Fast / optimize_for 等の有効な key/value は SDK catalog を正本として動的表示します。未知値は RAW JSON で保持できます。',
   'THINKING BUDGET TOKENS':'用途: enabled thinking の token 上限。既定: 未指定。適用: Claude。注意: enabled 時のみ有効です。',
   'DENY':'用途: Claude tool の拒否規則。既定: 空。適用: Claude。注意: pattern は SDK の tool 名に一致させます。',
   'SYSTEM PROMPT FILES':'用途: system prompt に加える file。既定: 空。適用: Claude。注意: サーバー側 path です。',
@@ -484,6 +492,8 @@ function handleClone(){
 
 function renderForm(type,id,p,isNew){
   deny=(p.deny||[]).slice();
+  cursorModelParamsState={};
+  Object.entries(((p.cursor||{}).model_params)||{}).forEach(function(entry){cursorModelParamsState[entry[0]]=String(entry[1]);});
   resourceRefs={
     'skill-ref-choices':(p.skill_refs||[]).slice(),
     'agent-ref-choices':(p.agent_refs||[]).slice(),
@@ -596,6 +606,11 @@ function renderForm(type,id,p,isNew){
     const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
     return definition?definition.provider:providerSelect.value;
   }
+  function effectivePresetModel(){
+    const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
+    return definition?definition.model:mi.value;
+  }
+  mi.addEventListener('change',function(){if(effectivePresetProvider()==='cursor')renderCursorModelParameters(effectivePresetModel());});
   function applyRuntimeRefSelection(markChanged){
     const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
     const usesRuntimeModel=!!definition;
@@ -608,6 +623,7 @@ function renderForm(type,id,p,isNew){
     codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
     cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
     if(!usesRuntimeModel)loadProviderModels(provider);
+    if(provider==='cursor')renderCursorModelParameters(effectivePresetModel());
     if(markChanged)markDirty();
   }
   runtimeSelect.addEventListener('change',function(){applyRuntimeRefSelection(true);});
@@ -762,9 +778,14 @@ function renderForm(type,id,p,isNew){
   efb.appendChild(mkLabel('EFFORT (推論の深さ / token 消費量)'));
   const efs=document.createElement('select');
   efs.className='field-input';efs.id='f-effort';
-  [['','(default)'],['low','low'],['medium','medium'],['high','high'],['xhigh','xhigh'],['max','max']]
+  [['','(default)']].concat(COMMON_EFFORT_VALUES.map(function(v){return [v,v];}))
     .forEach(function(opt){const o=document.createElement('option');o.value=opt[0];o.textContent=opt[1];efs.appendChild(o);});
-  efs.value=p.effort||'';
+  // backend (build_cursor_session) は model_params.effort を優先するため、
+  // 表示もそちらを優先しないと実効値と食い違う。保存時は
+  // collectCursorModelParams が model_params 側を落とし、共通 effort 欄へ一本化する。
+  const legacyCursorEffort=((p.cursor||{}).model_params||{}).effort;
+  efs.value=legacyCursorEffort||p.effort||'';
+  if(legacyCursorEffort)delete cursorModelParamsState.effort;
   efs.addEventListener('change',markDirty);
   efb.appendChild(efs);claudeRuntimeFields.appendChild(efb);
   grid.appendChild(claudeRuntimeFields);
@@ -780,6 +801,20 @@ function renderForm(type,id,p,isNew){
   tbi.value=(typeof p.thinking_budget_tokens==='number')?p.thinking_budget_tokens:'';
   tbi.addEventListener('input',markDirty);
   tbb.appendChild(tbi);grid.appendChild(tbb);
+
+  const cursorParamsBlock=mkBlock(true);
+  requireCapability(cursorParamsBlock,'cursor-model-params');
+  cursorParamsBlock.appendChild(mkLabel('CURSOR MODEL PARAMETERS'));
+  const cursorParamsFields=document.createElement('div');cursorParamsFields.id='cursor-model-params-fields';
+  cursorParamsBlock.appendChild(cursorParamsFields);
+  const cursorParamsStatus=mkHelp('Model を選択すると Cursor SDK catalog から有効な parameter を表示します。');cursorParamsStatus.id='cursor-model-params-status';cursorParamsBlock.appendChild(cursorParamsStatus);
+  const cursorRawLabel=mkLabel('RAW MODEL PARAMS (JSON)');cursorRawLabel.style.marginTop='12px';cursorParamsBlock.appendChild(cursorRawLabel);
+  const cursorRaw=document.createElement('textarea');cursorRaw.className='field-input';cursorRaw.id='f-cursor-model-params-json';cursorRaw.value=JSON.stringify(cursorModelParamsState,null,2);
+  cursorRaw.addEventListener('input',function(){cursorRaw.classList.remove('error');markDirty();autoResizeTextarea(cursorRaw);});
+  cursorRaw.addEventListener('blur',function(){try{cursorModelParamsState=normalizeCursorModelParams(JSON.parse(cursorRaw.value||'{}'));renderCursorModelParameters(effectivePresetModel());}catch(e){cursorRaw.classList.add('error');}});
+  cursorParamsBlock.appendChild(cursorRaw);
+  cursorParamsBlock.appendChild(mkHelp('Catalog に未掲載の将来 parameter も key/value として保持できます。値は Cursor SDK 契約に合わせて string へ正規化されます。'));
+  grid.appendChild(cursorParamsBlock);
 
   // DENY (full)
   const db=mkBlock(true);
@@ -919,6 +954,11 @@ function renderForm(type,id,p,isNew){
     delete rest.model_provider;
     return rest;
   })();
+  const cursorJsonValue=(function(){
+    const rest=Object.assign({},p.cursor||{});
+    delete rest.model_params;
+    return rest;
+  })();
   [['plugins','f-plugins-config','claude'],['skills','f-skills-config','claude'],['agents','f-agents-config','claude'],['codex','f-codex-config','codex'],['cursor','f-cursor-config','cursor'],['gemini','f-gemini-config','gemini'],['antigravity','f-antigravity-config','antigravity']].forEach(function(pair){
     const name=pair[0], id=pair[1];
     const wrap=document.createElement('div');
@@ -927,7 +967,7 @@ function renderForm(type,id,p,isNew){
     const lbl=mkLabel(name.toUpperCase());
     const ta=document.createElement('textarea');
     ta.className='field-input';ta.id=id;
-    ta.value=JSON.stringify(name==='codex'?codexJsonValue:(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name]),null,2);
+    ta.value=JSON.stringify(name==='codex'?codexJsonValue:(name==='cursor'?cursorJsonValue:(p[name]===undefined?(name==='skills'?null:(name==='plugins'?[]:{})):p[name])),null,2);
     ta.addEventListener('input',function(){autoResizeTextarea(ta);markDirty();});
     wrap.appendChild(lbl);wrap.appendChild(ta);pcGrid.appendChild(wrap);
   });
@@ -1053,6 +1093,7 @@ function renderForm(type,id,p,isNew){
   autoResizeTextarea(document.getElementById('f-skills-config'));
   autoResizeTextarea(document.getElementById('f-codex-config'));
   autoResizeTextarea(document.getElementById('f-cursor-config'));
+  autoResizeTextarea(document.getElementById('f-cursor-model-params-json'));
   autoResizeTextarea(document.getElementById('f-gemini-config'));
   autoResizeTextarea(document.getElementById('f-antigravity-config'));
   clearDirty();
@@ -1216,6 +1257,75 @@ document.addEventListener('keydown',function(event){
   document.querySelectorAll('.model-options-panel:not(.hidden)').forEach(function(list){const input=list.closest('.model-combobox').querySelector('[role="combobox"]');closeModelOptions(list,input);});
 });
 
+function normalizeCursorModelParams(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('cursor.model_params は object で指定してください');
+  const normalized={};
+  Object.keys(value).forEach(function(key){
+    const clean=String(key).trim();if(!clean)throw new Error('cursor.model_params の key は空にできません');
+    const raw=value[key];
+    if(raw===null||typeof raw==='object')throw new Error('cursor.model_params.'+clean+' は scalar value で指定してください');
+    normalized[clean]=typeof raw==='boolean'?(raw?'true':'false'):String(raw);
+  });
+  return normalized;
+}
+function syncCursorModelParamsRaw(){
+  const raw=document.getElementById('f-cursor-model-params-json');
+  if(raw){raw.value=JSON.stringify(cursorModelParamsState,null,2);autoResizeTextarea(raw);}
+}
+function setEffortSelectValues(values){
+  const select=document.getElementById('f-effort');if(!select)return;
+  const current=select.value;
+  while(select.firstChild)select.removeChild(select.firstChild);
+  const def=document.createElement('option');def.value='';def.textContent='(default)';select.appendChild(def);
+  values.forEach(function(value){const o=document.createElement('option');o.value=value;o.textContent=value;select.appendChild(o);});
+  if(current&&!values.includes(current)){const o=document.createElement('option');o.value=current;o.textContent=current+' (current)';select.appendChild(o);}
+  select.value=current;
+}
+function renderCursorModelParameters(modelId){
+  const container=document.getElementById('cursor-model-params-fields');
+  const status=document.getElementById('cursor-model-params-status');
+  if(!container)return;
+  while(container.firstChild)container.removeChild(container.firstChild);
+  const detail=cursorModelCatalog[modelId]||null;
+  const parameters=detail&&Array.isArray(detail.parameters)?detail.parameters:[];
+  const effort=parameters.find(function(parameter){return parameter.id==='effort';});
+  if(effort&&Array.isArray(effort.values)&&effort.values.length){setEffortSelectValues(effort.values.map(function(item){return item.value;}));}
+  else if((document.getElementById('f-provider')||{}).value==='cursor'){setEffortSelectValues(CURSOR_EFFORT_FALLBACK);}
+  const visible=parameters.filter(function(parameter){return parameter.id!=='effort';});
+  visible.forEach(function(parameter){
+    const wrap=document.createElement('div');wrap.className='field-block';wrap.style.marginTop='10px';
+    wrap.appendChild(mkLabel((parameter.label||parameter.id)+' ('+parameter.id+')'));
+    const values=Array.isArray(parameter.values)?parameter.values:[];
+    let input;
+    if(values.length){
+      input=document.createElement('select');input.className='field-input';
+      const d=document.createElement('option');d.value='';d.textContent='(model default)';input.appendChild(d);
+      values.forEach(function(item){const o=document.createElement('option');o.value=item.value;o.textContent=item.label||item.value;input.appendChild(o);});
+      const current=cursorModelParamsState[parameter.id]||'';
+      if(current&&!values.some(function(item){return item.value===current;})){const o=document.createElement('option');o.value=current;o.textContent=current+' (current)';input.appendChild(o);}
+      input.value=current;
+      input.addEventListener('change',function(){if(input.value)cursorModelParamsState[parameter.id]=input.value;else delete cursorModelParamsState[parameter.id];syncCursorModelParamsRaw();markDirty();});
+    }else{
+      input=document.createElement('input');input.type='text';input.className='field-input';input.placeholder='(model default)';input.value=cursorModelParamsState[parameter.id]||'';
+      input.addEventListener('input',function(){if(input.value)cursorModelParamsState[parameter.id]=input.value;else delete cursorModelParamsState[parameter.id];syncCursorModelParamsRaw();markDirty();});
+    }
+    wrap.appendChild(input);container.appendChild(wrap);
+  });
+  if(status){
+    if(detail)status.textContent=visible.length||effort?'取得元: Cursor SDK model catalog':'この model は追加 parameter を公開していません。';
+    else status.textContent='Catalog 情報がないため RAW MODEL PARAMS で手入力できます。';
+  }
+  syncCursorModelParamsRaw();
+}
+function collectCursorModelParams(){
+  const raw=document.getElementById('f-cursor-model-params-json');
+  if(!raw)return Object.assign({},cursorModelParamsState);
+  const parsed=normalizeCursorModelParams(JSON.parse(raw.value||'{}'));
+  delete parsed.effort;
+  cursorModelParamsState=parsed;
+  return Object.assign({},parsed);
+}
+
 function setMemEnabled(v){
   const on=document.getElementById('mem-on');
   const off=document.getElementById('mem-off');
@@ -1302,7 +1412,7 @@ function renderModelOptions(list,input,query){
     const id=document.createElement('span');id.className='model-option-id';id.textContent=item.id;option.appendChild(id);
     if(item.label&&item.label!==item.id){const label=document.createElement('span');label.className='model-option-label';label.textContent=item.label;option.appendChild(label);}
     option.addEventListener('pointerdown',function(event){event.preventDefault();});
-    option.addEventListener('click',function(){input.value=item.id;markDirty();closeModelOptions(list,input);input.focus();});
+    option.addEventListener('click',function(){input.value=item.id;markDirty();closeModelOptions(list,input);input.dispatchEvent(new Event('change'));input.focus();});
     list.appendChild(option);
   });
 }
@@ -1366,6 +1476,11 @@ async function loadProviderModels(provider,force,targets){
     const currentContext=modelDiscoveryContext(provider,targets);
     if(generation!==modelDiscoveryGeneration||currentProvider!==provider||currentContext.baseUrl!==context.baseUrl||currentContext.apiKeyEnv!==context.apiKeyEnv)return;
     list._modelItems=(data.models||[]).map(function(item){return typeof item==='string'?{id:item,label:''}:{id:item.id,label:item.label||''};});
+    if(provider==='cursor'&&(targets.inputId||'f-model')==='f-model'){
+      cursorModelCatalog={};
+      (data.model_details||[]).forEach(function(detail){if(detail&&detail.id)cursorModelCatalog[detail.id]=detail;});
+      renderCursorModelParameters(input.value);
+    }
     renderModelOptions(list,input);
     status.textContent=(data.warning?'⚠ '+data.warning:'取得元: '+(data.source||'unknown'));
   }catch(err){
@@ -1380,6 +1495,7 @@ function applyProviderVisibility(provider){
   const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
   const note=document.getElementById('provider-behavior-note');
   if(note)note.textContent=PROVIDER_NOTES[provider]||'';
+  if(provider!=='cursor')setEffortSelectValues(COMMON_EFFORT_VALUES);
   document.querySelectorAll('[data-capability]').forEach(function(el){
     const required=el.getAttribute('data-capability').split(' ');
     const visible=required.some(function(token){return capabilities.has(token);});
@@ -1576,7 +1692,12 @@ function collectPreset(){
       }
       return codexBase;
     })(),
-    cursor:parseJsonField('f-cursor-config',{}),
+    cursor:(function(){
+      const value=parseJsonField('f-cursor-config',{});
+      const modelParams=collectCursorModelParams();
+      if(Object.keys(modelParams).length)value.model_params=modelParams;else delete value.model_params;
+      return value;
+    })(),
     gemini:parseJsonField('f-gemini-config',{}),
     antigravity:parseJsonField('f-antigravity-config',{}),
   };

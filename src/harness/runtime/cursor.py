@@ -34,6 +34,11 @@ _SUMMARY_LIMIT = 500
 _CURSOR_SETTING_SOURCES = frozenset({"user", "project", "team", "mdm", "plugins", "all"})
 _CURSOR_AGENT_TIERS = frozenset({"haiku", "sonnet", "opus"})
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
+# 共通 effort を Cursor へ転送してよいと見なす値の fallback。正本は model ごとの
+# Cursor catalog (model_details.parameters[id="effort"].values) で、これはそれを
+# 引けない session 構築時にだけ使う推定値。admin.js の CURSOR_EFFORT_FALLBACK と
+# 対で維持すること。
+_CURSOR_FALLBACK_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 
 
 @dataclass(slots=True)
@@ -43,6 +48,7 @@ class CursorRuntimeSession:
     model: str | None
     cwd: str
     config: dict[str, Any] = field(default_factory=dict)
+    model_params: dict[str, str] = field(default_factory=dict)
     session_id: str | None = None
     system_preamble: str | None = None
     mcp_servers: dict[str, Any] = field(default_factory=dict)
@@ -147,8 +153,16 @@ class CursorRuntimeSession:
         if not api_key:
             raise RuntimeError("Cursor SDK の API key が未設定です。Settings 画面または CURSOR_API_KEY で設定してください")
         self._client = await AsyncClient.launch_bridge(workspace=self.cwd)
+        model_selection = None
+        if self.model:
+            model_selection = {"id": self.model}
+            if self.model_params:
+                model_selection["params"] = [
+                    {"id": key, "value": value}
+                    for key, value in self.model_params.items()
+                ]
         options = AgentOptions(
-            model={"id": self.model} if self.model else None,
+            model=model_selection,
             api_key=api_key,
             local=LocalAgentOptions(
                 cwd=self.cwd,
@@ -221,6 +235,23 @@ def build_cursor_session(
             "cursor provider は require_isolation=True のとき setting_sources を有効化できません"
         )
     sandbox_options = _cursor_sandbox_options(cursor_config.get("sandbox_options"))
+    model_params = _cursor_model_params(cursor_config.get("model_params"))
+    # Common effort is a portable AHS knob. Cursor exposes the same concept as
+    # model parameter id "effort"; an explicit cursor.model_params.effort wins.
+    if translated.effort is not None:
+        if (
+            "effort" not in model_params
+            and translated.effort not in _CURSOR_FALLBACK_EFFORTS
+        ):
+            # catalog を引けない以上 drop は断定が過ぎるため転送はする。ただし
+            # 以前は unsupported として黙殺されていた値なので、実行時に Cursor
+            # 側が拒否したときに原因を辿れるよう警告だけ残す。
+            log.warning(
+                "cursor.effort_outside_fallback",
+                effort=translated.effort,
+                fallback=sorted(_CURSOR_FALLBACK_EFFORTS),
+            )
+        model_params.setdefault("effort", translated.effort)
 
     if (
         translated.plugin_paths
@@ -239,6 +270,7 @@ def build_cursor_session(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
         config=cursor_config,
+        model_params=model_params,
         session_id=session_id or None,
         system_preamble=translated.instructions,
         mcp_servers={
@@ -310,6 +342,29 @@ def _to_sdk_agents(
             prompt=agent.prompt,
             model=model,
         )
+    return resolved
+
+
+def _cursor_model_params(value: object) -> dict[str, str]:
+    """Cursor ModelSelection.params 用の key/value を検証・文字列化する。"""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("cursor.model_params は object で指定してください")
+    resolved: dict[str, str] = {}
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError("cursor.model_params の key は空でない文字列で指定してください")
+        key = raw_key.strip()
+        if isinstance(raw_value, bool):
+            text = "true" if raw_value else "false"
+        elif isinstance(raw_value, (str, int, float)):
+            text = str(raw_value)
+        else:
+            raise ValueError(
+                f"cursor.model_params.{key} は string / number / boolean で指定してください"
+            )
+        resolved[key] = text
     return resolved
 
 

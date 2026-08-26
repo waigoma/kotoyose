@@ -439,6 +439,65 @@ async def _discover_codex_models() -> dict[str, Any]:
     return _response("codex", models, CODEX_MODELS_CACHE_DISPLAY_PATH)
 
 
+def _cursor_model_details(sdk_models: list[Any]) -> list[dict[str, Any]]:
+    """Cursor SDKModel の parameter/variant catalog を JSON-safe な形へ変換する。"""
+    details: list[dict[str, Any]] = []
+    for model in sdk_models:
+        model_id = str(getattr(model, "id", "") or "").strip()
+        if not model_id:
+            continue
+        parameters: list[dict[str, Any]] = []
+        for parameter in getattr(model, "parameters", ()) or ():
+            parameter_id = str(getattr(parameter, "id", "") or "").strip()
+            if not parameter_id:
+                continue
+            values = [
+                {
+                    "value": str(getattr(entry, "value", "") or ""),
+                    "label": str(
+                        getattr(entry, "display_name", "")
+                        or getattr(entry, "value", "")
+                        or ""
+                    ),
+                }
+                for entry in (getattr(parameter, "values", ()) or ())
+            ]
+            parameters.append(
+                {
+                    "id": parameter_id,
+                    "label": str(getattr(parameter, "display_name", "") or parameter_id),
+                    "values": values,
+                }
+            )
+        variants: list[dict[str, Any]] = []
+        for variant in getattr(model, "variants", ()) or ():
+            variants.append(
+                {
+                    "label": str(getattr(variant, "display_name", "") or ""),
+                    "description": str(getattr(variant, "description", "") or ""),
+                    "is_default": bool(getattr(variant, "is_default", False)),
+                    "params": [
+                        {
+                            "id": str(getattr(param, "id", "") or ""),
+                            "value": str(getattr(param, "value", "") or ""),
+                        }
+                        for param in (getattr(variant, "params", ()) or ())
+                        if getattr(param, "id", None)
+                    ],
+                }
+            )
+        details.append(
+            {
+                "id": model_id,
+                "label": str(getattr(model, "display_name", "") or model_id),
+                "description": str(getattr(model, "description", "") or ""),
+                "parameters": parameters,
+                "variants": variants,
+            }
+        )
+    return details
+
+
 async def _discover_cursor_models() -> dict[str, Any]:
     """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
     source = "cursor-sdk"
@@ -477,7 +536,9 @@ async def _discover_cursor_models() -> dict[str, Any]:
 
     models = [model.id for model in sdk_models if model.id]
     warning = None if models else "モデル候補がありません。Model ID を手入力してください。"
-    return _response("cursor", models, source, warning, None if models else "empty_result")
+    result = _response("cursor", models, source, warning, None if models else "empty_result")
+    result["model_details"] = _cursor_model_details(sdk_models)
+    return result
 
 
 async def discover_models(
