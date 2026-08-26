@@ -1711,7 +1711,11 @@ function collectPreset(){
   // UI 未提供の advanced field も、既存 preset の編集で消さないよう保持する。
   // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。(existing は preset 定義より前で解決済み)
   if(existing){
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env'].forEach(function(key){
+    // tools / require_isolation を落とすと、tools: [] (ツール一切不可) が null
+    // (制限なし) へ黙って緩む。tests/test_admin_ui_field_parity.py が
+    // ModelPreset の全 field を「収集する or ここで保持する」のどちらかに
+    // 収まっているか検査するので、field を足したらどちらかへ入れること。
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
