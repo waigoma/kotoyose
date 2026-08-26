@@ -234,3 +234,30 @@ def test_inline_plugin_survives_even_when_it_equals_a_handled_skill_plugin(
     )
     assert "# Demo" in translated.instructions
     assert translated.plugin_paths == (str(plugin),)
+
+
+def _admin_js() -> str:
+    return (
+        Path(__file__).resolve().parents[1] / "src/harness/static/admin/admin.js"
+    ).read_text(encoding="utf-8")
+
+
+def test_admin_ui_offers_individual_skills_for_fallback_providers():
+    """fallback で意味を持つようになったので、3 provider でも欄を出す。
+
+    capability 表から漏れると欄が隠れ、既存の skill_refs を UI から確認も編集も
+    できなくなる (保存自体は state 経由なので消えはしない)。
+    """
+    js = _admin_js()
+    for provider in ("cursor", "gemini", "antigravity"):
+        line = next(l for l in js.splitlines() if l.strip().startswith(f"{provider}:new Set("))
+        assert "'skills'" in line, f"{provider} の capability に skills が無い"
+
+
+def test_admin_ui_individual_skill_help_is_not_claude_only():
+    """FIELD_HELP は先頭一致で拾うため、'SKILLS (individual)' を 'SKILLS' より前に置く。"""
+    js = _admin_js()
+    individual = js.index("'SKILLS (individual)':")
+    inline = js.index("\n  'SKILLS':")
+    assert individual < inline, "順序が逆だと個別欄が inline 用の説明を引いてしまう"
+    assert "適用: 全 Provider" in js[individual : individual + 300]

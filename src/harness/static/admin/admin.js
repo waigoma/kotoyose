@@ -20,16 +20,16 @@ const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];
 const PROVIDER_CAPABILITIES={
   claude:new Set(['claude','prompt-files','mcp','skills','agents','effort']),
   codex:new Set(['codex','prompt-files','mcp','skills','agents','effort']),
-  cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources','effort','cursor-model-params']),
-  gemini:new Set(['gemini','prompt-files']),
-  antigravity:new Set(['antigravity','prompt-files']),
+  cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources','effort','cursor-model-params','skills']),
+  gemini:new Set(['gemini','prompt-files','skills']),
+  antigravity:new Set(['antigravity','prompt-files','skills']),
 };
 // Provider ごとの Prompt Files / MCP 注入の実現方法。注入経路が CLI ごとに異なる
 // (フラグ / 初回ターン前置 / 設定ファイル自動検出) ため、挙動を選択時に明示する。
 const PROVIDER_NOTES={
   claude:'Prompt Files は system prompt へ追加、MCP は SDK へ直接注入。Skills / Agents / Thinking など全機能が使えます。',
   codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
-  cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応です。',
+  cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応のため、個別 Skill は本文を system prompt へ前置して届けます。',
   gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。',
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。',
 };
@@ -60,6 +60,7 @@ const FIELD_HELP={
   'MEMORY SENDER':'用途: 廃止済み sender の互換値。既定: default。適用: Claude legacy。注意: 読み取り専用です。',
   'FIXED CONVERSATION KEY':'用途: header 未指定時の会話 key。既定: 未指定。適用: 全 Provider。注意: 同じ key は同じ session に集約されます。',
   'PLUGINS':'用途: Claude plugin path の inline 定義。既定: 空。適用: Claude。注意: 個別 Skill resource を推奨します。',
+  'SKILLS (individual)':'用途: skill_refs で参照する個別 Skill。既定: 空。適用: 全 Provider。注意: Claude / Codex は runtime へ直接注入し、Cursor / Gemini / Antigravity は本文を system prompt へ前置します。',
   'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: 個別 agent resource を推奨します (inline は JSON object)。',
   'CODEX':'用途: Codex SDK 固有設定 (sandbox / timeout / codex_bin / approval_mode / profile / config)。既定: 空。適用: Codex。注意: model_provider は専用欄 (Codex Endpoint) で編集します。',
