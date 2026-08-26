@@ -34,6 +34,11 @@ _SUMMARY_LIMIT = 500
 _CURSOR_SETTING_SOURCES = frozenset({"user", "project", "team", "mdm", "plugins", "all"})
 _CURSOR_AGENT_TIERS = frozenset({"haiku", "sonnet", "opus"})
 _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output", "force", "resume_flag"}
+_CURSOR_AUTH_RECOVERY_MARKERS = (
+    "try logging out and back in",
+    "error_not_logged_in",
+)
+_MAX_AUTH_RECOVERY_ATTEMPTS = 1
 # 共通 effort を Cursor へ転送してよいと見なす値の fallback。正本は model ごとの
 # Cursor catalog (model_details.parameters[id="effort"].values) で、これはそれを
 # 引けない session 構築時にだけ使う推定値。admin.js の CURSOR_EFFORT_FALLBACK と
@@ -64,14 +69,18 @@ class CursorRuntimeSession:
 
     async def disconnect(self) -> None:
         """agent と SDK bridge を順に閉じ、ローカル資源を解放する。"""
+        agent = self._agent
+        client = self._client
+        # close 自体が失敗しても、次回 _ensure_agent() が stale object を再利用しない
+        # よう参照は先に外す。
+        self._agent = None
+        self._client = None
         try:
-            if self._agent is not None:
-                await self._agent.close()
+            if agent is not None:
+                await agent.close()
         finally:
-            self._agent = None
-            if self._client is not None:
-                await self._client.aclose()
-                self._client = None
+            if client is not None:
+                await client.aclose()
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream の最終結果を非ストリーミング呼び出しへ集約する。"""
@@ -89,62 +98,104 @@ class CursorRuntimeSession:
         self, prompt: RuntimePrompt
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """Cursor SDK の本文と activity を共通 runtime event へ変換して流す。"""
-        agent = await self._ensure_agent()
         if self.system_preamble and self.session_id is None:
             if isinstance(prompt, str):
                 prompt = f"{self.system_preamble}\n\n{prompt}"
             else:
                 prompt = [RuntimeTextInput(self.system_preamble), *prompt]
         timeout = _resolve_timeout(self.config)
-        chunks: list[str] = []
-        turn_emitted = False
+
+        for attempt in range(_MAX_AUTH_RECOVERY_ATTEMPTS + 1):
+            agent = None
+            chunks: list[str] = []
+            turn_emitted = False
+            output_emitted = False
+            try:
+                agent = await self._ensure_agent()
+                async with asyncio.timeout(timeout) as timeout_cm:
+                    run = await agent.send(_cursor_user_message(prompt))
+                    async for event in run.events():
+                        timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
+                        message = getattr(event, "sdk_message", None)
+                        message_type = getattr(message, "type", "")
+
+                        # 認証失効は user-visible event を流す前なら bridge を作り直して
+                        # 1 回だけ再試行できる。途中出力後は tool の二重実行などを避ける。
+                        error = _event_error(event, message)
+                        if error:
+                            if (
+                                attempt < _MAX_AUTH_RECOVERY_ATTEMPTS
+                                and not output_emitted
+                                and _is_recoverable_auth_error(error)
+                            ):
+                                raise RuntimeError(error)
+                            output_emitted = True
+                            yield RuntimeEvent(
+                                kind="error",
+                                summary=_summarize(error),
+                                payload={"error": _truncate(error)},
+                            )
+                            raise RuntimeError(error)
+
+                        # Cursor は SDKMessage に明示的な turn message を持たない。
+                        # structured activity がある run だけ turn を補い、従来の
+                        # assistant-text-only stream の item 列は変えない。
+                        if not turn_emitted and message_type in {"thinking", "tool_call", "task"}:
+                            turn_emitted = True
+                            output_emitted = True
+                            yield RuntimeEvent(
+                                kind="turn",
+                                summary="Assistant turn 1",
+                                payload={"turn": 1},
+                            )
+
+                        activity = _runtime_event_from_message(message)
+                        if activity is not None:
+                            output_emitted = True
+                            yield activity
+
+                        if message_type == "assistant":
+                            for block in getattr(getattr(message, "message", None), "content", ()):
+                                text = getattr(block, "text", "")
+                                if text:
+                                    chunks.append(text)
+                                    output_emitted = True
+                                    yield text
+                    usage = _normalize_usage(getattr(run, "usage", None))
+            except TimeoutError:
+                raise RuntimeError(f"cursor が {timeout:g} 秒間イベントを返しませんでした (idle timeout)") from None
+            except Exception as exc:
+                if (
+                    attempt < _MAX_AUTH_RECOVERY_ATTEMPTS
+                    and not output_emitted
+                    and _is_recoverable_auth_error(str(exc))
+                ):
+                    self.session_id = getattr(agent, "agent_id", None) or self.session_id
+                    await self._recover_auth_connection(str(exc))
+                    continue
+                if isinstance(exc, RuntimeError):
+                    raise
+                raise RuntimeError(f"Cursor SDK error: {exc}") from exc
+
+            self.session_id = getattr(agent, "agent_id", None) or self.session_id
+            yield RuntimeResult("".join(chunks), usage, self.session_id, self.provider)
+            return
+
+    async def _recover_auth_connection(self, error: str) -> None:
+        """stale な local bridge の認証状態を破棄し、次回接続を fresh にする。"""
+        log.warning(
+            "cursor.auth_recovery",
+            session_id=self.session_id,
+            error=_summarize(error),
+        )
         try:
-            async with asyncio.timeout(timeout) as timeout_cm:
-                run = await agent.send(_cursor_user_message(prompt))
-                async for event in run.events():
-                    timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
-                    message = getattr(event, "sdk_message", None)
-                    message_type = getattr(message, "type", "")
-
-                    # Cursor は SDKMessage に明示的な turn message を持たない。
-                    # structured activity がある run だけ turn を補い、従来の
-                    # assistant-text-only stream の item 列は変えない。
-                    if not turn_emitted and message_type in {"thinking", "tool_call", "task"}:
-                        turn_emitted = True
-                        yield RuntimeEvent(
-                            kind="turn",
-                            summary="Assistant turn 1",
-                            payload={"turn": 1},
-                        )
-
-                    activity = _runtime_event_from_message(message)
-                    if activity is not None:
-                        yield activity
-
-                    if message_type == "assistant":
-                        for block in getattr(getattr(message, "message", None), "content", ()):
-                            text = getattr(block, "text", "")
-                            if text:
-                                chunks.append(text)
-                                yield text
-
-                    error = _event_error(event, message)
-                    if error:
-                        yield RuntimeEvent(
-                            kind="error",
-                            summary=_summarize(error),
-                            payload={"error": _truncate(error)},
-                        )
-                        raise RuntimeError(error)
-                usage = _normalize_usage(getattr(run, "usage", None))
-        except TimeoutError:
-            raise RuntimeError(f"cursor が {timeout:g} 秒間イベントを返しませんでした (idle timeout)") from None
-        except RuntimeError:
-            raise
+            await self.disconnect()
         except Exception as exc:
-            raise RuntimeError(f"Cursor SDK error: {exc}") from exc
-        self.session_id = getattr(agent, "agent_id", None) or self.session_id
-        yield RuntimeResult("".join(chunks), usage, self.session_id, self.provider)
+            # disconnect() は先に参照を外すため、close が失敗しても再接続は可能。
+            log.warning(
+                "cursor.auth_recovery_cleanup_failed",
+                error=_summarize(str(exc)),
+            )
 
     async def _ensure_agent(self) -> Any:
         if self._agent is not None:
@@ -490,6 +541,12 @@ def _event_error(event: Any, message: Any) -> str | None:
     if getattr(message, "type", "") == "status" and str(getattr(message, "status", "")).lower() in {"error", "failed"}:
         return getattr(message, "message", "Cursor SDK error")
     return None
+
+
+def _is_recoverable_auth_error(error: str) -> bool:
+    """Cursor local bridge の既知の stale-auth 症状だけを recovery 対象にする。"""
+    normalized = " ".join(error.lower().split())
+    return any(marker in normalized for marker in _CURSOR_AUTH_RECOVERY_MARKERS)
 
 
 def _truncate(value: str) -> str:
