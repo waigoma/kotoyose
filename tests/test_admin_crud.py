@@ -1,4 +1,5 @@
 """CRUD エンドポイントの統合テスト。"""
+import re
 import yaml
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,18 @@ from harness.config import reload_config
 
 client = TestClient(app)
 
+
+
+def _codex_capabilities(js: str) -> str:
+    """admin.js の codex capability 集合を取り出す。
+
+    集合リテラル全体を文字列で固定すると、capability を 1 つ足すだけで無関係な
+    テストが落ちる。意図している capability だけを見る。
+    顔ぶれ全体の整合は tests/test_provider_parity.py が実装と突き合わせて検査する。
+    """
+    match = re.search(r"codex:new Set\(\[([^\]]*)\]\)", js)
+    assert match, "PROVIDER_CAPABILITIES の codex が見つかりません"
+    return match.group(1)
 
 def admin_html():
     """認証済み admin UI の HTML アセットを取得する。"""
@@ -431,7 +444,8 @@ def test_admin_ui_exposes_individual_agent_section_and_chooser(isolated_config):
         "mkResourceChoices('AGENTS (individual)','agent-ref-choices',"
         "cfg.agent_definitions||{},'individual agent','agents')"
     ) in js
-    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in js
+    # codex で AGENTS の欄が出ること (集合全体ではなく、この観点だけを固定する)
+    assert "'agents'" in _codex_capabilities(js)
     assert "agent_refs:collectSelectedResources('agent-ref-choices')" in js
 
 
@@ -899,7 +913,9 @@ def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
     assert "PROVIDER_CAPABILITIES" in body
     assert "data-capability" in body
     assert "FIELD_HELP" in body
-    assert "codex:new Set(['codex','prompt-files','mcp','skills','agents','effort'])" in body
+    capabilities = _codex_capabilities(body)
+    for capability in ("'codex'", "'prompt-files'", "'mcp'", "'skills'", "'agents'", "'effort'"):
+        assert capability in capabilities, f"codex から {capability} が失われている"
 
 
 def test_admin_ui_contains_memory_toggles(isolated_config):

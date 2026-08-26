@@ -19,7 +19,7 @@ const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];
 // 表示可否と説明文を UI 全体で共有し、Provider 追加時の条件分岐の散在を防ぐ。
 const PROVIDER_CAPABILITIES={
   claude:new Set(['claude','prompt-files','mcp','skills','agents','effort']),
-  codex:new Set(['codex','prompt-files','mcp','skills','agents','effort']),
+  codex:new Set(['codex','prompt-files','mcp','skills','agents','effort','setting-sources']),
   cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources','effort','cursor-model-params','skills']),
   gemini:new Set(['gemini','prompt-files','skills']),
   antigravity:new Set(['antigravity','prompt-files','skills']),
@@ -42,7 +42,7 @@ const FIELD_HELP={
   'BARE':'用途: Claude の設定自動読込を抑制。既定: ON。適用: Claude。注意: 他 Provider では使用されません。',
   'CWD OVERRIDE':'用途: request ごとの cwd 上書きを許可。既定: OFF。適用: 全 Provider。注意: allowed roots と併用してください。',
   'CWD ALLOWED ROOTS':'用途: cwd override の許可範囲。既定: 未指定。適用: 全 Provider。注意: 1 行に 1 path を指定します。',
-  'SETTING SOURCES':'用途: Claude 設定の読込元。既定: project。適用: Claude。注意: 空配列は隔離モードです。',
+  'SETTING SOURCES':'用途: 設定の読込元。既定: project。適用: Claude / Codex / Cursor。注意: 空配列は隔離モードです (Codex では bare / require_isolation と同じ扱い)。',
   'THINKING':'用途: Claude の思考モード。既定: SDK 任せ。適用: Claude。注意: enabled は budget が必要です。',
   'EFFORT':'用途: Claude / Codex の推論量。Cursor でも同じ共通欄を model parameter `effort` へ変換します。既定: model 既定値。適用: Claude / Codex / Cursor。注意: Cursor は選択モデルの catalog が effort を公開する場合、その候補へ動的に絞り込みます。',
   'CURSOR MODEL PARAMETERS':'用途: Cursor SDK の ModelSelection.params。既定: model 既定値。適用: Cursor。注意: Fast / optimize_for 等の有効な key/value は SDK catalog を正本として動的表示します。未知値は RAW JSON で保持できます。',
