@@ -63,6 +63,66 @@ assert_eq "未知の工程は 1 を返す" \
 # ならないようにするため。
 unset -f systemctl
 
+# ── 差分の基点 ──────────────────────────────────────────────────────────
+# 「pull の前後」ではなく「前回配備した SHA から HEAD まで」で測るための判定。
+
+assert_eq "記録が無ければ全件扱い" \
+  "unknown" "$(resolve_base "" 0)"
+
+assert_eq "記録があっても履歴に届かなければ全件扱い" \
+  "unknown" "$(resolve_base "deadbeef" 0)"
+
+assert_eq "記録が履歴に届けばそれを基点にする" \
+  "deadbeef" "$(resolve_base "deadbeef" 1)"
+
+# 記録の読み書きは XDG_STATE_HOME 配下で完結し、作業ツリーを汚さないこと。
+_state_dir="$(mktemp -d)"
+XDG_STATE_HOME="$_state_dir" record_deployed_sha "1234567890abcdef"
+assert_eq "書いた SHA を読み戻せる" \
+  "1234567890abcdef" "$(XDG_STATE_HOME="$_state_dir" read_deployed_sha)"
+assert_eq "記録先はリポジトリの外" \
+  "1" "$(XDG_STATE_HOME="$_state_dir" deployed_sha_file | grep -c "^$_state_dir/")"
+assert_eq "記録が無ければ空を返す" \
+  "" "$(XDG_STATE_HOME="$(mktemp -d)" read_deployed_sha)"
+rm -rf "$_state_dir"
+
+# ── 稼働中セッションの門 ────────────────────────────────────────────────
+# task-hub と違い block はしない。active_sessions は実行中の turn ではなく
+# TTL 内で保持している会話の数で、待っても減らないため。
+
+assert_eq "セッションが無ければそのまま進む" \
+  "ok" "$(guard_active_sessions 0 0)"
+
+assert_eq "セッションがあれば警告する (止めない)" \
+  "warn" "$(guard_active_sessions 3 0)"
+
+assert_eq "--force なら警告も出さない" \
+  "ok" "$(guard_active_sessions 3 1)"
+
+assert_eq "数えられなければ黙って進む" \
+  "ok" "$(guard_active_sessions unknown 0)"
+
+# ── /health の解釈 ──────────────────────────────────────────────────────
+# curl を差し替えて、応答の形ごとの読み取りを確かめる。
+
+curl() { printf '%s' '{"status":"ok","active_sessions":7}'; }
+assert_eq "health から active_sessions を読む" \
+  "7" "$(count_active_sessions)"
+
+curl() { printf '%s' '{"status": "ok", "active_sessions" : 0}'; }
+assert_eq "空白の揺れを許容する" \
+  "0" "$(count_active_sessions)"
+
+curl() { return 7; }
+assert_eq "health へ届かなければ unknown" \
+  "unknown" "$(count_active_sessions)"
+
+curl() { printf '%s' '{"status":"ok"}'; }
+assert_eq "active_sessions が無ければ unknown" \
+  "unknown" "$(count_active_sessions)"
+
+unset -f curl
+
 if (( failures > 0 )); then
   echo "$failures test(s) failed"
   exit 1
