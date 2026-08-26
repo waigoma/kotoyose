@@ -376,6 +376,27 @@ class SkillDefinition(BaseModel):
     description: str = ""
     plugin: str
     skill: str
+    # skills 非対応 provider (cursor / gemini / antigravity) へ前置する凝縮版の path。
+    # 未指定なら SKILL.md 本文が使われる。SKILL.md は「条件が合ったら読む」体裁で
+    # 書かれており frontmatter に trigger 条件を持つため、常時前置に向く短い版を
+    # 別に用意したい skill だけがここを設定する。
+    fallback_prompt: str | None = None
+
+    @field_validator("fallback_prompt")
+    @classmethod
+    def _expand_fallback_prompt(cls, value: str | None) -> str | None:
+        """PromptFileDefinition.path と同じ扱いに揃える (空白だけは弾く)。"""
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("fallback_prompt は空白だけにできません")
+        return os.path.expanduser(value)
+
+    def fallback_path(self) -> Path:
+        """非対応 provider へ前置する本文の path を返す。"""
+        if self.fallback_prompt:
+            return Path(self.fallback_prompt).expanduser()
+        return Path(self.plugin).expanduser() / "skills" / self.skill / "SKILL.md"
 
     @field_validator("plugin")
     @classmethod
@@ -791,6 +812,54 @@ def resolve_prompt_texts(files: list[str]) -> list[str]:
                     f"prompt file '{p}' は UTF-8 でエンコードされていません: {e}"
                 ) from e
     return texts
+
+
+def strip_frontmatter(text: str) -> str:
+    """先頭の YAML frontmatter を落とす。
+
+    SKILL.md の frontmatter は description に "Triggers: ..." 等の読み込み条件を
+    書く場所で、常時前置する本文としては誤解を招く (条件付き = 任意、と読まれうる)。
+    区切りが閉じていなければ本文とみなしてそのまま返す。
+    """
+    if not text.startswith("---"):
+        return text
+    lines = text.splitlines(keepends=True)
+    for index in range(1, len(lines)):
+        if lines[index].rstrip() == "---":
+            return "".join(lines[index + 1 :]).lstrip("\n")
+    return text
+
+
+def resolve_skill_fallback_texts(
+    definitions: dict[str, SkillDefinition], skill_refs: list[str]
+) -> list[tuple[str, str]]:
+    """skills 非対応 provider へ前置する (skill 名, 本文) を記載順で返す。
+
+    存在しない path は黙ってスキップする — prompt_file_refs と同じ寛容さに揃える。
+    未解決ぶんは呼び出し側が warning へ出すため、不可視にはならない。
+    ただし UTF-8 で読めない file は resolve_prompt_texts と同様 loud に落とす
+    (path の綴り誤りと違い、encoding の誤りは黙って劣化させる価値が無い)。
+    """
+    resolved: list[tuple[str, str]] = []
+    for name in skill_refs:
+        definition = definitions.get(name)
+        if definition is None:
+            continue
+        path = definition.fallback_path()
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(
+                f"skill '{name}' の fallback '{path}' は UTF-8 でエンコードされていません: {e}"
+            ) from e
+        except OSError:
+            continue
+        text = strip_frontmatter(text).strip()
+        if text:
+            resolved.append((name, text))
+    return resolved
 
 
 def _build_system_prompt(files: list[str]) -> SystemPromptPreset:

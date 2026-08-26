@@ -12,7 +12,14 @@ from ..config import (
     ModelPreset,
     _inject_mcp_request_headers,
     resolve_prompt_texts,
+    resolve_skill_fallback_texts,
 )
+from ..logging_setup import log
+
+# Skill を runtime へ native 注入できる provider。ここに無い provider では
+# skill_refs の本文を system prompt へ前置する (skill fallback)。
+# 黙って捨てると config は規範が効いているように読めてしまうため、既定で有効。
+_SKILL_CAPABLE_PROVIDERS = frozenset({"claude", "codex"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,13 +51,56 @@ def translate_runtime_config(
 ) -> TranslatedRuntimeConfig:
     """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
     plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
+    texts = resolve_prompt_texts(config.resolve_prompt_files(preset))
+    skills = tuple(_resolve_skills(plugin_paths, skill_filter))
+
+    if preset.provider not in _SKILL_CAPABLE_PROVIDERS and preset.skill_refs:
+        fallbacks = resolve_skill_fallback_texts(
+            config.skill_definitions, preset.skill_refs
+        )
+        if fallbacks:
+            texts.extend(text for _, text in fallbacks)
+            log.info(
+                "runtime.skill_fallback_injected",
+                provider=preset.provider,
+                skills=[name for name, _ in fallbacks],
+                chars=sum(len(text) for _, text in fallbacks),
+            )
+        handled = {name for name, _ in fallbacks}
+        unhandled = [name for name in preset.skill_refs if name not in handled]
+        if unhandled:
+            # 本文を解決できなかった skill。ここで黙ると、注入もされず warning にも
+            # 出ない skill が生まれる。
+            log.warning(
+                "runtime.skill_fallback_unresolved",
+                provider=preset.provider,
+                skills=unhandled,
+            )
+
+        # 本文を前置した skill は「落とした」ではなく「別経路で渡した」ので、
+        # 未対応リソースの warning から外す。plugin path も用済みになる。
+        # ただし 1 つの plugin は複数 skill を束ねるため、同じ plugin を指す
+        # skill_ref が 1 つでも未解決なら path は残す — 消すと、その skill が
+        # 注入もされず warning にも現れないまま失われる (inline plugins も残す)。
+        def _plugin_of(name: str) -> str | None:
+            definition = config.skill_definitions.get(name)
+            return definition.plugin if definition else None
+
+        skills = tuple(skill for skill in skills if skill.name not in handled)
+        # 値で filter すると、skill 由来と inline が同じ path のとき片方だけ
+        # 残せない。resolve_resources と同じ順序 (skill_refs 順 → inline) で
+        # 組み直す — 前置できなかった skill のぶんだけ残し、inline は必ず残す。
+        plugin_paths = [
+            plugin
+            for name in preset.skill_refs
+            if name not in handled and (plugin := _plugin_of(name))
+        ] + list(preset.plugins)
+
     return TranslatedRuntimeConfig(
-        instructions="\n".join(
-            resolve_prompt_texts(config.resolve_prompt_files(preset))
-        ) or None,
+        instructions="\n".join(texts) or None,
         plugin_paths=tuple(plugin_paths),
         mcp_servers=_inject_mcp_request_headers(mcp_servers, request_headers or {}),
-        skills=tuple(_resolve_skills(plugin_paths, skill_filter)),
+        skills=skills,
         agents=config.resolve_agents(preset),
         effort=preset.effort,
         timeout_seconds=preset.timeout_seconds,

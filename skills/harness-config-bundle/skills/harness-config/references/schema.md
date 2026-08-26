@@ -61,6 +61,30 @@ preset_for('未知').cwd -> /tmp/DEFAULTS-CWD     (ここでだけ defaults が�
    リストなら refs 由来の後ろへ連結
 5. preset の inline `mcp_servers` で同名キーを**上書き**
 
+### skills 非対応 provider への fallback — `translation.py`
+
+`skill_refs` を native 注入できるのは **`claude` / `codex` だけ**。
+`cursor` / `gemini` / `antigravity` では、各 `SkillDefinition` の本文を
+system prompt へ**前置する** (`prompt_file_refs` の後ろに記載順で連結)。
+
+本文の出どころは `SkillDefinition.fallback_prompt` があればその path、
+無ければ `{plugin}/skills/{skill}/SKILL.md`。いずれも先頭の YAML frontmatter を
+落としてから使う — frontmatter は "Triggers: ..." 等の読み込み条件を書く場所で、
+常時前置する本文としては「条件が合えば読む」= 任意、と誤読されうるため。
+
+読めない path は黙ってスキップする (`prompt_file_refs` と同じ寛容さ)。
+注入したぶんは `runtime.skill_fallback_injected` に skill 名と文字数が出る。
+
+前置した skill は `TranslatedRuntimeConfig.skills` から外れ、その `plugin` も
+`plugin_paths` から外れる。「落とした」ではなく「別経路で渡した」ため、
+adapter の未対応リソース warning に混ざらないようにしている。
+inline の `plugins` は skill_refs 由来ではないので残る。
+
+**既定で有効。** 黙って捨てると config は規範が効いているかのように読めてしまう。
+無効化する手段は「その preset から `skill_refs` を外す」だけ — `skills: []` は
+`skill_refs` と併記できず validation で弾かれる (pitfalls #11)。
+`skills: "all"` を併記しても fallback は `skill_refs` を見るため前置は起きる。
+
 ### `prompt_file_refs` — `config.py:590-592`
 
 `prompt_files[名前].path` を**記載順**に並べるだけ。inline との合成は無い。
@@ -159,9 +183,11 @@ hook 自体は commit `d1e51c5` で撤去済み。YAML の round-trip 維持の�
 | `tools` | `list[str] \| null` | `null` = **親の全ツールを継承 (Bash 含む)**。read-only 用途では必ず明示 |
 | `model` | `haiku` \| `sonnet` \| `opus` \| `inherit` | `inherit` |
 
-### `SkillDefinition` (`config.py:364-383`)
+### `SkillDefinition`
 
-`description` (任意) / `plugin` (束ディレクトリ、存在検証あり) / `skill` (束内の skill 名)。
+`description` (任意) / `plugin` (束ディレクトリ、存在検証あり) / `skill` (束内の skill 名) /
+`fallback_prompt` (任意、§3 の skills 非対応 provider 向け凝縮版の path。
+未指定なら `{plugin}/skills/{skill}/SKILL.md` を使う)。
 
 ### `McpDefinition` (`config.py:386-396`)
 

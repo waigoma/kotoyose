@@ -26,6 +26,11 @@ skill_definitions:
     description: skills 配線の動作確認用サンプル
     plugin: ./skills/example-bundle
     skill: hello-harness
+    # skills を native 注入できるのは claude / codex のみ。cursor / gemini /
+    # antigravity では本文を system prompt へ前置する (frontmatter は除去)。
+    # 前置に使う凝縮版を別に持ちたいときだけ fallback_prompt を指す。
+    # 未指定なら {plugin}/skills/{skill}/SKILL.md がそのまま使われる。
+    # fallback_prompt: ./prompts/fallback/hello-harness.md
 
 # agent_refs で参照する。参照名がそのまま subagent 名になる。
 agent_definitions:
