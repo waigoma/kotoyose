@@ -176,3 +176,27 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
     assert config.preset_for("research").allow_cwd_override is True
     consult = config.preset_for("consult")
     assert consult.codex == {"sandbox": "read-only", "timeout": 300}
+
+
+def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
+    """review-judge preset は config.example.yml から読み込め、参照する prompt は
+    実在し、受け入れ条件の当否を論じず unconditionalBlocker を repair とする旨を含む。"""
+    repo_root = Path(__file__).parents[1]
+    config_path = repo_root / "config.example.yml"
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
+        config = _load_yaml_config()
+
+    judge = config.preset_for("taskhub-review-judge")
+    prompt_paths = config.resolve_prompt_files(judge)
+    assert prompt_paths == ["./prompts/task-hub/task-hub-review-judge.md"]
+
+    prompt_path = repo_root / "prompts" / "task-hub" / "task-hub-review-judge.md"
+    assert prompt_path.exists()
+
+    prompt_text = prompt_path.read_text(encoding="utf-8")
+    # 受け入れ条件そのものの当否は judge の裁く事柄ではない旨。
+    assert "の当否は論じない" in prompt_text
+    # unconditionalBlocker が立った finding は outcome だけを無条件に repair とする旨。
+    assert "を無条件に `repair`" in prompt_text
