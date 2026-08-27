@@ -69,9 +69,6 @@ prompt_files:
   taskhub-coding-git:
     description: Cursor でも常時適用できる Task Hub git 運用の最小規範
     path: ./prompts/task-hub/task-hub-coding-git.md
-  taskhub-review-judge:
-    description: Task Hub review judge — AI review の指摘の妥当性・スコープを裁く
-    path: ./prompts/task-hub/task-hub-review-judge.md
 
 # runtime_ref で参照する。provider + model + 接続先の組に名前を付ける。
 # definition 側の provider / model が preset の同名フィールドを上書きする。
@@ -249,24 +246,6 @@ models:
       print_timeout: 5m0s
       dangerously_skip_permissions: false
       sandbox: false
-
-  # --- claude: AI review の指摘を裁く judge ---------------------------------
-  # AI review の指摘を裁く。指摘を出す reviewer とは役を分ける。
-  # 読み取り専用 — permission_mode: plan で書き込み系ツールの実行を止め、
-  # deny で Write/Edit を二重に塞ぐ。git diff 等の読み取り Bash は許可のまま。
-  taskhub-review-judge:
-    provider: claude
-    model: claude-sonnet-5
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    bare: true
-    prompt_file_refs: [taskhub-review-judge]
-    permission_mode: plan
-    deny:
-      - "Write(*)"
-      - "Edit(*)"
-      - "Bash(rm -rf*)"
 
 # ---------------------------------------------------------------------------
 # settings — provider 認証。Admin UI の Settings 画面が書き込む

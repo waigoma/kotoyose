@@ -179,20 +179,23 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
 
 
 def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
-    """review-judge preset は config.example.yml から読み込め、参照する prompt は
-    実在し、受け入れ条件の当否を論じず unconditionalBlocker を repair とする旨を含む。"""
+    """review-judge preset は config.recipes.yml (本番運用している preset の「形」を
+    version 管理する唯一の場所) から読み込め、参照する prompt は実在し、受け入れ条件の
+    当否を論じず unconditionalBlocker を repair とする旨を含む。"""
     repo_root = Path(__file__).parents[1]
-    config_path = repo_root / "config.example.yml"
+    recipes_path = repo_root / "config.recipes.yml"
+    recipes = yaml.safe_load(recipes_path.read_text())
 
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
-        config = _load_yaml_config()
+    judge = recipes["models"]["taskhub-review-judge"]
+    # 読み取り専用 — plan で書き込み系ツールの実行を止め、deny で Write/Edit を二重に塞ぐ。
+    # taskhub-reviewer-*-std/max と同じ縛り方 (git diff 等の読み取り Bash は許可のまま)。
+    assert judge["permission_mode"] == "plan"
+    assert "Write(*)" in judge["deny"]
+    assert "Edit(*)" in judge["deny"]
+    assert judge["prompt_file_refs"] == ["taskhub-review-judge"]
 
-    judge = config.preset_for("taskhub-review-judge")
-    prompt_paths = config.resolve_prompt_files(judge)
-    assert prompt_paths == ["./prompts/task-hub/task-hub-review-judge.md"]
-
-    prompt_path = repo_root / "prompts" / "task-hub" / "task-hub-review-judge.md"
+    prompt_ref = recipes["prompt_files"]["taskhub-review-judge"]
+    prompt_path = repo_root / prompt_ref["path"]
     assert prompt_path.exists()
 
     prompt_text = prompt_path.read_text(encoding="utf-8")
