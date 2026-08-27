@@ -187,11 +187,13 @@ def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
     recipes = yaml.safe_load(recipes_path.read_text())
 
     judge = recipes["models"]["taskhub-review-judge"]
-    # 読み取り専用 — permission_mode: plan がツール実行そのものを止める。deny は
-    # taskhub-reviewer-*-std/max と同じ taskhub_deny anchor をそのまま使う。
-    # 内容の一致ではなく、実際に同じ縛り (同じ anchor) を共有していることを固定する。
+    sibling = recipes["models"]["taskhub-reviewer-quality-max"]
+    # 読み取り専用 — permission_mode: plan がツール実行そのものを止める書き込みの
+    # 防壁で、deny (taskhub_deny anchor) はツール面を閉じるだけ。両方とも判定するのは
+    # 「judge が兄弟 preset と同じ縛り方をされている」ことを固定するため。
     assert judge["permission_mode"] == "plan"
-    assert judge["deny"] == recipes["models"]["taskhub-reviewer-quality-max"]["deny"]
+    assert sibling["permission_mode"] == "plan"
+    assert judge["deny"] == sibling["deny"]
     assert judge["prompt_file_refs"] == ["taskhub-review-judge"]
 
     prompt_ref = recipes["prompt_files"]["taskhub-review-judge"]
