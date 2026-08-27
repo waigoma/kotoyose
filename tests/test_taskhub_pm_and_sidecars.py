@@ -176,3 +176,32 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
     assert config.preset_for("research").allow_cwd_override is True
     consult = config.preset_for("consult")
     assert consult.codex == {"sandbox": "read-only", "timeout": 300}
+
+
+def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
+    """review-judge preset は config.recipes.yml (本番運用している preset の「形」を
+    version 管理する唯一の場所) から読み込め、参照する prompt は実在し、受け入れ条件の
+    当否を論じず unconditionalBlocker を repair とする旨を含む。"""
+    repo_root = Path(__file__).parents[1]
+    recipes_path = repo_root / "config.recipes.yml"
+    recipes = yaml.safe_load(recipes_path.read_text())
+
+    judge = recipes["models"]["taskhub-review-judge"]
+    sibling = recipes["models"]["taskhub-reviewer-quality-max"]
+    # 読み取り専用 — permission_mode: plan がツール実行そのものを止める書き込みの
+    # 防壁で、deny (taskhub_deny anchor) はツール面を閉じるだけ。両方とも判定するのは
+    # 「judge が兄弟 preset と同じ縛り方をされている」ことを固定するため。
+    assert judge["permission_mode"] == "plan"
+    assert sibling["permission_mode"] == "plan"
+    assert judge["deny"] == sibling["deny"]
+    assert judge["prompt_file_refs"] == ["taskhub-review-judge"]
+
+    prompt_ref = recipes["prompt_files"]["taskhub-review-judge"]
+    prompt_path = repo_root / prompt_ref["path"]
+    assert prompt_path.exists()
+
+    prompt_text = prompt_path.read_text(encoding="utf-8")
+    # 受け入れ条件そのものの当否は judge の裁く事柄ではない旨。
+    assert "の当否は論じない" in prompt_text
+    # unconditionalBlocker が立った finding は outcome だけを無条件に repair とする旨。
+    assert "を無条件に `repair`" in prompt_text
