@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 from collections import deque
@@ -27,6 +28,8 @@ from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _STDERR_TAIL_LINES = 80
+_STREAM_READER_LIMIT_BYTES = 4 * 1024 * 1024
+_MIN_CLI_VERSION = (1, 1, 15)
 
 
 @dataclass(slots=True)
@@ -106,40 +109,50 @@ class AntigravityRuntimeSession:
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """`agy` stream-json を OpenAI SSE / activity event へ正規化する。"""
         text = prompt_text(prompt)
-        if self.config.get("persistent", True):
-            async for item in self._stream_persistent(text):
+        iterator = (
+            self._stream_persistent(text)
+            if self.config.get("persistent", True)
+            else self._stream_one_shot(text)
+        )
+        try:
+            async for item in iterator:
                 yield item
-            return
-
-        async for item in self._stream_one_shot(text):
-            yield item
+        finally:
+            await iterator.aclose()
 
     async def _stream_persistent(
         self, prompt: str
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         async with self._turn_lock:
             proc = await self._ensure_process()
-            if proc.stdin is None or proc.stdout is None:
-                raise RuntimeError("agy stream pipes are unavailable")
-
-            prompt = self._with_preamble(prompt)
-            message = {
-                "event": "user",
-                "message": {"content": prompt},
-            }
+            completed = False
             try:
+                if proc.stdin is None or proc.stdout is None:
+                    raise RuntimeError("agy stream pipes are unavailable")
+
+                prompt = self._with_preamble(prompt)
+                message = {
+                    "event": "user",
+                    "message": {"content": prompt},
+                }
                 proc.stdin.write(
                     (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
                 )
                 await proc.stdin.drain()
+
+                async for item in self._read_turn(proc.stdout, cumulative_usage=True):
+                    yield item
+                completed = True
             except (BrokenPipeError, ConnectionResetError) as exc:
-                self.invalidated = True
                 raise RuntimeError(
                     self._process_error("agy persistent process closed before prompt")
                 ) from exc
-
-            async for item in self._read_turn(proc.stdout, cumulative_usage=True):
-                yield item
+            finally:
+                if not completed:
+                    # 中断した stream の unread result を次 turn が回答として拾わないよう、
+                    # process ごと無効化する。kill は await より先に行い、task cancellation
+                    # の最中でも stale process を確実に止める。
+                    await self._invalidate_process(proc)
 
     async def _stream_one_shot(
         self, prompt: str
@@ -150,6 +163,7 @@ class AntigravityRuntimeSession:
         if executable is None:
             raise RuntimeError("agy CLI が見つかりません。PATH に agy を追加してください")
         cmd[0] = executable
+        await _verify_cli_version(self._version_command(executable))
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -157,6 +171,7 @@ class AntigravityRuntimeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
+            limit=_STREAM_READER_LIMIT_BYTES,
         )
         assert proc.stdout is not None
         assert proc.stderr is not None
@@ -186,6 +201,7 @@ class AntigravityRuntimeSession:
         if executable is None:
             raise RuntimeError("agy CLI が見つかりません。PATH に agy を追加してください")
         cmd[0] = executable
+        await _verify_cli_version(self._version_command(executable))
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -193,6 +209,7 @@ class AntigravityRuntimeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
+            limit=_STREAM_READER_LIMIT_BYTES,
         )
         assert proc.stderr is not None
         self._stderr_tail.clear()
@@ -213,6 +230,25 @@ class AntigravityRuntimeSession:
             raise
         except Exception as exc:
             log.debug("antigravity.stderr_drain_failed", error=str(exc))
+
+    async def _invalidate_process(self, proc: asyncio.subprocess.Process) -> None:
+        """未完了 turn の process を停止し、session を再利用不可にする。"""
+        self.invalidated = True
+        if self._process is proc:
+            self._process = None
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        if self.overlay is not None:
+            self.overlay.cleanup()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        if self._stderr_task is not None:
+            if not self._stderr_task.done():
+                self._stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._stderr_task
+            self._stderr_task = None
 
     async def _read_turn(
         self,
@@ -367,6 +403,15 @@ class AntigravityRuntimeSession:
         elif self.config.get("continue"):
             cmd.append("--continue")
 
+        add_dirs = self.config.get("add_dirs") or self.config.get("add_dir") or []
+        if isinstance(add_dirs, str):
+            add_dirs = [add_dirs]
+        for directory in add_dirs:
+            if isinstance(directory, str) and directory:
+                cmd.extend(["--add-dir", directory])
+        if self.config.get("new_project"):
+            cmd.append("--new-project")
+
         if self.config.get("dangerously_skip_permissions"):
             cmd.append("--dangerously-skip-permissions")
         if self.config.get("sandbox"):
@@ -393,6 +438,11 @@ class AntigravityRuntimeSession:
     def _process_error(self, fallback: str) -> str:
         tail = "\n".join(self._stderr_tail).strip()
         return tail or fallback
+
+    def _version_command(self, executable: str) -> list[str]:
+        command = _command_parts(self.config.get("command") or "agy")
+        command[0] = executable
+        return [*command, "--version"]
 
 
 def build_antigravity_session(
@@ -466,6 +516,39 @@ def build_antigravity_session(
         system_preamble=translated.instructions,
         overlay=overlay,
     )
+
+
+async def _verify_cli_version(command: list[str]) -> None:
+    """structured stream protocol を持つ `agy` だけを起動する。"""
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=_STREAM_READER_LIMIT_BYTES,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise RuntimeError("agy --version が 5 秒以内に完了しませんでした") from None
+
+    output = (stdout + b"\n" + stderr).decode("utf-8", errors="replace")
+    version = _parse_cli_version(output)
+    if proc.returncode != 0 or version is None or version < _MIN_CLI_VERSION:
+        minimum = ".".join(str(part) for part in _MIN_CLI_VERSION)
+        detected = ".".join(str(part) for part in version) if version else "unknown"
+        raise RuntimeError(
+            f"Antigravity CLI {minimum} 以上が必要です (検出: {detected})。"
+            " `agy update` を実行してください"
+        )
+
+
+def _parse_cli_version(output: str) -> tuple[int, int, int] | None:
+    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", output)
+    return tuple(int(part) for part in match.groups()) if match else None
 
 
 def _command_parts(command: object) -> list[str]:

@@ -71,7 +71,7 @@ def test_unknown_skill_ref_is_skipped(plugin: Path):
     assert resolve_skill_fallback_texts(_config(plugin).skill_definitions, ["nope"]) == []
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("provider", ["claude", "codex", "antigravity"])
 def test_capable_providers_keep_native_injection(plugin: Path, provider: str):
     """native 注入できる provider では本文を前置しない (二重にしない)。"""
     cfg = _config(plugin)
@@ -83,7 +83,7 @@ def test_capable_providers_keep_native_injection(plugin: Path, provider: str):
     assert translated.plugin_paths == (str(plugin),)
 
 
-@pytest.mark.parametrize("provider", ["cursor", "gemini", "antigravity"])
+@pytest.mark.parametrize("provider", ["cursor", "gemini"])
 def test_incapable_providers_receive_the_text_as_prompt(plugin: Path, provider: str):
     cfg = _config(plugin)
     translated = translate_runtime_config(
@@ -286,6 +286,6 @@ def test_admin_ui_explains_the_prompt_injection_for_incapable_providers():
     """挙動が UI から読み取れること (内部で system prompt へ前置される旨)。"""
     js = _admin_js()
     assert "system prompt へ内部的に前置" in js
-    for provider in ("gemini", "antigravity"):
+    for provider in ("gemini",):
         line = next(l for l in js.splitlines() if l.strip().startswith(f"{provider}:'"))
         assert "system prompt へ前置" in line, f"{provider} の note が実態と合っていない"

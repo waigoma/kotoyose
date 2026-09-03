@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,8 @@ _PLUGIN_PREFIX = ".harness-runtime-"
 _MARKER = ".harness-generated.json"
 _GIT_EXCLUDE_RULE = "/.agents/plugins/.harness-runtime-*"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]+")
+_LEASE_LOCK = threading.Lock()
+_LEASED_WORKSPACES: set[Path] = set()
 
 # AHS / Claude の built-in tool 名から Antigravity custom-agent tool 名への
 # conservative mapping。未知の tool は勝手に広い権限へ変換せず drop する。
@@ -57,11 +60,16 @@ class AntigravityWorkspaceOverlay:
     plugin_root: Path | None = None
     _prepared: bool = False
     _owned_paths: list[Path] = field(default_factory=list)
+    _leased_workspace: Path | None = None
 
     def prepare(self) -> None:
         """必要な customization がある場合だけ一時 plugin を生成する。"""
         if self._prepared:
             return
+
+        workspace = Path(self.cwd).resolve()
+        _claim_workspace(workspace)
+        self._leased_workspace = workspace
 
         if not (
             self.translated.mcp_servers
@@ -72,7 +80,6 @@ class AntigravityWorkspaceOverlay:
             self._prepared = True
             return
 
-        workspace = Path(self.cwd).resolve()
         parent = workspace / _PLUGIN_PARENT
         parent.mkdir(parents=True, exist_ok=True)
         _ensure_git_exclude(workspace)
@@ -122,13 +129,36 @@ class AntigravityWorkspaceOverlay:
 
     def cleanup(self) -> None:
         """AHS が生成した customization だけを安全に取り除く。"""
+        failed: list[Path] = []
         for owned in reversed(self._owned_paths):
             if (owned / _MARKER).exists():
-                shutil.rmtree(owned, ignore_errors=True)
+                try:
+                    shutil.rmtree(owned)
+                except OSError as exc:
+                    failed.append(owned)
+                    log.error(
+                        "antigravity.workspace_overlay.cleanup_failed",
+                        path=str(owned),
+                        error=str(exc),
+                    )
+            elif owned.exists():
+                # 所有 marker が失われた path は削除しない。同じ workspace の lease
+                # も保持し、残存 credential を別 session へ公開しない。
+                failed.append(owned)
+
+        if failed:
+            self._owned_paths = list(reversed(failed))
+            raise RuntimeError(
+                "Antigravity resource overlay を安全に削除できませんでした。"
+                " workspace の再利用を停止します"
+            )
 
         self.plugin_root = None
         self._owned_paths.clear()
         self._prepared = False
+        if self._leased_workspace is not None:
+            _release_workspace(self._leased_workspace)
+            self._leased_workspace = None
 
     def _stage_skills(self, plugin_root: Path) -> None:
         for skill in self.translated.skills:
@@ -194,9 +224,10 @@ class AntigravityWorkspaceOverlay:
             target = parent / (
                 f"{_PLUGIN_PREFIX}native-{index}-{_safe_name(source.name)}-{uuid.uuid4().hex[:6]}"
             )
-            shutil.copytree(source, target)
-            self._write_marker(target)
+            target.mkdir(mode=0o700)
             self._owned_paths.append(target)
+            self._write_marker(target)
+            shutil.copytree(source, target, dirs_exist_ok=True)
 
     @staticmethod
     def _write_marker(root: Path) -> None:
@@ -280,6 +311,23 @@ def _translate_mcp_server(server: dict[str, Any]) -> dict[str, Any]:
 def _safe_name(value: str) -> str:
     normalized = _SAFE_NAME.sub("-", value).strip("-_")
     return normalized or "resource"
+
+
+def _claim_workspace(workspace: Path) -> None:
+    """resource overlay を同じ workspace の 1 session だけに貸し出す。"""
+    with _LEASE_LOCK:
+        if workspace in _LEASED_WORKSPACES:
+            raise RuntimeError(
+                "Antigravity resource overlay は同じ cwd で同時利用できません。"
+                " session ごとに別 worktree を指定してください"
+            )
+        _LEASED_WORKSPACES.add(workspace)
+
+
+def _release_workspace(workspace: Path) -> None:
+    """resource overlay の workspace lease を解放する。"""
+    with _LEASE_LOCK:
+        _LEASED_WORKSPACES.discard(workspace)
 
 
 def _ensure_git_exclude(workspace: Path) -> None:

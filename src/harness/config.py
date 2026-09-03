@@ -376,7 +376,7 @@ class SkillDefinition(BaseModel):
     description: str = ""
     plugin: str
     skill: str
-    # skills 非対応 provider (cursor / gemini / antigravity) へ前置する凝縮版の path。
+    # skills 非対応 provider (cursor / gemini) へ前置する凝縮版の path。
     # 未指定なら SKILL.md 本文が使われる。SKILL.md は「条件が合ったら読む」体裁で
     # 書かれており frontmatter に trigger 条件を持つため、常時前置に向く短い版を
     # 別に用意したい skill だけがここを設定する。

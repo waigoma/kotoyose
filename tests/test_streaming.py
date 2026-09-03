@@ -91,3 +91,70 @@ async def test_non_streaming_still_works():
         body = resp.json()
         assert body["object"] == "chat.completion"
         assert body["choices"][0]["message"]["content"] == "hi!"
+
+
+@pytest.mark.asyncio
+async def test_first_turn_sync_error_disconnects_uncached_client():
+    """初回応答の失敗時に、cache 未登録 runtime を残さない。"""
+    client = AsyncMock()
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch(
+            "harness.routes.chat.get_or_resume_client",
+            new=AsyncMock(return_value=(client, False)),
+        ),
+        patch(
+            "harness.routes.chat.ask_claude",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            response = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+            )
+
+    assert response.status_code == 500
+    client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_first_turn_stream_error_disconnects_uncached_client():
+    """初回 stream の失敗時も、cache 未登録 runtime を残さない。"""
+    client = AsyncMock()
+
+    async def failing_stream(_client, _prompt):
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch(
+            "harness.routes.chat.get_or_resume_client",
+            new=AsyncMock(return_value=(client, False)),
+        ),
+        patch("harness.routes.chat.stream_claude", new=failing_stream),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            response = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+    assert response.status_code == 200
+    assert "[Error: stream interrupted]" in response.text
+    client.disconnect.assert_awaited_once()

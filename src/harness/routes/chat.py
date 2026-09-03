@@ -597,6 +597,7 @@ async def chat_completions(
                     provider=provider,
                     session_identity=requested_session_identity,
                 )
+                state["session_registered"] = True
                 if lookup_key is None:
                     await backfill_conversation_key(interaction_id, storage_key)
 
@@ -612,7 +613,10 @@ async def chat_completions(
             結果、帳簿は in_progress のまま残り、SSE の終端 chunk も送られないため
             呼び出し側は自分の timeout まで待たされる。
             """
-            state = {"terminal": False}
+            state = {
+                "terminal": False,
+                "session_registered": lookup_key is not None,
+            }
             try:
                 async for piece in _sse_body(state):
                     yield piece
@@ -633,6 +637,8 @@ async def chat_completions(
                         "stream ended without a terminal status "
                         "(client disconnect or runtime cancellation)",
                     )
+                if not state["session_registered"]:
+                    await _safe_disconnect_client(client)
 
         return StreamingResponse(
             _sse(),
@@ -647,6 +653,8 @@ async def chat_completions(
     except Exception as e:
         log.error("sdk.error", error=str(e))
         await record_failed(interaction_id, str(e))
+        if lookup_key is None:
+            await _safe_disconnect_client(client)
         return JSONResponse(
             status_code=500,
             content=ErrorResponse(
@@ -792,6 +800,17 @@ async def _safe_upsert_session(
             model=model,
             error=str(e),
         )
+
+
+async def _safe_disconnect_client(client) -> None:
+    """cache 登録前の client を、元のエラーを隠さずに解放する。"""
+    disconnect = getattr(client, "disconnect", None)
+    if not callable(disconnect):
+        return
+    try:
+        await disconnect()
+    except Exception as exc:
+        log.warning("session.uncached_disconnect_failed", error=str(exc))
 
 
 def _extract_tokens(

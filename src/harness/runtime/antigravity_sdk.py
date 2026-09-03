@@ -76,81 +76,95 @@ class AntigravitySdkRuntimeSession:
         self, prompt: RuntimePrompt
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         async with self._turn_lock:
-            agent = await self._ensure_agent()
-            response = await agent.chat(prompt_text(prompt))
-
-            tool_queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
-
-            async def collect_tools() -> None:
-                try:
-                    async for call in response.tool_calls:
-                        name = getattr(call, "name", None)
-                        server_name = getattr(call, "server_name", None)
-                        payload: dict[str, Any] = {}
-                        call_id = getattr(call, "id", None)
-                        step_id = getattr(call, "step_id", None)
-                        if call_id:
-                            payload["call_id"] = str(call_id)
-                        if step_id:
-                            payload["step_id"] = str(step_id)
-                        if server_name:
-                            payload["server_name"] = str(server_name)
-                        await tool_queue.put(
-                            RuntimeEvent(
-                                kind="tool",
-                                tool_name=str(getattr(name, "value", name)) if name else None,
-                                summary="tool call",
-                                payload=payload or None,
-                            )
-                        )
-                except Exception as exc:
-                    log.debug("antigravity.sdk.tool_stream_failed", error=str(exc))
-                finally:
-                    await tool_queue.put(None)
-
-            tool_task = asyncio.create_task(collect_tools())
-            chunks: list[str] = []
             try:
-                async for token in response:
-                    while not tool_queue.empty():
-                        event = tool_queue.get_nowait()
-                        if event is not None:
-                            yield event
-                    if isinstance(token, str) and token:
-                        chunks.append(token)
-                        yield token
+                async with asyncio.timeout(_sdk_timeout(self.config)):
+                    async for item in self._stream_turn(prompt):
+                        yield item
+            except TimeoutError:
+                self.invalidated = True
+                await self.disconnect()
+                timeout = _sdk_timeout(self.config)
+                raise RuntimeError(
+                    f"antigravity SDK が {timeout:g} 秒以内に応答を完了しませんでした"
+                ) from None
+            except BaseException:
+                self.invalidated = True
+                await self.disconnect()
+                raise
 
-                # Tool calls can arrive at the same time as the final text token; wait for
-                # the filtered stream to close and drain all remaining activity events.
-                await tool_task
+    async def _stream_turn(
+        self, prompt: RuntimePrompt
+    ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        agent = await self._ensure_agent()
+        response = await agent.chat(prompt_text(prompt))
+
+        tool_queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
+
+        async def collect_tools() -> None:
+            try:
+                async for call in response.tool_calls:
+                    name = getattr(call, "name", None)
+                    server_name = getattr(call, "server_name", None)
+                    payload: dict[str, Any] = {}
+                    call_id = getattr(call, "id", None)
+                    step_id = getattr(call, "step_id", None)
+                    if call_id:
+                        payload["call_id"] = str(call_id)
+                    if step_id:
+                        payload["step_id"] = str(step_id)
+                    if server_name:
+                        payload["server_name"] = str(server_name)
+                    await tool_queue.put(
+                        RuntimeEvent(
+                            kind="tool",
+                            tool_name=str(getattr(name, "value", name)) if name else None,
+                            summary="tool call",
+                            payload=payload or None,
+                        )
+                    )
+            except Exception as exc:
+                log.debug("antigravity.sdk.tool_stream_failed", error=str(exc))
+            finally:
+                await tool_queue.put(None)
+
+        tool_task = asyncio.create_task(collect_tools())
+        chunks: list[str] = []
+        try:
+            async for token in response:
                 while not tool_queue.empty():
                     event = tool_queue.get_nowait()
                     if event is not None:
                         yield event
+                if isinstance(token, str) and token:
+                    chunks.append(token)
+                    yield token
 
-                usage = _normalize_usage(getattr(response, "usage_metadata", None))
-                yield RuntimeResult(
-                    text="".join(chunks),
-                    usage=usage,
-                    # SDK persistence has its own save/restore contract. Until AHS maps
-                    # that contract explicitly, do not claim a resumable DB session id.
-                    runtime_session_id=None,
-                    provider=self.provider,
-                )
-            except BaseException:
-                self.invalidated = True
-                cancel = getattr(response, "cancel", None)
-                if callable(cancel):
-                    with contextlib.suppress(Exception):
-                        maybe = cancel()
-                        if hasattr(maybe, "__await__"):
-                            await maybe
-                raise
-            finally:
-                if not tool_task.done():
-                    tool_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await tool_task
+            await tool_task
+            while not tool_queue.empty():
+                event = tool_queue.get_nowait()
+                if event is not None:
+                    yield event
+
+            usage = _normalize_usage(getattr(response, "usage_metadata", None))
+            yield RuntimeResult(
+                text="".join(chunks),
+                usage=usage,
+                runtime_session_id=None,
+                provider=self.provider,
+            )
+        except BaseException:
+            cancel = getattr(response, "cancel", None)
+            if callable(cancel):
+                with contextlib.suppress(Exception):
+                    maybe = cancel()
+                    if hasattr(maybe, "__await__"):
+                        await maybe
+            raise
+        finally:
+            if not tool_task.done():
+                tool_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tool_task
 
     async def _ensure_agent(self):
         if self._agent is not None:
@@ -184,6 +198,8 @@ def build_antigravity_sdk_session(
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     translated = translate_runtime_config(get_config(), preset, request_headers)
     sdk_config = dict((preset.antigravity or {}).get("sdk") or {})
+    if translated.timeout_seconds is not None and "timeout_seconds" not in sdk_config:
+        sdk_config["timeout_seconds"] = translated.timeout_seconds
 
     if session_id:
         log.warning(
@@ -194,6 +210,12 @@ def build_antigravity_sdk_session(
         log.warning(
             "antigravity.sdk.runtime_fields_unsupported",
             fields=list(translated.unsupported_fields),
+        )
+    if translated.effort is not None:
+        log.warning(
+            "antigravity.sdk.effort_unsupported",
+            effort=translated.effort,
+            hint="SDK backend は effort を公開していません。CLI backend を使用してください",
         )
 
     return AntigravitySdkRuntimeSession(
@@ -244,6 +266,10 @@ def _build_sdk_config_kwargs(
 
     if config.get("autonomous_tools") or config.get("allow_all"):
         kwargs["capabilities"] = sdk["CapabilitiesConfig"]()
+    else:
+        kwargs["capabilities"] = sdk["CapabilitiesConfig"](
+            enabled_tools=types.BuiltinTools.read_only()
+        )
     if config.get("allow_all"):
         kwargs["policies"] = [sdk["policy"].allow_all()]
 
@@ -285,7 +311,11 @@ def _build_sdk_mcp_servers(types: Any, servers: dict[str, dict]) -> list[Any]:
             if value is not None:
                 common[key] = value
 
-        if stype in ("http", "sse") or server.get("url") or server.get("serverUrl"):
+        if stype == "sse":
+            raise ValueError(
+                f"Antigravity SDK MCP '{raw_name}' は legacy SSE transport をサポートしません"
+            )
+        if stype == "http" or server.get("url") or server.get("serverUrl"):
             url = server.get("serverUrl") or server.get("url") or server.get("httpUrl")
             kwargs = {**common, "url": url}
             headers = server.get("headers")
@@ -370,3 +400,10 @@ def _sdk_safe_name(value: str) -> str:
     # practical subset, so keep one normalization rule for translated resources.
     normalized = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in value)
     return normalized.strip("-_") or "resource"
+
+
+def _sdk_timeout(config: dict[str, Any]) -> float | None:
+    value = config.get("timeout_seconds")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None

@@ -5,6 +5,8 @@ from __future__ import annotations
 from enum import Enum
 from types import SimpleNamespace
 
+import pytest
+
 from harness.runtime.antigravity_sdk import (
     _build_sdk_config_kwargs,
     _normalize_usage,
@@ -21,6 +23,10 @@ class _BuiltinTools(str, Enum):
     EDIT_FILE = "edit_file"
     SEARCH_WEB = "search_web"
     READ_URL_CONTENT = "read_url_content"
+
+    @classmethod
+    def read_only(cls):
+        return [cls.VIEW_FILE, cls.FIND_FILE, cls.SEARCH_DIR, cls.READ_URL_CONTENT]
 
 
 class _Record:
@@ -135,6 +141,28 @@ def test_sdk_api_key_env_is_resolved_without_storing_secret(tmp_path, monkeypatc
         config={"api_key_env": "TEST_GEMINI_KEY"},
     )
     assert kwargs["api_key"] == "secret-value"
+    assert kwargs["capabilities"].kwargs["enabled_tools"] == _BuiltinTools.read_only()
+
+
+def test_sdk_rejects_legacy_sse_mcp_transport(tmp_path):
+    translated = _translated(tmp_path)
+    translated.mcp_servers["remote"] = {
+        "type": "sse",
+        "url": "https://example.test/sse",
+    }
+
+    with pytest.raises(ValueError, match="legacy SSE"):
+        _build_sdk_config_kwargs(
+            sdk={
+                "types": _Types,
+                "CapabilitiesConfig": _Capabilities,
+                "policy": _Policy,
+            },
+            model=None,
+            cwd=str(tmp_path),
+            translated=translated,
+            config={},
+        )
 
 
 def test_sdk_vertex_config_does_not_require_api_key(tmp_path):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from harness.runtime.antigravity import (
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
+    _parse_cli_version,
     build_antigravity_session,
 )
 from harness.runtime.antigravity_workspace import (
@@ -37,6 +39,11 @@ def test_extracts_antigravity_result_fields():
     assert _extract_usage(payload) == {"input_tokens": 10, "output_tokens": 2}
 
 
+def test_parse_cli_version_from_current_and_invalid_output():
+    assert _parse_cli_version("agy 1.1.24") == (1, 1, 24)
+    assert _parse_cli_version("unknown") is None
+
+
 def test_build_command_for_persistent_stream_session():
     session = AntigravityRuntimeSession(
         model="gemini-3.8-flash",
@@ -47,6 +54,8 @@ def test_build_command_for_persistent_stream_session():
             "dangerously_skip_permissions": True,
             "sandbox": True,
             "agent": "coding",
+            "add_dirs": ["/tmp/shared-a", "/tmp/shared-b"],
+            "new_project": True,
         },
     )
     cmd = session._build_command(None, persistent=True)
@@ -61,6 +70,11 @@ def test_build_command_for_persistent_stream_session():
     assert "--print" not in cmd
     assert "--sandbox" in cmd
     assert "--dangerously-skip-permissions" in cmd
+    assert cmd.count("--add-dir") == 2
+    assert ["--add-dir", "/tmp/shared-a"] == cmd[
+        cmd.index("--add-dir") : cmd.index("--add-dir") + 2
+    ]
+    assert "--new-project" in cmd
 
 
 def test_build_command_for_one_shot_stream_json():
@@ -220,6 +234,13 @@ def _reader(lines: list[dict] | None = None, *, eof: bool = False) -> asyncio.St
 def patch_which(monkeypatch):
     monkeypatch.setattr("harness.runtime.antigravity.shutil.which", lambda _: "/usr/bin/agy")
 
+    async def accept_version(_command):
+        return None
+
+    monkeypatch.setattr(
+        "harness.runtime.antigravity._verify_cli_version", accept_version
+    )
+
 
 async def test_persistent_process_reused_and_usage_is_per_turn(monkeypatch, patch_which):
     stdout = _reader(
@@ -278,10 +299,12 @@ async def test_persistent_process_reused_and_usage_is_per_turn(monkeypatch, patc
     stderr = _reader()
     proc = _FakeProcess(stdout, stderr)
     calls = 0
+    create_kwargs = None
 
     async def fake_create(*args, **kwargs):
-        nonlocal calls
+        nonlocal calls, create_kwargs
         calls += 1
+        create_kwargs = kwargs
         return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
@@ -291,6 +314,7 @@ async def test_persistent_process_reused_and_usage_is_per_turn(monkeypatch, patc
     second = [item async for item in session.stream("second")]
 
     assert calls == 1
+    assert create_kwargs["limit"] > 64 * 1024
     assert json.loads(proc.stdin.writes[0])["message"]["content"] == "first"
     assert json.loads(proc.stdin.writes[1])["message"]["content"] == "second"
     tool = next(item for item in first if isinstance(item, RuntimeEvent))
@@ -354,6 +378,126 @@ async def test_idle_timeout_invalidates_session(monkeypatch, patch_which):
             pass
     assert session.invalidated is True
     await session.disconnect()
+
+
+async def test_cancelled_turn_kills_process_before_next_turn(monkeypatch, patch_which):
+    """途中で閉じた turn の残りを、次の turn の応答として再利用しない。"""
+    first_proc = _FakeProcess(
+        _reader(
+            [
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "state": "ACTIVE",
+                        "step_type": "agent_response",
+                        "text_delta": "OLD",
+                    },
+                },
+                {
+                    "event": "result",
+                    "result": {"status": "SUCCESS", "response": "OLD"},
+                },
+            ]
+        ),
+        _reader(),
+    )
+    second_proc = _FakeProcess(
+        _reader(
+            [
+                {
+                    "event": "result",
+                    "result": {"status": "SUCCESS", "response": "NEW"},
+                }
+            ]
+        ),
+        _reader(),
+    )
+    procs = iter([first_proc, second_proc])
+
+    async def fake_create(*args, **kwargs):
+        return next(procs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
+    session = AntigravityRuntimeSession(model=None, cwd="/tmp/work")
+
+    stream = session.stream("first")
+    assert await anext(stream) == "OLD"
+    await stream.aclose()
+
+    assert session.invalidated is True
+    assert first_proc.kill_called is True
+    second = [item async for item in session.stream("second")]
+    assert next(item for item in second if isinstance(item, str)) == "NEW"
+    await session.disconnect()
+
+
+def test_workspace_overlay_rejects_resource_free_session_in_same_cwd(tmp_path):
+    """resource なし session も、別 session の MCP 設定を発見できない。"""
+    translated = TranslatedRuntimeConfig(
+        instructions=None,
+        plugin_paths=(),
+        mcp_servers={
+            "memory": {"type": "http", "url": "https://example.test/mcp"}
+        },
+        skills=(),
+        agents={},
+        effort=None,
+        timeout_seconds=None,
+        unsupported_fields=(),
+    )
+    first = AntigravityWorkspaceOverlay(cwd=str(tmp_path), translated=translated)
+    empty = TranslatedRuntimeConfig(
+        instructions=None,
+        plugin_paths=(),
+        mcp_servers={},
+        skills=(),
+        agents={},
+        effort=None,
+        timeout_seconds=None,
+        unsupported_fields=(),
+    )
+    second = AntigravityWorkspaceOverlay(cwd=str(tmp_path), translated=empty)
+
+    first.prepare()
+    try:
+        with pytest.raises(RuntimeError, match="同じ cwd"):
+            second.prepare()
+    finally:
+        first.cleanup()
+
+    second.prepare()
+    second.cleanup()
+
+
+def test_native_plugin_partial_copy_is_tracked_for_cleanup(tmp_path):
+    """native plugin の copy 失敗後に discovery 対象を残さない。"""
+    source = tmp_path / "native-source"
+    source.mkdir()
+    (source / "plugin.json").write_text('{"name":"native"}', encoding="utf-8")
+    (source / "broken-link").symlink_to(source / "missing")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    translated = TranslatedRuntimeConfig(
+        instructions=None,
+        plugin_paths=(),
+        mcp_servers={},
+        skills=(),
+        agents={},
+        effort=None,
+        timeout_seconds=None,
+        unsupported_fields=(),
+    )
+    overlay = AntigravityWorkspaceOverlay(
+        cwd=str(workspace),
+        translated=translated,
+        native_plugin_paths=(str(source),),
+    )
+
+    with pytest.raises(shutil.Error):
+        overlay.prepare()
+    overlay.cleanup()
+
+    assert not list((workspace / ".agents" / "plugins").glob(".harness-runtime-*"))
 
 
 def test_build_antigravity_session_resolves_mcp_without_unsupported_warning(tmp_path, monkeypatch):
