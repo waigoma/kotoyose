@@ -18,8 +18,8 @@ from ..logging_setup import log
 
 # Skill を runtime へ native 注入できる provider。ここに無い provider では
 # skill_refs の本文を system prompt へ前置する (skill fallback)。
-# 黙って捨てると config は規範が効いているように読めてしまうため、既定で有効。
-_SKILL_CAPABLE_PROVIDERS = frozenset({"claude", "codex"})
+# Antigravity は workspace plugin overlay の .agents/plugins/*/skills へ変換する。
+_SKILL_CAPABLE_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +32,7 @@ class RuntimeSkill:
 
 @dataclass(frozen=True, slots=True)
 class TranslatedRuntimeConfig:
-    """provider 固有 SDK へ渡す前の、解決済み共通設定。"""
+    """provider 固有 SDK / CLI へ渡す前の、解決済み共通設定。"""
 
     instructions: str | None
     plugin_paths: tuple[str, ...]
@@ -69,27 +69,17 @@ def translate_runtime_config(
         handled = {name for name, _ in fallbacks}
         unhandled = [name for name in preset.skill_refs if name not in handled]
         if unhandled:
-            # 本文を解決できなかった skill。ここで黙ると、注入もされず warning にも
-            # 出ない skill が生まれる。
             log.warning(
                 "runtime.skill_fallback_unresolved",
                 provider=preset.provider,
                 skills=unhandled,
             )
 
-        # 本文を前置した skill は「落とした」ではなく「別経路で渡した」ので、
-        # 未対応リソースの warning から外す。plugin path も用済みになる。
-        # ただし 1 つの plugin は複数 skill を束ねるため、同じ plugin を指す
-        # skill_ref が 1 つでも未解決なら path は残す — 消すと、その skill が
-        # 注入もされず warning にも現れないまま失われる (inline plugins も残す)。
         def _plugin_of(name: str) -> str | None:
             definition = config.skill_definitions.get(name)
             return definition.plugin if definition else None
 
         skills = tuple(skill for skill in skills if skill.name not in handled)
-        # 値で filter すると、skill 由来と inline が同じ path のとき片方だけ
-        # 残せない。resolve_resources と同じ順序 (skill_refs 順 → inline) で
-        # 組み直す — 前置できなかった skill のぶんだけ残し、inline は必ず残す。
         plugin_paths = [
             plugin
             for name in preset.skill_refs
@@ -121,7 +111,7 @@ def apply_common_timeout(
 def _resolve_skills(
     plugin_paths: list[str], skill_filter: list[str] | str | None
 ) -> list[RuntimeSkill]:
-    """Claude plugin bundle 内の Skill を Codex 等でも使える明示参照へ変換する。"""
+    """Claude plugin bundle 内の Skill を Codex/Antigravity でも使える明示参照へ変換する。"""
     discovered: dict[str, Path] = {}
     for plugin_path in plugin_paths:
         skills_dir = Path(plugin_path) / "skills"
@@ -162,10 +152,13 @@ def _unsupported_fields(preset: ModelPreset) -> tuple[str, ...]:
             )
         )
     ):
+        # Antigravity CLI の fine-grained permission は現時点で global/project
+        # settings に保存され、per-process flag として安全に注入できない。
+        # そのため AHS deny を「強制済み」と偽らず明示的に unsupported とする。
         unsupported.append("deny")
     if preset.thinking is not None or preset.thinking_budget_tokens is not None:
         unsupported.append("thinking")
-    if preset.effort is not None and preset.provider not in ("codex", "cursor"):
+    if preset.effort is not None and preset.provider not in ("codex", "cursor", "antigravity"):
         unsupported.append("effort")
     if (
         "permission_mode" in preset.model_fields_set
