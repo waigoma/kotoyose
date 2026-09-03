@@ -22,7 +22,7 @@ const PROVIDER_CAPABILITIES={
   codex:new Set(['codex','prompt-files','mcp','skills','agents','effort','setting-sources']),
   cursor:new Set(['cursor','prompt-files','mcp','agents','tool-policy','setting-sources','effort','cursor-model-params','skills']),
   gemini:new Set(['gemini','prompt-files','skills']),
-  antigravity:new Set(['antigravity','prompt-files','skills']),
+  antigravity:new Set(['antigravity','prompt-files','mcp','skills','agents','effort']),
 };
 // Provider ごとの Prompt Files / MCP 注入の実現方法。注入経路が CLI ごとに異なる
 // (フラグ / 初回ターン前置 / 設定ファイル自動検出) ため、挙動を選択時に明示する。
@@ -31,7 +31,7 @@ const PROVIDER_NOTES={
   codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
   cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応のため、個別 Skill は本文を system prompt へ前置して届けます。',
   gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。個別 Skill は runtime へ注入できないため、本文を system prompt へ前置して届けます。',
-  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します (conversation / continue 設定時は前置なし)。MCP は CLI に注入フラグが無く未対応 — 有効なのはグローバル ~/.gemini/config/mcp_config.json のみです (CLI 1.0.0 は project ローカル設定を無視)。個別 Skill は runtime へ注入できないため、本文を system prompt へ前置して届けます。',
+  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP / Skills / Agents は session 専用の workspace plugin へ変換し、Effort は low / medium / high を CLI へ渡します。永続 stream-json には agy 1.1.15 以上が必要です。',
 };
 const FIELD_HELP={
   'NAME':'用途: リソースの参照名。既定: なし。適用: 全リソース。注意: preset の runtime_ref から参照されます。',
