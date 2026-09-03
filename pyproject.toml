@@ -15,7 +15,7 @@ dependencies = [
     "asyncpg>=0.29",
     "pyyaml>=6.0",
     "httpx>=0.28.1",
-    "cursor-sdk>=1.0.30",
+    "cursor-sdk>=1.0.31",
     "openai-codex==0.147.0",
 ]
 
