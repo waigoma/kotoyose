@@ -7,7 +7,6 @@
 どちらのパスも get_or_resume_client(lookup_key, model) に統合されている。
 """
 
-import asyncio
 import time
 import uuid
 
@@ -23,6 +22,7 @@ from ..chat_policy import (
     validate_image_input,
     validate_required_headers,
 )
+from ..chat_streaming import StreamContext, StreamingPorts, stream_chat_response
 from ..config import get_config
 from ..conversation_key import (
     derive_lookup_key,
@@ -38,9 +38,6 @@ from ..interactions import (
 )
 from ..models import (
     ChatCompletionChoice,
-    ChatCompletionChunk,
-    ChatCompletionChunkChoice,
-    ChatCompletionChunkDelta,
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionUsage,
@@ -48,12 +45,7 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
-from ..runtime.base import (
-    RuntimeEvent,
-    prompt_audit_text,
-    prompt_image_urls,
-    prompt_text,
-)
+from ..runtime.base import prompt_audit_text, prompt_image_urls, prompt_text
 from ..session import (
     SDKConnectionError,
     ask_claude,
@@ -74,15 +66,6 @@ log = structlog.get_logger()
 # インメモリ cache hit でも False になるため、この 4 値だけが使える。
 SESSION_EVENT_HEADER = "X-Session-Event"
 
-# 中断を呼び出し側へ伝える sentinel。ai-task-hub は「この文言」と
-# 「finish_reason='stop'」の組で中断と判ずる (apps/api/src/harness/client.ts)。
-# 片方でも変えると検知が黙って効かなくなるため、両経路でこの定数を使う。
-STREAM_INTERRUPTED_SENTINEL = "\n[Error: stream interrupted]"
-
-# 中断経路から帳簿を終端させる task の保持先 (GC で消えないよう参照を残す)。
-_terminal_status_tasks: set[asyncio.Task] = set()
-
-
 def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
     """Policy 違反を OpenAI 互換の 400 response へ変換する。"""
     return JSONResponse(
@@ -95,54 +78,6 @@ def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
             )
         ).model_dump(),
     )
-
-
-def _record_failed_detached(interaction_id: int | None, message: str) -> None:
-    """cancel / GeneratorExit の途中でも interaction を failed で終端させる。
-
-    idle timeout は runtime の `asyncio.timeout` による task cancel として届く。
-    `CancelledError` と `GeneratorExit` は `BaseException` 由来なので
-    `except Exception` を通り抜け、record_failed に到達しないまま応答生成器が
-    終わっていた。結果として interaction は in_progress のまま残り続け、
-    「動いているのか死んだのか」を帳簿から判別できなくなる。
-
-    `finally` の中で直に await しないのは、cancel 中の await は自身も即座に
-    cancel され書き込みが落ちるためである。呼び出し側の cancel から切り離す。
-    """
-    if interaction_id is None:
-        return
-    task = asyncio.create_task(record_failed(interaction_id, message))
-    _terminal_status_tasks.add(task)
-
-    def _finished(done: asyncio.Task) -> None:
-        _terminal_status_tasks.discard(done)
-        if not done.cancelled():
-            done.exception()
-
-    task.add_done_callback(_finished)
-
-
-def _interrupted_tail(chunk_id: str, created: int, model: str) -> list[str]:
-    """中断を呼び出し側へ伝える終端 chunk と `[DONE]` を組み立てる。
-
-    正常系と同じ形で stream を閉じることが要点である。閉じないと呼び出し側は
-    「まだ来るかもしれない」と解して自分の timeout まで待つ。ai-task-hub の
-    既定は 50 分であり、AHS の idle timeout (10 分) との差がそのまま空費になる。
-    """
-    err_chunk = ChatCompletionChunk(
-        id=chunk_id,
-        created=created,
-        model=model,
-        choices=[
-            ChatCompletionChunkChoice(
-                delta=ChatCompletionChunkDelta(content=STREAM_INTERRUPTED_SENTINEL),
-                finish_reason="stop",
-            )
-        ],
-    )
-    return [f"data: {err_chunk.model_dump_json()}\n\n", "data: [DONE]\n\n"]
-
-
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
@@ -329,154 +264,33 @@ async def chat_completions(
 
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:
-        chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-        created = int(time.time())
-        event_queue = start_event_writer(interaction_id)
-
-        async def _sse_body(state: dict):
-            first = ChatCompletionChunk(
-                id=chunk_id,
-                created=created,
-                model=req.model,
-                choices=[
-                    ChatCompletionChunkChoice(
-                        delta=ChatCompletionChunkDelta(role="assistant")
-                    )
-                ],
-            )
-            yield f"data: {first.model_dump_json()}\n\n"
-
-            full: list[str] = []
-            usage: dict | None = None
-            runtime_session_id: str | None = None
-            runtime_error_emitted = False
-            try:
-                async for item in stream_claude(client, latest_prompt):
-                    if isinstance(item, tuple):
-                        _, usage, runtime_session_id = item
-                        continue
-                    if isinstance(item, RuntimeEvent):
-                        runtime_error_emitted = runtime_error_emitted or item.kind == "error"
-                        event_queue.put_nowait(item)
-                        continue
-                    text = item
-                    full.append(text)
-                    chunk = ChatCompletionChunk(
-                        id=chunk_id,
-                        created=created,
-                        model=req.model,
-                        choices=[
-                            ChatCompletionChunkChoice(
-                                delta=ChatCompletionChunkDelta(content=text)
-                            )
-                        ],
-                    )
-                    yield f"data: {chunk.model_dump_json()}\n\n"
-            except Exception as e:
-                log.error("sdk.error", error=str(e))
-                if not runtime_error_emitted:
-                    event_queue.put_nowait(RuntimeEvent(kind="error", summary=str(e)[:500]))
-                await record_failed(interaction_id, str(e))
-                state["terminal"] = True
-                for piece in _interrupted_tail(chunk_id, created, req.model):
-                    yield piece
-                return
-            finally:
-                event_queue.put_nowait(None)
-
-            final = ChatCompletionChunk(
-                id=chunk_id,
-                created=created,
-                model=req.model,
-                choices=[
-                    ChatCompletionChunkChoice(
-                        delta=ChatCompletionChunkDelta(),
-                        finish_reason="stop",
-                    )
-                ],
-            )
-            yield f"data: {final.model_dump_json()}\n\n"
-            yield "data: [DONE]\n\n"
-
-            answer = "".join(full)
-            tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_text, answer)
-            claude_session_id = runtime_session_id if provider == "claude" else None
-            await record_completed(
-                interaction_id=interaction_id,
-                response=answer,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                tokens_source=tokens_source,
-                session_event=session_event,
-                claude_session_id=claude_session_id,
-                provider=provider,
-                runtime_session_id=runtime_session_id,
-            )
-            if x_conversation_key and runtime_session_id:
-                await _safe_upsert_session(
-                    x_conversation_key,
-                    runtime_session_id,
-                    req.model,
-                    provider=provider,
-                    runtime_session_id=runtime_session_id,
-                    session_identity=requested_session_identity[2],
-                )
-            if not x_conversation_key:
-                storage_key = await _rotate_hash_key(
-                    lookup_key,
-                    req.messages,
-                    answer,
-                    req.model,
-                    runtime_session_id,
-                    client,
-                    provider=provider,
-                    session_identity=requested_session_identity,
-                )
-                state["session_registered"] = True
-                if lookup_key is None:
-                    await backfill_conversation_key(interaction_id, storage_key)
-
-            log.info("response.completed", answer_length=len(answer), streamed=True)
-            state["terminal"] = True
-
-        async def _sse():
-            """生成器の終わり方に関わらず、interaction を必ず終端させる薄い覆い。
-
-            `_sse_body` の失敗記録は `except Exception` の中にしかない。client 切断や
-            runtime の idle timeout は `CancelledError` / `GeneratorExit` として届き、
-            それらは `BaseException` 由来なのでその except を通り抜けてしまう。
-            結果、帳簿は in_progress のまま残り、SSE の終端 chunk も送られないため
-            呼び出し側は自分の timeout まで待たされる。
-            """
-            state = {
-                "terminal": False,
-                "session_registered": lookup_key is not None,
-            }
-            try:
-                async for piece in _sse_body(state):
-                    yield piece
-            except GeneratorExit:
-                # client が去った後。async generator は yield を禁じられているし、
-                # そもそも合図を送る相手がいない。帳簿の終端は finally が行う。
-                raise
-            except BaseException:
-                # runtime 側の cancel (idle timeout 等)。client はまだ待っているので、
-                # 正常系と同じ形で stream を閉じ、「中断された」と判る合図を送る。
-                for piece in _interrupted_tail(chunk_id, created, req.model):
-                    yield piece
-                raise
-            finally:
-                if not state["terminal"]:
-                    _record_failed_detached(
-                        interaction_id,
-                        "stream ended without a terminal status "
-                        "(client disconnect or runtime cancellation)",
-                    )
-                if not state["session_registered"]:
-                    await _safe_disconnect_client(client)
-
         return StreamingResponse(
-            _sse(),
+            stream_chat_response(
+                StreamContext(
+                    client=client,
+                    prompt=latest_prompt,
+                    latest_text=latest_text,
+                    messages=req.messages,
+                    model=req.model,
+                    provider=provider,
+                    interaction_id=interaction_id,
+                    session_event=session_event,
+                    conversation_key=x_conversation_key,
+                    lookup_key=lookup_key,
+                    session_identity=requested_session_identity,
+                ),
+                StreamingPorts(
+                    stream_runtime=stream_claude,
+                    start_event_writer=start_event_writer,
+                    record_completed=record_completed,
+                    record_failed=record_failed,
+                    backfill_conversation_key=backfill_conversation_key,
+                    rotate_hash_key=_rotate_hash_key,
+                    upsert_session=_safe_upsert_session,
+                    disconnect_client=_safe_disconnect_client,
+                    extract_tokens=_extract_tokens,
+                ),
+            ),
             media_type="text/event-stream",
             headers={SESSION_EVENT_HEADER: session_event},
         )

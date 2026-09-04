@@ -215,3 +215,4 @@ vision: |
 
 - [x] chat policy と activity service を router から分離 ✅ 2026-09-04
 - [x] Claude OAuth / SDK option adapter を config schema から分離 ✅ 2026-09-04
+- [x] streaming 状態機械を chat router から分離 ✅ 2026-09-04
