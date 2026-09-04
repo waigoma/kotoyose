@@ -16,6 +16,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import start_event_writer, stream_activity
 from ..auth import require_api_key
+from ..chat_completion import (
+    CompletionPorts,
+    TurnContext,
+    finalize_chat_turn,
+)
 from ..chat_policy import (
     ChatPolicyViolation,
     validate_cwd,
@@ -262,33 +267,40 @@ async def chat_completions(
     # Response を直接返す streaming / エラーパスには個別に headers= を渡す。
     response.headers[SESSION_EVENT_HEADER] = session_event
 
+    turn_context = TurnContext(
+        client=client,
+        latest_text=latest_text,
+        messages=req.messages,
+        model=req.model,
+        provider=provider,
+        interaction_id=interaction_id,
+        session_event=session_event,
+        conversation_key=x_conversation_key,
+        lookup_key=lookup_key,
+        session_identity=requested_session_identity,
+    )
+    completion_ports = CompletionPorts(
+        record_completed=record_completed,
+        backfill_conversation_key=backfill_conversation_key,
+        rotate_hash_key=_rotate_hash_key,
+        upsert_session=_safe_upsert_session,
+        extract_tokens=_extract_tokens,
+    )
+
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:
         return StreamingResponse(
             stream_chat_response(
                 StreamContext(
-                    client=client,
+                    turn=turn_context,
                     prompt=latest_prompt,
-                    latest_text=latest_text,
-                    messages=req.messages,
-                    model=req.model,
-                    provider=provider,
-                    interaction_id=interaction_id,
-                    session_event=session_event,
-                    conversation_key=x_conversation_key,
-                    lookup_key=lookup_key,
-                    session_identity=requested_session_identity,
                 ),
                 StreamingPorts(
                     stream_runtime=stream_claude,
                     start_event_writer=start_event_writer,
-                    record_completed=record_completed,
                     record_failed=record_failed,
-                    backfill_conversation_key=backfill_conversation_key,
-                    rotate_hash_key=_rotate_hash_key,
-                    upsert_session=_safe_upsert_session,
                     disconnect_client=_safe_disconnect_client,
-                    extract_tokens=_extract_tokens,
+                    completion=completion_ports,
                 ),
             ),
             media_type="text/event-stream",
@@ -316,45 +328,13 @@ async def chat_completions(
             headers={SESSION_EVENT_HEADER: session_event},
         )
 
-    tokens_in, tokens_out, tokens_source = _extract_tokens(usage, latest_text, answer)
-    claude_session_id = runtime_session_id if provider == "claude" else None
-    await record_completed(
-        interaction_id=interaction_id,
-        response=answer,
-        tokens_in=tokens_in,
-        tokens_out=tokens_out,
-        tokens_source=tokens_source,
-        session_event=session_event,
-        claude_session_id=claude_session_id,
-        provider=provider,
+    completion = await finalize_chat_turn(
+        turn_context,
+        completion_ports,
+        answer=answer,
+        usage=usage,
         runtime_session_id=runtime_session_id,
     )
-
-    # v1: セッション DB を provider 固有 session id で更新
-    if x_conversation_key and runtime_session_id:
-        await _safe_upsert_session(
-            x_conversation_key,
-            runtime_session_id,
-            req.model,
-            provider=provider,
-            runtime_session_id=runtime_session_id,
-            session_identity=requested_session_identity[2],
-        )
-
-    # v2 ハッシュパス: キー回転
-    if not x_conversation_key:
-        storage_key = await _rotate_hash_key(
-            lookup_key,
-            req.messages,
-            answer,
-            req.model,
-            runtime_session_id,
-            client,
-            provider=provider,
-            session_identity=requested_session_identity,
-        )
-        if lookup_key is None:
-            await backfill_conversation_key(interaction_id, storage_key)
 
     log.info("response.completed", answer_length=len(answer), streamed=False)
 
@@ -367,7 +347,11 @@ async def chat_completions(
                 message=ChatMessage(role="assistant", content=answer),
             )
         ],
-        usage=_build_response_usage(usage, tokens_in, tokens_out),
+        usage=_build_response_usage(
+            usage,
+            completion.tokens_in,
+            completion.tokens_out,
+        ),
     )
 
 

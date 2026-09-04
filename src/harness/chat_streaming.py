@@ -10,11 +10,11 @@ from dataclasses import dataclass
 
 import structlog
 
+from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn
 from .models import (
     ChatCompletionChunk,
     ChatCompletionChunkChoice,
     ChatCompletionChunkDelta,
-    ChatMessage,
 )
 from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeSession
 
@@ -31,17 +31,8 @@ RuntimeStreamItem = str | RuntimeEvent | tuple[None, dict | None, str | None]
 class StreamContext:
     """1 回の streaming chat 実行に必要な解決済み context。"""
 
-    client: RuntimeSession
+    turn: TurnContext
     prompt: RuntimePrompt
-    latest_text: str
-    messages: list[ChatMessage]
-    model: str
-    provider: str
-    interaction_id: int | None
-    session_event: str
-    conversation_key: str | None
-    lookup_key: str | None
-    session_identity: tuple[str, str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,15 +45,9 @@ class StreamingPorts:
     start_event_writer: Callable[
         [int | None], asyncio.Queue[RuntimeEvent | None]
     ]
-    record_completed: Callable[..., Awaitable[object]]
     record_failed: Callable[[int | None, str], Awaitable[object]]
-    backfill_conversation_key: Callable[[int | None, str], Awaitable[object]]
-    rotate_hash_key: Callable[..., Awaitable[str]]
-    upsert_session: Callable[..., Awaitable[object]]
     disconnect_client: Callable[[RuntimeSession], Awaitable[object]]
-    extract_tokens: Callable[
-        [dict | None, str, str], tuple[int, int, str]
-    ]
+    completion: CompletionPorts
 
 
 @dataclass(slots=True)
@@ -123,13 +108,13 @@ def stream_chat_response(
     """
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())
-    event_queue = ports.start_event_writer(context.interaction_id)
+    event_queue = ports.start_event_writer(context.turn.interaction_id)
 
     async def body(state: _StreamState) -> AsyncIterator[str]:
         first = ChatCompletionChunk(
             id=chunk_id,
             created=created,
-            model=context.model,
+            model=context.turn.model,
             choices=[
                 ChatCompletionChunkChoice(
                     delta=ChatCompletionChunkDelta(role="assistant")
@@ -143,7 +128,7 @@ def stream_chat_response(
         runtime_session_id: str | None = None
         runtime_error_emitted = False
         try:
-            async for item in ports.stream_runtime(context.client, context.prompt):
+            async for item in ports.stream_runtime(context.turn.client, context.prompt):
                 if isinstance(item, tuple):
                     _, usage, runtime_session_id = item
                     continue
@@ -157,7 +142,7 @@ def stream_chat_response(
                 chunk = ChatCompletionChunk(
                     id=chunk_id,
                     created=created,
-                    model=context.model,
+                    model=context.turn.model,
                     choices=[
                         ChatCompletionChunkChoice(
                             delta=ChatCompletionChunkDelta(content=item)
@@ -171,9 +156,9 @@ def stream_chat_response(
                 event_queue.put_nowait(
                     RuntimeEvent(kind="error", summary=str(exc)[:500])
                 )
-            await ports.record_failed(context.interaction_id, str(exc))
+            await ports.record_failed(context.turn.interaction_id, str(exc))
             state.terminal = True
-            for piece in _interrupted_tail(chunk_id, created, context.model):
+            for piece in _interrupted_tail(chunk_id, created, context.turn.model):
                 yield piece
             return
         finally:
@@ -182,7 +167,7 @@ def stream_chat_response(
         final = ChatCompletionChunk(
             id=chunk_id,
             created=created,
-            model=context.model,
+            model=context.turn.model,
             choices=[
                 ChatCompletionChunkChoice(
                     delta=ChatCompletionChunkDelta(),
@@ -194,56 +179,22 @@ def stream_chat_response(
         yield "data: [DONE]\n\n"
 
         answer = "".join(full)
-        tokens_in, tokens_out, tokens_source = ports.extract_tokens(
-            usage,
-            context.latest_text,
-            answer,
-        )
-        await ports.record_completed(
-            interaction_id=context.interaction_id,
-            response=answer,
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
-            tokens_source=tokens_source,
-            session_event=context.session_event,
-            claude_session_id=(
-                runtime_session_id if context.provider == "claude" else None
-            ),
-            provider=context.provider,
+        completion = await finalize_chat_turn(
+            context.turn,
+            ports.completion,
+            answer=answer,
+            usage=usage,
             runtime_session_id=runtime_session_id,
         )
-        if context.conversation_key and runtime_session_id:
-            await ports.upsert_session(
-                context.conversation_key,
-                runtime_session_id,
-                context.model,
-                provider=context.provider,
-                runtime_session_id=runtime_session_id,
-                session_identity=context.session_identity[2],
-            )
-        if not context.conversation_key:
-            storage_key = await ports.rotate_hash_key(
-                context.lookup_key,
-                context.messages,
-                answer,
-                context.model,
-                runtime_session_id,
-                context.client,
-                provider=context.provider,
-                session_identity=context.session_identity,
-            )
-            state.session_registered = True
-            if context.lookup_key is None:
-                await ports.backfill_conversation_key(
-                    context.interaction_id,
-                    storage_key,
-                )
+        state.session_registered = completion.session_registered
 
         log.info("response.completed", answer_length=len(answer), streamed=True)
         state.terminal = True
 
     async def guarded_body() -> AsyncIterator[str]:
-        state = _StreamState(session_registered=context.lookup_key is not None)
+        state = _StreamState(
+            session_registered=context.turn.lookup_key is not None
+        )
         try:
             async for piece in body(state):
                 yield piece
@@ -252,18 +203,18 @@ def stream_chat_response(
             raise
         except BaseException:
             # Runtime cancellation では caller が待ち続けないよう終端 SSE を試みる。
-            for piece in _interrupted_tail(chunk_id, created, context.model):
+            for piece in _interrupted_tail(chunk_id, created, context.turn.model):
                 yield piece
             raise
         finally:
             if not state.terminal:
                 _record_failed_detached(
                     ports,
-                    context.interaction_id,
+                    context.turn.interaction_id,
                     "stream ended without a terminal status "
                     "(client disconnect or runtime cancellation)",
                 )
             if not state.session_registered:
-                await ports.disconnect_client(context.client)
+                await ports.disconnect_client(context.turn.client)
 
     return guarded_body()
