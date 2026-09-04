@@ -24,10 +24,11 @@ from ..chat_completion import (
 from ..chat_policy import (
     ChatPolicyViolation,
     validate_cwd,
-    validate_image_input,
     validate_required_headers,
 )
+from ..chat_request import RequestPreparationPorts, prepare_chat_request
 from ..chat_session import (
+    is_session_cache_hit,
     rotate_hash_key as _rotate_hash_key,
     safe_disconnect_client as _safe_disconnect_client,
     safe_upsert_session as _safe_upsert_session,
@@ -38,7 +39,6 @@ from ..chat_usage import (
     extract_tokens as _extract_tokens,
 )
 from ..config import get_config
-from ..conversation_key import derive_lookup_key
 from ..interactions import (
     backfill_conversation_key,
     get_interaction_for_conversation,
@@ -54,14 +54,12 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
-from ..runtime.base import prompt_audit_text, prompt_image_urls, prompt_text
+from ..runtime.base import prompt_audit_text
 from ..session import (
     SDKConnectionError,
+    _cache_identity,
     ask_claude,
     get_or_resume_client,
-    _cache_identity,
-    session_cache_identities,
-    sessions,
     stream_claude,
 )
 
@@ -170,32 +168,22 @@ async def chat_completions(
         stream=req.stream,
     )
 
-    user_messages = [m for m in req.messages if m.role == "user"]
-    if not user_messages:
-        return _invalid_request_error("no user message found in messages[]", request_id)
-
-    latest_prompt = user_messages[-1].runtime_prompt()
-    latest_text = prompt_text(latest_prompt)
-    request_image_urls = [
-        url
-        for message in req.messages
-        for url in prompt_image_urls(message.runtime_prompt())
-    ]
     try:
-        validate_image_input(provider, request_image_urls)
+        prepared = prepare_chat_request(
+            req,
+            request.headers,
+            preset,
+            RequestPreparationPorts(
+                resolve_session_identity=_cache_identity,
+                is_cache_hit=is_session_cache_hit,
+            ),
+            conversation_key=x_conversation_key,
+        )
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
 
-    # lookup_key は record_received より前に計算する。
-    # OW (x_conversation_key=None) でも 2 ターン目以降は hash key が record_received に渡る。
-    # cache_hit 判定はセッション取得 *前* に行う必要がある
-    # (get_or_resume_client が常に sessions に追加するため)
-    if x_conversation_key:
-        lookup_key: str | None = x_conversation_key
-    else:
-        lookup_key = derive_lookup_key(req.messages)
-
-    effective_conv_key = x_conversation_key or lookup_key  # OW 1 ターン目のみ None
+    latest_prompt = prepared.prompt
+    lookup_key = prepared.lookup_key
 
     log.debug(
         "session.lookup",
@@ -204,28 +192,14 @@ async def chat_completions(
         history_count=len(req.messages) - 1 if len(req.messages) > 1 else 0,
         first_msg_preview=req.messages[0].text_content()[:80] if req.messages else "",
     )
-    requested_session_identity = _cache_identity(
-        provider,
-        req.model,
-        preset.model,
-        preset.required_request_headers,
-        dict(request.headers),
-    )
-    cached_client = sessions.get(lookup_key) if lookup_key else None
-    cache_hit = (
-        cached_client is not None
-        and session_cache_identities.get(lookup_key) == requested_session_identity
-        and getattr(cached_client, "invalidated", False) is not True
-    )
-
     # interactions 記録: 受付時 INSERT
     interaction_id = await record_received(
         request_id=request_id,
-        conversation_key=effective_conv_key,
+        conversation_key=prepared.effective_conversation_key,
         provider=provider,
         model=req.model,
         source=request.headers.get("x-memory-source"),
-        prompt=prompt_audit_text(latest_prompt),
+        prompt=prompt_audit_text(prepared.prompt),
         streamed=req.stream,
     )
 
@@ -256,7 +230,7 @@ async def chat_completions(
 
     # session_event の 4 値: cache_hit / resumed / created / first
     # session_store 導入で "replayed" は廃止 (replay_messages を削除したため)
-    if cache_hit:
+    if prepared.cache_hit:
         session_event = "cache_hit"
     elif lookup_key is None:
         session_event = "first"
@@ -272,7 +246,7 @@ async def chat_completions(
 
     turn_context = TurnContext(
         client=client,
-        latest_text=latest_text,
+        latest_text=prepared.latest_text,
         messages=req.messages,
         model=req.model,
         provider=provider,
@@ -280,7 +254,7 @@ async def chat_completions(
         session_event=session_event,
         conversation_key=x_conversation_key,
         lookup_key=lookup_key,
-        session_identity=requested_session_identity,
+        session_identity=prepared.session_identity,
     )
     completion_ports = CompletionPorts(
         record_completed=record_completed,

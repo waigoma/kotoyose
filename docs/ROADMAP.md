@@ -218,3 +218,4 @@ vision: |
 - [x] streaming 状態機械を chat router から分離 ✅ 2026-09-04
 - [x] completion 永続化を同期 / streaming 共通 use case へ統合 ✅ 2026-09-04
 - [x] session lifecycle と usage 変換を chat router から分離 ✅ 2026-09-04
+- [x] prompt / lookup / cache preparation を chat router から分離 ✅ 2026-09-04

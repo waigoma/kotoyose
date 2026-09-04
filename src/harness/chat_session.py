@@ -16,6 +16,27 @@ from .session import session_cache_identities, session_last_used, sessions
 log = structlog.get_logger()
 
 
+def is_session_cache_hit(
+    lookup_key: str | None,
+    requested_identity: tuple[str, str, str],
+) -> bool:
+    """Lookup key の session が同じ権限境界で再利用可能か判定する。
+
+    Args:
+        lookup_key: Conversation key または履歴 hash。初回は None。
+        requested_identity: Provider、preset、認証境界を含む identity。
+
+    Returns:
+        In-memory session が存在し、identity 一致かつ有効なら True。
+    """
+    cached_client = sessions.get(lookup_key) if lookup_key else None
+    return (
+        cached_client is not None
+        and session_cache_identities.get(lookup_key) == requested_identity
+        and getattr(cached_client, "invalidated", False) is not True
+    )
+
+
 async def rotate_hash_key(
     lookup_key: str | None,
     messages: list[ChatMessage],
@@ -117,4 +138,3 @@ async def safe_disconnect_client(client: RuntimeSession) -> None:
         await disconnect()
     except Exception as exc:
         log.warning("session.uncached_disconnect_failed", error=str(exc))
-

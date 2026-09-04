@@ -1,6 +1,7 @@
 """Chat streaming application service の単体テスト。"""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -44,6 +45,14 @@ def _ports(stream_runtime) -> StreamingPorts:
     )
 
 
+def _uncached_context() -> StreamContext:
+    context = _context()
+    return replace(
+        context,
+        turn=replace(context.turn, conversation_key=None, lookup_key=None),
+    )
+
+
 @pytest.mark.asyncio
 async def test_stream_chat_response_completes_ledger_and_session():
     """正常 stream は終端 chunk 後に interaction と固定 session を確定する。"""
@@ -80,4 +89,59 @@ async def test_stream_chat_response_converts_runtime_error_to_terminal_sse():
     assert any("stream interrupted" in chunk for chunk in chunks)
     assert chunks[-1] == "data: [DONE]\n\n"
     ports.record_failed.assert_awaited_once_with(7, "provider down")
+    ports.completion.record_completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_response_records_cancelled_runtime_detached():
+    """Runtime cancellation でも interaction を failed にし client を解放する。"""
+    failure_recorded = asyncio.Event()
+
+    async def stream_runtime(client, prompt):
+        yield "partial"
+        raise asyncio.CancelledError
+
+    async def record_failed(interaction_id, message):
+        failure_recorded.set()
+
+    ports = replace(
+        _ports(stream_runtime),
+        record_failed=record_failed,
+    )
+    chunks: list[str] = []
+
+    with pytest.raises(asyncio.CancelledError):
+        async for chunk in stream_chat_response(_uncached_context(), ports):
+            chunks.append(chunk)
+
+    await asyncio.wait_for(failure_recorded.wait(), timeout=1)
+    assert any("stream interrupted" in chunk for chunk in chunks)
+    assert chunks[-1] == "data: [DONE]\n\n"
+    ports.disconnect_client.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_response_records_generator_close_detached():
+    """Client disconnect による generator close でも帳簿と client を片付ける。"""
+    failure_recorded = asyncio.Event()
+
+    async def stream_runtime(client, prompt):
+        yield "partial"
+        await asyncio.Event().wait()
+
+    async def record_failed(interaction_id, message):
+        failure_recorded.set()
+
+    ports = replace(
+        _ports(stream_runtime),
+        record_failed=record_failed,
+    )
+    iterator = stream_chat_response(_uncached_context(), ports)
+
+    await anext(iterator)
+    await anext(iterator)
+    await iterator.aclose()
+
+    await asyncio.wait_for(failure_recorded.wait(), timeout=1)
+    ports.disconnect_client.assert_awaited_once()
     ports.completion.record_completed.assert_not_awaited()
