@@ -12,6 +12,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from ..activity import public_activity_data, stream_activity
 from ..auth import require_basic_auth
 from ..interactions import (
     compute_stats,
@@ -21,7 +22,6 @@ from ..interactions import (
     list_interactions,
     list_sessions,
 )
-from .chat import _activity_data, _activity_stream
 
 log = structlog.get_logger()
 
@@ -75,7 +75,7 @@ async def get_interaction_events(
     if await get_interaction(interaction_id) is None:
         raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
     rows = await list_interaction_events(interaction_id, after_seq=after_seq)
-    return {"items": [_activity_data(row) for row in rows]}
+    return {"items": [public_activity_data(row) for row in rows]}
 
 
 @router.get("/interactions/{interaction_id}/events/stream")
@@ -88,7 +88,7 @@ async def stream_interaction_events(
     if interaction is None:
         raise HTTPException(status_code=404, detail=f"interaction {interaction_id} not found")
     return StreamingResponse(
-        _activity_stream(
+        stream_activity(
             interaction_id,
             after_seq,
             live=interaction.get("status") == "in_progress",

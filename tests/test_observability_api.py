@@ -108,7 +108,7 @@ def test_admin_interaction_events_stream_is_sse():
             new=AsyncMock(side_effect=[{"id": 7}, {"id": 7, "status": "completed"}, {"id": 7, "status": "completed"}]),
         ),
         patch(
-            "harness.routes.chat.list_interaction_events",
+            "harness.activity.list_interaction_events",
             new=AsyncMock(side_effect=[rows, [], []]),
         ),
     ):
@@ -135,11 +135,11 @@ def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
             new=AsyncMock(return_value={"id": 12, "status": "completed"}),
         ) as target,
         patch(
-            "harness.routes.chat.list_interaction_events",
+            "harness.activity.list_interaction_events",
             new=AsyncMock(side_effect=[rows, [], []]),
         ) as list_events,
         patch(
-            "harness.routes.chat.get_interaction",
+            "harness.activity.get_interaction",
             new=AsyncMock(return_value={"id": 12, "status": "completed"}),
         ),
     ):

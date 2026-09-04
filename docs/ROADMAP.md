@@ -210,3 +210,7 @@ vision: |
 - [x] Recent Requests / 詳細画面へ E2E output tok/s を表示 ✅ 2026-08-18
 - [x] Codex RuntimeEvent payload の JSON 正規化と Timeline 保存修復 ✅ 2026-08-18
 - [x] 境界値・回帰テストと live ログ表示の検証 ✅ 2026-08-18
+
+## Phase 18: Clean Architecture 監査と責務分離
+
+- [x] chat policy と activity service を router から分離 ✅ 2026-09-04

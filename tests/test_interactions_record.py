@@ -240,8 +240,8 @@ async def test_chat_streaming_records_interaction_on_completion():
 @pytest.mark.asyncio
 async def test_event_db_failure_does_not_interrupt_streaming_response():
     """activity event の DB 書込み失敗時も本文と [DONE] まで返す。"""
+    from harness import activity
     from harness.app import app
-    from harness.routes import chat
 
     async def fake_stream(client, prompt):
         yield RuntimeEvent(kind="tool_use", tool_name="Bash", summary="pytest")
@@ -253,7 +253,7 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
         patch("harness.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(AsyncMock(), False))),
         patch("harness.routes.chat.stream_claude", new=fake_stream),
         patch("harness.routes.chat.record_received", new=AsyncMock(return_value=88)),
-        patch("harness.routes.chat.record_event", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        patch("harness.activity.record_event", new=AsyncMock(side_effect=RuntimeError("db down"))),
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
@@ -265,8 +265,8 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
                     "stream": True,
                 },
             )
-        if chat._event_writer_tasks:
-            await asyncio.gather(*chat._event_writer_tasks, return_exceptions=True)
+        if activity._event_writer_tasks:
+            await asyncio.gather(*activity._event_writer_tasks, return_exceptions=True)
 
     assert resp.status_code == 200
     assert '"content":"done"' in resp.text
@@ -276,19 +276,19 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
 @pytest.mark.asyncio
 async def test_event_writer_caps_interaction_at_5000_with_final_error():
     """5,000 件目を打切り error とし、それ以降は保存しない。"""
-    from harness.routes import chat
+    from harness import activity
 
     saved = []
 
     async def fake_record(*args):
         saved.append(args)
 
-    with patch("harness.routes.chat.record_event", new=fake_record):
-        queue = chat._start_event_writer(99)
+    with patch("harness.activity.record_event", new=fake_record):
+        queue = activity.start_event_writer(99)
         for index in range(5002):
             queue.put_nowait(RuntimeEvent(kind="text", summary=str(index)))
         queue.put_nowait(None)
-        await asyncio.gather(*list(chat._event_writer_tasks))
+        await asyncio.gather(*list(activity._event_writer_tasks))
 
     assert len(saved) == 5000
     assert saved[-1][1] == 4999

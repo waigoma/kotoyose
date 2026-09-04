@@ -8,8 +8,6 @@
 """
 
 import asyncio
-import json
-import os
 import time
 import uuid
 
@@ -17,7 +15,14 @@ import structlog
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ..activity import start_event_writer, stream_activity
 from ..auth import require_api_key
+from ..chat_policy import (
+    ChatPolicyViolation,
+    validate_cwd,
+    validate_image_input,
+    validate_required_headers,
+)
 from ..config import get_config
 from ..conversation_key import (
     derive_lookup_key,
@@ -26,11 +31,8 @@ from ..conversation_key import (
 from ..db import upsert_session
 from ..interactions import (
     backfill_conversation_key,
-    get_interaction,
     get_interaction_for_conversation,
-    list_interaction_events,
     record_completed,
-    record_event,
     record_failed,
     record_received,
 )
@@ -77,10 +79,22 @@ SESSION_EVENT_HEADER = "X-Session-Event"
 # 片方でも変えると検知が黙って効かなくなるため、両経路でこの定数を使う。
 STREAM_INTERRUPTED_SENTINEL = "\n[Error: stream interrupted]"
 
-_EVENT_LIMIT = 5000
-_event_writer_tasks: set[asyncio.Task] = set()
 # 中断経路から帳簿を終端させる task の保持先 (GC で消えないよう参照を残す)。
 _terminal_status_tasks: set[asyncio.Task] = set()
+
+
+def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
+    """Policy 違反を OpenAI 互換の 400 response へ変換する。"""
+    return JSONResponse(
+        status_code=400,
+        content=ErrorResponse(
+            error=ErrorDetail(
+                message=message,
+                type="invalid_request_error",
+                request_id=request_id,
+            )
+        ).model_dump(),
+    )
 
 
 def _record_failed_detached(interaction_id: int | None, message: str) -> None:
@@ -129,83 +143,6 @@ def _interrupted_tail(chunk_id: str, created: int, model: str) -> list[str]:
     return [f"data: {err_chunk.model_dump_json()}\n\n", "data: [DONE]\n\n"]
 
 
-_IMAGE_INPUT_PROVIDERS = {"claude", "codex", "cursor"}
-
-
-def _start_event_writer(interaction_id: int | None):
-    """interaction ごとのイベントを seq 順に fire-and-forget で保存する。"""
-    queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
-
-    async def _write() -> None:
-        seq = 0
-        truncated = False
-        while (event := await queue.get()) is not None:
-            if seq < _EVENT_LIMIT - 1:
-                await record_event(
-                    interaction_id,
-                    seq,
-                    event.kind,
-                    event.tool_name,
-                    event.summary,
-                    event.payload,
-                )
-                seq += 1
-            elif not truncated:
-                truncated = True
-                await record_event(
-                    interaction_id,
-                    seq,
-                    "error",
-                    None,
-                    f"activity event limit reached ({_EVENT_LIMIT})",
-                    {"limit": _EVENT_LIMIT},
-                )
-                seq += 1
-
-    task = asyncio.create_task(_write())
-    _event_writer_tasks.add(task)
-    def _finished(done: asyncio.Task) -> None:
-        _event_writer_tasks.discard(done)
-        if not done.cancelled():
-            done.exception()
-
-    task.add_done_callback(_finished)
-    return queue
-
-
-def _activity_data(row: dict) -> dict:
-    """SSE 公開フィールドだけを JSON 化可能な形へ整える。"""
-    ts = row.get("ts")
-    return {
-        "seq": row["seq"],
-        "ts": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
-        "kind": row["kind"],
-        "tool_name": row.get("tool_name"),
-        "summary": row.get("summary"),
-    }
-
-
-async def _activity_stream(interaction_id: int, after_seq: int, *, live: bool = True):
-    """蓄積済みイベントを流し、進行中なら完了まで live tail する。"""
-    cursor = after_seq
-    terminal_empty_polls = 0
-    while True:
-        rows = await list_interaction_events(interaction_id, after_seq=cursor)
-        for row in rows:
-            cursor = max(cursor, row["seq"])
-            yield "event: activity\ndata: " + json.dumps(
-                _activity_data(row), ensure_ascii=False
-            ) + "\n\n"
-        if not live:
-            return
-        interaction = await get_interaction(interaction_id)
-        if interaction is None or interaction.get("status") != "in_progress":
-            terminal_empty_polls = terminal_empty_polls + 1 if not rows else 0
-            if terminal_empty_polls >= 2:
-                return
-        await asyncio.sleep(0.25)
-
-
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
@@ -213,7 +150,7 @@ async def stream_conversation_events(conversation_key: str, after_seq: int = -1)
     if interaction is None:
         return StreamingResponse(iter(()), media_type="text/event-stream")
     return StreamingResponse(
-        _activity_stream(
+        stream_activity(
             interaction["id"],
             after_seq,
             live=interaction.get("status") == "in_progress",
@@ -263,85 +200,12 @@ async def chat_completions(
     preset = get_config().preset_for(req.model)
     provider = preset.provider
 
-    # PM MCP token など、preset が宣言した request header は接続を始める前に検証する。
-    # 値そのものはログ・DB・レスポンスへ保存せず、MCP の接続設定解決時だけ使用する。
-    missing_headers = [
-        name for name in preset.required_request_headers if not request.headers.get(name)
-    ]
-    if missing_headers:
-        return JSONResponse(
-            status_code=400,
-            content=ErrorResponse(
-                error=ErrorDetail(
-                    message=f"missing required request header(s): {', '.join(missing_headers)}",
-                    type="invalid_request_error",
-                    request_id=request_id,
-                )
-            ).model_dump(),
-        )
-
-    # ── per-request cwd バリデーション ───────────────────────────────
-    # preset が allow_cwd_override=False の場合、cwd を含むリクエストを 400 で即時拒否する。
-    # silent ignore は禁止 (belt-and-suspenders: 呼び出し元の設定ミスを loud に検知する)。
-    if req.cwd is not None and not preset.allow_cwd_override:
-        return JSONResponse(
-            status_code=400,
-            content=ErrorResponse(
-                error=ErrorDetail(
-                    message=(
-                        f"preset '{req.model}' は allow_cwd_override=False のため"
-                        " cwd の上書きを許可していません"
-                    ),
-                    type="invalid_request_error",
-                    request_id=request_id,
-                )
-            ).model_dump(),
-        )
-    # cwd が指定されている場合は展開後に存在確認する (worktree 未作成の検知)。
-    if req.cwd is not None:
-        from pathlib import Path
-        expanded_cwd = os.path.expanduser(req.cwd)
-        if not os.path.isdir(expanded_cwd):
-            return JSONResponse(
-                status_code=400,
-                content=ErrorResponse(
-                    error=ErrorDetail(
-                        message=f"cwd does not exist or is not a directory: {expanded_cwd}",
-                        type="invalid_request_error",
-                        request_id=request_id,
-                    )
-                ).model_dump(),
-            )
-
-        # cwd_allowed_roots による許可ルート検証 (fail-closed)。
-        # allow_cwd_override=True の場合は、必ず cwd_allowed_roots で検証する。
-        # None や [] は is_allowed=False になり拒否される (fail-closed 設計)。
-        # resolve() でシンボリックリンクと .. による迂回を潰す (実パスへ正規化)。
-        if preset.allow_cwd_override:
-            resolved_cwd = Path(expanded_cwd).resolve()
-            # cwd_allowed_roots が None の場合は [] として扱う (必ず拒否される)
-            allowed_roots = [
-                Path(os.path.expanduser(root)).resolve()
-                for root in (preset.cwd_allowed_roots or [])
-            ]
-            # resolved_cwd がいずれかの allowed root の配下にあるか確認
-            is_allowed = any(
-                resolved_cwd.is_relative_to(root) for root in allowed_roots
-            )
-            if not is_allowed:
-                return JSONResponse(
-                    status_code=400,
-                    content=ErrorResponse(
-                        error=ErrorDetail(
-                            message=(
-                                f"cwd {resolved_cwd} は許可ルート外です。"
-                                f" 許可ルート: {', '.join(str(r) for r in allowed_roots)}"
-                            ),
-                            type="invalid_request_error",
-                            request_id=request_id,
-                        )
-                    ).model_dump(),
-                )
+    # Provider 接続前に受付 policy を適用し、設定ミスを silent ignore しない。
+    try:
+        validate_required_headers(preset, request.headers)
+        validate_cwd(preset, req.model, req.cwd)
+    except ChatPolicyViolation as exc:
+        return _invalid_request_error(str(exc), request_id)
 
     # fixed_conversation_key: ヘッダ未指定時のみ preset 由来の固定キーを採用し、
     # v1 ヘッダパスに合流させる (airi など X-Conversation-Key を送れないクライアント用)
@@ -365,16 +229,7 @@ async def chat_completions(
 
     user_messages = [m for m in req.messages if m.role == "user"]
     if not user_messages:
-        return JSONResponse(
-            status_code=400,
-            content=ErrorResponse(
-                error=ErrorDetail(
-                    message="no user message found in messages[]",
-                    type="invalid_request_error",
-                    request_id=request_id,
-                )
-            ).model_dump(),
-        )
+        return _invalid_request_error("no user message found in messages[]", request_id)
 
     latest_prompt = user_messages[-1].runtime_prompt()
     latest_text = prompt_text(latest_prompt)
@@ -383,30 +238,10 @@ async def chat_completions(
         for message in req.messages
         for url in prompt_image_urls(message.runtime_prompt())
     ]
-    if request_image_urls and provider not in _IMAGE_INPUT_PROVIDERS:
-        return JSONResponse(
-            status_code=400,
-            content=ErrorResponse(
-                error=ErrorDetail(
-                    message=f"provider '{provider}' does not support image input",
-                    type="invalid_request_error",
-                    request_id=request_id,
-                )
-            ).model_dump(),
-        )
-    if provider == "codex" and any(
-        not url.startswith("data:") for url in request_image_urls
-    ):
-        return JSONResponse(
-            status_code=400,
-            content=ErrorResponse(
-                error=ErrorDetail(
-                    message="provider 'codex' requires image_url.url to be a base64 data URL",
-                    type="invalid_request_error",
-                    request_id=request_id,
-                )
-            ).model_dump(),
-        )
+    try:
+        validate_image_input(provider, request_image_urls)
+    except ChatPolicyViolation as exc:
+        return _invalid_request_error(str(exc), request_id)
 
     # lookup_key は record_received より前に計算する。
     # OW (x_conversation_key=None) でも 2 ターン目以降は hash key が record_received に渡る。
@@ -496,7 +331,7 @@ async def chat_completions(
     if req.stream:
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
-        event_queue = _start_event_writer(interaction_id)
+        event_queue = start_event_writer(interaction_id)
 
         async def _sse_body(state: dict):
             first = ChatCompletionChunk(
