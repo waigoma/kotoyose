@@ -30,7 +30,7 @@ dev = [
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "claude-agent-sdk", specifier = ">=0.2.152" },
-    { name = "cursor-sdk", specifier = ">=1.0.30" },
+    { name = "cursor-sdk", specifier = ">=1.0.31" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "openai-codex", specifier = "==0.147.0" },
@@ -312,18 +312,18 @@ wheels = [
 
 [[package]]
 name = "cursor-sdk"
-version = "1.0.30"
+version = "1.0.31"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/53/3f/5f3cd42cb51cd916a7abed6c918b20da338c7a8d57a99f06457987719be3/cursor_sdk-1.0.30.tar.gz", hash = "sha256:f699bb9e72f95ebbdbc94ecfda0958323437c155baf6c4e623699e8caef4dfa2", size = 1177, upload-time = "2026-08-27T15:32:30.763Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/ca/60a7ea6a8b08a430a499797261487cf9114fbbfb652e10379a1f98dde463/cursor_sdk-1.0.31.tar.gz", hash = "sha256:fcdd279852d0b3eea4e4c4562dcd1c7d18360f507d2830bd2de79b6d855276a5", size = 1177, upload-time = "2026-09-03T21:04:04.352Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/74/cc/eb1ed72c0d6845470f30fda1693c57ea378f688ef42cdbd8162a451519f7/cursor_sdk-1.0.30-py3-none-macosx_11_0_arm64.whl", hash = "sha256:3b317a73fca0f67355edc5069946a8ed9e7e213354330e10be9cde98c77d26f5", size = 49451848, upload-time = "2026-08-27T15:32:14.7Z" },
-    { url = "https://files.pythonhosted.org/packages/4c/fb/dcaaf1399b8bce2cd56c153b5f44c8777bd60debe501c4cd2acdf059ef72/cursor_sdk-1.0.30-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:4f1a4ac1cf5d900a55226acf6862f2e345cc55e72c45947247d045f6842f7ad7", size = 50962294, upload-time = "2026-08-27T15:32:17.99Z" },
-    { url = "https://files.pythonhosted.org/packages/72/59/3e1e2466ffb8268782db070f4f023d6856e26978b91575a3a4baded32b70/cursor_sdk-1.0.30-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:5892ef9ad915b63bdd065b8d3f8e5000c38eba1683db45704cd33c2be779dcee", size = 58558462, upload-time = "2026-08-27T15:32:20.9Z" },
-    { url = "https://files.pythonhosted.org/packages/c5/d0/0d41179fc676351173b3be99bb3289daa39d4511b1412eb2641afe6d07d8/cursor_sdk-1.0.30-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d9f914ad13091fbc50e39b74edfb3ce03d294a2c5aa7eb30aac22bda68ac5ad3", size = 59249308, upload-time = "2026-08-27T15:32:25.753Z" },
-    { url = "https://files.pythonhosted.org/packages/0d/41/323944370bb2496f4645b747be8409ffd98a4bb7264b8210819093321ec2/cursor_sdk-1.0.30-py3-none-win_amd64.whl", hash = "sha256:8c679403fd1044be47253353f3c69e9b6ccc48464219b5f25c8797b117ee91e9", size = 45545656, upload-time = "2026-08-27T15:32:28.53Z" },
+    { url = "https://files.pythonhosted.org/packages/99/18/1ea7bd9823dde860a44c68a0e920d07a415e5f73c4c3693cc8f22a081220/cursor_sdk-1.0.31-py3-none-macosx_11_0_arm64.whl", hash = "sha256:0b7b1e8fb677fe400c9d63518ff08465a7527cd23f20a3d857bf9454ab99c411", size = 49516626, upload-time = "2026-09-03T21:03:49.927Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/21/df0f17f3bd3d956897756e5bf4dbed355ad9261d0b7efa3d1af703912fee/cursor_sdk-1.0.31-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:22cb11230491cd989eb7015cb3778f09ba1e6a974661ddace5bee1e68f85ee8b", size = 51027071, upload-time = "2026-09-03T21:03:52.837Z" },
+    { url = "https://files.pythonhosted.org/packages/28/96/de1b8b0275c792d9a472b8e61fe12e0d9bcd3f49551658361f43d8d381ac/cursor_sdk-1.0.31-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ae97e49570887953922eb6b3b84cb02c2d13e795fe4b3968f25e23ab569cf21f", size = 58623238, upload-time = "2026-09-03T21:03:55.741Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/f1/25188d01c7bd0b42edee594225353176f90747047c1508bc315c0d2a3706/cursor_sdk-1.0.31-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e9b87cd80fe428b1a2ee88b4a08aac6297179a33f809d650f0383901fb60a766", size = 59314084, upload-time = "2026-09-03T21:03:58.675Z" },
+    { url = "https://files.pythonhosted.org/packages/de/60/e36b7d68ae702781fac63fef564fc9d643495b114fb959e442d449e537cf/cursor_sdk-1.0.31-py3-none-win_amd64.whl", hash = "sha256:12d87c639ac1bdb50958028e81f295f856e8e9a4d784977ea0e07d196716410e", size = 45610437, upload-time = "2026-09-03T21:04:01.878Z" },
 ]
 
 [[package]]
