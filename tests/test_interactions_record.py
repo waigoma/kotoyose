@@ -83,8 +83,8 @@ async def test_chat_upsert_session_failure_does_not_break_response():
         patch("harness.routes.chat.record_received", new=fake_received),
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
-        patch(
-            "harness.routes.chat.upsert_session",
+            patch(
+                "harness.chat_session.upsert_session",
             new=AsyncMock(side_effect=RuntimeError("db down")),
         ),
     ):

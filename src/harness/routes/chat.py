@@ -27,13 +27,18 @@ from ..chat_policy import (
     validate_image_input,
     validate_required_headers,
 )
-from ..chat_streaming import StreamContext, StreamingPorts, stream_chat_response
-from ..config import get_config
-from ..conversation_key import (
-    derive_lookup_key,
-    derive_storage_key,
+from ..chat_session import (
+    rotate_hash_key as _rotate_hash_key,
+    safe_disconnect_client as _safe_disconnect_client,
+    safe_upsert_session as _safe_upsert_session,
 )
-from ..db import upsert_session
+from ..chat_streaming import StreamContext, StreamingPorts, stream_chat_response
+from ..chat_usage import (
+    build_response_usage as _build_response_usage,
+    extract_tokens as _extract_tokens,
+)
+from ..config import get_config
+from ..conversation_key import derive_lookup_key
 from ..interactions import (
     backfill_conversation_key,
     get_interaction_for_conversation,
@@ -45,7 +50,6 @@ from ..models import (
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
-    ChatCompletionUsage,
     ChatMessage,
     ErrorDetail,
     ErrorResponse,
@@ -56,7 +60,6 @@ from ..session import (
     ask_claude,
     get_or_resume_client,
     _cache_identity,
-    session_last_used,
     session_cache_identities,
     sessions,
     stream_claude,
@@ -352,142 +355,4 @@ async def chat_completions(
             completion.tokens_in,
             completion.tokens_out,
         ),
-    )
-
-
-async def _rotate_hash_key(
-    lookup_key: str | None,
-    messages: list[ChatMessage],
-    answer: str,
-    model: str,
-    runtime_session_id: str | None,
-    client=None,
-    provider: str = "claude",
-    session_identity: tuple[str, str, str] | None = None,
-) -> str:
-    """
-    v2 ハッシュパスのキー回転処理。
-
-    今ターンの応答を含む storage_key を計算し、
-    sessions / session_last_used / DB を更新する。
-    古い lookup_key エントリはメモリから削除する。
-    storage_key を返す (1 ターン目の backfill に使用)。
-    """
-    storage_key = derive_storage_key(messages, answer)
-    log.debug(
-        "v2.rotate",
-        lookup_key=lookup_key,
-        storage_key=storage_key,
-        answer_length=len(answer),
-    )
-    if client is None and lookup_key:
-        client = sessions.get(lookup_key)
-    if client:
-        sessions[storage_key] = client
-        if session_identity is not None:
-            session_cache_identities[storage_key] = session_identity
-        elif lookup_key and lookup_key in session_cache_identities:
-            session_cache_identities[storage_key] = session_cache_identities[lookup_key]
-    session_last_used[storage_key] = time.time()
-
-    if lookup_key and lookup_key != storage_key and lookup_key in sessions:
-        sessions.pop(lookup_key)
-        session_last_used.pop(lookup_key, None)
-        session_cache_identities.pop(lookup_key, None)
-
-    session_id = runtime_session_id or storage_key
-    await _safe_upsert_session(
-        storage_key,
-        session_id,
-        model,
-        provider=provider,
-        runtime_session_id=session_id,
-        session_identity=session_identity[2] if session_identity is not None else None,
-    )
-    return storage_key
-
-
-async def _safe_upsert_session(
-    conversation_key: str,
-    claude_session_id: str,
-    model: str,
-    provider: str = "claude",
-    runtime_session_id: str | None = None,
-    session_identity: str | None = None,
-) -> None:
-    """session 永続化の失敗を response 成否から切り離す。"""
-    try:
-        await upsert_session(
-            conversation_key,
-            claude_session_id,
-            model,
-            provider=provider,
-            runtime_session_id=runtime_session_id,
-            session_identity=session_identity,
-        )
-    except Exception as e:
-        log.warning(
-            "session.upsert.failed",
-            conversation_key=conversation_key,
-            provider=provider,
-            model=model,
-            error=str(e),
-        )
-
-
-async def _safe_disconnect_client(client) -> None:
-    """cache 登録前の client を、元のエラーを隠さずに解放する。"""
-    disconnect = getattr(client, "disconnect", None)
-    if not callable(disconnect):
-        return
-    try:
-        await disconnect()
-    except Exception as exc:
-        log.warning("session.uncached_disconnect_failed", error=str(exc))
-
-
-def _extract_tokens(
-    usage: dict | None,
-    prompt: str,
-    response: str,
-) -> tuple[int, int, str]:
-    """SDK usage があればそこから、なければ文字数 ÷ 4 で近似する。"""
-    if usage and ("input_tokens" in usage or "output_tokens" in usage):
-        return (
-            int(usage.get("input_tokens", 0) or 0),
-            int(usage.get("output_tokens", 0) or 0),
-            "sdk",
-        )
-    return (
-        max(1, len(prompt) // 4),
-        max(1, len(response) // 4),
-        "estimated",
-    )
-
-
-def _build_response_usage(
-    usage: dict | None,
-    tokens_in: int,
-    tokens_out: int,
-) -> ChatCompletionUsage:
-    """provider ごとの差を OpenAI 互換 usage フィールドへ正規化する。"""
-    usage = usage or {}
-
-    def integer(*keys: str) -> int | None:
-        for key in keys:
-            value = usage.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return max(0, int(value))
-        return None
-
-    cost = usage.get("cost_usd")
-    cost_usd = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
-    prompt_tokens = integer("prompt_tokens", "input_tokens")
-    completion_tokens = integer("completion_tokens", "output_tokens")
-    return ChatCompletionUsage(
-        prompt_tokens=tokens_in if prompt_tokens is None else prompt_tokens,
-        completion_tokens=tokens_out if completion_tokens is None else completion_tokens,
-        cache_read_tokens=integer("cache_read_tokens", "cache_read_input_tokens") or 0,
-        cache_write_tokens=integer("cache_write_tokens", "cache_creation_input_tokens") or 0,
-        cost_usd=cost_usd,
     )

@@ -13,7 +13,8 @@ from harness.app import app
 import harness.config as config_module
 from harness.config import _inject_mcp_request_headers, _load_yaml_config, reload_config
 from harness.models import ChatMessage
-from harness.routes.chat import _build_response_usage, _rotate_hash_key
+from harness.chat_session import rotate_hash_key
+from harness.chat_usage import build_response_usage
 
 client = TestClient(app)
 
@@ -53,7 +54,7 @@ def test_mcp_header_template_rejects_missing_secret():
 
 def test_response_usage_normalizes_provider_and_cache_fields():
     """provider 固有 usage を Hub が読む OpenAI 互換の形へ揃える。"""
-    usage = _build_response_usage(
+    usage = build_response_usage(
         {
             "input_tokens": 10,
             "output_tokens": 4,
@@ -76,7 +77,7 @@ def test_response_usage_normalizes_provider_and_cache_fields():
 
 def test_response_usage_preserves_zero_reported_by_provider():
     """有効な 0 token を推定値へ置き換えない。"""
-    usage = _build_response_usage({"input_tokens": 0, "output_tokens": 0}, 10, 5)
+    usage = build_response_usage({"input_tokens": 0, "output_tokens": 0}, 10, 5)
     assert usage.prompt_tokens == 0
     assert usage.completion_tokens == 0
 
@@ -88,9 +89,9 @@ async def test_v2_key_rotation_preserves_session_identity(monkeypatch):
     session_module.session_cache_identities.clear()
     client = object()
     identity = ("claude", "harness-chat", "identity-digest")
-    monkeypatch.setattr("harness.routes.chat._safe_upsert_session", AsyncMock())
+    monkeypatch.setattr("harness.chat_session.safe_upsert_session", AsyncMock())
 
-    storage_key = await _rotate_hash_key(
+    storage_key = await rotate_hash_key(
         lookup_key=None,
         messages=[ChatMessage(role="user", content="hello")],
         answer="world",

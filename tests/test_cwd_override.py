@@ -335,7 +335,7 @@ def test_chat_passes_cwd_override_to_get_or_resume_client(chat_client, tmp_path)
          patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
          patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
          patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.routes.chat.upsert_session", new_callable=AsyncMock):
+         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
         chat_client.post("/v1/chat/completions", json={
             "model": "coding",
             "messages": [{"role": "user", "content": "hello"}],
@@ -359,7 +359,7 @@ def test_chat_no_cwd_field_still_works(chat_client):
          patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
          patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
          patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.routes.chat.upsert_session", new_callable=AsyncMock):
+         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
         res = chat_client.post("/v1/chat/completions", json={
             "model": "strict-preset",
             "messages": [{"role": "user", "content": "hello"}],
@@ -432,7 +432,7 @@ def test_chat_passes_when_cwd_inside_allowed_roots(chat_client_with_roots, tmp_p
          patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
          patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
          patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.routes.chat.upsert_session", new_callable=AsyncMock):
+         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
         res = chat_client_with_roots.post("/v1/chat/completions", json={
             "model": "coding-with-roots",
             "messages": [{"role": "user", "content": "hello"}],
