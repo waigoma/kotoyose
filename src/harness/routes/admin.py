@@ -37,6 +37,7 @@ from ..config import (
 from ..db import delete_session, lookup_session
 from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
+from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
 
 log = structlog.get_logger()
@@ -188,6 +189,27 @@ class UpdateSettingsRequest(BaseModel):
 async def show_settings():
     """Settings を返す。secret は設定状態と末尾 4 文字だけを公開する。"""
     return _settings_to_dict()
+
+
+@router.get(
+    "/providers/antigravity/diagnostics",
+    summary="Antigravity CLI 診断",
+)
+async def show_antigravity_diagnostics():
+    """Server の既定 PATH 上にある Antigravity CLI の互換性を返す。"""
+    diagnostic = await probe_antigravity_cli()
+    return {
+        "scope": "server_default",
+        "executable": diagnostic.executable,
+        "detected_version": _format_cli_version(diagnostic.detected_version),
+        "minimum_version": _format_cli_version(diagnostic.minimum_version),
+        "compatible": diagnostic.compatible,
+        "error_code": diagnostic.error_code,
+    }
+
+
+def _format_cli_version(version: tuple[int, int, int] | None) -> str | None:
+    return ".".join(str(part) for part in version) if version else None
 
 
 @router.put("/settings", summary="Provider credentials 設定更新")

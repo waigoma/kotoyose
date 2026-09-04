@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -14,9 +13,9 @@ from harness.runtime.antigravity import (
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
-    _parse_cli_version,
     build_antigravity_session,
 )
+from harness.runtime.antigravity_probe import _parse_cli_version
 from harness.runtime.antigravity_workspace import (
     AntigravityWorkspaceOverlay,
     _translate_mcp_server,
@@ -42,6 +41,23 @@ def test_extracts_antigravity_result_fields():
 def test_parse_cli_version_from_current_and_invalid_output():
     assert _parse_cli_version("agy 1.1.24") == (1, 1, 24)
     assert _parse_cli_version("unknown") is None
+
+
+async def test_stream_skips_invalid_utf8_before_valid_result():
+    """壊れた byte を含む診断行の後でも、後続の正常 result を処理する。"""
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"\xff\n")
+    reader.feed_data(
+        b'{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\n'
+    )
+    reader.feed_eof()
+    session = AntigravityRuntimeSession(model=None, cwd="/tmp")
+
+    items = [item async for item in session._read_turn(reader, cumulative_usage=False)]
+
+    assert items[0] == "ok"
+    assert isinstance(items[1], RuntimeResult)
+    assert items[1].text == "ok"
 
 
 def test_build_command_for_persistent_stream_session():
@@ -206,18 +222,19 @@ class _FakeProcess:
         self.stderr = stderr
         self.returncode: int | None = None
         self.kill_called = False
+        self.wait_calls = 0
 
     def kill(self) -> None:
         self.kill_called = True
-        self.returncode = -9
         if not self.stdout.at_eof():
             self.stdout.feed_eof()
         if not self.stderr.at_eof():
             self.stderr.feed_eof()
 
     async def wait(self) -> int:
+        self.wait_calls += 1
         if self.returncode is None:
-            self.returncode = 0
+            self.returncode = -9 if self.kill_called else 0
         return self.returncode
 
 
@@ -378,6 +395,61 @@ async def test_idle_timeout_invalidates_session(monkeypatch, patch_which):
             pass
     assert session.invalidated is True
     await session.disconnect()
+
+
+async def test_one_shot_result_exit_timeout_kills_and_reaps_process(
+    monkeypatch, patch_which
+):
+    """Result 後に pipe を閉じない CLI を待ち続けず、process を回収する。"""
+    stdout = _reader(
+        [{"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}],
+        eof=True,
+    )
+    proc = _FakeProcess(stdout, _reader())
+
+    async def fake_create(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
+    monkeypatch.setattr(
+        "harness.runtime.antigravity._PROCESS_EXIT_TIMEOUT_SECONDS", 0.001
+    )
+    session = AntigravityRuntimeSession(
+        model=None, cwd="/tmp", config={"persistent": False}
+    )
+
+    stream = session.stream("hello")
+    assert await anext(stream) == "ok"
+    with pytest.raises(RuntimeError, match="result 後に終了しませんでした"):
+        await anext(stream)
+
+    assert proc.kill_called is True
+    assert proc.wait_calls == 1
+
+
+async def test_one_shot_yields_completion_after_clean_exit(monkeypatch, patch_which):
+    """正常終了を確認した後にだけ one-shot の完了結果を通知する。"""
+    stdout = _reader(
+        [{"event": "result", "result": {"status": "SUCCESS", "response": "ok"}}],
+        eof=True,
+    )
+    proc = _FakeProcess(stdout, _reader(eof=True))
+
+    async def fake_create(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
+    session = AntigravityRuntimeSession(
+        model=None, cwd="/tmp", config={"persistent": False}
+    )
+
+    items = [item async for item in session.stream("hello")]
+
+    assert items[0] == "ok"
+    assert isinstance(items[1], RuntimeResult)
+    assert items[1].text == "ok"
+    assert proc.kill_called is False
+    assert proc.wait_calls == 1
 
 
 async def test_cancelled_turn_kills_process_before_next_turn(monkeypatch, patch_which):

@@ -192,6 +192,7 @@ vision: |
 - [x] Cursor SDK 1.0.27 更新と 1.x native option 対応 ✅ 2026-08-13
   - `cursor-sdk` 0.1.9 から 1.0.27 へ更新し、同梱 bridge の `sdk.v1` 初期化を実機確認
   - 共通 `agents` / `tools` / `deny` / `setting_sources` を `AgentOptions` / `LocalAgentOptions` へ直接変換
+- [x] Antigravity CLI version gate と Admin 診断 ✅ 2026-09-04
 
 ## Phase 16: provider 共通設定の翻訳
 

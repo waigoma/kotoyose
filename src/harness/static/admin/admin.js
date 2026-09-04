@@ -8,6 +8,7 @@ function esc(s){const d=document.createElement('div');d.textContent=s??'';return
 let cfg=null,cur=null,deny=[];
 let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
+let antigravityDiagnosticsGeneration=0;
 let cursorModelCatalog={};
 let cursorModelParamsState={};
 // Cursor catalog を取得できないときに共通 effort へ許す値の fallback。正本は
@@ -31,7 +32,7 @@ const PROVIDER_NOTES={
   codex:'Prompt Files / MCP / Skills / Agents / Effort を Codex native 設定へ翻訳します。MCP は stdio / http 対応、sse は非対応です。{{header:...}} は request ごとに解決します。バイナリは codex_bin 明示時を除き SDK 同梱版を使います。',
   cursor:'Cursor SDK 1.x へ MCP / Agents / Tools / Deny / Setting Sources / Model Parameters を直接注入します。Effort は共通欄から model param へ変換し、Fast 等は model catalog から動的表示します。Prompt Files は新規会話の初回プロンプト先頭に前置します (resume 時は前置なし)。Skill bundle の path 注入は非対応のため、個別 Skill は本文を system prompt へ前置して届けます。',
   gemini:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP は workspace または ~/.gemini の settings.json (mcpServers) を gemini CLI が自動検出します (project 設定は workspace trust が必要)。個別 Skill は runtime へ注入できないため、本文を system prompt へ前置して届けます。',
-  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP / Skills / Agents は session 専用の workspace plugin へ変換し、Effort は low / medium / high を CLI へ渡します。永続 stream-json には agy 1.1.15 以上が必要です。',
+  antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP / Skills / Agents は session 専用の workspace plugin へ変換し、Effort は low / medium / high を CLI へ渡します。永続 stream-json には互換性検査済みの agy が必要です。',
 };
 const FIELD_HELP={
   'NAME':'用途: リソースの参照名。既定: なし。適用: 全リソース。注意: preset の runtime_ref から参照されます。',
@@ -1498,10 +1499,30 @@ async function loadProviderModels(provider,force,targets){
   }
 }
 
+async function loadAntigravityDiagnostics(provider){
+  const generation=++antigravityDiagnosticsGeneration;
+  const note=document.getElementById('provider-behavior-note');
+  if(!note||provider!=='antigravity')return;
+  const base=PROVIDER_NOTES.antigravity;
+  note.textContent=base+' CLI 診断を取得しています…';
+  try{
+    const data=await api('/admin/providers/antigravity/diagnostics');
+    if(generation!==antigravityDiagnosticsGeneration||!note.isConnected)return;
+    const detected=data.detected_version||'未検出';
+    const path=data.executable||'PATH 上にありません';
+    const status=data.compatible?'利用可能':'要更新 ('+(data.error_code||'unknown')+')';
+    note.textContent=base+' Server default CLI: '+detected+' / 最低: '+data.minimum_version+' / '+status+' / '+path;
+  }catch(err){
+    if(generation!==antigravityDiagnosticsGeneration||!note.isConnected)return;
+    note.textContent=base+' CLI 診断を取得できません: '+err.message;
+  }
+}
+
 function applyProviderVisibility(provider){
   const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
   const note=document.getElementById('provider-behavior-note');
   if(note)note.textContent=PROVIDER_NOTES[provider]||'';
+  loadAntigravityDiagnostics(provider);
   if(provider!=='cursor')setEffortSelectValues(COMMON_EFFORT_VALUES);
   document.querySelectorAll('[data-capability]').forEach(function(el){
     const required=el.getAttribute('data-capability').split(' ');

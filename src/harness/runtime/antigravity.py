@@ -12,7 +12,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 import shlex
 import shutil
 from collections import deque
@@ -22,6 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from ..logging_setup import log
+from .antigravity_probe import (
+    MIN_ANTIGRAVITY_CLI_VERSION,
+    probe_antigravity_cli,
+)
 from .antigravity_workspace import AntigravityWorkspaceOverlay
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, prompt_text
 from .translation import apply_common_timeout, translate_runtime_config
@@ -29,7 +32,8 @@ from .translation import apply_common_timeout, translate_runtime_config
 _DEFAULT_TIMEOUT_SECONDS = 600.0
 _STDERR_TAIL_LINES = 80
 _STREAM_READER_LIMIT_BYTES = 4 * 1024 * 1024
-_MIN_CLI_VERSION = (1, 1, 15)
+_PROCESS_EXIT_TIMEOUT_SECONDS = 2.0
+_MIN_CLI_VERSION = MIN_ANTIGRAVITY_CLI_VERSION
 
 
 @dataclass(slots=True)
@@ -176,13 +180,26 @@ class AntigravityRuntimeSession:
         assert proc.stdout is not None
         assert proc.stderr is not None
         stderr_task = asyncio.create_task(proc.stderr.read())
+        final_result: RuntimeResult | None = None
         try:
             async for item in self._read_turn(proc.stdout, cumulative_usage=False):
-                yield item
-            stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
-            code = await proc.wait()
+                # Text / activity は streaming を保ち、完了通知だけは正常終了確認後に渡す。
+                if isinstance(item, RuntimeResult):
+                    final_result = item
+                else:
+                    yield item
+            try:
+                async with asyncio.timeout(_PROCESS_EXIT_TIMEOUT_SECONDS):
+                    stderr = (await stderr_task).decode(
+                        "utf-8", errors="replace"
+                    ).strip()
+                    code = await proc.wait()
+            except TimeoutError:
+                raise RuntimeError("agy が result 後に終了しませんでした") from None
             if code != 0:
                 raise RuntimeError(stderr or f"agy failed with exit code {code}")
+            if final_result is not None:
+                yield final_result
         finally:
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
@@ -191,6 +208,14 @@ class AntigravityRuntimeSession:
                 stderr_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await stderr_task
+            if proc.returncode is None:
+                try:
+                    async with asyncio.timeout(_PROCESS_EXIT_TIMEOUT_SECONDS):
+                        await asyncio.shield(proc.wait())
+                except TimeoutError:
+                    log.warning("antigravity.one_shot_process_reap_timeout")
+                except Exception:
+                    pass
 
     async def _ensure_process(self) -> asyncio.subprocess.Process:
         if self._process is not None and self._process.returncode is None:
@@ -520,35 +545,20 @@ def build_antigravity_session(
 
 async def _verify_cli_version(command: list[str]) -> None:
     """structured stream protocol を持つ `agy` だけを起動する。"""
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        limit=_STREAM_READER_LIMIT_BYTES,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
+    diagnostic = await probe_antigravity_cli(command)
+    if diagnostic.error_code == "timeout":
         raise RuntimeError("agy --version が 5 秒以内に完了しませんでした") from None
-
-    output = (stdout + b"\n" + stderr).decode("utf-8", errors="replace")
-    version = _parse_cli_version(output)
-    if proc.returncode != 0 or version is None or version < _MIN_CLI_VERSION:
+    if not diagnostic.compatible:
         minimum = ".".join(str(part) for part in _MIN_CLI_VERSION)
-        detected = ".".join(str(part) for part in version) if version else "unknown"
+        detected = (
+            ".".join(str(part) for part in diagnostic.detected_version)
+            if diagnostic.detected_version
+            else "unknown"
+        )
         raise RuntimeError(
             f"Antigravity CLI {minimum} 以上が必要です (検出: {detected})。"
             " `agy update` を実行してください"
         )
-
-
-def _parse_cli_version(output: str) -> tuple[int, int, int] | None:
-    match = re.search(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)", output)
-    return tuple(int(part) for part in match.groups()) if match else None
 
 
 def _command_parts(command: object) -> list[str]:

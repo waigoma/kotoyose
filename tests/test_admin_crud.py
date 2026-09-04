@@ -91,6 +91,34 @@ def test_settings_api_masks_secrets_and_updates_partially(isolated_config):
     assert client.get("/admin/settings").json()["cursor_api_key"] == {"set": False}
 
 
+def test_antigravity_diagnostics_returns_safe_structured_probe(monkeypatch):
+    """Admin 診断は実行 path と互換性だけを公開し、raw stderr を含めない。"""
+    from harness.runtime.antigravity_probe import AntigravityCliDiagnostic
+
+    async def fake_probe():
+        return AntigravityCliDiagnostic(
+            executable="/usr/bin/agy",
+            detected_version=(1, 1, 24),
+            minimum_version=(1, 1, 24),
+            compatible=True,
+            error_code=None,
+        )
+
+    monkeypatch.setattr("harness.routes.admin.probe_antigravity_cli", fake_probe)
+
+    response = client.get("/admin/providers/antigravity/diagnostics")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "scope": "server_default",
+        "executable": "/usr/bin/agy",
+        "detected_version": "1.1.24",
+        "minimum_version": "1.1.24",
+        "compatible": True,
+        "error_code": None,
+    }
+
+
 def test_admin_ui_places_settings_in_sidebar_footer_and_uses_compact_form():
     """Settings は sidebar 最下部に置き、簡素な Settings パネルを表示する。"""
     response = admin_html()
@@ -913,6 +941,9 @@ def test_admin_ui_guards_provider_discovery_and_capabilities(isolated_config):
     assert "PROVIDER_CAPABILITIES" in body
     assert "data-capability" in body
     assert "FIELD_HELP" in body
+    assert "loadAntigravityDiagnostics" in body
+    assert "/admin/providers/antigravity/diagnostics" in body
+    assert "Server default CLI" in body
     capabilities = _codex_capabilities(body)
     for capability in ("'codex'", "'prompt-files'", "'mcp'", "'skills'", "'agents'", "'effort'"):
         assert capability in capabilities, f"codex から {capability} が失われている"
