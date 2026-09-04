@@ -1,0 +1,123 @@
+"""Claude runtime の OAuth token と process 認証環境を解決する adapter。"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from ..config import HarnessConfig, ModelPreset
+
+
+_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
+_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+_EXPIRY_BUFFER_MS = 60_000
+
+
+class _Logger(Protocol):
+    def warning(self, event: str, **kwargs: str) -> object:
+        """Warning event を記録する。"""
+        ...
+
+
+def get_oauth_token(
+    credentials_path: Path,
+    *,
+    request_factory: Callable[..., object],
+    urlopen: Callable[..., object],
+    now_ms: Callable[[], float],
+    logger: _Logger,
+) -> str | None:
+    """Credentials file から有効な OAuth token を取得または refresh する。
+
+    Args:
+        credentials_path: Claude credentials JSON の path。
+        request_factory: Refresh request を生成する callable。
+        urlopen: Refresh request を送信する callable。
+        now_ms: 現在時刻を Unix milliseconds で返す callable。
+        logger: Refresh 失敗を記録する logger。
+
+    Returns:
+        使用可能な access token。Credentials 不在または取得失敗時は None。
+    """
+    if not credentials_path.exists():
+        return None
+    try:
+        data = json.loads(credentials_path.read_text())
+        oauth = data.get("claudeAiOauth", {})
+        access_token: str = oauth.get("accessToken", "")
+        expires_at: int = oauth.get("expiresAt", 0)
+
+        if expires_at > now_ms() + _EXPIRY_BUFFER_MS:
+            return access_token
+
+        refresh_token: str = oauth.get("refreshToken", "")
+        if not refresh_token:
+            return access_token
+        payload = json.dumps({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": _OAUTH_CLIENT_ID,
+        }).encode()
+        request = request_factory(
+            _OAUTH_TOKEN_URL,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(request, timeout=10) as response:  # type: ignore[attr-defined]
+            body = json.loads(response.read())
+        return body["access_token"]
+    except Exception as exc:
+        logger.warning("oauth.token_refresh_failed", error=str(exc))
+        return None
+
+
+def build_auth_env(
+    preset: ModelPreset | None,
+    config: HarnessConfig,
+    oauth_token_provider: Callable[[], str | None],
+) -> dict[str, str]:
+    """Claude process へ渡す endpoint と認証 token を優先順位どおり解決する。
+
+    Args:
+        preset: 適用する Claude preset。Model discovery では None。
+        config: Settings の正本となる現在の HarnessConfig。
+        oauth_token_provider: 最終 fallback の OAuth token resolver。
+
+    Returns:
+        Claude Agent SDK の process へ渡す環境変数。
+
+    Raises:
+        ValueError: Preset 指定の token 環境変数が未定義の場合。
+    """
+    # SDK は options.env にない host env も継承するため、管理対象外 endpoint を除く。
+    os.environ.pop("ANTHROPIC_BASE_URL", None)
+    env: dict[str, str] = {}
+
+    base_url = (
+        preset.anthropic_base_url
+        if preset is not None and preset.anthropic_base_url is not None
+        else config.settings.anthropic_base_url
+    )
+    if base_url:
+        env["ANTHROPIC_BASE_URL"] = base_url
+
+    if preset is not None and preset.anthropic_auth_token_env is not None:
+        token = os.environ.get(preset.anthropic_auth_token_env)
+        if token is None:
+            raise ValueError(
+                "anthropic_auth_token_env が参照する環境変数 "
+                f"'{preset.anthropic_auth_token_env}' は未定義です"
+            )
+    else:
+        token = (
+            config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
+            or os.environ.get("ANTHROPIC_API_KEY")
+            or oauth_token_provider()
+        )
+    if token:
+        env["ANTHROPIC_API_KEY"] = token
+    return env

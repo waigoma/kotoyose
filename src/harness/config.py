@@ -1,28 +1,25 @@
 """
 設定モジュール。
 
-環境変数の読み込みと ClaudeAgentOptions の組み立てを担当する。
+環境変数と YAML から HarnessConfig を読み込み、互換 facade を提供する。
 """
 
-import json
+from __future__ import annotations
+
 import os
 import re
 import time
 import urllib.request
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from dotenv import load_dotenv
-from claude_agent_sdk import ClaudeAgentOptions
-from claude_agent_sdk.types import (
-    AgentDefinition,
-    SystemPromptPreset,
-    ThinkingConfig,
-    ToolsPreset,
-)
 from pydantic import BaseModel, Field, field_validator, model_validator
 import structlog
 import yaml
+
+if TYPE_CHECKING:
+    from claude_agent_sdk import ClaudeAgentOptions
 
 load_dotenv()
 
@@ -862,150 +859,34 @@ def resolve_skill_fallback_texts(
     return resolved
 
 
-def _build_system_prompt(files: list[str]) -> SystemPromptPreset:
-    """prompt file の内容を append した SystemPromptPreset を組み立てる。"""
-    append_parts = resolve_prompt_texts(files)
-
-    preset: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}
-    if append_parts:
-        preset["append"] = "\n".join(append_parts)
-    return preset
-
-
 _CREDENTIALS_PATH = Path.home() / ".claude" / ".credentials.json"
 
-_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
-_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-_EXPIRY_BUFFER_MS = 60_000  # 期限 60 秒前に refresh する
-
-
 def _get_oauth_token() -> str | None:
-    """~/.claude/.credentials.json から有効な OAuth アクセストークンを取得する。
+    """互換 path を保ったまま Claude OAuth adapter を呼び出す。
 
-    期限切れの場合は refresh_token でトークンを更新して返す。
-    認証情報がない・取得失敗の場合は None。
-
-    注記: OAuth トークン更新時のネットワーク I/O (urllib.request.urlopen, timeout=10)
-    は同期実行のため、session.py の async get_or_resume_client() から呼ばれる際に
-    イベントループをブロックする可能性がある。session.py の run_in_executor 退避により
-    worker thread へ転送される。
+    Wrapper に依存を明示することで、既存運用と test が patch している
+    `_CREDENTIALS_PATH` / `urllib.request.urlopen` の seam を維持する。
     """
-    if not _CREDENTIALS_PATH.exists():
-        return None
-    try:
-        data = json.loads(_CREDENTIALS_PATH.read_text())
-        oauth = data.get("claudeAiOauth", {})
-        access_token: str = oauth.get("accessToken", "")
-        expires_at: int = oauth.get("expiresAt", 0)
+    from .runtime.claude_auth import get_oauth_token
 
-        if expires_at > time.time() * 1000 + _EXPIRY_BUFFER_MS:
-            return access_token  # まだ有効
-
-        # 期限切れ → refresh
-        refresh_tok: str = oauth.get("refreshToken", "")
-        if not refresh_tok:
-            return access_token  # refresh 不可: 現トークンをベストエフォートで返す
-        payload = json.dumps({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_tok,
-            "client_id": _OAUTH_CLIENT_ID,
-        }).encode()
-        req = urllib.request.Request(
-            _OAUTH_TOKEN_URL,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = json.loads(resp.read())
-        return body["access_token"]
-    except Exception as e:
-        # OAuth トークン更新失敗を warning ログで記録しつつ None を返す (フォールバック)
-        log.warning("oauth.token_refresh_failed", error=str(e))
-        return None
+    return get_oauth_token(
+        _CREDENTIALS_PATH,
+        request_factory=urllib.request.Request,
+        urlopen=urllib.request.urlopen,
+        now_ms=lambda: time.time() * 1000,
+        logger=log,
+    )
 
 
 def _build_auth_env(preset: ModelPreset | None = None) -> dict[str, str]:
-    """Claude サブプロセスへ渡す認証・エンドポイント環境変数を組み立てる。
+    """Claude 認証 adapter の既存 import / patch path を維持する facade。
 
-    優先順位:
-      1. preset が指定する環境変数の token
-      2. Settings の anthropic_auth_token
-      3. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY 環境変数
-      4. ~/.claude/.credentials.json の OAuth トークン (自動 refresh 付き)
-
-    preset または Settings に endpoint が設定されていれば、Claude SDK の契約に
-    従って ANTHROPIC_BASE_URL としてサブプロセスへ転送する。host 環境変数は設定の
-    入力に使わず、管理対象の設定を単一情報源にする。
+    `_config` と `_get_oauth_token` を呼出時に渡すため、reload と test patch が
+    新 adapter module の内部状態に遮られない。
     """
-    # Claude Agent SDK は options.env にない host env も子 process へ継承するため、
-    # deprecated な入力値をここで除去し、管理対象外 endpoint の混入を防ぐ。
-    os.environ.pop("ANTHROPIC_BASE_URL", None)
-    env: dict[str, str] = {}
+    from .runtime.claude_auth import build_auth_env
 
-    # エンドポイント上書き (例: プロキシ経由でデプロイする場合)
-    base_url = (
-        preset.anthropic_base_url
-        if preset is not None and preset.anthropic_base_url is not None
-        else _config.settings.anthropic_base_url
-    )
-    if base_url:
-        env["ANTHROPIC_BASE_URL"] = base_url
-
-    # 認証トークン: 外部設定 > credentials ファイル
-    if preset is not None and preset.anthropic_auth_token_env is not None:
-        token = os.environ.get(preset.anthropic_auth_token_env)
-        if token is None:
-            raise ValueError(
-                f"anthropic_auth_token_env が参照する環境変数 "
-                f"'{preset.anthropic_auth_token_env}' は未定義です"
-            )
-    else:
-        token = (
-            _config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or _get_oauth_token()
-        )
-    if token:
-        env["ANTHROPIC_API_KEY"] = token
-
-    return env
-
-
-def _build_thinking(p: ModelPreset) -> ThinkingConfig | None:
-    """ModelPreset から SDK 用 ThinkingConfig (TypedDict) を組み立てる。
-
-    None を返した場合は SDK のデフォルト挙動 (モデルに応じた自動選択) になる。
-    Haiku 系は adaptive 非対応のため、明示的に "disabled" を指定すること。
-    """
-    if p.thinking is None:
-        return None
-    if p.thinking == "adaptive":
-        return {"type": "adaptive"}
-    if p.thinking == "disabled":
-        return {"type": "disabled"}
-    if p.thinking == "enabled":
-        # ModelPreset._validate_thinking で budget の存在は保証されている
-        return {"type": "enabled", "budget_tokens": p.thinking_budget_tokens}  # type: ignore[typeddict-item]
-    return None
-
-
-def _build_agents(agents: dict[str, AgentPreset]) -> dict[str, AgentDefinition] | None:
-    """合成済みの subagent 設定を SDK の AgentDefinition へ変換する。
-
-    参照と inline の合成は HarnessConfig.resolve_agents が済ませている前提で、
-    ここは型変換だけを担う。
-    """
-    if not agents:
-        return None
-    return {
-        name: AgentDefinition(
-            description=agent.description,
-            prompt=agent.prompt,
-            tools=agent.tools,
-            model=agent.model,
-        )
-        for name, agent in agents.items()
-    }
+    return build_auth_env(preset, _config, _get_oauth_token)
 
 
 def build_options(
@@ -1021,6 +902,7 @@ def build_options(
             場合のみ有効。False の preset に渡すと ValueError (呼び出し元の検証漏れを loud
             に失敗させる belt-and-suspenders。silent ignore 禁止)。
     """
+    from .runtime.claude_options import build_claude_options
     from .session_store import get_default_store
 
     p = _config.preset_for(model)
@@ -1029,53 +911,14 @@ def build_options(
             f"preset '{model}' は provider='{p.provider}' のため ClaudeAgentOptions を生成できません"
         )
 
-    # cwd_override gate: allow_cwd_override=False の preset への誤送信を検知する
-    if cwd_override is not None and not p.allow_cwd_override:
-        raise ValueError(
-            f"preset '{model}' は allow_cwd_override=False のため cwd の上書きを許可していません"
-        )
-
-    # cwd: cwd_override を expanduser して優先、なければ preset の cwd (既にバリデータ済み)
-    effective_cwd = os.path.expanduser(cwd_override) if cwd_override is not None else p.cwd
-
-    # setting_sources: None の場合は ["project"] にフォールバック (既存挙動を一切変えない)
-    effective_sources = p.setting_sources if p.setting_sources is not None else ["project"]
-
-    extra: dict[str, str | None] = {}
-    if p.bare:
-        extra["bare"] = None  # --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
-    # 認証・エンドポイント env (ANTHROPIC_BASE_URL / token) は bare の有無に依らず常に注入する。
-    # 以前は if p.bare の内側にあり、taskhub の bare:false 移行で ANTHROPIC_BASE_URL と
-    # 認証トークンが欠落する想定外バグを生んでいた。bare は設定自動検出のフラグであり、
-    # サブプロセスの認証注入とは独立した関心事なので分離する。
-    env = _build_auth_env(p)
-    plugins, skills, mcp_servers = _config.resolve_resources(p)
-    mcp_servers = _inject_mcp_request_headers(mcp_servers, request_headers or {})
-    # tools: None は従来通り preset 全体、リスト (空含む) は built-in tools の allowlist として
-    # そのまま SDK へ渡す。SDK の ClaudeAgentOptions.tools は built-in tool 専用スコープであり、
-    # MCP サーバー由来のツールには影響しない (mcp_servers 設定のみで制御される)。
-    effective_tools: list[str] | ToolsPreset = (
-        ToolsPreset(type="preset", preset="claude_code") if p.tools is None else p.tools
-    )
-    return ClaudeAgentOptions(
-        tools=effective_tools,
-        setting_sources=effective_sources,
-        model=p.model,
-        cwd=effective_cwd,
-        permission_mode=p.permission_mode,
-        disallowed_tools=p.deny,
-        system_prompt=_build_system_prompt(_config.resolve_prompt_files(p)),
-        extra_args=extra,
-        env=env,
-        mcp_servers=mcp_servers,
-        # plugins: 束を --plugin-dir で読み込む。setting_sources とは独立に効くため
-        # bare:true / setting_sources=["project"] のままでも skill が読まれる。
-        plugins=[{"type": "local", "path": pth} for pth in plugins],
-        skills=skills,
-        agents=_build_agents(_config.resolve_agents(p)),
-        thinking=_build_thinking(p),
-        effort=p.effort,  # SDK 0.2.82+ で EffortLevel に xhigh が正式追加された
-        session_store=get_default_store(),  # DB 未設定時は None で従来動作
+    return build_claude_options(
+        _config,
+        p,
+        model_name=model,
+        cwd_override=cwd_override,
+        request_headers=request_headers,
+        env=_build_auth_env(p),
+        session_store=get_default_store(),
     )
 
 

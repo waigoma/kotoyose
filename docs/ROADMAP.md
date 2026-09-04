@@ -214,3 +214,4 @@ vision: |
 ## Phase 18: Clean Architecture 監査と責務分離
 
 - [x] chat policy と activity service を router から分離 ✅ 2026-09-04
+- [x] Claude OAuth / SDK option adapter を config schema から分離 ✅ 2026-09-04
