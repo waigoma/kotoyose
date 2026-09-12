@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import dataclass
 import hashlib
 from importlib.metadata import version
 from pathlib import Path
@@ -13,7 +14,8 @@ from .execution_contract import AgentExecution, CommandExecution, ExecutionReque
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, CommandSpec, Environment, ExecutionBudget, ExecutionError,
-    ExecutionGrant, InputText, NativeRuntimeProfile, ResourceBase, TimeoutPolicy, WorkingDirectory,
+    ExecutionGrant, InputText, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
+    ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory,
 )
 from .execution_store import ExecutionStore
 from .execution_images import (
@@ -21,6 +23,15 @@ from .execution_images import (
 )
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
+PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class _PinnedResolution:
+    """Admission で固定した root と dependency closure。"""
+
+    root: PinnedContentResource
+    closure: tuple[dict, ...]
 
 def workspace_path(policy: CallerPolicy, value: str) -> Path:
     """許可 root 自体や symlink を workspace として公開しない。"""
@@ -128,16 +139,18 @@ class ExecutionAdmission:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
             raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
-        if request.skill_refs or request.mcp_refs or set(request.tool_refs) - {"builtin:sandbox-exec@1"}:
+        if request.mcp_refs or set(request.tool_refs) - {"builtin:sandbox-exec@1"}:
             raise ExecutionError("unsupported_capability", "Requested agent resources are not supported", 501)
         definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
         refs = [request.agent_definition_ref, request.budgets_ref, definition.timeout_policy_ref, *request.tool_refs]
         if request.artifact_spec_ref is not None:
             refs.append(request.artifact_spec_ref)
         refs.extend(item.content_ref for item in request.inputs)
+        refs.extend(request.skill_refs)
         self._scope(grant, refs)
         timeout = await self._get(principal, definition.timeout_policy_ref, TimeoutPolicy)
         inputs = []
+        skills = []
         image_count = 0
         image_total_bytes = 0
         for item in request.inputs:
@@ -157,12 +170,50 @@ class ExecutionAdmission:
                     "media_type": image["media_type"], "size": image["size"],
                 })
                 continue
+            if item.kind == "repository_context":
+                candidate = await self.store.resource(principal, item.content_ref)
+                if isinstance(candidate, RepositoryContextPack):
+                    resolved = await self._pinned(
+                        principal, item.content_ref, RepositoryContextPack, grant, policy,
+                    )
+                    pack = resolved.root
+                    if pack.provenance != item.provenance:
+                        raise ExecutionError("permission_denied", "Repository context provenance is invalid", 403)
+                    inputs.append({
+                        "kind": item.kind, "provenance": pack.provenance,
+                        "content_ref": item.content_ref, "text": pack.content,
+                        "source_revision": pack.source_revision,
+                        "dependency_closure": list(resolved.closure),
+                    })
+                elif isinstance(candidate, InputText):
+                    if candidate.provenance != item.provenance or candidate.provenance not in policy.provenance:
+                        raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
+                    inputs.append({
+                        "kind": item.kind, "provenance": candidate.provenance,
+                        "content_ref": item.content_ref, "text": candidate.text,
+                    })
+                else:
+                    raise ExecutionError("invalid_request", "Repository context ref has an invalid kind")
+                continue
             content = await self._get(principal, item.content_ref, InputText)
             if content.provenance != item.provenance or content.provenance not in policy.provenance:
                 raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
             if item.kind == "instructions" and content.provenance != "trusted":
                 raise ExecutionError("permission_denied", "Instructions require caller-issued trusted provenance", 403)
-            inputs.append({"kind": item.kind, "provenance": content.provenance, "text": content.text})
+            inputs.append({
+                "kind": item.kind, "provenance": content.provenance,
+                "content_ref": item.content_ref, "text": content.text,
+            })
+        for ref in request.skill_refs:
+            resolved = await self._pinned(principal, ref, SkillResource, grant, policy)
+            skill = resolved.root
+            if skill.provenance not in policy.provenance:
+                raise ExecutionError("permission_denied", "Skill provenance does not match caller authority", 403)
+            skills.append({
+                "resource_ref": ref, "provenance": skill.provenance,
+                "content": skill.content, "source_revision": skill.source_revision,
+                "dependency_closure": list(resolved.closure),
+            })
         binary = profile.cli_binary.resolve(strict=True)
         with binary.open("rb") as stream:
             binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -172,7 +223,7 @@ class ExecutionAdmission:
             "cli_digest": binary_digest,
             "sdk_version": version("claude-agent-sdk"),
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
-            "tool_refs": request.tool_refs,
+            "tool_refs": request.tool_refs, "skills": skills,
         }
         if request.artifact_spec_ref is not None:
             spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
@@ -192,6 +243,77 @@ class ExecutionAdmission:
     def _scope(self, grant: ExecutionGrant, refs: list[str]) -> None:
         if not set(refs).issubset(grant.resource_refs):
             raise ExecutionError("permission_denied", "Execution resource is outside grant scope", 403)
+
+    async def _pinned(
+        self,
+        principal: str,
+        ref: str,
+        expected: type[PinnedContentResource],
+        grant: ExecutionGrant,
+        policy: CallerPolicy,
+    ) -> _PinnedResolution:
+        """pinned resource と依存を caller / Grant scope 内で再帰的に固定する。"""
+        visiting: set[str] = set()
+        visited: dict[str, ResourceBase] = {}
+        closure: list[dict] = []
+        count = 0
+        total_bytes = 0
+
+        async def visit(current_ref: str, expected_type: type[ResourceBase] | None = None) -> ResourceBase | None:
+            nonlocal count, total_bytes
+            if current_ref in visiting:
+                raise ExecutionError("invalid_request", "Pinned resource dependency cycle detected")
+            if current_ref in visited:
+                return visited[current_ref]
+            self._scope(grant, [current_ref])
+            count += 1
+            if count > 64:
+                raise ExecutionError("invalid_request", "Pinned resource dependency graph is too large")
+            resource = await self._get(principal, current_ref, expected_type or ResourceBase)
+            if expected_type is None and not isinstance(resource, (RepositoryContextPack, SkillResource)):
+                raise ExecutionError(
+                    "invalid_request",
+                    "Pinned resource dependencies must be repository packs or skills",
+                )
+            if isinstance(resource, RepositoryContextPack) and resource.provenance != "project":
+                raise ExecutionError(
+                    "permission_denied",
+                    "Repository context must be project provenance",
+                    403,
+                )
+            visited[current_ref] = resource
+            if isinstance(resource, PinnedContentResource):
+                if resource.provenance not in policy.provenance:
+                    raise ExecutionError("permission_denied", "Pinned resource provenance is outside caller authority", 403)
+                total_bytes += len(resource.content.encode("utf-8"))
+                if total_bytes > PINNED_CLOSURE_MAX_BYTES:
+                    raise ExecutionError("invalid_request", "Pinned resource closure exceeds the limit")
+                closure.append({
+                    "resource_ref": current_ref,
+                    "kind": resource.kind,
+                    "content_digest": resource.content_digest,
+                    "schema_digest": resource.schema_digest,
+                    "generator": resource.generator,
+                    "version": resource.version,
+                    "config_digest": resource.config_digest,
+                    "source_revision": resource.source_revision,
+                    "repository_ref": resource.repository_ref,
+                    "provenance": resource.provenance,
+                    "dependency_refs": list(resource.dependency_refs),
+                })
+                visiting.add(current_ref)
+                for dependency_ref in resource.dependency_refs:
+                    await visit(dependency_ref)
+                visiting.remove(current_ref)
+            return resource
+
+        resource = await visit(ref, expected)
+        if not isinstance(resource, expected):
+            raise ExecutionError("invalid_request", "Pinned resource is unavailable")
+        provenances = {item["provenance"] for item in closure}
+        if len(provenances) > 1 and resource.provenance != "mixed":
+            raise ExecutionError("permission_denied", "Mixed provenance closure requires mixed root provenance", 403)
+        return _PinnedResolution(root=resource, closure=tuple(closure))
 
     async def _get(self, principal: str, ref: str, expected: type[ResourceType]) -> ResourceType:
         resource = await self.store.resource(principal, ref)

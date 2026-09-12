@@ -27,6 +27,8 @@ from harness.execution_resources import (
     InputText,
     NativeExecutionConfig,
     NativeRuntimeProfile,
+    RepositoryContextPack,
+    schema_digest_for,
     TimeoutPolicy,
     WorkspaceRegistration,
 )
@@ -212,6 +214,34 @@ async def test_caller_cannot_issue_trusted_definition_or_input_without_provenanc
     with pytest.raises(ExecutionError, match="provenance"):
         await service.register_resource(
             "caller-a", policy, InputText(schema_version="1", kind="text", text="x", provenance="trusted")
+        )
+
+
+@pytest.mark.asyncio
+async def test_repository_context_pack_registration_requires_project_provenance(store, tmp_path):
+    """Pack は repo 由来の project provenance だけを登録対象にする。"""
+    service, _ = await _service_for_admission(store, tmp_path)
+    policy = service.config.callers["caller-a"]
+    content = "repository facts"
+    values = {
+        "schema_version": "1",
+        "kind": "repository_context_pack",
+        "content": content,
+        "content_digest": hashlib.sha256(content.encode()).hexdigest(),
+        "schema_digest": schema_digest_for("repository_context_pack"),
+        "generator": "test-generator",
+        "version": "1",
+        "config_digest": "a" * 64,
+        "source_revision": "b" * 40,
+        "repository_ref": "repo:test",
+        "dependency_refs": [],
+    }
+    await service.register_resource(
+        "caller-a", policy, RepositoryContextPack(**values, provenance="project"),
+    )
+    with pytest.raises(ExecutionError, match="project provenance"):
+        await service.register_resource(
+            "caller-a", policy, RepositoryContextPack(**values, provenance="agent_generated"),
         )
 
 

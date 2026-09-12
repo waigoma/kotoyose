@@ -11,12 +11,17 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, field_validator, model_validator
+from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_validator
 
 from .execution_contract import ContractModel, Ref
 from .execution_artifacts import ArtifactCaptureSpec
 
 Provenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
+PINNED_RESOURCE_MAX_DEPENDENCIES = 64
+REPOSITORY_CONTEXT_PACK_MAX_BYTES = 4 * 1024 * 1024
+SKILL_RESOURCE_MAX_BYTES = 1024 * 1024
+_DIGEST_PATTERN = r"^(?:sha256:)?[0-9a-f]{64}$"
+_REVISION_PATTERN = r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 
 class ExecutionError(Exception):
     """実行の受理可否と、再送の安全性を独立に伝える。"""
@@ -180,12 +185,73 @@ class AgentDefinition(ResourceBase):
     timeout_policy_ref: Ref
 
 
+class PinnedContentResource(ResourceBase):
+    """本文と生成条件を固定し、実行時に再生成・昇格しない resource。"""
+
+    content: str = Field(min_length=1)
+    content_digest: str = Field(pattern=_DIGEST_PATTERN)
+    schema_digest: str = Field(pattern=_DIGEST_PATTERN)
+    generator: Ref
+    version: Ref = Field(validation_alias=AliasChoices("version", "generator_version"))
+    config_digest: str = Field(pattern=_DIGEST_PATTERN)
+    source_revision: str = Field(pattern=_REVISION_PATTERN)
+    repository_ref: Ref = Field(validation_alias=AliasChoices("repository_ref", "repository_identity"))
+    provenance: Literal["verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
+    dependency_refs: list[Ref] = Field(default_factory=list, max_length=PINNED_RESOURCE_MAX_DEPENDENCIES)
+
+    @model_validator(mode="after")
+    def immutable_content(self) -> PinnedContentResource:
+        """保存前に本文・schema の digest を照合し、trusted 自己申告を拒む。"""
+        actual_content = hashlib.sha256(self.content.encode("utf-8")).hexdigest()
+        if self.content_digest.removeprefix("sha256:") != actual_content:
+            raise ValueError("content_digest does not match content")
+        expected_schema = schema_digest_for(self.kind)
+        if self.schema_digest.removeprefix("sha256:") != expected_schema:
+            raise ValueError("schema_digest does not match resource kind")
+        if len(self.content.encode("utf-8")) > self.max_content_bytes:
+            raise ValueError("pinned resource content exceeds the limit")
+        if len(set(self.dependency_refs)) != len(self.dependency_refs):
+            raise ValueError("dependency_refs must be unique")
+        return self
+
+    @property
+    def max_content_bytes(self) -> int:
+        """種別ごとの bounded 本文上限。"""
+        return REPOSITORY_CONTEXT_PACK_MAX_BYTES
+
+
+class RepositoryContextPack(PinnedContentResource):
+    """revision から導出した project context の immutable pack。"""
+
+    kind: Literal["repository_context_pack"]
+
+    @property
+    def max_content_bytes(self) -> int:
+        return REPOSITORY_CONTEXT_PACK_MAX_BYTES
+
+
+class SkillResource(PinnedContentResource):
+    """実行面を追加しない、本文だけの pinned Skill resource。"""
+
+    kind: Literal["skill"]
+
+    @property
+    def max_content_bytes(self) -> int:
+        return SKILL_RESOURCE_MAX_BYTES
+
+
 Resource = Annotated[
     CommandSpec | ArgumentList | WorkingDirectory | Environment | TimeoutPolicy
-    | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec,
+    | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec
+    | RepositoryContextPack | SkillResource,
     Field(discriminator="kind"),
 ]
 RESOURCE_ADAPTER = TypeAdapter(Resource)
+
+
+def schema_digest_for(kind: str) -> str:
+    """resource kind と schema version から schema pin の digest を得る。"""
+    return hashlib.sha256(canonical_json({"kind": kind, "schema_version": "1"}).encode("utf-8")).hexdigest()
 
 
 class ResourceEnvelope(ContractModel):

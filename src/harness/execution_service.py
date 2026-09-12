@@ -21,7 +21,7 @@ from .execution_agent import AgentExecutor
 from .execution_contract import ExecutionRequest
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionError, InputText, NativeExecutionConfig,
-    Resource, WorkspaceRegistration, content_digest,
+    PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
@@ -32,7 +32,7 @@ log = structlog.get_logger()
 _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
     "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs",
-    "execution_grants", "sandbox", "credential_isolation",
+    "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
 )
 
 
@@ -161,6 +161,10 @@ class ExecutionService:
         """入力の trusted 自己申告を、Caller の発行権限で制限する。"""
         if isinstance(resource, InputText) and resource.provenance not in policy.provenance:
             raise ExecutionError("permission_denied", "Caller cannot issue this provenance", 403)
+        if isinstance(resource, PinnedContentResource) and resource.provenance not in policy.provenance:
+            raise ExecutionError("permission_denied", "Caller cannot issue this provenance", 403)
+        if isinstance(resource, RepositoryContextPack) and resource.provenance != "project":
+            raise ExecutionError("permission_denied", "Repository context must be project provenance", 403)
         if isinstance(resource, AgentDefinition) and "trusted" not in policy.provenance:
             raise ExecutionError("permission_denied", "Caller cannot issue agent instructions", 403)
         return await self.store.put_resource(principal, resource)

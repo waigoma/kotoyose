@@ -10,7 +10,7 @@ CapabilityName = Literal[
     "dispatch_idempotency", "durable_events", "confirmed_cancel", "safe_resume",
     "artifact_access", "workspace_refs", "execution_grants", "sandbox", "native",
     "credential_isolation", "operation_journal", "caller_controlled_compression",
-    "strict_cost",
+    "strict_cost", "repository_context_pack", "skill_resources",
 ]
 
 
@@ -64,6 +64,8 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "operation_journal": "External operations are not journaled and reconciled.",
     "caller_controlled_compression": "Disabling runtime compaction is not guaranteed.",
     "strict_cost": "Usage reporting does not guarantee a monetary ceiling.",
+    "repository_context_pack": "Repository Context Pack pinning is not enabled by the runtime.",
+    "skill_resources": "Pinned Skill resources are not enabled by the runtime.",
 }
 
 

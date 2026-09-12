@@ -107,6 +107,14 @@ class AgentExecutor:
                 ))
             else:
                 data.append(item)
+        for skill in snapshot.get("skills", []):
+            # Skill は system 権限を得ない pinned data として provider prompt に渡す。
+            data.append({
+                "kind": "skill", "resource_ref": skill["resource_ref"],
+                "provenance": skill["provenance"], "content": skill["content"],
+                "source_revision": skill["source_revision"],
+                "dependency_closure": skill.get("dependency_closure", []),
+            })
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=profile.model, cli_binary=binary,
             credential_name=profile.credential_name, credential_value=credential,

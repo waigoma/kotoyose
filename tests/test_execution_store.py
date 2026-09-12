@@ -16,10 +16,13 @@ from harness.execution_resources import (
     Environment,
     ExecutionBudget,
     ExecutionGrant,
+    RepositoryContextPack,
+    SkillResource,
     TimeoutPolicy,
     WorkingDirectory,
     content_digest,
     ExecutionError,
+    schema_digest_for,
 )
 from harness.execution_artifacts import CapturedArtifact
 from harness.execution_store import ExecutionStore
@@ -157,6 +160,35 @@ async def test_resource_refs_are_content_addressed_immutable_and_caller_scoped(s
     assert (await store.resource("caller-a", ref1)).executable == "/bin/echo"
     with pytest.raises(ExecutionError) as error:
         await store.resource("caller-b", ref1)
+    assert error.value.code == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_pinned_context_and_skill_resources_are_content_addressed_and_caller_scoped(store):
+    """Pack / Skill は通常 resource と同じ immutable ref で保存し principal を越境しない。"""
+    content = "fixed repository context"
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    pack = RepositoryContextPack(
+        schema_version="1", kind="repository_context_pack", content=content,
+        content_digest=digest, schema_digest=schema_digest_for("repository_context_pack"),
+        generator="taskhub", version="1", config_digest=digest, source_revision="a" * 40,
+        repository_ref="repo:fixed", provenance="project",
+    )
+    skill_content = "fixed skill instructions"
+    skill_digest = hashlib.sha256(skill_content.encode()).hexdigest()
+    skill = SkillResource(
+        schema_version="1", kind="skill", content=skill_content,
+        content_digest=skill_digest, schema_digest=schema_digest_for("skill"),
+        generator="taskhub", version="1", config_digest=digest, source_revision="b" * 40,
+        repository_ref="repo:fixed", provenance="project",
+    )
+    pack_ref = await store.put_resource("caller-a", pack)
+    skill_ref = await store.put_resource("caller-a", skill)
+    assert pack_ref == await store.put_resource("caller-a", pack)
+    assert (await store.resource("caller-a", pack_ref)).content == content
+    assert (await store.resource("caller-a", skill_ref)).content == skill_content
+    with pytest.raises(ExecutionError) as error:
+        await store.resource("caller-b", pack_ref)
     assert error.value.code == "invalid_request"
 
 
