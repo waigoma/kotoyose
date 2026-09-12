@@ -84,6 +84,7 @@ class CheckpointRestorer:
                         raise ExecutionError('request_conflict', 'Restore directory changed before registration', 409)
                     await conn.execute('INSERT INTO harness.execution_workspaces(id,principal,caller_ref,path,device,inode) VALUES($1,$2,$3,$4,$5,$6)',
                                        identity, principal, request.caller_workspace_ref, str(path), info.st_dev, info.st_ino)
+                    await self.store.workspace_retention.register(conn, identity)
                     result = {'schema_version': '1', 'checkpoint_ref': ref, 'workspace_ref': f'workspace:{identity}:0',
                               'request_id': str(request.request_id), 'caller_workspace_ref': request.caller_workspace_ref, 'checkpoint_digest': request.expected_digest,
                               'workspace_generation': 0, 'source_workspace_ref': checkpoint['workspace_ref'],

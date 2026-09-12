@@ -17,6 +17,7 @@ import structlog
 from .capabilities import CapabilitySupport, capability_manifest
 from .command_worker import CommandWorker
 from .execution_admission import ExecutionAdmission, workspace_path
+from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
 from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
@@ -50,6 +51,7 @@ class ExecutionService:
         self.config = config
         self.store = store
         self.store.artifact_retention.limits = config.output_artifact_limits
+        self.store.workspace_retention.limits = config.workspace_limits
         self.worker = worker
         self.workers: dict[str, CommandWorker] = {"local-docker": worker}
         self._remote_journals: dict[str, RemoteWorkerJournal] = {}
@@ -87,6 +89,11 @@ class ExecutionService:
                 status='conditional', reason='Only runtime-reported boundaries and bounded context samples are recorded; absence is not zero.',
                 conditions=('The pinned CLI must implement compact_boundary and get_context_usage; observation coverage remains partial.',),
             )
+        self.manifest.capabilities['workspace_retention'] = CapabilitySupport(
+            status='supported' if config.workspace_limits.gc_interval_seconds is not None and shutil.rmtree.avoids_symlink_attacks else 'conditional',
+            reason='Caller generation-bound retention decisions and confirmed filesystem deletion; enable workspace_limits.gc_interval_seconds for scheduling.',
+            conditions=('Filesystem deletion requires fd-safe rmtree support.',),
+        )
         self.manifest.capabilities['workspace_checkpoints'] = CapabilitySupport(
             status='supported', reason='Stopped generations can capture explicit regular-file manifests and restore fresh workspaces; Session and Git control state are excluded.',
         )
@@ -106,6 +113,7 @@ class ExecutionService:
         self._watchdog: asyncio.Task | None = None
         self._input_artifact_gc: asyncio.Task | None = None
         self._output_artifact_gc: asyncio.Task | None = None
+        self._workspace_gc: asyncio.Task | None = None
         self._accepting = False
 
     async def start(self) -> None:
@@ -161,6 +169,9 @@ class ExecutionService:
             output_interval = self.config.output_artifact_limits.gc_interval_seconds
             if output_interval is not None:
                 self._output_artifact_gc = asyncio.create_task(self._output_artifact_maintenance(output_interval))
+            workspace_interval = self.config.workspace_limits.gc_interval_seconds
+            if workspace_interval is not None:
+                self._workspace_gc = asyncio.create_task(self._workspace_maintenance(workspace_interval))
         except BaseException:
             await self.close()
             raise
@@ -179,6 +190,10 @@ class ExecutionService:
             self._output_artifact_gc.cancel()
             await asyncio.gather(self._output_artifact_gc, return_exceptions=True)
             self._output_artifact_gc = None
+        if self._workspace_gc is not None and self._workspace_gc is not asyncio.current_task():
+            self._workspace_gc.cancel()
+            await asyncio.gather(self._workspace_gc, return_exceptions=True)
+            self._workspace_gc = None
         pending = list(self._cancels.items())
         for _, cancel in pending:
             cancel.set()
@@ -252,6 +267,20 @@ class ExecutionService:
                 raise
             except Exception:
                 log.warning('execution.output_artifact_maintenance_failed')
+            await asyncio.sleep(interval)
+
+    async def _workspace_maintenance(self, interval: int) -> None:
+        """現在の Caller roots と保持設定を各周回で使い、確認不能な削除は台帳に残す。"""
+        while True:
+            try:
+                collector = WorkspaceCollector(self.store.workspace_retention, self.config.callers)
+                batch = self.config.workspace_limits.gc_batch_size
+                await collector.reconcile(limit=batch)
+                await collector.gc(limit=batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning('execution.workspace_maintenance_failed')
             await asyncio.sleep(interval)
 
     async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:

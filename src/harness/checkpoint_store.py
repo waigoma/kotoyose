@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
 from .checkpoint_archive import capture_checkpoint
-from .checkpoint_contract import CheckpointCapture, CheckpointRelease
+from .checkpoint_contract import CheckpointCapture, CheckpointRelease, CHECKPOINT_RETENTION_LOCK
 from .execution_artifacts import ArtifactCaptureError, CapturedArtifact
 from .execution_resources import ExecutionError, canonical_json, content_digest
 
@@ -74,7 +74,7 @@ class CheckpointRepository:
             current_ref = f"workspace:{workspace['id']}:{workspace['generation']}"
             unresolved = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND state<>'confirmed')", attempt['id'])
             if (attempt['finished_at'] is None or attempt['stop_confirmation'] != 'confirmed' or attempt['side_effect_resolution'] != 'resolved'
-                    or unresolved or workspace['writer_attempt'] is not None or request.workspace_ref != current_ref
+                    or workspace['lifecycle_state'] != 'active' or unresolved or workspace['writer_attempt'] is not None or request.workspace_ref != current_ref
                     or workspace['generation'] != attempt['generation'] + 1):
                 raise ExecutionError('request_conflict', 'Checkpoint requires the current, stopped and reconciled workspace generation', 409)
             count = await conn.fetchval('SELECT count(*) FROM harness.execution_checkpoints WHERE workspace_id=$1', workspace['id'])
@@ -109,12 +109,17 @@ class CheckpointRepository:
     async def release(self, principal: str, ref: str, request: CheckpointRelease) -> dict:
         """回復点を不要と判断した Caller の一度限りの解除を保存する。"""
         async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', CHECKPOINT_RETENTION_LOCK)
             row = await conn.fetchrow('SELECT * FROM harness.execution_checkpoints WHERE principal=$1 AND id=$2 FOR UPDATE', principal, ref.removeprefix('checkpoint:'))
             if row is None or ref != f"checkpoint:{row['id']}":
                 raise ExecutionError('invalid_request', 'Unknown checkpoint', 404)
             if row['release_request_id'] and row['release_request_id'] != str(request.request_id):
                 raise ExecutionError('request_conflict', 'Checkpoint was released by another request', 409)
             if row['released_at'] is None:
+                deleting = await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM harness.execution_workspace_retention r JOIN harness.execution_workspaces w ON w.id=r.workspace_id WHERE w.lifecycle_state='deleting' AND r.recovery->>'checkpoint_ref'=$1)", ref)
+                if deleting:
+                    raise ExecutionError('request_conflict', 'Checkpoint is needed by an in-progress workspace deletion', 409)
                 row = await conn.fetchrow('UPDATE harness.execution_checkpoints SET release_request_id=$2,released_at=now() WHERE id=$1 RETURNING *', row['id'], str(request.request_id))
                 await self.store._event(conn, row['source_attempt_id'], 'checkpoint_released', {'checkpoint_ref': ref, 'request_id': str(request.request_id)})
             return {'schema_version': '1', 'checkpoint_ref': ref, 'request_id': str(request.request_id),

@@ -12,7 +12,7 @@ CapabilityName = Literal[
     "credential_isolation", "operation_journal", "caller_controlled_compression",
     "strict_cost", "repository_context_pack", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
     "runtime_managed_compression", "manual_compression", "context_observation",
-    "workspace_checkpoints",
+    "workspace_checkpoints", "workspace_retention",
 ]
 
 

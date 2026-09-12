@@ -29,6 +29,7 @@ from harness.execution_store import ExecutionStore
 
 
 _TABLES = (
+    "execution_workspace_retention_receipts", "execution_workspace_retention",
     "execution_checkpoint_restores", "execution_checkpoints",
     "execution_mcp_calls",
     "execution_artifact_retention_receipts", "execution_artifact_retention",

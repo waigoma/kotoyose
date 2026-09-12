@@ -21,6 +21,8 @@ from .input_artifacts import (
 from .input_artifact_store import InputArtifactRepository
 from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
+from .workspace_retention_store import WorkspaceRetentionRepository
+from .workspace_identity import parse_workspace_ref
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
@@ -128,6 +130,7 @@ class ExecutionStore:
         self.artifact_retention = ArtifactRetentionRepository(self.pool, self.artifact_storage)
         self.mcp_calls = McpOperationRepository(self.pool, self._event)
         self.checkpoints = CheckpointRepository(self)
+        self.workspace_retention = WorkspaceRetentionRepository(self)
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
@@ -136,6 +139,7 @@ class ExecutionStore:
         await self.artifact_retention.initialize()
         await self.mcp_calls.initialize()
         await self.checkpoints.initialize()
+        await self.workspace_retention.initialize()
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
@@ -204,10 +208,12 @@ class ExecutionStore:
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('ahs-workspaces',0))")
             await reject_reserved_restore_path(conn, str(path))
             prior = await conn.fetchrow(
-                "SELECT * FROM harness.execution_workspaces WHERE principal=$1 AND caller_ref=$2",
+                "SELECT * FROM harness.execution_workspaces WHERE principal=$1 AND caller_ref=$2 FOR UPDATE",
                 principal, caller_ref,
             )
             if prior is not None:
+                if prior["lifecycle_state"] != "active":
+                    raise ExecutionError("request_conflict", "Workspace deletion has already started", 409)
                 if (prior["path"], prior["device"], prior["inode"]) != (str(path), info.st_dev, info.st_ino):
                     raise ExecutionError("request_conflict", "Workspace registration changed", 409)
                 return _decoded(prior)
@@ -223,23 +229,20 @@ class ExecutionStore:
                 "VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
                 str(uuid4()), principal, caller_ref, str(path), info.st_dev, info.st_ino,
             )
+            await self.workspace_retention.register(conn, row["id"])
             return _decoded(row)
 
     async def workspace(self, principal: str, ref: str) -> dict:
         """Workspace ref の世代と所有を照合する。writer の獲得は admission で行う。"""
-        try:
-            prefix, workspace_id, generation = ref.split(":")
-            if prefix != "workspace":
-                raise ValueError()
-            generation_number = int(generation)
-        except ValueError as exc:
-            raise ExecutionError("invalid_request", "Invalid workspace reference") from exc
+        workspace_id, generation_number = parse_workspace_ref(ref)
         row = await self.pool.fetchrow(
             "SELECT * FROM harness.execution_workspaces WHERE id=$1 AND principal=$2",
             workspace_id, principal,
         )
         if row is None:
             raise ExecutionError("invalid_request", "Unknown workspace", 404)
+        if row["lifecycle_state"] != "active":
+            raise ExecutionError("request_conflict", "Workspace deletion has already started", 409)
         if row["generation"] != generation_number:
             raise ExecutionError("request_conflict", "Workspace generation is stale", 409)
         return _decoded(row)
@@ -284,7 +287,7 @@ class ExecutionStore:
                 "SELECT * FROM harness.execution_workspaces WHERE id=$1 AND principal=$2 FOR UPDATE",
                 snapshot["workspace_id"], principal,
             )
-            if workspace is None or workspace["generation"] != snapshot["generation"] or workspace["writer_attempt"]:
+            if workspace is None or workspace["lifecycle_state"] != "active" or workspace["generation"] != snapshot["generation"] or workspace["writer_attempt"]:
                 raise ExecutionError("request_conflict", "Workspace writer or generation changed", 409)
             active = await conn.fetchval(
                 "SELECT count(*) FROM harness.execution_attempts WHERE principal=$1 "

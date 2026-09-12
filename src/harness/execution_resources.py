@@ -18,6 +18,7 @@ from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig
 from .artifact_retention import OutputArtifactLimits
+from .workspace_retention import WorkspaceLimits
 from .input_artifacts import InputArtifactLimits
 from .remote_worker_contract import RemoteWorkerRef
 from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
@@ -490,6 +491,7 @@ class NativeExecutionConfig(ContractModel):
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
     input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
     output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
+    workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
     )
