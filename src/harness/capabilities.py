@@ -12,6 +12,7 @@ CapabilityName = Literal[
     "credential_isolation", "operation_journal", "caller_controlled_compression",
     "strict_cost", "repository_context_pack", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
     "runtime_managed_compression", "manual_compression", "context_observation",
+    "workspace_checkpoints",
 ]
 
 
@@ -73,6 +74,7 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "runtime_managed_compression": "Runtime-managed compression policy is not configured.",
     "manual_compression": "Manual runtime compression has no conformance-tested operation.",
     "context_observation": "Runtime context observations are not available on this entry point.",
+    "workspace_checkpoints": "Verified checkpoint capture and fresh workspace restore are not configured.",
 }
 
 

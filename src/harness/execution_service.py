@@ -36,7 +36,7 @@ log = structlog.get_logger()
 
 _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
-    "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs",
+    "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs", "workspace_checkpoints",
     "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
     "client_tools",
 )
@@ -87,6 +87,9 @@ class ExecutionService:
                 status='conditional', reason='Only runtime-reported boundaries and bounded context samples are recorded; absence is not zero.',
                 conditions=('The pinned CLI must implement compact_boundary and get_context_usage; observation coverage remains partial.',),
             )
+        self.manifest.capabilities['workspace_checkpoints'] = CapabilitySupport(
+            status='supported', reason='Stopped generations can capture explicit regular-file manifests and restore fresh workspaces; Session and Git control state are excluded.',
+        )
         if config.native_worker is not None:
             self.manifest.capabilities["native"] = CapabilitySupport(
                 status="supported",

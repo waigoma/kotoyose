@@ -14,10 +14,12 @@ from ..artifact_retention import ArtifactRetentionChange
 from ..artifact_blob_store import ArtifactStorageError
 from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultRequest, ClientToolReconciliationRequest
 from .external_mcp import router as external_mcp_router
+from .checkpoints import router as checkpoints_router
 
 
 router = APIRouter(dependencies=[Depends(authorize)])
 router.include_router(external_mcp_router)
+router.include_router(checkpoints_router)
 
 
 @router.get("/v1/capabilities", response_model=CapabilityManifest)

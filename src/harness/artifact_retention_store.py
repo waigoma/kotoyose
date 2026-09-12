@@ -11,6 +11,7 @@ import asyncpg
 from .artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactMissingError, ArtifactStorageError
 from .artifact_retention import ArtifactRetentionChange, OutputArtifactLimits
 from .execution_resources import ExecutionError, canonical_json
+from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
 
 
 _SCHEMA = """
@@ -139,6 +140,8 @@ class ArtifactRetentionRepository:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 0 < limit <= 1000:
             raise ValueError('GC limit must be between 1 and 1000')
         async with self.pool.acquire() as conn, conn.transaction():
+            # 同じ artifact への復元参照の追加と直列化し、古い MVCC snapshot で削除を選ばない。
+            await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', CHECKPOINT_RETENTION_LOCK)
             rows = await conn.fetch(
                 "SELECT r.artifact_ref,b.* FROM harness.execution_artifact_retention r "
                 "JOIN harness.execution_artifacts b ON b.ref=r.artifact_ref "
@@ -147,6 +150,8 @@ class ArtifactRetentionRepository:
                 "AND a.finished_at IS NOT NULL AND a.stop_confirmation='confirmed' AND a.side_effect_resolution='resolved' "
                 "AND (a.required_action IS NULL OR r.acknowledged_required_action_ref=a.required_action->>'call_id') "
                 "AND NOT EXISTS(SELECT 1 FROM harness.execution_operations o WHERE o.attempt_id=a.id AND o.state<>'confirmed') "
+                "AND NOT EXISTS(SELECT 1 FROM harness.execution_checkpoint_restores x JOIN harness.execution_checkpoints c ON c.id=x.checkpoint_id WHERE c.artifact_ref=b.ref AND x.state='prepared') "
+                "AND NOT EXISTS(SELECT 1 FROM harness.execution_checkpoints c WHERE c.artifact_ref=b.ref AND c.released_at IS NULL) "
                 "ORDER BY r.expires_at LIMIT $1 FOR UPDATE OF r SKIP LOCKED", limit,
             )
             if rows:

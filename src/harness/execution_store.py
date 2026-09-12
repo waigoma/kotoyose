@@ -23,6 +23,7 @@ from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
+from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
 
 
 _SCHEMA = """
@@ -126,6 +127,7 @@ class ExecutionStore:
         self.client_tools = ClientToolRepository(self.pool, self._event)
         self.artifact_retention = ArtifactRetentionRepository(self.pool, self.artifact_storage)
         self.mcp_calls = McpOperationRepository(self.pool, self._event)
+        self.checkpoints = CheckpointRepository(self)
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
@@ -133,6 +135,7 @@ class ExecutionStore:
         await self.client_tools.initialize()
         await self.artifact_retention.initialize()
         await self.mcp_calls.initialize()
+        await self.checkpoints.initialize()
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
@@ -199,6 +202,7 @@ class ExecutionStore:
         info = path.stat()
         async with self.pool.acquire() as conn, conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('ahs-workspaces',0))")
+            await reject_reserved_restore_path(conn, str(path))
             prior = await conn.fetchrow(
                 "SELECT * FROM harness.execution_workspaces WHERE principal=$1 AND caller_ref=$2",
                 principal, caller_ref,
@@ -475,24 +479,7 @@ class ExecutionStore:
                     content, media_type = value.content, value.media_type
                 else:
                     content, media_type = value, "text/plain; charset=utf-8"
-                digest = hashlib.sha256(content).hexdigest()
-                ref = f"artifact:{attempt_id}:{name}:{digest}"
-                blob = ArtifactBlob.from_content(ref, content, media_type)
-                backend_name = self.artifact_storage.default
-                identity = None
-                stored_content = content
-                if backend_name != "postgres":
-                    backend = self.artifact_storage.resolve(backend_name)
-                    # 外部保存は rollback できない。immutable key の孤児は許容し、read-back 前の成功確定は許さない。
-                    await backend.put(blob, content)
-                    identity, stored_content = backend.identity, None
-                await conn.execute(
-                    "INSERT INTO harness.execution_artifacts(ref,attempt_id,name,digest,content,media_type,"
-                    "storage_backend,storage_identity,storage_key,byte_size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-                    ref, attempt_id, name, digest, stored_content, media_type,
-                    backend_name, identity, blob.key if identity else None, blob.size,
-                )
-                await self.artifact_retention.register(conn, ref)
+                await self.save_artifact(conn, attempt_id, name, CapturedArtifact(content, media_type))
             effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind IN ('client_tool','mcp_tool') AND state <> 'confirmed')", attempt_id)
             resolution = "resolved" if stop == "confirmed" and not effects_pending else "unresolved"
             await conn.execute(
@@ -576,6 +563,29 @@ class ExecutionStore:
             "UPDATE harness.execution_attempt_input_artifacts SET released_at=now() "
             "WHERE attempt_id=$1 AND released_at IS NULL", attempt_id,
         )
+
+    async def save_artifact(self, conn: asyncpg.Connection, attempt_id: str, name: str, artifact: CapturedArtifact) -> dict:
+        """保存確認後に bytes と初期 retention pin を同じ transaction へ追加する。"""
+        content, media_type = artifact.content, artifact.media_type
+        digest = hashlib.sha256(content).hexdigest()
+        ref = f"artifact:{attempt_id}:{name}:{digest}"
+        blob = ArtifactBlob.from_content(ref, content, media_type)
+        backend_name = self.artifact_storage.default
+        identity = None
+        stored_content = content
+        if backend_name != "postgres":
+            backend = self.artifact_storage.resolve(backend_name)
+            # 外部保存は rollback できない。immutable key の孤児は許容し、read-back 前の成功確定は許さない。
+            await backend.put(blob, content)
+            identity, stored_content = backend.identity, None
+        await conn.execute(
+            "INSERT INTO harness.execution_artifacts(ref,attempt_id,name,digest,content,media_type,"
+            "storage_backend,storage_identity,storage_key,byte_size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            ref, attempt_id, name, digest, stored_content, media_type,
+            backend_name, identity, blob.key if identity else None, blob.size,
+        )
+        await self.artifact_retention.register(conn, ref)
+        return {'ref': ref, 'name': name, 'digest': digest, 'size': blob.size, 'media_type': media_type}
 
     async def artifact(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
         """HTTP path から filesystem を開かず、所有を照合した bytes だけを返す。"""
