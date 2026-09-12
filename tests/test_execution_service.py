@@ -119,6 +119,26 @@ async def _execution(client, workspace, argv, isolation, *, artifact_spec=False)
     }}
 
 
+async def test_cancel_by_key_fences_late_dispatch_without_starting_a_worker(native):
+    """受理証がない取消を再送しても、新規 command の実行を伴わない。"""
+    client, workspace, service, isolation = native
+    body = await _execution(client, workspace, ["sh", "-c", "touch should-not-exist"], isolation)
+    key = body["execution"]["idempotency_key"]
+    for _ in range(2):
+        response = await client.post("/v1/execution-cancellations", json={
+            "schema_version": "1", "idempotency_key": key,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "schema_version": "1", "idempotency_key": key, "admission_closed": True,
+            "outcome": "not_admitted", "attempt_id": None,
+        }
+    rejected = await client.post("/v1/executions", json=body)
+    assert rejected.status_code == 409, rejected.text
+    assert not (workspace / "should-not-exist").exists()
+    assert not service._tasks
+
+
 async def _terminal(client, attempt_id):
     async with asyncio.timeout(35):
         while True:

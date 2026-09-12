@@ -26,6 +26,7 @@ from harness.execution_store import ExecutionStore
 
 
 _TABLES = (
+    "execution_cancellations",
     "execution_events", "execution_artifacts", "execution_operations",
     "execution_attempts", "execution_resources", "execution_workspaces",
 )
@@ -100,6 +101,50 @@ async def _admit_ready(store: ExecutionStore, tmp_path: Path, *, principal="call
     }
     snapshot = {"workspace_id": registered["id"], "generation": registered["generation"], "workspace_path": str(workspace_path)}
     return registered, refs, request, snapshot
+
+
+@pytest.mark.asyncio
+async def test_dispatch_cancellation_closes_admission_across_restart(store, tmp_path):
+    """取消が先着した key は、再接続や遅延した POST でも Attempt を作らない。"""
+    _, _, request, snapshot = await _admit_ready(store, tmp_path)
+    assert await store.cancel_dispatch("caller-a", request["idempotency_key"]) is None
+    reopened = ExecutionStore(store.pool)
+    await reopened.initialize()
+    assert await reopened.cancel_dispatch("caller-a", request["idempotency_key"]) is None
+    with pytest.raises(ExecutionError, match="admission was cancelled"):
+        await reopened.admit("caller-a", request, snapshot, 1)
+    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatch_cancellation_is_caller_scoped_and_preserves_admitted_identity(store, tmp_path):
+    """別 Caller の取消は影響せず、受理済み key の取消は既存 Attempt へ収束する。"""
+    _, _, request, snapshot = await _admit_ready(store, tmp_path)
+    assert await store.cancel_dispatch("caller-b", request["idempotency_key"]) is None
+    attempt, created = await store.admit("caller-a", request, snapshot, 1)
+    assert created
+    assert await store.cancel_dispatch("caller-a", request["idempotency_key"]) == attempt["id"]
+    assert not await store.mark_running(attempt["id"])
+    replay, created = await store.admit("caller-a", request, snapshot, 1)
+    assert replay["id"] == attempt["id"] and not created
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cancellation_and_admission_cannot_leave_a_runnable_dispatch(store, tmp_path):
+    """競合のどちらが先でも、取消完了後に新しい worker を開始できない。"""
+    _, _, request, snapshot = await _admit_ready(store, tmp_path)
+    admitted, cancelled = await asyncio.gather(
+        store.admit("caller-a", request, snapshot, 1),
+        store.cancel_dispatch("caller-a", request["idempotency_key"]),
+        return_exceptions=True,
+    )
+    if isinstance(admitted, ExecutionError):
+        assert cancelled is None
+        assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    else:
+        attempt, _ = admitted
+        assert cancelled == attempt["id"]
+        assert not await store.mark_running(attempt["id"])
 
 
 @pytest.mark.asyncio

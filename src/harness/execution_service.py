@@ -216,6 +216,19 @@ class ExecutionService:
             cancel.set()
         return await self.describe(principal, attempt_id)
 
+    async def cancel_dispatch(self, principal: str, key: str) -> dict:
+        """受理の有無を確定し、既存 Attempt の停止は通常の取消・照合に委ねる。"""
+        attempt_id = await self.store.cancel_dispatch(principal, key)
+        if attempt_id is not None:
+            cancel = self._cancels.get(attempt_id)
+            if cancel:
+                cancel.set()
+        return {
+            "schema_version": "1", "idempotency_key": key, "admission_closed": True,
+            "outcome": "not_admitted" if attempt_id is None else "attempt_known",
+            "attempt_id": attempt_id,
+        }
+
     async def revoke(self, principal: str, ref: str) -> list[str]:
         """Grant の取消を進行中の worker に伝播する。"""
         attempts = await self.store.revoke_grant(principal, ref)

@@ -82,3 +82,10 @@ class ExecutionEnvelope(ContractModel):
     """Native API の versioned request envelope。"""
 
     execution: ExecutionRequest
+
+
+class ExecutionCancellation(ContractModel):
+    """受理証が届かない dispatch も、同じ principal/key の admission を閉じて取り消す。"""
+
+    schema_version: Literal["1"]
+    idempotency_key: Ref

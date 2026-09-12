@@ -15,6 +15,11 @@ from .execution_artifacts import CapturedArtifact
 
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS harness.execution_cancellations (
+    principal text NOT NULL, idempotency_key text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (principal, idempotency_key)
+);
 CREATE TABLE IF NOT EXISTS harness.execution_resources (
     principal text NOT NULL, ref text NOT NULL, payload jsonb NOT NULL,
     revoked_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
@@ -196,6 +201,11 @@ class ExecutionStore:
                 if prior["request_digest"] != digest:
                     raise ExecutionError("request_conflict", "Idempotency key has a different request", 409)
                 return _decoded(prior), False
+            if await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM harness.execution_cancellations "
+                "WHERE principal=$1 AND idempotency_key=$2)", principal, request["idempotency_key"],
+            ):
+                raise ExecutionError("request_conflict", "Dispatch admission was cancelled", 409)
             grant = await conn.fetchrow(
                 "SELECT revoked_at,(payload->>'expires_at')::timestamptz > now() AS valid "
                 "FROM harness.execution_resources WHERE principal=$1 AND ref=$2 FOR UPDATE",
@@ -233,6 +243,25 @@ class ExecutionStore:
             await self._event(conn, attempt_id, "dispatched", {"workspace_ref": request["workspace_ref"]})
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1", attempt_id)
             return _decoded(row), True
+
+    async def cancel_dispatch(self, principal: str, key: str) -> str | None:
+        """同じ admission lock 内で取消を保存し、遅延 POST の新規実行を防ぐ。"""
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-caller:" + principal,
+            )
+            await conn.execute(
+                "INSERT INTO harness.execution_cancellations(principal,idempotency_key) "
+                "VALUES($1,$2) ON CONFLICT DO NOTHING", principal, key,
+            )
+            row = await conn.fetchrow(
+                "SELECT id FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE",
+                principal, key,
+            )
+            if row is None:
+                return None
+            await self._cancel(conn, row["id"], "user_cancelled")
+            return row["id"]
 
     async def attempt(self, principal: str, attempt_id: str) -> dict:
         """所有者だけに Attempt と不変 artifact の metadata を返す。"""

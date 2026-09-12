@@ -6,7 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from ..auth import require_api_key
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
-from ..execution_contract import ContractModel, ExecutionEnvelope
+from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope
 from ..execution_response import unsupported_response
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
 
@@ -65,6 +65,14 @@ async def register_resource(body: ResourceEnvelope, request: Request) -> dict:
         request.state.execution_principal, request.state.execution_policy, body.resource,
     )
     return {"schema_version": "1", "resource_ref": ref}
+
+
+@router.post("/v1/execution-cancellations")
+async def cancel_dispatch(body: ExecutionCancellation, request: Request) -> dict:
+    """受理証の応答消失時にも、再送による新規開始を伴わず dispatch を取り消す。"""
+    return await execution_service(request).cancel_dispatch(
+        request.state.execution_principal, body.idempotency_key,
+    )
 
 
 @router.post("/v1/workspaces", status_code=201)
