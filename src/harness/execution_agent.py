@@ -95,7 +95,9 @@ class AgentExecutor:
             if item["kind"] == "instructions":
                 instructions += "\n\n" + item["text"]
             elif item["kind"] == "image":
-                artifact = await self.store.artifact(attempt["principal"], item["artifact_ref"])
+                artifact = await self.store.artifact(
+                    attempt["principal"], item["artifact_ref"], attempt_id=attempt["id"],
+                )
                 validate_image_artifact(
                     item["artifact_ref"], artifact,
                     expected_digest=item["digest"], expected_media_type=item["media_type"],
@@ -124,6 +126,12 @@ class AgentExecutor:
             timeout_seconds=min(remaining, timeout["hard_seconds"]), grace_seconds=timeout["grace_seconds"],
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
             image_inputs=tuple(images),
+            client_tool_specs=tuple(snapshot.get("client_tools", [])),
+            approval_bindings=tuple(snapshot.get("approval_bindings", [])),
+            client_tool_call=lambda tool_ref, arguments: self.store.client_tools.call(
+                attempt["principal"], attempt["id"], tool_ref, arguments,
+                datetime.fromisoformat(snapshot["deadline"]), cancel,
+            ),
         )
         result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)

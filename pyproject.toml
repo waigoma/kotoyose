@@ -15,6 +15,7 @@ dependencies = [
     "asyncpg>=0.29",
     "pyyaml>=6.0",
     "httpx>=0.28.1",
+    "jsonschema>=4.26.0",
     "cursor-sdk>=1.0.31",
     "openai-codex==0.154.0",
 ]
@@ -30,6 +31,7 @@ s3 = [
 
 [project.scripts]
 harness-native-claude = "harness.provider_jail:main"
+harness-remote-worker = "harness.remote_worker_cli:main"
 
 [build-system]
 requires = ["hatchling"]

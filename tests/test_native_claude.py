@@ -15,6 +15,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from harness.native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput, _is_json_object
+from harness.client_tool_bridge import ClientToolCallOutcome
 
 
 def _job(tmp_path: Path, **overrides: object) -> NativeAgentJob:
@@ -416,3 +417,55 @@ def test_json_contract_rejects_nonfinite_numbers():
     assert _is_json_object(b'{"value": NaN}') is False
     assert _is_json_object(b'{"value": Infinity}') is False
     assert _is_json_object(b'{"value": -Infinity}') is False
+
+
+@pytest.mark.asyncio
+async def test_client_approval_mechanically_stops_provider_without_sandbox_exposure(tmp_path):
+    worker = NativeClaudeWorker()
+    approval_id = "11111111-1111-4111-8111-111111111111"
+    action = {"kind": "approval", "approval_id": approval_id, "subject_digest": "a" * 64, "call_id": "call:1"}
+    captured = {}
+    build = worker._build_server
+
+    def capture(job, invocation, execute_tool):
+        captured.update(job=job, invocation=invocation)
+        return build(job, invocation, execute_tool)
+
+    class ApprovalClient(_Client):
+        async def receive_response(self):
+            await worker._dispatch_client_tool("builtin:request-approval@1",
+                {"approval_id": approval_id, "subject_digest": "a" * 64},
+                captured["job"], captured["invocation"])
+            await asyncio.sleep(0)
+            raise AssertionError("Provider must be interrupted before continuing")
+            yield _result_message()
+
+    async def call(_ref, _args):
+        return ClientToolCallOutcome("failed", {"outcome": "approval_required"}, action, "call:1")
+
+    _Client.instances.clear()
+    with patch.object(worker, "_build_server", capture), patch("harness.native_claude.ClaudeSDKClient", ApprovalClient):
+        result = await worker.execute(_job(tmp_path, tool_refs=("builtin:request-approval@1",),
+            approval_bindings=({"approval_id": approval_id, "subject_digest": "a" * 64, "wait_seconds": 300, "mode": "blocking"},),
+            client_tool_call=call), asyncio.Event(), _successful_tool,
+            on_process_started=lambda _pid: asyncio.sleep(0))
+    assert result.status == "approval_required", (result.reason, list(captured), len(_Client.instances))
+    assert result.stop_confirmation == "confirmed"
+    assert result.required_action == action
+    assert _Client.instances[0].disconnected
+    assert _Client.instances[0].options.allowed_tools == ["mcp__client__request_approval"]
+    assert "sandbox" not in _Client.instances[0].options.mcp_servers
+
+
+@pytest.mark.asyncio
+async def test_unavailable_client_is_a_tool_error_without_stopping_attempt(tmp_path):
+    worker = NativeClaudeWorker()
+    invocation = SimpleNamespace(terminal=False, cancel=asyncio.Event(), deadline=float("inf"),
+        lock=asyncio.Lock(), callbacks=0, idle=asyncio.Event(), owner=None, required_action=None)
+    async def unavailable(_ref, _args):
+        return ClientToolCallOutcome("client_unavailable")
+    result = await worker._dispatch_client_tool("client:example", {},
+        _job(tmp_path, tool_refs=("client:example",), client_tool_call=unavailable), invocation)
+    assert result["isError"]
+    assert json.loads(result["content"][0]["text"])["error"] == "client_unavailable"
+    assert invocation.terminal is False

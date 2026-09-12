@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 from uuid import uuid4
@@ -13,6 +14,12 @@ import asyncpg
 from .execution_resources import ExecutionError, Resource, canonical_json, content_digest, RESOURCE_ADAPTER
 from .execution_artifacts import CapturedArtifact
 from .artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
+from .input_artifacts import (
+    InputArtifactLimits,
+    InputArtifactUpload,
+)
+from .input_artifact_store import InputArtifactRepository
+from .client_tool_bridge import ClientToolRepository
 
 
 _SCHEMA = """
@@ -44,13 +51,14 @@ CREATE TABLE IF NOT EXISTS harness.execution_attempts (
     side_effect_resolution text NOT NULL DEFAULT 'unresolved',
     exit_code integer, sequence bigint NOT NULL DEFAULT 0,
     usage jsonb NOT NULL DEFAULT '{"source":"unknown","cost":null,"input_tokens":null,"output_tokens":null}',
-    artifact_manifest jsonb NOT NULL DEFAULT '[]',
+    artifact_manifest jsonb NOT NULL DEFAULT '[]', required_action jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz,
     UNIQUE (principal, idempotency_key)
 );
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS usage jsonb NOT NULL
     DEFAULT '{"source":"unknown","cost":null,"input_tokens":null,"output_tokens":null}';
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS artifact_manifest jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS required_action jsonb;
 CREATE TABLE IF NOT EXISTS harness.execution_events (
     attempt_id text NOT NULL REFERENCES harness.execution_attempts(id),
     sequence bigint NOT NULL, type text NOT NULL, payload jsonb NOT NULL,
@@ -73,6 +81,27 @@ CREATE TABLE IF NOT EXISTS harness.execution_operations (
     kind text NOT NULL, state text NOT NULL, result jsonb,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS harness.execution_input_artifacts (
+    ref text PRIMARY KEY, principal text NOT NULL, digest text NOT NULL,
+    content bytea, media_type text NOT NULL, byte_size bigint NOT NULL,
+    storage_backend text NOT NULL DEFAULT 'postgres', storage_identity text,
+    storage_key text, created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL, retention_pin boolean NOT NULL DEFAULT false,
+    state text NOT NULL DEFAULT 'active', pin_count integer NOT NULL DEFAULT 0,
+    deleted_at timestamptz, tombstone_reason text
+);
+ALTER TABLE harness.execution_input_artifacts
+    DROP CONSTRAINT IF EXISTS execution_input_artifacts_principal_digest_key;
+ALTER TABLE harness.execution_input_artifacts ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'active';
+ALTER TABLE harness.execution_input_artifacts ADD COLUMN IF NOT EXISTS pin_count integer NOT NULL DEFAULT 0;
+ALTER TABLE harness.execution_input_artifacts ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE harness.execution_input_artifacts ADD COLUMN IF NOT EXISTS tombstone_reason text;
+CREATE TABLE IF NOT EXISTS harness.execution_attempt_input_artifacts (
+    attempt_id text NOT NULL REFERENCES harness.execution_attempts(id),
+    artifact_ref text NOT NULL REFERENCES harness.execution_input_artifacts(ref),
+    principal text NOT NULL, released_at timestamptz,
+    PRIMARY KEY (attempt_id, artifact_ref)
+);
 """
 
 
@@ -90,10 +119,13 @@ class ExecutionStore:
     def __init__(self, pool: asyncpg.Pool, artifacts: ArtifactBlobRegistry | None = None):
         self.pool = pool
         self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
+        self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
+        self.client_tools = ClientToolRepository(self.pool, self._event)
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
+        await self.client_tools.initialize()
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
@@ -108,6 +140,23 @@ class ExecutionStore:
         ):
             raise ExecutionError("request_conflict", "Grant version already has different immutable content", 409)
         return ref
+
+    async def put_input_artifact(
+        self, principal: str, upload: InputArtifactUpload, limits: InputArtifactLimits,
+    ) -> dict:
+        """input repository へ処理を委譲する。"""
+        self.input_artifacts.artifact_storage = self.artifact_storage
+        return await self.input_artifacts.put_input_artifact(principal, upload, limits)
+
+    async def gc_expired_input_artifacts(self, *, limit: int = 100) -> int:
+        """期限切れ input の bounded GC を委譲する。"""
+        self.input_artifacts.artifact_storage = self.artifact_storage
+        return await self.input_artifacts.gc_expired_input_artifacts(limit=limit)
+
+    async def reconcile_input_artifacts(self, *, limit: int = 100) -> int:
+        """input の pending / deleting 状態の recovery を委譲する。"""
+        self.input_artifacts.artifact_storage = self.artifact_storage
+        return await self.input_artifacts.reconcile_input_artifacts(limit=limit)
 
     async def resource(self, principal: str, ref: str) -> Resource:
         """他 principal の ref や取消済み Grant を解決しない。"""
@@ -239,6 +288,24 @@ class ExecutionStore:
                 attempt_id, principal, request["idempotency_key"], digest, canonical_json(request),
                 canonical_json(snapshot), workspace["id"], workspace["generation"],
             )
+            input_refs = sorted({
+                item.get("content_ref") for item in request.get("inputs", [])
+                if isinstance(item, dict) and str(item.get("content_ref", "")).startswith("artifact:input:")
+            })
+            for artifact_ref in input_refs:
+                artifact = await conn.fetchrow(
+                    "SELECT ref,state,expires_at FROM harness.execution_input_artifacts "
+                    "WHERE ref=$1 AND principal=$2 FOR UPDATE", artifact_ref, principal,
+                )
+                if artifact is None or artifact["state"] != "active" or artifact["expires_at"] <= datetime.now(timezone.utc):
+                    raise ExecutionError("permission_denied", "Input artifact is unavailable for this Attempt", 403)
+                await conn.execute(
+                    "INSERT INTO harness.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) "
+                    "VALUES($1,$2,$3)", attempt_id, artifact_ref, principal,
+                )
+                await conn.execute(
+                    "UPDATE harness.execution_input_artifacts SET pin_count=pin_count+1 WHERE ref=$1", artifact_ref,
+                )
             await conn.execute(
                 "UPDATE harness.execution_workspaces SET writer_attempt=$2 WHERE id=$1",
                 workspace["id"], attempt_id,
@@ -394,8 +461,12 @@ class ExecutionStore:
         artifacts: Mapping[str, bytes | CapturedArtifact],
         usage: dict | None = None,
         artifact_manifest: Sequence[dict] = (),
+        required_action: dict | None = None,
     ) -> None:
         """Evidence 保存・停止確認・writer 解放・終端 event の部分確定を防ぐ。"""
+        identity = await self.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
+        if identity is not None:
+            await self.client_tools.cancel_attempt(identity["principal"], attempt_id)
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
             if row is None or row["finished_at"] is not None:
@@ -426,12 +497,14 @@ class ExecutionStore:
                     ref, attempt_id, name, digest, stored_content, media_type,
                     backend_name, identity, blob.key if identity else None, blob.size,
                 )
-            resolution = "resolved" if stop == "confirmed" else "unresolved"
+            effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind='client_tool' AND state <> 'confirmed')", attempt_id)
+            resolution = "resolved" if stop == "confirmed" and not effects_pending else "unresolved"
             await conn.execute(
                 "UPDATE harness.execution_attempts SET status=$2,reason=$3,stop_confirmation=$4,"
-                "side_effect_resolution=$5,exit_code=$6,artifact_manifest=$7::jsonb,finished_at=now() WHERE id=$1",
+                "side_effect_resolution=$5,exit_code=$6,artifact_manifest=$7::jsonb,required_action=$8::jsonb,finished_at=now() WHERE id=$1",
                 attempt_id, status, reason, stop, resolution, exit_code,
                 canonical_json(list(artifact_manifest)),
+                canonical_json(required_action) if required_action is not None else None,
             )
             if usage is not None:
                 await conn.execute("UPDATE harness.execution_attempts SET usage=$2::jsonb WHERE id=$1", attempt_id, canonical_json(usage))
@@ -440,7 +513,8 @@ class ExecutionStore:
                 "WHERE attempt_id=$1 AND kind='local_execution'",
                 attempt_id, "confirmed" if stop == "confirmed" else "unknown", canonical_json({"status": status, "exit_code": exit_code}),
             )
-            if stop == "confirmed":
+            if resolution == "resolved":
+                await self._release_input_pins(conn, attempt_id)
                 await conn.execute(
                     "UPDATE harness.execution_workspaces SET writer_attempt=NULL,generation=generation+1 "
                     "WHERE id=$1 AND writer_attempt=$2 AND generation=$3", row["workspace_id"], attempt_id, row["generation"],
@@ -449,8 +523,9 @@ class ExecutionStore:
                 "stop_confirmation": stop, "side_effect_resolution": resolution, "exit_code": exit_code,
                 "reason": reason,
                 "artifact_manifest": list(artifact_manifest),
+                "required_action": required_action,
                 "previous_workspace_ref": json.loads(row["request"])["workspace_ref"],
-                "workspace_ref": f"workspace:{row['workspace_id']}:{row['generation'] + (stop == 'confirmed')}",
+                "workspace_ref": f"workspace:{row['workspace_id']}:{row['generation'] + (resolution == 'resolved')}",
             })
 
     async def events(self, principal: str, attempt_id: str, after: int, limit: int) -> list[dict]:
@@ -462,24 +537,21 @@ class ExecutionStore:
         )]
 
     async def confirm_stop(self, attempt_id: str) -> None:
-        """後日の実体照合で停止が確定した場合も、元の terminal verdict は変更しない。"""
+        """process 停止と外部副作用を分離し、全条件の確定時だけ writer を解放する。"""
         async with self.pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id,
-            )
-            if row is None or row["finished_at"] is None or row["stop_confirmation"] == "confirmed":
+            row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
+            if row is None or row["finished_at"] is None or (row["stop_confirmation"] == "confirmed" and row["side_effect_resolution"] == "resolved"):
                 return
-            await conn.execute(
-                "UPDATE harness.execution_attempts SET stop_confirmation='confirmed',side_effect_resolution='resolved' WHERE id=$1",
-                attempt_id,
-            )
-            await conn.execute(
-                "UPDATE harness.execution_workspaces SET writer_attempt=NULL,generation=generation+1 "
-                "WHERE id=$1 AND writer_attempt=$2 AND generation=$3", row["workspace_id"], attempt_id, row["generation"],
-            )
-            await conn.execute(
-                "UPDATE harness.execution_operations SET state='confirmed',updated_at=now() WHERE attempt_id=$1", attempt_id,
-            )
+            await conn.execute("UPDATE harness.execution_operations SET state='confirmed',updated_at=now() WHERE attempt_id=$1 AND kind <> 'client_tool'", attempt_id)
+            pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND state <> 'confirmed')", attempt_id)
+            resolution = "unresolved" if pending else "resolved"
+            await conn.execute("UPDATE harness.execution_attempts SET stop_confirmation='confirmed',side_effect_resolution=$2 WHERE id=$1", attempt_id, resolution)
+            if pending:
+                if row["stop_confirmation"] != "confirmed":
+                    await self._event(conn, attempt_id, "process_stop_confirmed", {"stop_confirmation": "confirmed", "side_effect_resolution": "unresolved"})
+                return
+            await conn.execute("UPDATE harness.execution_workspaces SET writer_attempt=NULL,generation=generation+1 WHERE id=$1 AND writer_attempt=$2 AND generation=$3", row["workspace_id"], attempt_id, row["generation"])
+            await self._release_input_pins(conn, attempt_id)
             await self._event(conn, attempt_id, "stop_confirmed", {
                 "status": row["status"], "source": "worker_inspection", "stop_confirmation": "confirmed",
                 "side_effect_resolution": "resolved",
@@ -487,13 +559,52 @@ class ExecutionStore:
                 "workspace_ref": f"workspace:{row['workspace_id']}:{row['generation'] + 1}",
             })
 
-    async def artifact(self, principal: str, ref: str) -> dict:
+    async def _release_input_pins(self, conn: asyncpg.Connection, attempt_id: str) -> None:
+        """停止確認まで保持した input pin を同じ transaction で解放する。"""
+        rows = await conn.fetch(
+            "SELECT artifact_ref FROM harness.execution_attempt_input_artifacts "
+            "WHERE attempt_id=$1 AND released_at IS NULL FOR UPDATE", attempt_id,
+        )
+        for row in rows:
+            await conn.execute(
+                "UPDATE harness.execution_input_artifacts SET pin_count=GREATEST(pin_count-1,0) "
+                "WHERE ref=$1", row["artifact_ref"],
+            )
+        await conn.execute(
+            "UPDATE harness.execution_attempt_input_artifacts SET released_at=now() "
+            "WHERE attempt_id=$1 AND released_at IS NULL", attempt_id,
+        )
+
+    async def artifact(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
         """HTTP path から filesystem を開かず、所有を照合した bytes だけを返す。"""
         row = await self.pool.fetchrow(
             "SELECT r.* FROM harness.execution_artifacts r JOIN harness.execution_attempts a ON a.id=r.attempt_id "
             "WHERE r.ref=$1 AND a.principal=$2", ref, principal,
         )
+        if row is None and attempt_id is not None:
+            row = await self.pool.fetchrow(
+                "SELECT i.* FROM harness.execution_input_artifacts i "
+                "JOIN harness.execution_attempt_input_artifacts p ON p.artifact_ref=i.ref "
+                "JOIN harness.execution_attempts a ON a.id=p.attempt_id AND a.principal=$2 "
+                "WHERE i.ref=$1 AND i.principal=$2 AND p.attempt_id=$3 "
+                "AND p.principal=$2 AND p.released_at IS NULL AND i.state='active'",
+                ref, principal, attempt_id,
+            )
+        if row is None and attempt_id is None:
+            row = await self.pool.fetchrow(
+                "SELECT * FROM harness.execution_input_artifacts WHERE ref=$1 AND principal=$2 "
+                "AND state='active' AND expires_at > now()", ref, principal,
+            )
         if row is None:
+            # Caller が所有している metadata が残る場合だけ期限 / tombstone を知らせる。
+            expired = await self.pool.fetchrow(
+                "SELECT state,expires_at FROM harness.execution_input_artifacts "
+                "WHERE ref=$1 AND principal=$2", ref, principal,
+            )
+            if expired is not None and (
+                expired["state"] == "tombstone" or expired["expires_at"] <= datetime.now(timezone.utc)
+            ):
+                raise ExecutionError("artifact_expired", "Artifact has expired or was deleted", 410)
             raise ExecutionError("invalid_request", "Unknown artifact", 404)
         result = dict(row)
         size = result["byte_size"]
@@ -515,6 +626,8 @@ class ExecutionStore:
                 result["content"] = await backend.read(blob)
         except ArtifactStorageError as exc:
             raise ExecutionError("artifact_storage_error", "Saved artifact location, digest, or size could not be verified", 503) from exc
+        if "attempt_id" not in result:
+            result["attempt_id"] = None
         return {key: value for key, value in result.items() if not key.startswith("storage_")}
 
     async def _event(self, conn: asyncpg.Connection, attempt_id: str, event_type: str, payload: dict) -> None:

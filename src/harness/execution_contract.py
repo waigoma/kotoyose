@@ -44,6 +44,15 @@ class ExecutionInput(ContractModel):
     content_ref: Ref
 
 
+class ApprovalBinding(ContractModel):
+    """事前に固定した短期 approval と provider tool 引数の対応。"""
+
+    approval_id: str = Field(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$")
+    subject_digest: str = Field(pattern=r"^(?:sha256:)?[0-9a-f]{64}$")
+    wait_seconds: int = Field(default=300, ge=1, le=3600)
+    mode: Literal["blocking", "asynchronous"] = "blocking"
+
+
 class ExecutionPreferences(ContractModel):
     """現段階で選好は未提供。空 object のみ受け付け、未知の設定は拒否する。"""
 
@@ -72,6 +81,8 @@ class AgentExecution(ExecutionBase):
     tool_refs: list[Ref] = Field(default_factory=list)
     skill_refs: list[Ref] = Field(default_factory=list)
     mcp_refs: list[Ref] = Field(default_factory=list)
+    approval_bindings: list[ApprovalBinding] = Field(default_factory=list, max_length=32)
+    client_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class CommandExecution(ExecutionBase):

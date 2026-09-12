@@ -10,7 +10,7 @@ import stat
 from pathlib import Path
 from uuid import uuid4
 
-from .artifact_blob_store import ArtifactBlob, ArtifactStorageError
+from .artifact_blob_store import ArtifactBlob, ArtifactMissingError, ArtifactStorageError
 
 
 class LocalArtifactStore:
@@ -34,7 +34,10 @@ class LocalArtifactStore:
     def _open_root(self, blob: ArtifactBlob) -> int:
         if re.fullmatch(r"[0-9a-f]{64}", blob.key) is None:
             raise ArtifactStorageError("Invalid artifact storage key")
-        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise ArtifactStorageError("Artifact storage root is unavailable") from exc
         info = os.fstat(fd)
         if (info.st_dev, info.st_ino) != self._root_identity or info.st_mode & 0o077:
             os.close(fd)
@@ -91,5 +94,24 @@ class LocalArtifactStore:
         """認可済み metadata に一致する通常ファイルだけを bounded read する。"""
         try:
             return await asyncio.to_thread(self._read, blob)
+        except FileNotFoundError as exc:
+            raise ArtifactMissingError("Local artifact is missing") from exc
         except OSError as exc:
             raise ArtifactStorageError("Local artifact could not be read") from exc
+
+    def _delete(self, blob: ArtifactBlob) -> None:
+        root_fd = self._open_root(blob)
+        try:
+            os.unlink(blob.key, dir_fd=root_fd)
+            os.fsync(root_fd)
+        except FileNotFoundError:
+            return
+        finally:
+            os.close(root_fd)
+
+    async def delete(self, blob: ArtifactBlob) -> None:
+        """GC 対象を key と root identity で限定して削除する。"""
+        try:
+            await asyncio.to_thread(self._delete, blob)
+        except OSError as exc:
+            raise ArtifactStorageError("Local artifact could not be deleted") from exc

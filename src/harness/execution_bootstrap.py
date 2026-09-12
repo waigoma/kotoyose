@@ -9,6 +9,8 @@ from .execution_resources import NativeExecutionConfig
 from .execution_service import ExecutionService
 from .execution_store import ExecutionStore
 from .local_worker import DockerLocalWorker
+from .execution_jobs import WorkerResult
+import asyncio
 
 
 async def start_execution_service() -> ExecutionService | None:
@@ -22,6 +24,20 @@ async def start_execution_service() -> ExecutionService | None:
     storage = create_artifact_storage(config.artifact_storage, [
         root for caller in config.callers.values() for root in caller.workspace_roots
     ])
-    service = ExecutionService(config, ExecutionStore(db._pool, storage), DockerLocalWorker(config.image_id))
+    local_worker = DockerLocalWorker(config.image_id) if "local-docker" in config.worker_capabilities else _UnavailableWorker()
+    service = ExecutionService(config, ExecutionStore(db._pool, storage), local_worker)
     await service.start()
     return service
+
+
+class _UnavailableWorker:
+    """remote-only 構成で host Docker を暗黙起動しない placeholder。"""
+
+    async def probe(self) -> bool:
+        return False
+
+    async def execute(self, job, cancel: asyncio.Event) -> WorkerResult:
+        raise RuntimeError("local Docker worker is not configured")
+
+    async def stop(self, attempt_id: str, generation: int, grace_seconds: float) -> str:
+        return "unconfirmed"

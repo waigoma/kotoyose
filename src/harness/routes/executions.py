@@ -2,39 +2,19 @@
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from ..auth import require_api_key
+from ..execution_http import authorize_execution as authorize, execution_service
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope
 from ..execution_response import unsupported_response
 from ..execution_snapshot import resolved_attempt_snapshot
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
-
-
-_bearer = HTTPBearer(auto_error=False)
-
-
-def authorize(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:
-    """Native 有効時は設定済み Caller、無効時は既存 API 認証を適用する。"""
-    service = getattr(request.app.state, "execution_service", None)
-    if service is None:
-        require_api_key(credentials)
-        return
-    principal, policy = service.config.authenticate(request.headers.get("authorization", ""))
-    request.state.execution_principal = principal
-    request.state.execution_policy = policy
+from ..input_artifacts import InputArtifactUpload
+from ..artifact_blob_store import ArtifactStorageError
+from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultRequest, ClientToolReconciliationRequest
 
 
 router = APIRouter(dependencies=[Depends(authorize)])
-
-
-def execution_service(request: Request):
-    """設定されていない runtime を host 実行で代用しない。"""
-    service = getattr(request.app.state, "execution_service", None)
-    if service is None:
-        raise ExecutionError("unsupported_capability", "Native execution is not configured", 501)
-    return service
 
 
 @router.get("/v1/capabilities", response_model=CapabilityManifest)
@@ -68,6 +48,27 @@ async def register_resource(body: ResourceEnvelope, request: Request) -> dict:
     return {"schema_version": "1", "resource_ref": ref}
 
 
+@router.post("/v1/input-artifacts", status_code=201)
+async def upload_input_artifact(body: InputArtifactUpload, request: Request) -> dict:
+    """Caller 所有の immutable image input を Attempt なしで保存する。"""
+    service = execution_service(request)
+    try:
+        artifact = await service.store.put_input_artifact(
+            request.state.execution_principal, body, service.config.input_artifact_limits,
+        )
+    except ArtifactStorageError as exc:
+        raise ExecutionError("artifact_storage_error", "Input artifact storage is unavailable", 503) from exc
+    except ValueError as exc:
+        raise ExecutionError("invalid_request", str(exc), 400) from exc
+    return {"schema_version": "1", "artifact": {
+        "ref": artifact["ref"], "digest": artifact["digest"],
+        "media_type": artifact["media_type"], "size": artifact["size"],
+        "created_at": artifact["created_at"].isoformat(),
+        "expires_at": artifact["expires_at"].isoformat(),
+        "retention_pin": artifact["retention_pin"],
+    }}
+
+
 @router.post("/v1/execution-cancellations")
 async def cancel_dispatch(body: ExecutionCancellation, request: Request) -> dict:
     """受理証の応答消失時にも、再送による新規開始を伴わず dispatch を取り消す。"""
@@ -88,6 +89,51 @@ async def register_workspace(body: WorkspaceRegistration, request: Request) -> d
 async def get_attempt(attempt_id: str, request: Request) -> dict:
     """状態と停止確認を分離した Attempt を返す。"""
     return await execution_service(request).describe(request.state.execution_principal, attempt_id)
+
+
+@router.post("/v1/attempts/{attempt_id}/client-connections", status_code=201)
+async def claim_client_connection(attempt_id: str, body: ClientConnectionRequest, request: Request) -> dict:
+    """Attempt に束縛した client key / generation を durable に claim する。"""
+    connection = await execution_service(request).store.client_tools.register_connection(
+        request.state.execution_principal, attempt_id, body.client_key, body.generation,
+    )
+    return {"schema_version": "1", "connection": connection}
+
+
+@router.get("/v1/attempts/{attempt_id}/client-calls")
+async def get_client_calls(
+    attempt_id: str, request: Request, client_key: str = Query(..., min_length=1, max_length=128),
+    generation: int = Query(..., ge=0), limit: int = Query(32, ge=1, le=100),
+) -> dict:
+    """client connection が pending call を一度だけ送信 claim する。"""
+    calls = await execution_service(request).store.client_tools.pending(
+        request.state.execution_principal, attempt_id, client_key, generation, limit,
+    )
+    return {"schema_version": "1", "calls": calls}
+
+
+@router.post("/v1/attempts/{attempt_id}/client-calls/{call_id}/results")
+async def post_client_call_result(
+    attempt_id: str, call_id: str, body: ClientToolResultRequest, request: Request,
+) -> dict:
+    """同じ connection generation の client result を一度だけ確定する。"""
+    result = await execution_service(request).store.client_tools.save_result(
+        request.state.execution_principal, attempt_id, call_id,
+        body.client_key, body.generation, body.result,
+        tool_ref=body.tool_ref, arguments_digest=body.arguments_digest, disposition=body.disposition,
+    )
+    return {"schema_version": "1", "call": result}
+
+
+@router.post("/v1/attempts/{attempt_id}/client-calls/{call_id}/reconciliation")
+async def reconcile_client_call(attempt_id: str, call_id: str, body: ClientToolReconciliationRequest, request: Request) -> dict:
+    """現世代の認証済み Caller による照合証拠を保存する。Tool の再実行はしない。"""
+    result = await execution_service(request).store.client_tools.save_result(
+        request.state.execution_principal, attempt_id, call_id, body.client_key, body.generation,
+        body.result, tool_ref=body.tool_ref, arguments_digest=body.arguments_digest,
+        disposition=body.disposition, reconciliation_ref=body.evidence_ref,
+    )
+    return {"schema_version": "1", "call": result}
 
 
 @router.post("/v1/attempts/{attempt_id}/cancel")

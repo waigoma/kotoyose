@@ -30,6 +30,7 @@ from .execution_jobs import WorkerResult
 from .execution_images import (
     MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, NativeImageInput, image_signature_valid,
 )
+from .client_tool_bridge import ClientToolCallOutcome
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
@@ -85,17 +86,21 @@ class NativeAgentJob:
     output_limit_bytes: int
     tool_refs: tuple[str, ...]
     image_inputs: tuple["NativeImageInput", ...] = ()
+    client_tool_specs: tuple[dict[str, Any], ...] = ()
+    approval_bindings: tuple[dict[str, Any], ...] = ()
+    client_tool_call: Callable[[str, Mapping[str, Any]], Awaitable[ClientToolCallOutcome]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class NativeAgentResult:
     """例外詳細と secret を越境させない安定した結果 envelope。"""
 
-    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"]
+    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"]
     reason: str
     content: bytes
     stop_confirmation: Literal["confirmed", "unconfirmed"]
     usage: NativeUsage
+    required_action: dict[str, str] | None = None
 
 
 @dataclass(slots=True)
@@ -108,7 +113,10 @@ class _Invocation:
     callbacks: int = 0
     terminal: bool = False
     tool_overflow: bool = False
-    interruption: Literal["cancelled", "timeout"] | None = None
+    interruption: Literal["cancelled", "timeout", "approval_required"] | None = None
+    interruption_reason: str | None = None
+    required_action: dict[str, str] | None = None
+    owner: asyncio.Task[Any] | None = None
 
 
 class NativeClaudeWorker:
@@ -134,7 +142,9 @@ class NativeClaudeWorker:
             _validate_job(job)
         except (TypeError, ValueError):
             return _result("failed", "invalid_job", b"", "unconfirmed")
-        if any(ref != _TOOL_REF for ref in job.tool_refs):
+        allowed_refs = {_TOOL_REF, "builtin:request-approval@1"}
+        allowed_refs.update(spec["resource_ref"] for spec in job.client_tool_specs)
+        if any(ref not in allowed_refs for ref in job.tool_refs):
             return _result("failed", "unsupported_tool_ref", b"", "unconfirmed")
 
         invocation = _Invocation(
@@ -144,13 +154,14 @@ class NativeClaudeWorker:
             lock=asyncio.Lock(),
             idle=asyncio.Event(),
         )
+        invocation.owner = asyncio.current_task()
         invocation.idle.set()
         client: ClaudeSDKClient | None = None
         process: Any = None
         content = bytearray()
         usage = _unknown_usage()
         reason = "sdk_error"
-        status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"] = "failed"
+        status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"] = "failed"
         empty_dir: str | None = None
         owner = asyncio.current_task()
         watchdog = asyncio.create_task(self._watchdog(invocation, owner))
@@ -228,7 +239,7 @@ class NativeClaudeWorker:
             # 中断由 watchdog または caller が要求するが、停止確認は process 状態だけで行う。
             invocation.terminal = True
             status = invocation.interruption or "cancelled"
-            reason = status
+            reason = invocation.interruption_reason or status
         except Exception:
             invocation.terminal = True
             status, reason = "failed", "sdk_error"
@@ -243,6 +254,8 @@ class NativeClaudeWorker:
                 confirmed = False
             if empty_dir is not None:
                 shutil.rmtree(empty_dir, ignore_errors=True)
+        if invocation.required_action is not None and not cancel.is_set():
+            status, reason = "approval_required", "approval_required"
         if cancel.is_set() and status == "succeeded":
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and not confirmed:
@@ -253,6 +266,7 @@ class NativeClaudeWorker:
             bytes(content),
             "confirmed" if confirmed else "unconfirmed",
             usage,
+            invocation.required_action,
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
@@ -305,7 +319,79 @@ class NativeClaudeWorker:
         async def sandbox_exec(arguments: Any) -> dict[str, Any]:
             return await self._dispatch_tool(arguments, job, invocation, execute_tool)
 
-        return create_sdk_mcp_server("sandbox", version="1.0.0", tools=[sandbox_exec])
+        servers: dict[str, Any] = {}
+        if _TOOL_REF in job.tool_refs:
+            servers["sandbox"] = create_sdk_mcp_server("sandbox", version="1.0.0", tools=[sandbox_exec])
+        client_tools = []
+        for spec in job.client_tool_specs:
+            tool_ref = spec["resource_ref"]
+            name = spec["name"]
+
+            @tool(name, spec["description"], spec["input_schema"])
+            async def client_tool(arguments: Any, *, _ref=tool_ref) -> dict[str, Any]:
+                return await self._dispatch_client_tool(_ref, arguments, job, invocation)
+
+            client_tools.append(client_tool)
+        if "builtin:request-approval@1" in job.tool_refs:
+            approval_schema = {
+                "type": "object", "additionalProperties": False,
+                "required": ["approval_id", "subject_digest"],
+                "properties": {
+                    "approval_id": {"type": "string", "pattern": r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+                    "subject_digest": {"type": "string", "pattern": r"^(?:sha256:)?[0-9a-f]{64}$"},
+                },
+            }
+
+            @tool("request_approval", "Request a pre-bound human approval.", approval_schema)
+            async def request_approval(arguments: Any) -> dict[str, Any]:
+                return await self._dispatch_client_tool(
+                    "builtin:request-approval@1", arguments, job, invocation,
+                )
+
+            client_tools.append(request_approval)
+        if client_tools:
+            servers["client"] = create_sdk_mcp_server("client", version="1.0.0", tools=client_tools)
+        return servers
+
+    async def _dispatch_client_tool(
+        self, tool_ref: str, arguments: Any, job: NativeAgentJob, invocation: _Invocation,
+    ) -> dict[str, Any]:
+        if invocation.terminal or invocation.cancel.is_set() or _expired(invocation):
+            return _tool_error("tool_denied")
+        if tool_ref not in job.tool_refs:
+            return _tool_error("tool_denied")
+        if not isinstance(arguments, Mapping) or job.client_tool_call is None:
+            return _tool_error("tool_denied")
+        if tool_ref == "builtin:request-approval@1":
+            if set(arguments) != {"approval_id", "subject_digest"}:
+                return _tool_error("tool_denied")
+            bindings = {item["approval_id"]: item for item in job.approval_bindings}
+            binding = bindings.get(arguments["approval_id"])
+            if binding is None or binding["subject_digest"] != arguments["subject_digest"]:
+                return _tool_error("tool_denied")
+        async with invocation.lock:
+            if invocation.terminal or invocation.cancel.is_set() or _expired(invocation):
+                return _tool_error("tool_denied")
+            invocation.callbacks += 1
+            invocation.idle.clear()
+            try:
+                outcome = await job.client_tool_call(tool_ref, arguments)
+                if outcome.required_action is not None:
+                    invocation.interruption = "approval_required"
+                    invocation.interruption_reason = "approval_required"
+                    invocation.required_action = outcome.required_action
+                    invocation.terminal = True
+                    if invocation.owner is not None:
+                        invocation.owner.cancel()
+                    return _tool_error("tool_denied")
+                if outcome.state != "succeeded":
+                    return {"content": [{"type": "text", "text": json.dumps({"error": outcome.state, "call_id": outcome.call_id})}], "isError": True}
+                payload = outcome.result or {}
+                return {"content": [{"type": "text", "text": json.dumps(payload, sort_keys=True)}]}
+            finally:
+                invocation.callbacks -= 1
+                if invocation.callbacks == 0:
+                    invocation.idle.set()
 
     async def _dispatch_tool(
         self,
@@ -393,8 +479,11 @@ class _ProcessIdentityError(Exception):
 def _build_options(
     job: NativeAgentJob, launcher: Path, empty_dir: Path, server: Any | None
 ) -> ClaudeAgentOptions:
-    servers = {"sandbox": server} if server is not None else {}
-    allowed = [_ALLOWED_TOOL] if server is not None else []
+    servers = server if isinstance(server, dict) else ({"sandbox": server} if server is not None else {})
+    allowed = [_ALLOWED_TOOL] if "sandbox" in servers else []
+    allowed.extend("mcp__client__" + spec["name"] for spec in job.client_tool_specs)
+    if "builtin:request-approval@1" in job.tool_refs:
+        allowed.append("mcp__client__request_approval")
     environment = {key: "" for key in _CREDENTIAL_KEYS}
     environment[job.credential_name] = job.credential_value
     environment["AHS_NATIVE_CLAUDE_BINARY"] = str(job.cli_binary)
@@ -459,6 +548,24 @@ def _validate_job(job: NativeAgentJob) -> None:
         raise ValueError
     if not isinstance(job.image_inputs, tuple):
         raise ValueError
+    if not isinstance(job.client_tool_specs, tuple) or not isinstance(job.approval_bindings, tuple):
+        raise ValueError
+    names: set[str] = set()
+    for spec in job.client_tool_specs:
+        if not isinstance(spec, Mapping) or set(spec) != {
+            "resource_ref", "name", "description", "input_schema", "effect", "max_payload_bytes", "timeout_seconds",
+        }:
+            raise ValueError
+        if not isinstance(spec["resource_ref"], str) or not isinstance(spec["name"], str):
+            raise ValueError
+        if spec["name"] in names or spec["name"] == "request_approval":
+            raise ValueError
+        names.add(spec["name"])
+        if spec["effect"] not in {"set", "play", "append", "read"}:
+            raise ValueError
+    for binding in job.approval_bindings:
+        if not isinstance(binding, Mapping) or set(binding) != {"approval_id", "subject_digest", "wait_seconds", "mode"}:
+            raise ValueError
     for image in job.image_inputs:
         if not isinstance(image, NativeImageInput):
             raise ValueError
@@ -612,10 +719,11 @@ def _redact_text(text: str, job: NativeAgentJob) -> str:
 
 
 def _result(
-    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"],
+    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"],
     reason: str,
     content: bytes,
     confirmation: Literal["confirmed", "unconfirmed"],
     usage: NativeUsage | None = None,
+    required_action: dict[str, str] | None = None,
 ) -> NativeAgentResult:
-    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage())
+    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage(), required_action)

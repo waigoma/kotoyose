@@ -13,7 +13,7 @@ from .capabilities import CapabilityManifest
 from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
-    AgentDefinition, ArgumentList, CallerPolicy, CommandSpec, Environment, ExecutionBudget, ExecutionError,
+    AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     default_worker_capabilities,
@@ -22,6 +22,7 @@ from .execution_store import ExecutionStore
 from .execution_images import (
     MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, IMAGE_ARTIFACT_REF_PATTERN, validate_image_artifact,
 )
+from .remote_worker_contract import read_workspace_challenge
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -68,6 +69,8 @@ class ExecutionAdmission:
         required = ["native_execution", request.requirements.isolation, *request.requirements.capabilities]
         if isinstance(request, CommandExecution):
             required.append("command_execution")
+            if "client_tools" in request.requirements.capabilities:
+                raise ExecutionError("unsupported_capability", "Client tools require an Agent execution", 501)
         unsupported = [name for name in required if self.manifest.capabilities[name].status != "supported"]
         if unsupported:
             raise ExecutionError("unsupported_capability", "Unsupported capabilities: " + ", ".join(unsupported), 501)
@@ -81,7 +84,15 @@ class ExecutionAdmission:
         if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
             raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
         grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
-        worker = self._select_worker(request.requirements.worker_requirements, grant.isolation)
+        worker = self._select_worker(
+            request.requirements.worker_requirements, grant.isolation,
+            caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
+        )
+        remote_binding = None
+        if worker.workspace_locality == "remote":
+            if not isinstance(request, CommandExecution):
+                raise ExecutionError("unsupported_capability", "Remote worker supports command execution only", 501)
+            remote_binding = self._shared_binding(worker, workspace.get("caller_ref", ""), path)
         budget = await self._get(principal, request.budgets_ref, ExecutionBudget)
         now = datetime.now(timezone.utc)
         if not grant.not_before <= now < grant.expires_at:
@@ -105,45 +116,103 @@ class ExecutionAdmission:
         return {
             "schema_version": "1",
             "worker_id": worker.worker_id,
-            "worker_capabilities": worker.model_dump(mode="json"),
+            "worker_capabilities": worker.public_snapshot(),
             "image_id": self.image_id if grant.isolation == "sandbox" else None,
             "isolation": grant.isolation, "network": grant.network, "credential_mode": "isolated",
-            "workspace_id": workspace["id"], "generation": workspace["generation"],
+            "workspace_id": workspace["id"], "workspace_ref": request.workspace_ref,
+            "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
             "workspace_path": str(path), "workspace_device": info.st_dev, "workspace_inode": info.st_ino,
             **plan,
             "timeout": timeout.model_dump(mode="json"), "budget": budget.model_dump(mode="json"),
             "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
+            **({"remote_binding": remote_binding.public_snapshot()} if remote_binding else {}),
         }
 
-    def _select_worker(self, requirements: WorkerRequirements, isolation: str) -> WorkerCapabilityConfig:
+    def _shared_binding(self, worker: WorkerCapabilityConfig, caller_ref: str, path: Path):
+        """remote path を推測せず、管理者の shared filesystem binding だけを検証する。"""
+        binding = next((item for item in worker.workspace_bindings if item.caller_workspace_ref == caller_ref), None)
+        if binding is None:
+            raise ExecutionError("unsupported_capability", "Remote worker has no binding for workspace", 501)
+        try:
+            configured = binding.local_path.resolve(strict=True)
+            if configured != path:
+                raise ValueError("configured workspace does not match request")
+            before = path.stat()
+            data = read_workspace_challenge(path, binding.challenge_relative)
+            after = path.stat()
+            if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                raise ValueError("workspace was replaced")
+            actual = hashlib.sha256(data).hexdigest()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ExecutionError("request_conflict", "Shared workspace binding challenge is unavailable", 409) from exc
+        if actual != binding.challenge_digest.removeprefix("sha256:"):
+            raise ExecutionError("request_conflict", "Shared workspace binding does not match", 409)
+        return binding
+
+    def _select_worker(
+        self,
+        requirements: WorkerRequirements,
+        isolation: str,
+        *,
+        caller_ref: str | None = None,
+        workspace_path: Path | None = None,
+    ) -> WorkerCapabilityConfig:
         """管理者登録済み Worker の能力を exact match し、条件を弱めない。"""
-        worker_id = "local-docker" if isolation == "sandbox" else "local-systemd-bwrap-v1"
-        worker = self.worker_capabilities.get(worker_id)
-        if worker is None:
-            raise ExecutionError("unsupported_capability", f"No configured Worker satisfies {isolation}", 501)
-        if worker.worker_id != worker_id:
-            raise ExecutionError("unsupported_capability", "Worker registry identity does not match selection", 501)
-        if isolation not in worker.isolation_modes:
-            raise ExecutionError("unsupported_capability", f"Worker does not support {isolation} isolation", 501)
-        if requirements.os is not None and requirements.os != worker.os:
-            raise ExecutionError("unsupported_capability", f"No Worker satisfies os={requirements.os}", 501)
-        if not set(requirements.applications).issubset(worker.applications):
-            raise ExecutionError("unsupported_capability", "Worker application requirements are unavailable", 501)
-        if requirements.gpu not in {"none", "any"} and worker.gpu not in {requirements.gpu, "any"}:
-            raise ExecutionError("unsupported_capability", f"No Worker satisfies gpu={requirements.gpu}", 501)
-        if requirements.gpu == "any" and worker.gpu == "none":
-            raise ExecutionError("unsupported_capability", "No Worker provides a GPU", 501)
-        if requirements.workspace_locality != "any" and requirements.workspace_locality != worker.workspace_locality:
-            raise ExecutionError(
-                "unsupported_capability",
-                f"No Worker satisfies workspace_locality={requirements.workspace_locality}",
-                501,
-            )
-        if requirements.native == "required" and not worker.native:
-            raise ExecutionError("unsupported_capability", "No Worker provides native execution", 501)
         if requirements.native == "forbidden" and isolation == "native":
             raise ExecutionError("invalid_request", "Native requirement conflicts with native isolation", 400)
+        candidates = [worker for worker in self.worker_capabilities.values() if isolation in worker.isolation_modes]
+        if requirements.workspace_locality != "any":
+            candidates = [worker for worker in candidates if worker.workspace_locality == requirements.workspace_locality]
+        if isolation == "native":
+            candidates = [worker for worker in candidates if worker.native]
+        if requirements.os is not None:
+            candidates = [worker for worker in candidates if worker.os == requirements.os]
+        if requirements.applications:
+            candidates = [worker for worker in candidates if set(requirements.applications).issubset(worker.applications)]
+        if requirements.gpu == "any":
+            candidates = [worker for worker in candidates if worker.gpu != "none"]
+        elif requirements.gpu != "none":
+            candidates = [worker for worker in candidates if worker.gpu == requirements.gpu]
+        if requirements.native == "required":
+            candidates = [worker for worker in candidates if worker.native]
+        elif requirements.native == "forbidden":
+            candidates = [worker for worker in candidates if not worker.native]
+        if workspace_path is not None and caller_ref is not None:
+            had_remote_candidate = any(worker.workspace_locality == "remote" for worker in candidates)
+            eligible: list[WorkerCapabilityConfig] = []
+            for worker in candidates:
+                if worker.workspace_locality != "remote":
+                    eligible.append(worker)
+                    continue
+                try:
+                    self._shared_binding(worker, caller_ref, workspace_path)
+                except ExecutionError:
+                    continue
+                eligible.append(worker)
+            candidates = eligible
+            if not candidates and requirements.workspace_locality == "remote" and had_remote_candidate:
+                raise ExecutionError("request_conflict", "Shared workspace binding does not match", 409)
+        if not candidates:
+            if requirements.workspace_locality != "any":
+                raise ExecutionError(
+                    "unsupported_capability",
+                    f"No Worker satisfies workspace_locality={requirements.workspace_locality}",
+                    501,
+                )
+            if requirements.os is not None:
+                raise ExecutionError("unsupported_capability", f"No Worker satisfies os={requirements.os}", 501)
+            if requirements.gpu != "none":
+                raise ExecutionError("unsupported_capability", f"No Worker satisfies gpu={requirements.gpu}", 501)
+            if requirements.applications:
+                raise ExecutionError("unsupported_capability", "No Worker satisfies application requirements", 501)
+            if requirements.native == "required":
+                raise ExecutionError("unsupported_capability", "No Worker provides native execution", 501)
+            raise ExecutionError("unsupported_capability", f"No configured Worker satisfies {isolation}", 501)
+        if requirements.workspace_locality == "any":
+            local = [worker for worker in candidates if worker.workspace_locality == "local"]
+            candidates = local or [worker for worker in candidates if worker.workspace_locality == "remote"]
+        worker = sorted(candidates, key=lambda item: item.worker_id)[0]
         if isolation == "native" and not worker.native:
             raise ExecutionError("unsupported_capability", "Native isolation requires a native Worker", 501)
         return worker
@@ -179,9 +248,33 @@ class ExecutionAdmission:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
             raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
-        if request.mcp_refs or set(request.tool_refs) - {"builtin:sandbox-exec@1"}:
-            raise ExecutionError("unsupported_capability", "Requested agent resources are not supported", 501)
+        if request.mcp_refs:
+            raise ExecutionError("unsupported_capability", "Requested agent MCP resources are not supported", 501)
         definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
+        client_tools: list[dict] = []
+        for tool_ref in request.tool_refs:
+            if tool_ref == "builtin:sandbox-exec@1":
+                continue
+            if tool_ref == "builtin:request-approval@1":
+                continue
+            tool = await self._get(principal, tool_ref, ClientToolSpec)
+            if tool.effect not in {"set", "play", "append", "read"}:
+                raise ExecutionError("unsupported_capability", "Unknown client tool effect", 501)
+            client_tools.append({
+                "resource_ref": tool_ref, "name": tool.name, "description": tool.description,
+                "input_schema": tool.input_schema, "effect": tool.effect,
+                "max_payload_bytes": tool.max_payload_bytes,
+                "timeout_seconds": tool.timeout_seconds,
+            })
+        if "builtin:request-approval@1" in request.tool_refs and not request.approval_bindings:
+            raise ExecutionError("permission_denied", "Approval tool requires a pinned approval binding", 403)
+        if (client_tools or request.approval_bindings) and not request.client_key:
+            raise ExecutionError("invalid_request", "Client tools require a fixed client_key", 400)
+        if len({item.approval_id for item in request.approval_bindings}) != len(request.approval_bindings):
+            raise ExecutionError("invalid_request", "Approval bindings must be unique", 400)
+        names = [tool["name"] for tool in client_tools]
+        if len(set(names)) != len(names) or "request_approval" in names:
+            raise ExecutionError("invalid_request", "Client tool names must be distinct and unreserved", 400)
         refs = [request.agent_definition_ref, request.budgets_ref, definition.timeout_policy_ref, *request.tool_refs]
         if request.artifact_spec_ref is not None:
             refs.append(request.artifact_spec_ref)
@@ -264,6 +357,9 @@ class ExecutionAdmission:
             "sdk_version": version("claude-agent-sdk"),
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
             "tool_refs": request.tool_refs, "skills": skills,
+            "client_tools": client_tools,
+            "approval_bindings": [item.model_dump(mode="json") for item in request.approval_bindings],
+            "client_key": request.client_key,
         }
         if request.artifact_spec_ref is not None:
             spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)

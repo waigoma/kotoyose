@@ -10,12 +10,15 @@ import secrets
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_validator
 
 from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig
+from .input_artifacts import InputArtifactLimits
+from .remote_worker_contract import RemoteWorkerRef
 
 Provenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
 PINNED_RESOURCE_MAX_DEPENDENCIES = 64
@@ -186,6 +189,35 @@ class AgentDefinition(ResourceBase):
     timeout_policy_ref: Ref
 
 
+class ClientToolSpec(ResourceBase):
+    """管理者が登録し、provider へ公開する caller client tool の固定定義。"""
+
+    kind: Literal["client_tool"]
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    description: str = Field(min_length=1, max_length=4096)
+    input_schema: dict = Field(max_length=64)
+    effect: Literal["set", "play", "append", "read"]
+    max_payload_bytes: int = Field(default=256 * 1024, ge=1, le=1024 * 1024)
+    timeout_seconds: int = Field(default=30, ge=1, le=3600)
+
+    @model_validator(mode="after")
+    def strict_schema(self) -> ClientToolSpec:
+        """provider が解釈できない schema を client 側へ転送しない。"""
+        if self.input_schema.get("type") != "object" or self.input_schema.get("additionalProperties") is not False:
+            raise ValueError("client tool input_schema must be a closed object schema")
+        if set(self.input_schema) - {"type", "properties", "required", "additionalProperties"}:
+            raise ValueError("client tool input_schema has unsupported fields")
+        from jsonschema import Draft202012Validator, SchemaError
+        encoded = canonical_json(self.input_schema)
+        if len(encoded.encode()) > 32768 or '"$ref"' in encoded or '"$dynamicRef"' in encoded:
+            raise ValueError("client tool schema must be bounded and self-contained")
+        try:
+            Draft202012Validator.check_schema(self.input_schema)
+        except SchemaError as exc:
+            raise ValueError("Invalid client tool input schema") from exc
+        return self
+
+
 class PinnedContentResource(ResourceBase):
     """本文と生成条件を固定し、実行時に再生成・昇格しない resource。"""
 
@@ -244,7 +276,7 @@ class SkillResource(PinnedContentResource):
 Resource = Annotated[
     CommandSpec | ArgumentList | WorkingDirectory | Environment | TimeoutPolicy
     | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec
-    | RepositoryContextPack | SkillResource,
+    | RepositoryContextPack | SkillResource | ClientToolSpec,
     Field(discriminator="kind"),
 ]
 RESOURCE_ADAPTER = TypeAdapter(Resource)
@@ -309,6 +341,57 @@ class NativeRuntimeProfile(ContractModel):
         return self
 
 
+class SharedWorkspaceBinding(ContractModel):
+    """AHS と remote root が同じ実体を読むための管理者固定 binding。"""
+
+    caller_workspace_ref: Ref
+    remote_workspace_ref: str = Field(min_length=1, max_length=512)
+    local_path: Path
+    challenge_relative: str = Field(min_length=1, max_length=256)
+    challenge_digest: str = Field(pattern=_DIGEST_PATTERN)
+    remote_workspace_generation: int = Field(ge=0, default=0)
+
+    @model_validator(mode="after")
+    def validate_binding(self) -> SharedWorkspaceBinding:
+        relative = PurePosixPath(self.challenge_relative)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("workspace challenge must be relative")
+        return self
+
+    def public_snapshot(self) -> dict:
+        """binding snapshot から AHS の絶対 path を除く。"""
+        return {
+            "caller_workspace_ref": self.caller_workspace_ref,
+            "remote_workspace_ref": self.remote_workspace_ref,
+            "remote_workspace_generation": self.remote_workspace_generation,
+            "challenge_relative": self.challenge_relative,
+            "challenge_digest": self.challenge_digest,
+        }
+
+
+class RemoteWorkerConnection(ContractModel):
+    """管理者が enrollment 済み TLS identity と秘密鍵 path を固定する。"""
+
+    worker: RemoteWorkerRef
+    endpoint: str = Field(pattern=r"^https://[^/?#]+:[0-9]+$")
+    ca_file: Path
+    certificate_file: Path
+    key_file: Path
+    journal_path: Path
+
+    @model_validator(mode="after")
+    def validate_paths(self) -> RemoteWorkerConnection:
+        parsed = urlsplit(self.endpoint)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.port is None or parsed.username or parsed.password:
+            raise ValueError("remote endpoint must be an https origin without credentials")
+        for path in (self.ca_file, self.certificate_file, self.key_file, self.journal_path):
+            if not path.is_absolute():
+                raise ValueError("remote TLS and journal paths must be absolute")
+        if not self.journal_path.is_symlink() and self.journal_path.exists() and self.journal_path.stat().st_mode & 0o077:
+            raise ValueError("remote journal must be private")
+        return self
+
+
 class WorkerCapabilityConfig(ContractModel):
     """管理者が登録する Worker の実能力。Caller の要求で拡張しない。"""
 
@@ -319,6 +402,8 @@ class WorkerCapabilityConfig(ContractModel):
     isolation_modes: list[Literal["sandbox", "native"]] = Field(min_length=1)
     native: bool = False
     workspace_locality: Literal["local", "remote"] = "local"
+    remote_connection: RemoteWorkerConnection | None = None
+    workspace_bindings: list[SharedWorkspaceBinding] = Field(default_factory=list, max_length=256)
 
     @model_validator(mode="after")
     def validate_registered_worker(self) -> WorkerCapabilityConfig:
@@ -339,9 +424,42 @@ class WorkerCapabilityConfig(ContractModel):
                 raise ValueError("local-systemd-bwrap-v1 has fixed native capability")
             if self.applications:
                 raise ValueError("local-systemd-bwrap-v1 application inventory is not verified")
+        elif self.worker_id.startswith("remote-"):
+            if self.remote_connection is None:
+                raise ValueError("Unknown Worker ID: remote worker requires an explicit connection")
+            if self.os != "linux" or self.workspace_locality != "remote" or self.gpu != "none":
+                raise ValueError("remote worker supports only Linux shared-filesystem CPU sandbox execution")
+            if self.isolation_modes != ["sandbox"] or self.native:
+                raise ValueError("remote worker has fixed sandbox capability")
+            if self.applications:
+                raise ValueError("Unknown Worker ID: remote worker requires an explicit connection and no unverified applications")
+            if self.remote_connection.worker.worker_id != self.worker_id:
+                raise ValueError("remote connection worker ID does not match registry key")
+            if not self.workspace_bindings:
+                raise ValueError("remote worker requires an explicit shared workspace binding")
         else:
             raise ValueError(f"Unknown Worker ID: {self.worker_id}")
         return self
+
+    def public_snapshot(self) -> dict:
+        """実行 snapshot へ秘密鍵 path を複製せず worker identity を残す。"""
+        payload = self.model_dump(mode="json")
+        connection = payload.get("remote_connection")
+        if connection is not None:
+            payload["remote_connection"] = {
+                "worker": {
+                    "worker_id": connection["worker"]["worker_id"],
+                    "generation": connection["worker"]["generation"],
+                    "principal": connection["worker"]["principal"],
+                    "certificate_fingerprint": connection["worker"]["certificate_fingerprint"],
+                    "server_certificate_fingerprint": connection["worker"].get("server_certificate_fingerprint"),
+                },
+                "endpoint": connection["endpoint"],
+            }
+            payload["workspace_bindings"] = [
+                item.public_snapshot() for item in self.workspace_bindings
+            ]
+        return payload
 
 
 def default_worker_capabilities() -> dict[str, WorkerCapabilityConfig]:
@@ -365,6 +483,7 @@ class NativeExecutionConfig(ContractModel):
     runtime_profiles: dict[str, NativeRuntimeProfile] = Field(default_factory=dict)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
+    input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
     )

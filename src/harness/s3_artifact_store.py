@@ -8,7 +8,7 @@ import json
 import os
 from typing import Protocol
 
-from .artifact_blob_store import ArtifactBlob, ArtifactStorageError
+from .artifact_blob_store import ArtifactBlob, ArtifactMissingError, ArtifactStorageError
 from .artifact_storage_config import S3ArtifactStorageConfig
 
 
@@ -94,4 +94,17 @@ class S3ArtifactStore:
         try:
             return await asyncio.to_thread(self._read, blob)
         except self._recoverable as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if str(code) in {"404", "NoSuchKey", "NotFound"}:
+                raise ArtifactMissingError("S3 artifact is missing") from exc
             raise ArtifactStorageError("S3 artifact could not be read and verified") from exc
+
+    def _delete(self, blob: ArtifactBlob) -> None:
+        self.client.delete_object(Bucket=self.config.bucket, Key=self._key(blob))
+
+    async def delete(self, blob: ArtifactBlob) -> None:
+        """GC は journal の immutable key だけを対象にする。"""
+        try:
+            await asyncio.to_thread(self._delete, blob)
+        except self._recoverable as exc:
+            raise ArtifactStorageError("S3 artifact could not be deleted") from exc

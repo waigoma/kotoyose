@@ -33,7 +33,7 @@ Native command は管理者が `native_worker: "systemd-bwrap-v1"` を明示し�
 Native への自動 fallback はありません。
 
 Claude agent は固定した runtime profile と provider credential を使い、CLI の builtin tools、ambient settings、plugin、任意の MCP、skill、autonomous subagent を有効にしません。
-実行で許可できる tool は SDK MCP の `builtin:sandbox-exec@1` だけです。
+SDK MCP の `builtin:sandbox-exec@1` と、Caller が固定した [Native client tools / Approval](docs/features/agent-platform-v2-client-tools.md) を個別に許可できます。
 Agent の image input は同じ Caller が所有し Grant に含めた immutable ArtifactRef に限り、PNG、JPEG、GIF、WEBP の実 signature、digest、provenance を検証します。
 image は 1 枚 20 MiB、合計 20 MiB、最大 5 枚までです。
 
@@ -41,9 +41,16 @@ image は 1 枚 20 MiB、合計 20 MiB、最大 5 枚までです。
 bytes の保存と照合後に、media type、digest、manifest を terminal transaction に保存します。
 保存先は Postgres / Local FS / S3 (MinIO) から選択できます。設定と復旧条件は [Artifact 保存 backend](docs/features/artifact-storage.md) を参照してください。
 required artifact の欠落や収集失敗は `status=failed`、`reason=output_contract_error` になり、未確認停止では writer lease を保持します。
-legacy の `/v1/chat/completions` は既存経路として残りますが、`safe_resume`、`strict_cost`、`operation_journal`、Caller 制御の圧縮など未保証の capability 要求は開始前に拒否されます。
+`/v1/chat/completions` は Native 有効時に [同じ実行基盤の互換 adapter](docs/features/agent-platform-v2-compatibility.md) を使い、Native 無効時は既存経路を維持します。
+`safe_resume`、`strict_cost`、`operation_journal`、Caller 制御の圧縮など未保証の capability 要求は開始前に拒否します。
 TaskHub との Coding / Verification / fresh Repair の縦断試験は完了しています。
-Judge / integration queue の接続、remote worker、外部 Operation handler、Memory / client tools / Child Run は引き続き実装中です。
+Remote Worker は、管理者が mTLS enrollment と shared filesystem binding を固定した場合に限り、Linux / CPU / sandbox command の実行を提供します。独立 remote root への workspace 自動転送、GPU、agent/provider 経路は未対応です。
+Coding / Judge / integration queue / Child Run の workflow は TaskHub が所有します。
+Memory Platform、外部 MCP、圧縮・予算の追加保証は引き続き実装中です。
+
+Remote Worker server は Caller token を受け付けず、管理者専用 JSON config からだけ起動します。
+`harness-remote-worker --config /etc/ahs/remote-worker.json` は固定 image digest、worker 世代、gateway/server 証明書、shared workspace challenge を読み込み、登録済み binding 以外を拒否します。
+config と鍵・証明書は group/world-readable にせず、`workspace_root` 外の path や URL credential を指定しないでください。
 
 ## 前提
 

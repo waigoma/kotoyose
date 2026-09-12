@@ -582,18 +582,28 @@ class DockerLocalWorker:
             await asyncio.gather(*readers, return_exceptions=True)
 
     async def _reap_process(self, process) -> None:
-        if getattr(process, "returncode", None) is not None:
-            return
-        terminate = getattr(process, "terminate", None)
-        if callable(terminate):
-            terminate()
         try:
-            await asyncio.wait_for(process.wait(), timeout=_REAP_TIMEOUT_SECONDS)
-        except (asyncio.TimeoutError, OSError, RuntimeError):
-            kill = getattr(process, "kill", None)
-            if callable(kill):
-                kill()
+            if getattr(process, "returncode", None) is None:
+                terminate = getattr(process, "terminate", None)
+                if callable(terminate):
+                    terminate()
             try:
                 await asyncio.wait_for(process.wait(), timeout=_REAP_TIMEOUT_SECONDS)
             except (asyncio.TimeoutError, OSError, RuntimeError):
-                pass
+                kill = getattr(process, "kill", None)
+                if callable(kill):
+                    kill()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=_REAP_TIMEOUT_SECONDS)
+                except (asyncio.TimeoutError, OSError, RuntimeError):
+                    pass
+        finally:
+            # 取消された Docker command は wait() 後も pipe transport を保持し得るため、
+            # 再起動した remote gateway に FileIO を残さないよう明示的に閉じる。
+            transport = getattr(process, "_transport", None)
+            get_pipe = getattr(transport, "get_pipe_transport", None)
+            if callable(get_pipe):
+                for fd in (1, 2):
+                    pipe = get_pipe(fd)
+                    if pipe is not None:
+                        pipe.close()

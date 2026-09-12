@@ -15,7 +15,9 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import start_event_writer, stream_activity
-from ..auth import require_api_key
+from ..execution_http import authorize_execution
+from ..compatibility_http import native_chat_response
+from ..execution_resources import ExecutionError
 from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
     CompletionPorts,
@@ -65,7 +67,7 @@ from ..session import (
     stream_claude,
 )
 
-router = APIRouter(dependencies=[Depends(require_api_key)])
+router = APIRouter(dependencies=[Depends(authorize_execution)])
 log = structlog.get_logger()
 
 # session_event (cache_hit / resumed / created / first) を応答へ公開する header。
@@ -87,8 +89,10 @@ def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
         ).model_dump(),
     )
 @router.get("/v1/conversations/{conversation_key}/events/stream")
-async def stream_conversation_events(conversation_key: str, after_seq: int = -1):
+async def stream_conversation_events(conversation_key: str, request: Request, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
+    if getattr(request.app.state, "execution_service", None) is not None:
+        raise ExecutionError("unsupported_capability", "Use principal-scoped Native Attempt events", 501)
     interaction = await get_interaction_for_conversation(conversation_key)
     if interaction is None:
         return StreamingResponse(iter(()), media_type="text/event-stream")
@@ -139,6 +143,9 @@ async def chat_completions(
     x_conversation_key: str | None = Header(default=None),
 ):
     request_id = getattr(request.state, "request_id", "unknown")
+
+    if getattr(request.app.state, "execution_service", None) is not None:
+        return await native_chat_response(request, req, x_conversation_key)
 
     if req.metadata is not None and req.metadata.ahs is not None:
         missing = unsupported_capabilities(req.metadata.ahs.required_capabilities)

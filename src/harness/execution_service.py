@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from importlib.metadata import version
 import os
 import shutil
@@ -21,12 +22,14 @@ from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
 from .execution_contract import ExecutionRequest
 from .execution_resources import (
-    AgentDefinition, CallerPolicy, ExecutionError, InputText, NativeExecutionConfig,
+    AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
 from .process_identity import ProcessIdentity, stop_identified_process
+from .remote_worker_client import RemoteWorkerClient
+from .remote_worker_journal import RemoteWorkerJournal
 
 log = structlog.get_logger()
 
@@ -34,6 +37,7 @@ _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
     "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs",
     "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
+    "client_tools",
 )
 
 
@@ -46,6 +50,7 @@ class ExecutionService:
         self.store = store
         self.worker = worker
         self.workers: dict[str, CommandWorker] = {"local-docker": worker}
+        self._remote_journals: dict[str, RemoteWorkerJournal] = {}
         if config.native_worker is not None:
             if native_worker is None:
                 from .native_worker import NativeLocalWorker
@@ -53,6 +58,9 @@ class ExecutionService:
             self.workers["local-systemd-bwrap-v1"] = native_worker
         elif native_worker is not None:
             raise ValueError("Native worker injection requires explicit configuration")
+        for worker_id, capability in config.worker_capabilities.items():
+            if capability.workspace_locality == "remote" and capability.remote_connection is None:
+                raise ValueError(f"Remote worker {worker_id} has no durable connection")
         self.manifest = capability_manifest()
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
@@ -71,6 +79,7 @@ class ExecutionService:
         self._cancels: dict[str, asyncio.Event] = {}
         self._lease: asyncpg.Connection | None = None
         self._watchdog: asyncio.Task | None = None
+        self._input_artifact_gc: asyncio.Task | None = None
         self._accepting = False
 
     async def start(self) -> None:
@@ -84,7 +93,22 @@ class ExecutionService:
             from .provider_jail import build_jail_command
             for profile in self.config.runtime_profiles.values():
                 build_jail_command(profile.cli_binary, [])
-        if not all(await asyncio.gather(*(worker.probe() for worker in self.workers.values()))):
+        local_ready = await asyncio.gather(*(
+            worker.probe() for worker_id, worker in self.workers.items()
+            if self.config.worker_capabilities.get(worker_id) is not None
+        ))
+        remote_ready = []
+        for capability in self.config.worker_capabilities.values():
+            if capability.workspace_locality != "remote":
+                continue
+            binding = capability.workspace_bindings[0]
+            remote = self._remote_worker_for_binding(capability, binding)
+            remote_ready.append(await remote.probe())
+            remote_ready.append(await remote.verify_shared_binding(
+                binding.local_path, binding.remote_workspace_ref,
+                binding.remote_workspace_generation, binding.challenge_relative,
+            ))
+        if not all((*local_ready, *remote_ready)):
             raise RuntimeError("Native execution worker is unavailable; no fallback is permitted")
         await self.store.initialize()
         self._lease = await self.store.pool.acquire()
@@ -105,6 +129,9 @@ class ExecutionService:
                     await self.store.confirm_stop(attempt["id"])
             self._accepting = True
             self._watchdog = asyncio.create_task(self._lease_watchdog())
+            interval = self.config.input_artifact_limits.gc_interval_seconds
+            if interval is not None:
+                self._input_artifact_gc = asyncio.create_task(self._input_artifact_maintenance(interval))
         except BaseException:
             await self.close()
             raise
@@ -115,6 +142,10 @@ class ExecutionService:
         if self._watchdog is not None and self._watchdog is not asyncio.current_task():
             self._watchdog.cancel()
             await asyncio.gather(self._watchdog, return_exceptions=True)
+        if self._input_artifact_gc is not None and self._input_artifact_gc is not asyncio.current_task():
+            self._input_artifact_gc.cancel()
+            await asyncio.gather(self._input_artifact_gc, return_exceptions=True)
+            self._input_artifact_gc = None
         pending = list(self._cancels.items())
         for _, cancel in pending:
             cancel.set()
@@ -146,6 +177,9 @@ class ExecutionService:
                 log.warning("execution.shutdown_lease_release_failed")
             finally:
                 await self.store.pool.release(lease, timeout=5)
+        for journal in self._remote_journals.values():
+            journal.close()
+        self._remote_journals.clear()
 
     async def _lease_watchdog(self) -> None:
         while True:
@@ -160,6 +194,19 @@ class ExecutionService:
                 log.exception("execution.lease_lost")
                 return
 
+    async def _input_artifact_maintenance(self, interval: int) -> None:
+        """管理者が明示した場合だけ input の recovery と bounded GC を実行する。"""
+        batch = self.config.input_artifact_limits.gc_batch_size
+        while True:
+            try:
+                await self.store.reconcile_input_artifacts(limit=batch)
+                await self.store.gc_expired_input_artifacts(limit=batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("execution.input_artifact_maintenance_failed")
+            await asyncio.sleep(interval)
+
     async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:
         """入力の trusted 自己申告を、Caller の発行権限で制限する。"""
         if isinstance(resource, InputText) and resource.provenance not in policy.provenance:
@@ -170,6 +217,8 @@ class ExecutionService:
             raise ExecutionError("permission_denied", "Repository context must be project provenance", 403)
         if isinstance(resource, AgentDefinition) and "trusted" not in policy.provenance:
             raise ExecutionError("permission_denied", "Caller cannot issue agent instructions", 403)
+        if isinstance(resource, ClientToolSpec) and "trusted" not in policy.provenance:
+            raise ExecutionError("permission_denied", "Caller cannot issue client tool definitions", 403)
         return await self.store.put_resource(principal, resource)
 
     async def register_workspace(self, principal: str, policy: CallerPolicy, body: WorkspaceRegistration) -> str:
@@ -200,6 +249,7 @@ class ExecutionService:
         if not self._accepting:
             raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
         snapshot = await self.admission.resolve(principal, policy, request)
+        await self._prepare_remote(snapshot)
         attempt, created = await self.store.admit(principal, payload, snapshot, policy.max_concurrent)
         if created:
             cancel = asyncio.Event()
@@ -248,7 +298,7 @@ class ExecutionService:
     async def reconcile(self, principal: str, attempt_id: str) -> dict:
         """終端後の実処理を再照合する。旧 verdict を変えず停止証拠だけを補完する。"""
         attempt = await self.store.attempt(principal, attempt_id)
-        if attempt["finished_at"] is not None and attempt["stop_confirmation"] == "confirmed":
+        if attempt["finished_at"] is not None and attempt["stop_confirmation"] == "confirmed" and attempt["side_effect_resolution"] == "resolved":
             return await self.describe(principal, attempt_id)
         if attempt["finished_at"] is None or attempt_id in self._tasks:
             raise ExecutionError("request_conflict", "Attempt execution has not settled", 409)
@@ -256,12 +306,14 @@ class ExecutionService:
             stop = await self._stop_attempt(attempt)
             if stop == "confirmed":
                 await self.store.confirm_stop(attempt_id)
+        else:
+            await self.store.confirm_stop(attempt_id)
         return await self.describe(principal, attempt_id)
 
     async def describe(self, principal: str, attempt_id: str) -> dict:
         """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
         row = await self.store.attempt(principal, attempt_id)
-        generation = row["generation"] + (row["stop_confirmation"] == "confirmed")
+        generation = row["generation"] + (row["stop_confirmation"] == "confirmed" and row["side_effect_resolution"] == "resolved")
         return {
             "schema_version": "1", "attempt_id": row["id"], "caller_run_ref": row["request"]["caller_run_ref"],
             "status": row["status"], "reason": row["reason"], "stop_confirmation": row["stop_confirmation"],
@@ -270,6 +322,7 @@ class ExecutionService:
             "workspace_generation": generation,
             "usage": row["usage"], "artifacts": row["artifacts"],
             "artifact_manifest": row.get("artifact_manifest", []),
+            "required_action": row.get("required_action"),
             "created_at": row["created_at"].isoformat(),
             "finished_at": row["finished_at"].isoformat() if row["finished_at"] else None,
         }
@@ -294,23 +347,33 @@ class ExecutionService:
                 return
             timeout, budget = snapshot["timeout"], snapshot["budget"]
             worker = self._worker_for(snapshot)
+            if snapshot.get("worker_capabilities", {}).get("workspace_locality") == "remote":
+                capability = self.config.worker_capabilities[snapshot["worker_id"]]
+                binding = next(item for item in capability.workspace_bindings
+                               if item.caller_workspace_ref == snapshot["caller_workspace_ref"])
+                if not await worker.verify_shared_binding(
+                    path, binding.remote_workspace_ref, binding.remote_workspace_generation,
+                    binding.challenge_relative,
+                ):
+                    raise ExecutionError("request_conflict", "Shared workspace binding changed before start", 409)
             warning = asyncio.create_task(self._warn(attempt_id, timeout["soft_seconds"]))
             if snapshot["kind"] == "agent":
                 launched = True
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker)
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
-                if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] != "local_execution"):
+                if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool"}):
                     stop = "unconfirmed"
                 observed_stop = stop
                 artifacts: dict[str, bytes | CapturedArtifact] = {"output": result.content}
                 artifacts, manifest, contract_valid = await self._capture_artifacts(snapshot, path, stop, artifacts)
                 status, reason = result.status, result.reason
-                if stop == "confirmed" and not contract_valid:
+                if status == "succeeded" and stop == "confirmed" and not contract_valid:
                     status, reason = "failed", "output_contract_error"
                 await self.store.finish(
                     attempt_id, status, reason, stop, None, artifacts,
                     result.usage, manifest,
+                    required_action=result.required_action,
                 )
                 return
             job = CommandJob(
@@ -391,7 +454,7 @@ class ExecutionService:
             return await worker.stop(attempt["id"], attempt["generation"], 5)
         confirmations = []
         for operation in await self.store.operations(attempt["id"]):
-            if operation["kind"] == "local_execution" or operation["state"] == "confirmed":
+            if operation["kind"] in {"local_execution", "client_tool"} or operation["state"] == "confirmed":
                 continue
             if operation["kind"] == "sandbox_command":
                 stop = await worker.stop(operation["id"], attempt["generation"], 5)
@@ -404,7 +467,59 @@ class ExecutionService:
         return "confirmed" if all(stop == "confirmed" for stop in confirmations) else "unconfirmed"
 
     def _worker_for(self, snapshot: dict) -> CommandWorker:
-        worker = self.workers.get(snapshot["worker_id"])
+        worker_id = snapshot.get("worker_id")
+        pinned = snapshot.get("worker_capabilities")
+        capability = self.config.worker_capabilities.get(worker_id)
+        if capability is None or not isinstance(pinned, dict):
+            raise ExecutionError("unsupported_capability", "Pinned execution worker is unavailable", 501)
+        # Attempt の snapshot に保存した公開 identity と現在の enrollment を完全一致させる。
+        # 証明書ローテーション後の新規 dispatch や旧 Attempt の別 identity 使用を防ぐ。
+        current = capability.public_snapshot()
+        if json.dumps(current, sort_keys=True, separators=(",", ":")) != json.dumps(
+            pinned, sort_keys=True, separators=(",", ":")
+        ):
+            raise ExecutionError("request_conflict", "Pinned Worker identity or binding changed", 409)
+        if snapshot.get("worker_capabilities", {}).get("workspace_locality") == "remote":
+            binding = next((item for item in capability.workspace_bindings
+                            if item.caller_workspace_ref == snapshot.get("caller_workspace_ref")), None)
+            if binding is None:
+                raise ExecutionError("request_conflict", "Pinned remote workspace binding is unavailable", 409)
+            return self._remote_worker_for_binding(capability, binding)
+        worker = self.workers.get(worker_id)
         if worker is None:
             raise ExecutionError("unsupported_capability", "Pinned execution worker is unavailable", 501)
         return worker
+
+    def _remote_worker_for_binding(self, capability, binding) -> RemoteWorkerClient:
+        connection = capability.remote_connection
+        if connection is None:
+            raise ExecutionError("unsupported_capability", "Remote worker connection is unavailable", 501)
+        journal = self._remote_journals.get(capability.worker_id)
+        if journal is None:
+            journal = RemoteWorkerJournal(connection.journal_path)
+            self._remote_journals[capability.worker_id] = journal
+        return RemoteWorkerClient(
+            base_url=connection.endpoint,
+            worker=connection.worker,
+            ca_file=connection.ca_file,
+            certificate_file=connection.certificate_file,
+            key_file=connection.key_file,
+            journal=journal,
+            workspace_ref=binding.remote_workspace_ref,
+            workspace_generation=binding.remote_workspace_generation,
+        )
+
+    async def _prepare_remote(self, snapshot: dict) -> None:
+        if snapshot.get("worker_capabilities", {}).get("workspace_locality") != "remote":
+            return
+        worker = self._worker_for(snapshot)
+        capability = self.config.worker_capabilities[snapshot["worker_id"]]
+        binding = next(item for item in capability.workspace_bindings
+                       if item.caller_workspace_ref == snapshot["caller_workspace_ref"])
+        if not await worker.probe():
+            raise ExecutionError("provider_failure", "Remote worker is unavailable", 503)
+        if not await worker.verify_shared_binding(
+            Path(snapshot["workspace_path"]), binding.remote_workspace_ref,
+            binding.remote_workspace_generation, binding.challenge_relative,
+        ):
+            raise ExecutionError("request_conflict", "Shared workspace binding could not be verified", 409)

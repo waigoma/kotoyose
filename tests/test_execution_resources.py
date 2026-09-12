@@ -24,7 +24,10 @@ from harness.execution_resources import (
     ResourceEnvelope,
     TimeoutPolicy,
     WorkingDirectory,
+    RemoteWorkerConnection,
+    SharedWorkspaceBinding,
 )
+from harness.remote_worker_contract import RemoteWorkerRef
 
 
 def _policy(root: Path, **overrides) -> CallerPolicy:
@@ -501,3 +504,96 @@ def test_unverified_local_worker_capability_and_registry_key_are_rejected(tmp_pa
             schema_version="1", image_id="sha256:" + "a" * 64,
             callers={"caller": policy}, worker_capabilities={"wrong-key": worker},
         )
+
+
+@pytest.mark.asyncio
+async def test_remote_worker_requires_admin_shared_binding_before_admission(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    challenge = workspace / ".ahs-binding"
+    challenge.write_bytes(b"nonce")
+    resources = _resources()
+    store = _MemoryStore(resources, {
+        "id": "workspace-id", "path": str(workspace), "caller_ref": "caller-workspace",
+        "device": workspace.stat().st_dev, "inode": workspace.stat().st_ino, "generation": 0,
+    })
+    ref = RemoteWorkerRef(
+        worker_id="remote-1", generation=1, principal="gateway", certificate_fingerprint="a" * 64,
+        server_certificate_fingerprint="b" * 64,
+    )
+    connection = RemoteWorkerConnection(
+        worker=ref, endpoint="https://127.0.0.1:9443", ca_file=tmp_path / "ca",
+        certificate_file=tmp_path / "client", key_file=tmp_path / "client.key", journal_path=tmp_path / "remote.sqlite",
+    )
+    worker = WorkerCapabilityConfig(
+        worker_id="remote-1", os="linux", isolation_modes=["sandbox"], workspace_locality="remote",
+        remote_connection=connection,
+        workspace_bindings=[SharedWorkspaceBinding(
+            caller_workspace_ref="caller-workspace", remote_workspace_ref="remote-workspace", local_path=workspace,
+            challenge_relative=".ahs-binding", challenge_digest=hashlib.sha256(b"nonce").hexdigest(),
+        )],
+    )
+    admission = ExecutionAdmission(store, _manifest(), "sha256:" + "c" * 64, worker_capabilities={"remote-1": worker})
+    request = _request(requirements={"worker_requirements": {"workspace_locality": "remote"}})
+    snapshot = await admission.resolve("caller-a", _policy(tmp_path), request)
+    assert snapshot["worker_id"] == "remote-1"
+    assert snapshot["remote_binding"]["remote_workspace_ref"] == "remote-workspace"
+    challenge.write_bytes(b"changed")
+    with pytest.raises(ExecutionError, match="binding"):
+        await admission.resolve("caller-a", _policy(tmp_path), request.model_copy(update={"idempotency_key": "remote-key-2"}))
+    challenge.unlink()
+    outside = tmp_path / "outside-nonce"
+    outside.write_bytes(b"nonce")
+    challenge.symlink_to(outside)
+    with pytest.raises(ExecutionError, match="binding"):
+        await admission.resolve("caller-a", _policy(tmp_path), request.model_copy(update={"idempotency_key": "remote-key-3"}))
+    challenge.unlink()
+    challenge.write_bytes(b"x" * 4097)
+    with pytest.raises(ExecutionError, match="binding"):
+        await admission.resolve("caller-a", _policy(tmp_path), request.model_copy(update={"idempotency_key": "remote-key-4"}))
+
+
+@pytest.mark.asyncio
+async def test_worker_selection_skips_remote_candidate_without_workspace_binding(tmp_path):
+    """先頭 remote の binding 不一致で、後続の適合 Worker を隠さない。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    challenge = workspace / ".ahs-binding"
+    challenge.write_bytes(b"nonce")
+
+    def remote(worker_id: str, local_path: Path) -> WorkerCapabilityConfig:
+        ref = RemoteWorkerRef(
+            worker_id=worker_id, generation=1, principal="gateway",
+            certificate_fingerprint="a" * 64, server_certificate_fingerprint="b" * 64,
+        )
+        connection = RemoteWorkerConnection(
+            worker=ref, endpoint="https://127.0.0.1:9443", ca_file=tmp_path / "ca",
+            certificate_file=tmp_path / "client", key_file=tmp_path / "client.key",
+            journal_path=tmp_path / f"{worker_id}.sqlite",
+        )
+        return WorkerCapabilityConfig(
+            worker_id=worker_id, os="linux", isolation_modes=["sandbox"], workspace_locality="remote",
+            remote_connection=connection,
+            workspace_bindings=[SharedWorkspaceBinding(
+                caller_workspace_ref="caller-workspace", remote_workspace_ref=worker_id,
+                local_path=local_path, challenge_relative=".ahs-binding",
+                challenge_digest=hashlib.sha256(b"nonce").hexdigest(),
+            )],
+        )
+
+    resources = _resources()
+    store = _MemoryStore(resources, {
+        "id": "workspace-id", "path": str(workspace), "caller_ref": "caller-workspace",
+        "device": workspace.stat().st_dev, "inode": workspace.stat().st_ino, "generation": 0,
+    })
+    admission = ExecutionAdmission(
+        store, _manifest(), "sha256:" + "c" * 64,
+        worker_capabilities={"remote-1": remote("remote-1", other), "remote-2": remote("remote-2", workspace)},
+    )
+    snapshot = await admission.resolve(
+        "caller-a", _policy(tmp_path),
+        _request(requirements={"worker_requirements": {"workspace_locality": "remote"}}),
+    )
+    assert snapshot["worker_id"] == "remote-2"

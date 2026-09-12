@@ -11,6 +11,10 @@ class ArtifactStorageError(Exception):
     """未保存・破損・保存先不一致を、成功 evidence として扱わせない。"""
 
 
+class ArtifactMissingError(ArtifactStorageError):
+    """backend が対象 key の不在を明示的に証明した場合だけ使う。"""
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactBlob:
     """認可済み Artifact の内容と、backend でも検証する metadata。"""
@@ -47,6 +51,10 @@ class ArtifactBlobStore(Protocol):
 
     async def read(self, blob: ArtifactBlob) -> bytes:
         """保存場所に依存する内部 URL や credential を公開せずに取得する。"""
+        ...
+
+    async def delete(self, blob: ArtifactBlob) -> None:
+        """GC が immutable key の bytes を削除する。"""
         ...
 
 
