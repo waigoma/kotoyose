@@ -150,7 +150,7 @@ class ArtifactRetentionRepository:
                 "AND a.finished_at IS NOT NULL AND a.stop_confirmation='confirmed' AND a.side_effect_resolution='resolved' "
                 "AND (a.required_action IS NULL OR r.acknowledged_required_action_ref=a.required_action->>'call_id') "
                 "AND NOT EXISTS(SELECT 1 FROM harness.execution_operations o WHERE o.attempt_id=a.id AND o.state<>'confirmed') "
-                "AND NOT EXISTS(SELECT 1 FROM harness.execution_checkpoint_restores x JOIN harness.execution_checkpoints c ON c.id=x.checkpoint_id WHERE c.artifact_ref=b.ref AND x.state='prepared') "
+                "AND NOT EXISTS(SELECT 1 FROM harness.execution_checkpoint_restores x JOIN harness.execution_checkpoints c ON c.id=x.checkpoint_id WHERE c.artifact_ref=b.ref AND x.state IN ('prepared','abandoning')) "
                 "AND NOT EXISTS(SELECT 1 FROM harness.execution_checkpoints c WHERE c.artifact_ref=b.ref AND c.released_at IS NULL) "
                 "ORDER BY r.expires_at LIMIT $1 FOR UPDATE OF r SKIP LOCKED", limit,
             )

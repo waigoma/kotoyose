@@ -1,10 +1,13 @@
 """認証済み Caller の checkpoint 保存・取得・復元 API。"""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Request
 
 from ..artifact_blob_store import ArtifactStorageError
-from ..checkpoint_contract import CheckpointCapture, CheckpointRestore, CheckpointRelease
+from ..checkpoint_contract import CheckpointCapture, CheckpointRestore, CheckpointRelease, CheckpointAbandon
 from ..checkpoint_restore import CheckpointRestorer
+from ..checkpoint_restore_recovery import CheckpointRestoreRecovery
 from ..execution_admission import workspace_path
 from ..execution_http import execution_service
 from ..execution_resources import ExecutionError
@@ -46,3 +49,19 @@ async def restore_checkpoint(checkpoint_ref: str, body: CheckpointRestore, reque
 async def release_checkpoint(checkpoint_ref: str, body: CheckpointRelease, request: Request) -> dict:
     """回復に必要な参照を自動期限で失わず、Caller の明示解除を記録する。"""
     return await execution_service(request).store.checkpoints.release(request.state.execution_principal, checkpoint_ref, body)
+
+
+@router.get('/v1/checkpoints/{checkpoint_ref}/restores/{restore_request_id}')
+async def get_checkpoint_restore(checkpoint_ref: str, restore_request_id: UUID, request: Request) -> dict:
+    """未完了を含む保存済み復元の状態と、確定済み receipt を照会する。"""
+    return await CheckpointRestoreRecovery(execution_service(request).store).get(
+        request.state.execution_principal, request.state.execution_policy, checkpoint_ref, restore_request_id,
+    )
+
+
+@router.post('/v1/checkpoints/{checkpoint_ref}/restores/{restore_request_id}/abandon')
+async def abandon_checkpoint_restore(checkpoint_ref: str, restore_request_id: UUID, body: CheckpointAbandon, request: Request) -> dict:
+    """Caller の判断根拠を固定し、未完了の復元先を安全に破棄する。"""
+    return await CheckpointRestoreRecovery(execution_service(request).store).abandon(
+        request.state.execution_principal, request.state.execution_policy, checkpoint_ref, restore_request_id, body,
+    )

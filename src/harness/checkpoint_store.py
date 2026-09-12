@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS harness.execution_checkpoint_restores (
     result jsonb, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz,
     UNIQUE(principal,request_id), UNIQUE(principal,caller_ref)
 );
+ALTER TABLE harness.execution_checkpoint_restores ADD COLUMN IF NOT EXISTS abandon_request_id text;
+ALTER TABLE harness.execution_checkpoint_restores ADD COLUMN IF NOT EXISTS abandon_digest text;
+ALTER TABLE harness.execution_checkpoint_restores ADD COLUMN IF NOT EXISTS abandon_request jsonb;
+ALTER TABLE harness.execution_checkpoint_restores ADD COLUMN IF NOT EXISTS abandon_result jsonb;
 """
 
 
@@ -129,7 +133,7 @@ class CheckpointRepository:
 async def reject_reserved_restore_path(conn, path: str, *, restore_id: str | None = None) -> None:
     """未登録の復元途中ディレクトリを通常の workspace admission に使わせない。"""
     overlap = await conn.fetchval(
-        "SELECT EXISTS(SELECT 1 FROM harness.execution_checkpoint_restores WHERE state='prepared' AND id IS DISTINCT FROM $2 "
+        "SELECT EXISTS(SELECT 1 FROM harness.execution_checkpoint_restores WHERE state IN ('prepared','abandoning','abandoned') AND id IS DISTINCT FROM $2 "
         "AND (path=$1 OR starts_with(path,$1||'/') OR starts_with($1,path||'/')))", path, restore_id,
     )
     if overlap:

@@ -34,3 +34,31 @@ async def checkpoint_observation(workspace_ref: str):
     if not path.is_relative_to(app.state.fixture_root):
         raise ValueError('Fixture path is outside its root')
     return {'content': (path / 'report.txt').read_text(), 'generation': row['generation'], 'writer': row['writer_attempt']}
+
+
+@app.post('/checkpoint-partial-fixture')
+async def checkpoint_partial_fixture():
+    """mkdir 後の中断を再現し、未登録の部分復元を実 DB と filesystem に残す。"""
+    from uuid import NAMESPACE_URL, uuid5
+    from harness.checkpoint_contract import CheckpointCapture, CheckpointRestore
+    from harness.checkpoint_restore import CheckpointRestorer
+    from harness.execution_resources import content_digest
+    fixture = await checkpoint_fixture()
+    source = fixture['capture']
+    service = app.state.execution_service
+    checkpoint = await service.store.checkpoints.capture('caller-a', CheckpointCapture(
+        schema_version='1', request_id=source['requestId'], workspace_ref=source['workspaceRef'],
+        source_attempt_id=source['sourceAttemptId'], source_revision=None, files=source['files'],
+    ))
+    request = CheckpointRestore(schema_version='1', request_id=uuid4(), caller_workspace_ref=f'partial:{uuid4()}', path=fixture['restorePath'], expected_digest=checkpoint['artifact']['digest'])
+    ref = checkpoint['checkpoint_ref']
+    identity = str(uuid5(NAMESPACE_URL, f'ahs-restore:caller-a:{request.request_id}'))
+    path = Path(request.path)
+    async with service.store.pool.acquire() as conn:
+        await CheckpointRestorer(service.store)._prepare(conn, identity, 'caller-a', ref,
+            content_digest({'checkpoint_ref': ref, **request.model_dump(mode='json')}), request, path, checkpoint['artifact']['ref'])
+        path.mkdir(mode=0o700)
+        (path / 'partial.txt').write_text('partial fixture')
+        info = path.stat()
+        await conn.execute('UPDATE harness.execution_checkpoint_restores SET device=$2,inode=$3 WHERE id=$1', identity, info.st_dev, info.st_ino)
+    return {'checkpointRef': ref, 'restoreRequestId': str(request.request_id), 'path': str(path), 'callerWorkspaceRef': request.caller_workspace_ref}

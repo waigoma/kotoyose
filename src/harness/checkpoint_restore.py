@@ -55,6 +55,8 @@ class CheckpointRestorer:
                     raise ExecutionError('request_conflict', 'Restore request ID changed', 409)
                 if prior and prior['state'] == 'confirmed':
                     return json.loads(prior['result'])
+                if prior and prior['state'] != 'prepared':
+                    raise ExecutionError('request_conflict', 'Restore has been abandoned or is being abandoned', 409)
                 path = restore_path(policy, request.path)
                 checkpoint = await self.store.checkpoints.get(principal, ref)
                 artifact = checkpoint['artifact']

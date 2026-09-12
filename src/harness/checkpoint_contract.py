@@ -74,3 +74,11 @@ class CheckpointRelease(ContractModel):
 
     schema_version: Literal['1']
     request_id: UUID
+
+
+class CheckpointAbandon(ContractModel):
+    """Caller の破棄判断を固定し、未完了の復元先だけを削除する。"""
+
+    schema_version: Literal['1']
+    request_id: UUID
+    proof_ref: Ref
