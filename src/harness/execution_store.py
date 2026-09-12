@@ -23,6 +23,7 @@ from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
 from .workspace_retention_store import WorkspaceRetentionRepository
 from .workspace_identity import parse_workspace_ref
+from .workspace_registration import reject_workspace_overlap
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
@@ -217,13 +218,7 @@ class ExecutionStore:
                 if (prior["path"], prior["device"], prior["inode"]) != (str(path), info.st_dev, info.st_ino):
                     raise ExecutionError("request_conflict", "Workspace registration changed", 409)
                 return _decoded(prior)
-            overlaps = await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM harness.execution_workspaces WHERE path=$1 "
-                "OR starts_with(path,$1||'/') OR starts_with($1,path||'/') "
-                "OR (device=$2 AND inode=$3))", str(path), info.st_dev, info.st_ino,
-            )
-            if overlaps:
-                raise ExecutionError("request_conflict", "Workspace overlaps an existing registration", 409)
+            await reject_workspace_overlap(conn, path, info)
             row = await conn.fetchrow(
                 "INSERT INTO harness.execution_workspaces(id,principal,caller_ref,path,device,inode) "
                 "VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
