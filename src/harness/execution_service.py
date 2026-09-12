@@ -48,6 +48,7 @@ class ExecutionService:
                  *, native_worker: CommandWorker | None = None):
         self.config = config
         self.store = store
+        self.store.artifact_retention.limits = config.output_artifact_limits
         self.worker = worker
         self.workers: dict[str, CommandWorker] = {"local-docker": worker}
         self._remote_journals: dict[str, RemoteWorkerJournal] = {}
@@ -66,6 +67,13 @@ class ExecutionService:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
             )
+        self.manifest.capabilities["artifact_retention"] = CapabilitySupport(
+            status="supported" if config.output_artifact_limits.gc_interval_seconds is not None else "conditional",
+            reason="Caller retention CAS and durable GC; unresolved runtime effects always retain bytes.",
+            conditions=() if config.output_artifact_limits.gc_interval_seconds is not None else (
+                "Administrator must configure output_artifact_limits.gc_interval_seconds to run GC.",
+            ),
+        )
         if config.native_worker is not None:
             self.manifest.capabilities["native"] = CapabilitySupport(
                 status="supported",
@@ -80,6 +88,7 @@ class ExecutionService:
         self._lease: asyncpg.Connection | None = None
         self._watchdog: asyncio.Task | None = None
         self._input_artifact_gc: asyncio.Task | None = None
+        self._output_artifact_gc: asyncio.Task | None = None
         self._accepting = False
 
     async def start(self) -> None:
@@ -132,6 +141,9 @@ class ExecutionService:
             interval = self.config.input_artifact_limits.gc_interval_seconds
             if interval is not None:
                 self._input_artifact_gc = asyncio.create_task(self._input_artifact_maintenance(interval))
+            output_interval = self.config.output_artifact_limits.gc_interval_seconds
+            if output_interval is not None:
+                self._output_artifact_gc = asyncio.create_task(self._output_artifact_maintenance(output_interval))
         except BaseException:
             await self.close()
             raise
@@ -146,6 +158,10 @@ class ExecutionService:
             self._input_artifact_gc.cancel()
             await asyncio.gather(self._input_artifact_gc, return_exceptions=True)
             self._input_artifact_gc = None
+        if self._output_artifact_gc is not None and self._output_artifact_gc is not asyncio.current_task():
+            self._output_artifact_gc.cancel()
+            await asyncio.gather(self._output_artifact_gc, return_exceptions=True)
+            self._output_artifact_gc = None
         pending = list(self._cancels.items())
         for _, cancel in pending:
             cancel.set()
@@ -205,6 +221,20 @@ class ExecutionService:
                 raise
             except Exception:
                 log.warning("execution.input_artifact_maintenance_failed")
+            await asyncio.sleep(interval)
+
+    async def _output_artifact_maintenance(self, interval: int) -> None:
+        """Caller pin と機械的な安全条件を検査する bounded output GC。"""
+        batch = self.config.output_artifact_limits.gc_batch_size
+        while True:
+            try:
+                self.store.artifact_retention.storage = self.store.artifact_storage
+                await self.store.artifact_retention.reconcile(limit=batch)
+                await self.store.artifact_retention.gc(limit=batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning('execution.output_artifact_maintenance_failed')
             await asyncio.sleep(interval)
 
     async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:

@@ -20,6 +20,7 @@ from .input_artifacts import (
 )
 from .input_artifact_store import InputArtifactRepository
 from .client_tool_bridge import ClientToolRepository
+from .artifact_retention_store import ArtifactRetentionRepository
 
 
 _SCHEMA = """
@@ -121,11 +122,13 @@ class ExecutionStore:
         self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
         self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
         self.client_tools = ClientToolRepository(self.pool, self._event)
+        self.artifact_retention = ArtifactRetentionRepository(self.pool, self.artifact_storage)
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
         await self.client_tools.initialize()
+        await self.artifact_retention.initialize()
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
@@ -346,10 +349,15 @@ class ExecutionStore:
             raise ExecutionError("invalid_request", "Unknown attempt", 404)
         result = _decoded(row)
         result["artifacts"] = [dict(item) for item in await self.pool.fetch(
-            "SELECT ref,name,digest,COALESCE(byte_size,octet_length(content)) AS size,media_type "
-            "FROM harness.execution_artifacts WHERE attempt_id=$1",
+            "SELECT b.ref,b.name,b.digest,COALESCE(b.byte_size,octet_length(b.content)) AS size,b.media_type, "
+            "COALESCE(r.state,'active') AS availability FROM harness.execution_artifacts b "
+            "LEFT JOIN harness.execution_artifact_retention r ON r.artifact_ref=b.ref WHERE b.attempt_id=$1",
             attempt_id,
         )]
+        # 既存 v1 client の strict metadata codec を維持し、利用不能時だけ追加状態を返す。
+        for artifact in result['artifacts']:
+            if artifact['availability'] == 'active':
+                artifact.pop('availability')
         return result
 
     async def active(self) -> list[dict]:
@@ -497,6 +505,7 @@ class ExecutionStore:
                     ref, attempt_id, name, digest, stored_content, media_type,
                     backend_name, identity, blob.key if identity else None, blob.size,
                 )
+                await self.artifact_retention.register(conn, ref)
             effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind='client_tool' AND state <> 'confirmed')", attempt_id)
             resolution = "resolved" if stop == "confirmed" and not effects_pending else "unresolved"
             await conn.execute(
@@ -578,7 +587,8 @@ class ExecutionStore:
     async def artifact(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
         """HTTP path から filesystem を開かず、所有を照合した bytes だけを返す。"""
         row = await self.pool.fetchrow(
-            "SELECT r.* FROM harness.execution_artifacts r JOIN harness.execution_attempts a ON a.id=r.attempt_id "
+            "SELECT r.*,p.state AS retention_state FROM harness.execution_artifacts r JOIN harness.execution_attempts a ON a.id=r.attempt_id "
+            "LEFT JOIN harness.execution_artifact_retention p ON p.artifact_ref=r.ref "
             "WHERE r.ref=$1 AND a.principal=$2", ref, principal,
         )
         if row is None and attempt_id is not None:
@@ -607,6 +617,10 @@ class ExecutionStore:
                 raise ExecutionError("artifact_expired", "Artifact has expired or was deleted", 410)
             raise ExecutionError("invalid_request", "Unknown artifact", 404)
         result = dict(row)
+        if result.get('retention_state') == 'tombstone':
+            raise ExecutionError('artifact_expired', 'Artifact bytes were deleted', 410)
+        if result.get('retention_state') == 'deleting':
+            raise ExecutionError('artifact_storage_error', 'Artifact deletion is being reconciled', 503)
         size = result["byte_size"]
         if size is None and result["content"] is not None:
             size = len(result["content"])

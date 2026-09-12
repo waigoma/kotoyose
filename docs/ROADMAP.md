@@ -27,6 +27,7 @@ vision: |
 - [x] 実 provider Coding / Review、5 stage 検証、fresh Repair と新 Candidate PASS の TaskHub 縦断試験 ✅ 2026-09-12
 - [x] Repository Context Pack / Skill の immutable pin、依存 closure と provenance 境界 ✅ 2026-09-12
 - [x] ArtifactStore の Postgres / Local FS / S3 選択、実 MinIO / Native HTTP の保存・認可・復旧試験 ✅ 2026-09-12
+- [x] Output Artifact の Caller retention CAS、機械的な保持条件、GC / tombstone と TaskHub HTTP 接続 ✅ 2026-09-13
 - [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続
 - [-] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形、別用途の適用
 

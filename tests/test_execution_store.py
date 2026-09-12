@@ -29,6 +29,7 @@ from harness.execution_store import ExecutionStore
 
 
 _TABLES = (
+    "execution_artifact_retention_receipts", "execution_artifact_retention",
     "execution_cancellations",
     "execution_events", "execution_artifacts", "execution_operations",
     "execution_attempts", "execution_resources", "execution_workspaces",
@@ -228,7 +229,9 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
             pytest.fail("Recovery must not redispatch an execution")
 
     registered, _, request, snapshot = await _admit_ready(store, tmp_path)
-    snapshot.update({"kind": "command", "worker_id": "local-docker"})
+    from harness.execution_resources import default_worker_capabilities
+    snapshot.update({"kind": "command", "worker_id": "local-docker",
+                     "worker_capabilities": default_worker_capabilities()["local-docker"].public_snapshot()})
     attempt, _ = await store.admit("caller-a", request, snapshot, 1)
     await store.mark_running(attempt["id"])
     monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "test-only")

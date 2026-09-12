@@ -10,6 +10,7 @@ from ..execution_response import unsupported_response
 from ..execution_snapshot import resolved_attempt_snapshot
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
 from ..input_artifacts import InputArtifactUpload
+from ..artifact_retention import ArtifactRetentionChange
 from ..artifact_blob_store import ArtifactStorageError
 from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultRequest, ClientToolReconciliationRequest
 
@@ -177,3 +178,15 @@ async def get_artifact(ref: str, request: Request) -> Response:
         content=artifact["content"], media_type=artifact["media_type"],
         headers={"ETag": '"' + artifact["digest"] + '"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.get('/v1/artifacts/{ref}/retention')
+async def get_artifact_retention(ref: str, request: Request) -> dict:
+    """所有する Artifact の保持理由と tombstone を返す。bytes の存在を保証する endpoint ではない。"""
+    return await execution_service(request).store.artifact_retention.get(request.state.execution_principal, ref)
+
+
+@router.put('/v1/artifacts/{ref}/retention')
+async def change_artifact_retention(ref: str, body: ArtifactRetentionChange, request: Request) -> dict:
+    """認証済み Caller の保持判断を CAS と不変 receipt で記録する。"""
+    return await execution_service(request).store.artifact_retention.change(request.state.execution_principal, ref, body)

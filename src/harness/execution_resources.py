@@ -17,6 +17,7 @@ from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_va
 from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig
+from .artifact_retention import OutputArtifactLimits
 from .input_artifacts import InputArtifactLimits
 from .remote_worker_contract import RemoteWorkerRef
 
@@ -484,6 +485,7 @@ class NativeExecutionConfig(ContractModel):
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
     input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
+    output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
     )

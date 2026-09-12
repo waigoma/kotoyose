@@ -1,6 +1,7 @@
 """専用 MinIO と実 Native HTTP / Docker を使う保存 backend 適合試験。"""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import os
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from botocore.exceptions import EndpointConnectionError
 
 from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
 from harness.artifact_storage_config import S3ArtifactStorageConfig
+from harness.artifact_retention import ArtifactRetentionChange
 from harness.s3_artifact_store import S3ArtifactStore
 from tests.test_execution_service import _execution, native  # noqa: F401
 
@@ -112,6 +114,16 @@ async def test_native_command_http_serves_s3_bytes_through_caller_authorization(
     assert await service.store.pool.fetchval(
         "SELECT count(*) FROM harness.execution_artifacts WHERE attempt_id=$1 AND content IS NULL AND storage_backend='minio'", attempt_id,
     ) == 3
+    service.store.artifact_retention.storage = service.store.artifact_storage
+    for artifact in attempt['artifacts']:
+        await service.store.artifact_retention.change('test-caller', artifact['ref'], ArtifactRetentionChange(
+            schema_version='1', request_id=f'retention:{artifact["ref"]}', expected_version=0,
+            expires_at=datetime.now(timezone.utc) - timedelta(seconds=1), pins=[], proof_ref='caller:test:expired',
+        ))
+    assert await service.store.artifact_retention.gc() == 3
+    assert storage.client.list_objects_v2(Bucket=storage.config.bucket).get('KeyCount', 0) == 0
+    assert (await client.get(f'/v1/artifacts/{evidence["ref"]}')).status_code == 410
+    assert (await client.get(f'/v1/artifacts/{evidence["ref"]}/retention')).json()['state'] == 'tombstone'
 
 
 @pytest.mark.asyncio
