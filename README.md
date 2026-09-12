@@ -20,6 +20,28 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 | GET | `/docs` | 不要 | Swagger UI |
 | GET | `/openapi.json` | 不要 | OpenAPI スキーマ |
 
+## Agent Platform v2 Execution API (Phase 1A)
+
+Phase 1A の execution API は `/v1/capabilities`、`/v1/resources`、`/v1/workspaces`、`/v1/executions` と Attempt、event、artifact、cancel、reconcile、Grant revoke の endpoint を提供します。
+詳細な request/resource の対応範囲は [Phase1A 実装記録](docs/features/agent-platform-v2-phase1a.md) を参照してください。
+
+`HARNESS_EXECUTION_CONFIG` を指定した起動時だけ、Caller の Bearer token、immutable resource、Execution Grant、workspace generation、Postgres の durable Attempt を使う execution 経路が有効になります。
+設定がない場合は既存の legacy API を維持し、v2 の native dispatch は開始前に `501 unsupported_capability` として拒否されます。
+
+通常の command は immutable image の Docker sandbox で実行します。
+Native command は管理者が `native_worker: "systemd-bwrap-v1"` を明示した場合だけ有効になり、systemd cgroup と bubblewrap、network none、workspace-only write、allowlist environment を適用します。
+Native への自動 fallback はありません。
+
+Claude agent は固定した runtime profile と provider credential を使い、CLI の builtin tools、ambient settings、plugin、任意の MCP、skill、autonomous subagent を有効にしません。
+実行で許可できる tool は SDK MCP の `builtin:sandbox-exec@1` だけです。
+Agent の image input は同じ Caller が所有し Grant に含めた immutable ArtifactRef に限り、PNG、JPEG、GIF、WEBP の実 signature、digest、provenance を検証します。
+image は 1 枚 20 MiB、合計 20 MiB、最大 5 枚までです。
+
+`ArtifactCaptureSpec` による workspace 相対 artifact は confirmed stop 後だけ収集し、bytes、media type、digest、manifest を terminal transaction に保存します。
+required artifact の欠落や収集失敗は `status=failed`、`reason=output_contract_error` になり、未確認停止では writer lease を保持します。
+legacy の `/v1/chat/completions` は既存経路として残りますが、`safe_resume`、`strict_cost`、`operation_journal`、Caller 制御の圧縮など未保証の capability 要求は開始前に拒否されます。
+TaskHub の縦断 workflow、visual review の evidence orchestration、remote worker、外部 Operation handler、汎用 skills API、benchmark は未完了です。
+
 ## 前提
 
 - Python 3.11 以上

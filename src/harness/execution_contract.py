@@ -45,6 +45,7 @@ class ExecutionBase(ContractModel):
     caller_run_ref: Ref
     workspace_ref: Ref
     execution_grant_ref: Ref
+    artifact_spec_ref: Ref | None = None
     budgets_ref: Ref
     requirements: ExecutionRequirements = Field(default_factory=ExecutionRequirements)
     preferences: ExecutionPreferences = Field(default_factory=ExecutionPreferences)

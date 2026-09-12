@@ -1,0 +1,384 @@
+"""Native dispatch の調停。永続台帳と実 worker の間で停止確認を失わない。"""
+
+from __future__ import annotations
+
+import asyncio
+from importlib.metadata import version
+import os
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from dataclasses import asdict
+
+import asyncpg
+import structlog
+
+from .capabilities import CapabilitySupport, capability_manifest
+from .command_worker import CommandWorker
+from .execution_admission import ExecutionAdmission, workspace_path
+from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
+from .execution_agent import AgentExecutor
+from .execution_contract import ExecutionRequest
+from .execution_resources import (
+    AgentDefinition, CallerPolicy, ExecutionError, InputText, NativeExecutionConfig,
+    Resource, WorkspaceRegistration, content_digest,
+)
+from .execution_store import ExecutionStore
+from .execution_jobs import CommandJob
+from .process_identity import ProcessIdentity, stop_identified_process
+
+log = structlog.get_logger()
+
+_IMPLEMENTED = (
+    "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
+    "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs",
+    "execution_grants", "sandbox", "credential_isolation",
+)
+
+
+class ExecutionService:
+    """LocalWorker の単一 coordinator。別プロセスの二重起動は DB lease で拒む。"""
+
+    def __init__(self, config: NativeExecutionConfig, store: ExecutionStore, worker: CommandWorker,
+                 *, native_worker: CommandWorker | None = None):
+        self.config = config
+        self.store = store
+        self.worker = worker
+        self.workers: dict[str, CommandWorker] = {"local-docker": worker}
+        if config.native_worker is not None:
+            if native_worker is None:
+                from .native_worker import NativeLocalWorker
+                native_worker = NativeLocalWorker()
+            self.workers["local-systemd-bwrap-v1"] = native_worker
+        elif native_worker is not None:
+            raise ValueError("Native worker injection requires explicit configuration")
+        self.manifest = capability_manifest()
+        for name in _IMPLEMENTED:
+            self.manifest.capabilities[name] = CapabilitySupport(
+                status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
+            )
+        if config.native_worker is not None:
+            self.manifest.capabilities["native"] = CapabilitySupport(
+                status="supported",
+                reason="Explicit Linux host binaries with systemd cgroups and bubblewrap; workspace-only filesystem and no network.",
+            )
+        self.admission = ExecutionAdmission(store, self.manifest, config.image_id, config.runtime_profiles)
+        self.agent_executor = AgentExecutor(config, store, worker)
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._cancels: dict[str, asyncio.Event] = {}
+        self._lease: asyncpg.Connection | None = None
+        self._watchdog: asyncio.Task | None = None
+        self._accepting = False
+
+    async def start(self) -> None:
+        """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
+        self.config.validate_credentials()
+        if self.config.runtime_profiles:
+            if version("claude-agent-sdk") != "0.2.152":
+                raise RuntimeError("Native Claude adapter requires the conformance-tested SDK 0.2.152")
+            if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
+                raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
+            from .provider_jail import build_jail_command
+            for profile in self.config.runtime_profiles.values():
+                build_jail_command(profile.cli_binary, [])
+        if not all(await asyncio.gather(*(worker.probe() for worker in self.workers.values()))):
+            raise RuntimeError("Native execution worker is unavailable; no fallback is permitted")
+        await self.store.initialize()
+        self._lease = await self.store.pool.acquire()
+        acquired = await self._lease.fetchval("SELECT pg_try_advisory_lock(hashtextextended('ahs-local-worker',0))")
+        if not acquired:
+            await self.store.pool.release(self._lease)
+            self._lease = None
+            raise RuntimeError("Another AHS coordinator owns the LocalWorker")
+        try:
+            for attempt in await self.store.active():
+                # 新しい operation の受付を先に閉じ、照合中に古い世代が起動しないようにする。
+                await self.store.cancel(attempt["principal"], attempt["id"], "coordinator_restarted")
+                stop = await self._stop_attempt(attempt)
+                await self.store.finish(
+                    attempt["id"], "worker_lost", "coordinator_restarted", stop, None, {},
+                )
+                if stop == "confirmed":
+                    await self.store.confirm_stop(attempt["id"])
+            self._accepting = True
+            self._watchdog = asyncio.create_task(self._lease_watchdog())
+        except BaseException:
+            await self.close()
+            raise
+
+    async def close(self) -> None:
+        """受付を止め、実処理の停止記録を終えてから coordinator lease を返す。"""
+        self._accepting = False
+        if self._watchdog is not None and self._watchdog is not asyncio.current_task():
+            self._watchdog.cancel()
+            await asyncio.gather(self._watchdog, return_exceptions=True)
+        pending = list(self._cancels.items())
+        for _, cancel in pending:
+            cancel.set()
+
+        async def record_shutdown(attempt_id: str) -> None:
+            try:
+                async with asyncio.timeout(5):
+                    rows = await self.store.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
+                    if rows:
+                        await self.store.cancel(rows["principal"], attempt_id, "system_shutdown")
+            except Exception:
+                log.warning("execution.shutdown_record_failed", attempt_id=attempt_id)
+
+        await asyncio.gather(*(record_shutdown(attempt_id) for attempt_id, _ in pending))
+        if self._tasks:
+            _, unfinished = await asyncio.wait(list(self._tasks.values()), timeout=90)
+            for task in unfinished:
+                task.cancel()
+            if unfinished:
+                _, unsettled = await asyncio.wait(unfinished, timeout=30)
+                if unsettled:
+                    log.error("execution.shutdown_stop_unconfirmed", count=len(unsettled))
+        if self._lease is not None:
+            lease, self._lease = self._lease, None
+            try:
+                async with asyncio.timeout(5):
+                    await lease.execute("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
+            except Exception:
+                log.warning("execution.shutdown_lease_release_failed")
+            finally:
+                await self.store.pool.release(lease, timeout=5)
+
+    async def _lease_watchdog(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            try:
+                async with asyncio.timeout(5):
+                    await self._lease.fetchval("SELECT 1")
+            except Exception:
+                self._accepting = False
+                for cancel in self._cancels.values():
+                    cancel.set()
+                log.exception("execution.lease_lost")
+                return
+
+    async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:
+        """入力の trusted 自己申告を、Caller の発行権限で制限する。"""
+        if isinstance(resource, InputText) and resource.provenance not in policy.provenance:
+            raise ExecutionError("permission_denied", "Caller cannot issue this provenance", 403)
+        if isinstance(resource, AgentDefinition) and "trusted" not in policy.provenance:
+            raise ExecutionError("permission_denied", "Caller cannot issue agent instructions", 403)
+        return await self.store.put_resource(principal, resource)
+
+    async def register_workspace(self, principal: str, policy: CallerPolicy, body: WorkspaceRegistration) -> str:
+        """既存の独立 clone を所有と実体の重複なしに登録する。"""
+        result = await self._register_workspace_record(principal, policy, body)
+        return f"workspace:{result['id']}:{result['generation']}"
+
+    async def register_workspace_response(self, principal: str, policy: CallerPolicy, body: WorkspaceRegistration) -> dict:
+        """workspace ref と DB の現在世代を wire response として返す。"""
+        result = await self._register_workspace_record(principal, policy, body)
+        return {
+            "schema_version": "1",
+            "workspace_ref": f"workspace:{result['id']}:{result['generation']}",
+            "workspace_generation": result["generation"],
+        }
+
+    async def _register_workspace_record(self, principal: str, policy: CallerPolicy, body: WorkspaceRegistration) -> dict:
+        """path の policy 検証と immutable workspace record の取得を一箇所で行う。"""
+        path = workspace_path(policy, body.path)
+        return await self.store.register_workspace(principal, body.caller_workspace_ref, path)
+
+    async def dispatch(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> str:
+        """受理済み key は再実行せず、初回だけ永続 admission の後に worker へ渡す。"""
+        payload = request.model_dump(mode="json")
+        prior = await self.store.replay(principal, request.idempotency_key, content_digest(payload))
+        if prior:
+            return prior["id"]
+        if not self._accepting:
+            raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
+        snapshot = await self.admission.resolve(principal, policy, request)
+        attempt, created = await self.store.admit(principal, payload, snapshot, policy.max_concurrent)
+        if created:
+            cancel = asyncio.Event()
+            self._cancels[attempt["id"]] = cancel
+            task = asyncio.create_task(self._execute(attempt, cancel))
+            self._tasks[attempt["id"]] = task
+            task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
+        return attempt["id"]
+
+    def _finished(self, attempt_id: str, task: asyncio.Task) -> None:
+        self._tasks.pop(attempt_id, None)
+        self._cancels.pop(attempt_id, None)
+        if not task.cancelled() and task.exception():
+            log.error("execution.unrecorded_failure", attempt_id=attempt_id, error_type=type(task.exception()).__name__)
+
+    async def cancel(self, principal: str, attempt_id: str) -> dict:
+        """まず取消を永続化し、停止結果の確定は worker 完了に委ねる。"""
+        await self.store.cancel(principal, attempt_id)
+        cancel = self._cancels.get(attempt_id)
+        if cancel:
+            cancel.set()
+        return await self.describe(principal, attempt_id)
+
+    async def revoke(self, principal: str, ref: str) -> list[str]:
+        """Grant の取消を進行中の worker に伝播する。"""
+        attempts = await self.store.revoke_grant(principal, ref)
+        for attempt_id in attempts:
+            cancel = self._cancels.get(attempt_id)
+            if cancel:
+                cancel.set()
+        return attempts
+
+    async def reconcile(self, principal: str, attempt_id: str) -> dict:
+        """終端後の実処理を再照合する。旧 verdict を変えず停止証拠だけを補完する。"""
+        attempt = await self.store.attempt(principal, attempt_id)
+        if attempt["finished_at"] is not None and attempt["stop_confirmation"] == "confirmed":
+            return await self.describe(principal, attempt_id)
+        if attempt["finished_at"] is None or attempt_id in self._tasks:
+            raise ExecutionError("request_conflict", "Attempt execution has not settled", 409)
+        if attempt["stop_confirmation"] != "confirmed":
+            stop = await self._stop_attempt(attempt)
+            if stop == "confirmed":
+                await self.store.confirm_stop(attempt_id)
+        return await self.describe(principal, attempt_id)
+
+    async def describe(self, principal: str, attempt_id: str) -> dict:
+        """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
+        row = await self.store.attempt(principal, attempt_id)
+        generation = row["generation"] + (row["stop_confirmation"] == "confirmed")
+        return {
+            "schema_version": "1", "attempt_id": row["id"], "caller_run_ref": row["request"]["caller_run_ref"],
+            "status": row["status"], "reason": row["reason"], "stop_confirmation": row["stop_confirmation"],
+            "side_effect_resolution": row["side_effect_resolution"], "exit_code": row["exit_code"],
+            "sequence": row["sequence"], "workspace_ref": f"workspace:{row['workspace_id']}:{generation}",
+            "workspace_generation": generation,
+            "usage": row["usage"], "artifacts": row["artifacts"],
+            "artifact_manifest": row.get("artifact_manifest", []),
+            "created_at": row["created_at"].isoformat(),
+            "finished_at": row["finished_at"].isoformat() if row["finished_at"] else None,
+        }
+
+    async def _execute(self, attempt: dict, cancel: asyncio.Event) -> None:
+        attempt_id, snapshot = attempt["id"], attempt["snapshot"]
+        warning = None
+        launched = False
+        try:
+            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
+            if remaining <= 0:
+                await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
+                return
+            path = Path(snapshot["workspace_path"])
+            info = path.stat()
+            if path.is_symlink() or (info.st_dev, info.st_ino) != (snapshot["workspace_device"], snapshot["workspace_inode"]):
+                raise ExecutionError("request_conflict", "Workspace identity changed", 409)
+            if not self._accepting or cancel.is_set() or not await self.store.mark_running(attempt_id):
+                await self.store.finish(attempt_id, "cancelled", "cancelled_before_start", "confirmed", None, {})
+                return
+            timeout, budget = snapshot["timeout"], snapshot["budget"]
+            worker = self._worker_for(snapshot)
+            warning = asyncio.create_task(self._warn(attempt_id, timeout["soft_seconds"]))
+            if snapshot["kind"] == "agent":
+                launched = True
+                result = await self.agent_executor.execute(attempt, cancel, worker=worker)
+                operations = await self.store.operations(attempt_id)
+                stop = result.stop_confirmation
+                if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] != "local_execution"):
+                    stop = "unconfirmed"
+                artifacts: dict[str, bytes | CapturedArtifact] = {"output": result.content}
+                artifacts, manifest, contract_valid = await self._capture_artifacts(snapshot, path, stop, artifacts)
+                status, reason = result.status, result.reason
+                if stop == "confirmed" and not contract_valid:
+                    status, reason = "failed", "output_contract_error"
+                await self.store.finish(
+                    attempt_id, status, reason, stop, None, artifacts,
+                    result.usage, manifest,
+                )
+                return
+            job = CommandJob(
+                attempt_id=attempt_id, generation=attempt["generation"], workspace=path,
+                argv=tuple(snapshot["argv"]), cwd=snapshot["cwd"], env=snapshot["env"],
+                timeout_seconds=min(remaining, timeout["hard_seconds"]), grace_seconds=timeout["grace_seconds"],
+                output_limit_bytes=budget["output_limit_bytes"], memory_bytes=budget["memory_bytes"],
+                pids_limit=budget["pids_limit"], cpus=budget["cpus"],
+            )
+            launched = True
+            result = await worker.execute(job, cancel)
+            artifacts: dict[str, bytes | CapturedArtifact] = {
+                "stdout": result.stdout, "stderr": result.stderr,
+            }
+            artifacts, manifest, contract_valid = await self._capture_artifacts(
+                snapshot, path, result.stop_confirmation, artifacts,
+            )
+            status, reason = result.status, result.reason
+            if result.stop_confirmation == "confirmed" and not contract_valid:
+                status, reason = "failed", "output_contract_error"
+            await self.store.finish(
+                attempt_id, status, reason, result.stop_confirmation, result.exit_code,
+                artifacts, artifact_manifest=manifest,
+            )
+        except Exception as exc:
+            stop = await self._stop_attempt(attempt) if launched else "confirmed"
+            reason = exc.code if isinstance(exc, ExecutionError) else "worker_failure"
+            await self.store.finish(attempt_id, "failed", reason, stop, None, {})
+            log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
+        finally:
+            if warning:
+                warning.cancel()
+                await asyncio.gather(warning, return_exceptions=True)
+
+    async def _capture_artifacts(
+        self,
+        snapshot: dict,
+        workspace: Path,
+        stop: str,
+        artifacts: dict[str, bytes | CapturedArtifact],
+    ) -> tuple[dict[str, bytes | CapturedArtifact], list[dict], bool]:
+        """停止確定後だけ固定 spec を収集し、terminal transaction 用の manifest を作る。"""
+        raw_spec = snapshot.get("artifact_spec")
+        if stop != "confirmed" or raw_spec is None:
+            return artifacts, [], True
+        try:
+            spec = ArtifactCaptureSpec.model_validate(raw_spec)
+            result = await asyncio.to_thread(
+                collect_execution_artifacts,
+                workspace,
+                snapshot["workspace_device"],
+                snapshot["workspace_inode"],
+                spec,
+            )
+        except Exception:
+            return artifacts, [{"name": "__capture__", "state": "error", "reason": "artifact capture failed"}], False
+        if set(result.artifacts).intersection(artifacts):
+            return artifacts, [
+                {"name": "__capture__", "state": "error", "reason": "artifact name conflicts with execution output"}
+            ], False
+        artifacts.update(result.artifacts)
+        return artifacts, [asdict(item) for item in result.manifest], result.contract_valid
+
+    async def _warn(self, attempt_id: str, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        await self.store.append_event(attempt_id, "soft_threshold_exceeded", {"seconds": seconds})
+
+    async def _stop_attempt(self, attempt: dict) -> str:
+        try:
+            worker = self._worker_for(attempt["snapshot"])
+        except ExecutionError:
+            return "unconfirmed"
+        if attempt["snapshot"]["kind"] == "command":
+            return await worker.stop(attempt["id"], attempt["generation"], 5)
+        confirmations = []
+        for operation in await self.store.operations(attempt["id"]):
+            if operation["kind"] == "local_execution" or operation["state"] == "confirmed":
+                continue
+            if operation["kind"] == "sandbox_command":
+                stop = await worker.stop(operation["id"], attempt["generation"], 5)
+            elif operation["kind"] == "provider_process" and operation["result"]:
+                stop = await stop_identified_process(ProcessIdentity(**operation["result"]), 5)
+            else:
+                stop = "unconfirmed"
+            confirmations.append(stop)
+            await self.store.resolve_operation(operation["id"], stop)
+        return "confirmed" if all(stop == "confirmed" for stop in confirmations) else "unconfirmed"
+
+    def _worker_for(self, snapshot: dict) -> CommandWorker:
+        worker = self.workers.get(snapshot["worker_id"])
+        if worker is None:
+            raise ExecutionError("unsupported_capability", "Pinned execution worker is unavailable", 501)
+        return worker

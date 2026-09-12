@@ -25,6 +25,9 @@ dev = [
     "pytest-asyncio>=1.0",
 ]
 
+[project.scripts]
+harness-native-claude = "harness.provider_jail:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

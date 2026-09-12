@@ -1,0 +1,125 @@
+"""Claude CLI の provider process を host の設定・filesystem から隔離する。"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import NoReturn
+
+
+_BINARY_ENV = "AHS_NATIVE_CLAUDE_BINARY"
+_CREDENTIAL_KEYS = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+)
+_FIXED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def _trusted_binary(value: str) -> Path:
+    """管理者設定の binary を canonical な regular executable に限定する。"""
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError("AHS_NATIVE_CLAUDE_BINARY must be an absolute path")
+    try:
+        resolved = path.resolve(strict=True)
+        mode = resolved.stat().st_mode
+    except OSError as exc:
+        raise ValueError("AHS_NATIVE_CLAUDE_BINARY is unavailable") from exc
+    if not stat.S_ISREG(mode) or not os.access(resolved, os.X_OK):
+        raise ValueError("AHS_NATIVE_CLAUDE_BINARY must be an executable regular file")
+    return resolved
+
+
+def _ro_bind_if_exists(command: list[str], source: str, destination: str) -> None:
+    """任意の host 依存ファイルを bind せず、指定済みの存在する入力だけを公開する。"""
+    if os.path.exists(source):
+        command.extend(("--ro-bind", source, destination))
+
+
+def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
+    """bubblewrap の固定 mount / namespace と provider argv を組み立てる。
+
+    ``binary`` は absolute な regular executable でなければならず、``args`` は
+    shell 解釈なしで `/runtime/claude` へそのまま渡される。secret は引数へ入らない。
+    """
+    resolved = _trusted_binary(str(binary))
+    forwarded = list(args)
+    if any(not isinstance(value, str) or "\x00" in value for value in forwarded):
+        raise ValueError("CLI arguments must be NUL-free strings")
+
+    command = [
+        "bwrap",
+        "--unshare-all",
+        "--share-net",
+        "--die-with-parent",
+        "--new-session",
+        "--cap-drop",
+        "ALL",
+        # root を空の tmpfs に置き換え、列挙した read-only mount だけを見せる。
+        "--tmpfs",
+        "/",
+    ]
+    for path in ("/usr", "/bin", "/lib", "/lib64"):
+        _ro_bind_if_exists(command, path, path)
+    command.extend(("--tmpfs", "/etc", "--dir", "/etc"))
+    _ro_bind_if_exists(command, "/etc/ssl", "/etc/ssl")
+    _ro_bind_if_exists(command, "/etc/resolv.conf", "/etc/resolv.conf")
+    _ro_bind_if_exists(command, "/etc/hosts", "/etc/hosts")
+    command.extend(
+        (
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--tmpfs", "/home",
+            "--dir", "/home/ahs",
+            "--dir", "/runtime",
+            "--ro-bind", str(resolved), "/runtime/claude",
+            "--chdir", "/tmp",
+            "--",
+            "/runtime/claude",
+            *forwarded,
+        )
+    )
+    return command
+
+
+def provider_environment(source: Mapping[str, str]) -> dict[str, str]:
+    """provider process 用の固定環境を作り、credential 名を一つだけ引き継ぐ。
+
+    ``source`` は通常 ``os.environ`` だが、返却値には allowlist の値だけを含める。
+    空文字は SDK による host credential の解除として扱い、非空の値が一つだけ必要。
+    """
+    present = [key for key in _CREDENTIAL_KEYS if source.get(key)]
+    if len(present) != 1:
+        raise ValueError("exactly one provider credential must be configured")
+    credential_key = present[0]
+    credential = source[credential_key]
+    if "\x00" in credential:
+        raise ValueError("provider credential contains an invalid character")
+    return {
+        "PATH": _FIXED_PATH,
+        "HOME": "/home/ahs",
+        "LANG": "C.UTF-8",
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
+        credential_key: credential,
+    }
+
+
+def main() -> NoReturn:
+    """設定済み provider CLI を jail 内で exec し、launcher を process に置き換える。"""
+    binary_value = os.environ.get(_BINARY_ENV)
+    if not binary_value:
+        raise ValueError("AHS_NATIVE_CLAUDE_BINARY is required")
+    binary = _trusted_binary(binary_value)
+    command = build_jail_command(binary, sys.argv[1:])
+    environment = provider_environment(os.environ)
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError("bubblewrap (bwrap) is required")
+    os.execve(bwrap, command, environment)
+    raise RuntimeError("bubblewrap exec returned")

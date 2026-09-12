@@ -1,0 +1,621 @@
+"""Native Claude Agent SDK worker と provider / tool 境界。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hashlib
+import json
+import math
+import shutil
+import sys
+import tempfile
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    TextBlock,
+    create_sdk_mcp_server,
+    tool,
+)
+
+from .execution_jobs import WorkerResult
+from .execution_images import (
+    MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, NativeImageInput, image_signature_valid,
+)
+
+
+_TOOL_REF = "builtin:sandbox-exec@1"
+_ALLOWED_TOOL = "mcp__sandbox__exec"
+_SDK_PROTOCOL_OVERHEAD = 64 * 1024
+_CREDENTIAL_KEYS = (
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+)
+_STATIC_ERRORS = frozenset(
+    {
+        "cancelled",
+        "timeout",
+        "sdk_error",
+        "provider_error",
+        "worker_lost",
+        "invalid_job",
+        "unsupported_tool_ref",
+        "tool_denied",
+        "tool_error",
+        "tool_output_limit_exceeded",
+        "output_limit_exceeded",
+        "invalid_json_output",
+    }
+)
+
+
+class NativeUsage(TypedDict):
+    """Native worker が公開する provider usage 項目。"""
+
+    source: Literal["reported", "unknown"]
+    cost: float | None
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAgentJob:
+    """NativeClaudeWorker が消費する不変の admission 結果。"""
+
+    attempt_id: str
+    model: str
+    cli_binary: Path
+    credential_name: str
+    credential_value: str
+    instructions: str
+    prompt: str
+    output_contract: Literal["text", "json"]
+    max_turns: int
+    timeout_seconds: float
+    grace_seconds: float
+    output_limit_bytes: int
+    tool_refs: tuple[str, ...]
+    image_inputs: tuple["NativeImageInput", ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAgentResult:
+    """例外詳細と secret を越境させない安定した結果 envelope。"""
+
+    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"]
+    reason: str
+    content: bytes
+    stop_confirmation: Literal["confirmed", "unconfirmed"]
+    usage: NativeUsage
+
+
+@dataclass(slots=True)
+class _Invocation:
+    deadline: float
+    cancel: asyncio.Event
+    output_limit: int
+    lock: asyncio.Lock
+    idle: asyncio.Event
+    callbacks: int = 0
+    terminal: bool = False
+    tool_overflow: bool = False
+    interruption: Literal["cancelled", "timeout"] | None = None
+
+
+class NativeClaudeWorker:
+    """リポジトリの provider launcher 経由で Native SDK session を実行する。"""
+
+    def __init__(self, launcher_path: Path | None = None) -> None:
+        repository_launcher = Path(__file__).resolve().parents[2] / "scripts" / "native-claude"
+        installed_launcher = Path(sys.executable).parent / "harness-native-claude"
+        self.launcher_path = launcher_path or (
+            repository_launcher if repository_launcher.is_file() else installed_launcher
+        )
+
+    async def execute(
+        self,
+        job: NativeAgentJob,
+        cancel: asyncio.Event,
+        execute_tool: Callable[[tuple[str, ...], str], Awaitable[WorkerResult]],
+        *,
+        on_process_started: Callable[[int], Awaitable[None]],
+    ) -> NativeAgentResult:
+        """SDK 接続、process 停止、結果分類を同じ owner task で管理する。"""
+        try:
+            _validate_job(job)
+        except (TypeError, ValueError):
+            return _result("failed", "invalid_job", b"", "unconfirmed")
+        if any(ref != _TOOL_REF for ref in job.tool_refs):
+            return _result("failed", "unsupported_tool_ref", b"", "unconfirmed")
+
+        invocation = _Invocation(
+            deadline=asyncio.get_running_loop().time() + job.timeout_seconds,
+            cancel=cancel,
+            output_limit=job.output_limit_bytes,
+            lock=asyncio.Lock(),
+            idle=asyncio.Event(),
+        )
+        invocation.idle.set()
+        client: ClaudeSDKClient | None = None
+        process: Any = None
+        content = bytearray()
+        usage = _unknown_usage()
+        reason = "sdk_error"
+        status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"] = "failed"
+        empty_dir: str | None = None
+        owner = asyncio.current_task()
+        watchdog = asyncio.create_task(self._watchdog(invocation, owner))
+        try:
+            # SDK process は transport 停止中も cwd を使うため、disconnect 完了まで残す。
+            with contextlib.nullcontext(
+                tempfile.mkdtemp(prefix="ahs-native-claude-")
+            ) as empty_dir:
+                server = (
+                    self._build_server(job, invocation, execute_tool)
+                    if job.tool_refs
+                    else None
+                )
+                options = _build_options(job, self.launcher_path, Path(empty_dir), server)
+                client = ClaudeSDKClient(options=options)
+                await client.connect()
+                process = _capture_process(client)
+                pid = getattr(process, "pid", None)
+                if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+                    invocation.terminal = True
+                    status, reason = "failed", "worker_lost"
+                    raise _ProcessIdentityError
+                if invocation.cancel.is_set() or _expired(invocation):
+                    if invocation.cancel.is_set():
+                        invocation.interruption = "cancelled"
+                        raise asyncio.CancelledError
+                    invocation.interruption = "timeout"
+                    raise asyncio.CancelledError
+                try:
+                    await on_process_started(pid)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    invocation.terminal = True
+                    status, reason = "failed", "sdk_error"
+                    raise _ProcessIdentityError
+                if invocation.cancel.is_set() or _expired(invocation):
+                    if invocation.cancel.is_set():
+                        invocation.interruption = "cancelled"
+                        raise asyncio.CancelledError
+                    invocation.interruption = "timeout"
+                    raise asyncio.CancelledError
+                await client.query(_query_input(job) if job.image_inputs else job.prompt)
+                async for message in client.receive_response():
+                    if isinstance(message, AssistantMessage):
+                        for block in message.content:
+                            if isinstance(block, TextBlock):
+                                encoded = _redact_text(block.text, job).encode("utf-8")
+                                content.extend(encoded)
+                                if len(content) > job.output_limit_bytes:
+                                    content = content[: job.output_limit_bytes]
+                                    reason = "output_limit_exceeded"
+                                    status = "failed"
+                                    raise _OutputLimit
+                    elif isinstance(message, ResultMessage):
+                        usage = _extract_usage(message)
+                        if message.is_error:
+                            reason = "provider_error"
+                            status = "failed"
+                        else:
+                            reason = "completed"
+                            status = "succeeded"
+                if invocation.tool_overflow:
+                    reason = "tool_output_limit_exceeded"
+                    status = "failed"
+                elif status == "succeeded" and job.output_contract == "json":
+                    if not _is_json_object(bytes(content)):
+                        reason = "invalid_json_output"
+                        status = "failed"
+        except _OutputLimit:
+            invocation.terminal = True
+        except _ProcessIdentityError:
+            invocation.terminal = True
+        except asyncio.CancelledError:
+            # 中断由 watchdog または caller が要求するが、停止確認は process 状態だけで行う。
+            invocation.terminal = True
+            status = invocation.interruption or "cancelled"
+            reason = status
+        except Exception:
+            invocation.terminal = True
+            status, reason = "failed", "sdk_error"
+        finally:
+            invocation.terminal = True
+            watchdog.cancel()
+            with contextlib.suppress(BaseException):
+                await watchdog
+            if client is not None:
+                confirmed = await self._shutdown(client, process, invocation, job.grace_seconds)
+            else:
+                confirmed = False
+            if empty_dir is not None:
+                shutil.rmtree(empty_dir, ignore_errors=True)
+        if cancel.is_set() and status == "succeeded":
+            status, reason = "cancelled", "cancelled"
+        if status == "succeeded" and not confirmed:
+            status, reason = "worker_lost", "worker_lost"
+        return _result(
+            status,
+            reason,
+            bytes(content),
+            "confirmed" if confirmed else "unconfirmed",
+            usage,
+        )
+
+    async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
+        """cancel Event と deadline を owner task の中断へ変換する。"""
+        if owner is None:
+            return
+        try:
+            while True:
+                if invocation.cancel.is_set():
+                    invocation.interruption = "cancelled"
+                    owner.cancel()
+                    return
+                remaining = invocation.deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    invocation.interruption = "timeout"
+                    owner.cancel()
+                    return
+                try:
+                    await asyncio.wait_for(invocation.cancel.wait(), timeout=remaining)
+                except TimeoutError:
+                    invocation.interruption = "timeout"
+                    owner.cancel()
+                    return
+                if invocation.cancel.is_set():
+                    invocation.interruption = "cancelled"
+                    owner.cancel()
+                    return
+        except asyncio.CancelledError:
+            return
+
+    def _build_server(
+        self,
+        job: NativeAgentJob,
+        invocation: _Invocation,
+        execute_tool: Callable[[tuple[str, ...], str], Awaitable[WorkerResult]],
+    ) -> Any:
+        """唯一の in-process MCP grant を作り、dispatch 前に入力を検証する。"""
+
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["argv", "cwd"],
+            "properties": {
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "cwd": {"type": "string"},
+            },
+        }
+
+        @tool("exec", "Execute one command in the admitted sandbox.", schema)
+        async def sandbox_exec(arguments: Any) -> dict[str, Any]:
+            return await self._dispatch_tool(arguments, job, invocation, execute_tool)
+
+        return create_sdk_mcp_server("sandbox", version="1.0.0", tools=[sandbox_exec])
+
+    async def _dispatch_tool(
+        self,
+        arguments: Any,
+        job: NativeAgentJob,
+        invocation: _Invocation,
+        execute_tool: Callable[[tuple[str, ...], str], Awaitable[WorkerResult]],
+    ) -> dict[str, Any]:
+        if invocation.terminal or invocation.cancel.is_set() or _expired(invocation):
+            return _tool_error("tool_denied")
+        if not isinstance(arguments, Mapping):
+            return _tool_error("tool_denied")
+        if set(arguments) != {"argv", "cwd"}:
+            return _tool_error("tool_denied")
+        argv = arguments.get("argv")
+        cwd = arguments.get("cwd")
+        if not _valid_argv(argv) or not _valid_cwd(cwd):
+            return _tool_error("tool_denied")
+        async with invocation.lock:
+            if invocation.terminal or invocation.cancel.is_set() or _expired(invocation):
+                return _tool_error("tool_denied")
+            invocation.callbacks += 1
+            invocation.idle.clear()
+            try:
+                try:
+                    result = await execute_tool(tuple(argv), cwd)
+                except Exception:
+                    return _tool_error("tool_error")
+                output = bytes(getattr(result, "stdout", b"")) + bytes(
+                    getattr(result, "stderr", b"")
+                )
+                if len(output) > invocation.output_limit:
+                    invocation.tool_overflow = True
+                    return _tool_error("tool_output_limit_exceeded")
+                if getattr(result, "status", None) != "succeeded":
+                    return _tool_failure(result, invocation.output_limit)
+                text = output.decode("utf-8", errors="replace")
+                return {"content": [{"type": "text", "text": _redact_text(text, job)}]}
+            finally:
+                invocation.callbacks -= 1
+                if invocation.callbacks == 0:
+                    invocation.idle.set()
+
+    async def _shutdown(
+        self, client: ClaudeSDKClient, process: Any, invocation: _Invocation, grace: float
+    ) -> bool:
+        """disconnect と process 回収を同じ owner task で期限付き実行する。"""
+        limit = max(1.0, grace + 15.0)
+        try:
+            async with asyncio.timeout(limit):
+                await client.disconnect()
+        except BaseException:
+            pass
+        try:
+            async with asyncio.timeout(max(0.1, grace + 15.0)):
+                await invocation.idle.wait()
+        except BaseException:
+            return False
+        if process is None:
+            return False
+        if getattr(process, "returncode", None) is None:
+            for method in ("terminate", "kill"):
+                try:
+                    getattr(process, method)()
+                except (AttributeError, OSError):
+                    continue
+                try:
+                    async with asyncio.timeout(max(0.1, grace)):
+                        await process.wait()
+                except BaseException:
+                    continue
+                if getattr(process, "returncode", None) is not None:
+                    break
+        return getattr(process, "returncode", None) is not None
+
+
+class _OutputLimit(Exception):
+    pass
+
+
+class _ProcessIdentityError(Exception):
+    pass
+
+
+def _build_options(
+    job: NativeAgentJob, launcher: Path, empty_dir: Path, server: Any | None
+) -> ClaudeAgentOptions:
+    servers = {"sandbox": server} if server is not None else {}
+    allowed = [_ALLOWED_TOOL] if server is not None else []
+    environment = {key: "" for key in _CREDENTIAL_KEYS}
+    environment[job.credential_name] = job.credential_value
+    environment["AHS_NATIVE_CLAUDE_BINARY"] = str(job.cli_binary)
+    return ClaudeAgentOptions(
+        tools=[],
+        allowed_tools=allowed,
+        system_prompt=job.instructions,
+        mcp_servers=servers,
+        strict_mcp_config=True,
+        permission_mode="dontAsk",
+        max_turns=job.max_turns,
+        model=job.model,
+        fallback_model=None,
+        cwd=empty_dir,
+        cli_path=launcher,
+        settings=None,
+        env=environment,
+        extra_args={},
+        hooks=None,
+        agents=None,
+        setting_sources=[],
+        skills=[],
+        plugins=[],
+        max_buffer_size=job.output_limit_bytes + _SDK_PROTOCOL_OVERHEAD,
+    )
+
+
+def _validate_job(job: NativeAgentJob) -> None:
+    if not isinstance(job, NativeAgentJob):
+        raise TypeError
+    if not job.attempt_id or "\x00" in job.attempt_id:
+        raise ValueError
+    if not job.model or "\x00" in job.model:
+        raise ValueError
+    if (
+        not isinstance(job.cli_binary, Path)
+        or not job.cli_binary.is_absolute()
+        or "\x00" in str(job.cli_binary)
+    ):
+        raise ValueError
+    if job.credential_name not in _CREDENTIAL_KEYS:
+        raise ValueError
+    if (
+        not job.credential_value
+        or "\x00" in job.credential_value
+        or "\x00" in job.instructions
+        or "\x00" in job.prompt
+    ):
+        raise ValueError
+    if job.output_contract not in {"text", "json"}:
+        raise ValueError
+    if not isinstance(job.max_turns, int) or isinstance(job.max_turns, bool) or job.max_turns < 1:
+        raise ValueError
+    for value in (job.timeout_seconds, job.grace_seconds):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError
+    if not isinstance(job.output_limit_bytes, int) or job.output_limit_bytes < 1:
+        raise ValueError
+    if not isinstance(job.tool_refs, tuple) or any(
+        not isinstance(ref, str) for ref in job.tool_refs
+    ):
+        raise ValueError
+    if not isinstance(job.image_inputs, tuple):
+        raise ValueError
+    for image in job.image_inputs:
+        if not isinstance(image, NativeImageInput):
+            raise ValueError
+        if not image.artifact_ref or "\x00" in image.artifact_ref:
+            raise ValueError
+        if len(image.content) > MAX_IMAGE_BYTES:
+            raise ValueError
+        if len(image.digest) != 64 or any(char not in "0123456789abcdef" for char in image.digest):
+            raise ValueError
+        if hashlib.sha256(image.content).hexdigest() != image.digest:
+            raise ValueError
+        if not image_signature_valid(image.media_type, image.content):
+            raise ValueError
+    if len(job.image_inputs) > MAX_IMAGE_COUNT or sum(
+        len(image.content) for image in job.image_inputs
+    ) > MAX_IMAGE_TOTAL_BYTES:
+        raise ValueError
+
+
+def _query_input(job: NativeAgentJob):
+    """text と base64 image を SDK の streaming user-message block にする。"""
+    async def messages():
+        content: list[dict[str, Any]] = [{"type": "text", "text": job.prompt}]
+        for image in job.image_inputs:
+            content.append({
+                "type": "image",
+                "source": {
+                    "type": "base64", "media_type": image.media_type,
+                    "data": base64.b64encode(image.content).decode("ascii"),
+                },
+            })
+        yield {"type": "user", "message": {"role": "user", "content": content}}
+    return messages()
+
+
+
+
+
+def _valid_argv(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(part, str) and bool(part) and "\x00" not in part for part in value[:1])
+        and all(isinstance(part, str) and "\x00" not in part for part in value[1:])
+    )
+
+
+def _valid_cwd(value: Any) -> bool:
+    if not isinstance(value, str) or not value or "\x00" in value or value.startswith("/"):
+        return False
+    if value == ".":
+        return True
+    parts = value.split("/")
+    return all(part not in {"", ".", ".."} for part in parts)
+
+
+def _expired(invocation: _Invocation) -> bool:
+    return asyncio.get_running_loop().time() >= invocation.deadline
+
+
+def _capture_process(client: Any) -> Any:
+    transport = getattr(client, "_transport", None)
+    return getattr(transport, "_process", None)
+
+
+def _tool_error(code: str) -> dict[str, Any]:
+    if code not in _STATIC_ERRORS:
+        code = "tool_error"
+    return {
+        "content": [{"type": "text", "text": code}],
+        "is_error": True,
+        "isError": True,
+    }
+
+
+def _tool_failure(result: Any, limit: int) -> dict[str, Any]:
+    """失敗時に再試行判断へ必要な結果を bounded JSON で返す。"""
+    payload = {
+        "status": str(getattr(result, "status", "failed")),
+        "exit_code": getattr(result, "exit_code", None),
+        "stdout": _bounded_text(getattr(result, "stdout", b""), limit // 2),
+        "stderr": _bounded_text(getattr(result, "stderr", b""), limit // 2),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > limit:
+        payload["stdout"] = ""
+        payload["stderr"] = ""
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > limit:
+        encoded = encoded[:limit]
+    return {
+        "content": [{"type": "text", "text": encoded.decode("utf-8", errors="replace")}],
+        "is_error": True,
+        "isError": True,
+    }
+
+
+def _bounded_text(value: Any, limit: int) -> str:
+    raw = bytes(value) if isinstance(value, (bytes, bytearray)) else str(value).encode()
+    return raw[: max(0, limit)].decode("utf-8", errors="replace")
+
+
+def _unknown_usage() -> NativeUsage:
+    return {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None}
+
+
+def _extract_usage(message: ResultMessage) -> NativeUsage:
+    raw = getattr(message, "usage", None)
+    if not isinstance(raw, Mapping):
+        return _unknown_usage()
+    input_tokens = _integer(raw.get("input_tokens"))
+    output_tokens = _integer(raw.get("output_tokens"))
+    cost = _finite_nonnegative(getattr(message, "total_cost_usd", None))
+    if input_tokens is None and output_tokens is None and cost is None:
+        return _unknown_usage()
+    return {
+        "source": "reported",
+        "cost": float(cost) if cost is not None else None,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+
+
+def _integer(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _is_json_object(value: bytes) -> bool:
+    try:
+        parsed = json.loads(value.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return False
+    return isinstance(parsed, dict)
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValueError("non-finite JSON number")
+
+
+def _finite_nonnegative(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    converted = float(value)
+    return converted if math.isfinite(converted) and converted >= 0 else None
+
+
+def _redact_text(text: str, job: NativeAgentJob) -> str:
+    if not text:
+        return text
+    return text.replace(job.credential_value, "[redacted]") if job.credential_value else text
+
+
+def _result(
+    status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost"],
+    reason: str,
+    content: bytes,
+    confirmation: Literal["confirmed", "unconfirmed"],
+    usage: NativeUsage | None = None,
+) -> NativeAgentResult:
+    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage())

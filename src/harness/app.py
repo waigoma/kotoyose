@@ -15,6 +15,8 @@ from fastapi.responses import JSONResponse
 
 from .config import SESSION_TTL_SECONDS
 from .db import close_db, init_db
+from .execution_bootstrap import start_execution_service
+from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
@@ -38,6 +40,11 @@ async def lifespan(app: FastAPI):
     """アプリの起動/終了フック。"""
     configure_logging()
     await init_db()
+    try:
+        app.state.execution_service = await start_execution_service()
+    except BaseException:
+        await close_db()
+        raise
     from .session_store import get_default_store
     log.info(
         "session_store.ready",
@@ -48,6 +55,13 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if app.state.execution_service is not None:
+            try:
+                await app.state.execution_service.close()
+            except Exception as exc:
+                log.error("execution.shutdown_failed", error_type=type(exc).__name__)
+            finally:
+                app.state.execution_service = None
         ttl_task.cancel()
         try:
             await ttl_task
@@ -96,6 +110,17 @@ app.include_router(admin_ui.router)
 app.include_router(observability.router)
 app.include_router(playground.router)
 app.include_router(playground.ui_router)
+
+
+@app.exception_handler(ExecutionError)
+async def execution_exception_handler(request: Request, exc: ExecutionError):
+    """実行境界の拒否理由と安全な再送可否を返す。"""
+    return JSONResponse(status_code=exc.status, content={"error": {
+        "type": exc.code, "code": exc.code, "message": str(exc),
+        "request_id": getattr(request.state, "request_id", "unknown"),
+        "retryable": exc.status >= 500 and exc.status != 501,
+        "safe_to_retry": exc.safe_to_retry,
+    }})
 
 
 @app.exception_handler(HTTPException)

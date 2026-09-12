@@ -1,0 +1,279 @@
+"""Caller が発行する不変 resource と、認証済み上限の契約。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter, field_validator, model_validator
+
+from .execution_contract import ContractModel, Ref
+from .execution_artifacts import ArtifactCaptureSpec
+
+Provenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
+
+class ExecutionError(Exception):
+    """実行の受理可否と、再送の安全性を独立に伝える。"""
+
+    def __init__(self, code: str, message: str, status: int = 422, *, safe_to_retry: bool = True):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        self.safe_to_retry = safe_to_retry
+
+
+def canonical_json(value: object) -> str:
+    """順序に依存しない request/resource の同一性を得る。"""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def content_digest(value: object) -> str:
+    """Version を含む内容から不変参照の digest を得る。"""
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()
+
+
+def relative_directory(value: str) -> str:
+    """Sandbox 内の cwd を workspace 相対に限定する。"""
+    path = PurePosixPath(value)
+    if not value or "\x00" in value or path.is_absolute() or ".." in path.parts:
+        raise ValueError("cwd must be relative to the workspace")
+    return str(path)
+
+
+class ResourceBase(ContractModel):
+    """保存形式の版を content digest に含める。"""
+
+    schema_version: Literal["1"]
+
+
+class CommandSpec(ResourceBase):
+    """Caller が固定した executable。argv は別の不変参照で固定する。"""
+
+    kind: Literal["command_spec"]
+    executable: Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^[^\x00]+$")]
+
+
+class ArgumentList(ResourceBase):
+    """Shell 展開を行わない引数列。"""
+
+    kind: Literal["argv"]
+    values: list[Annotated[str, Field(max_length=65536, pattern=r"^[^\x00]*$")]] = Field(max_length=1024)
+
+
+class WorkingDirectory(ResourceBase):
+    """Host path を含まない作業ディレクトリ。"""
+
+    kind: Literal["cwd"]
+    path: str
+    _relative = field_validator("path")(relative_directory)
+
+
+class Environment(ResourceBase):
+    """Caller 上限で許可した値だけを sandbox へ渡す。"""
+
+    kind: Literal["env"]
+    values: dict[str, str]
+
+    @field_validator("values")
+    @classmethod
+    def validate_values(cls, values: dict[str, str]) -> dict[str, str]:
+        """Provider/host 環境の暗黙継承を受け付けない。"""
+        if len(values) > 128:
+            raise ValueError("too many environment values")
+        for key, value in values.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "\x00" in value or len(value) > 65536:
+                raise ValueError("invalid environment value")
+            if key in {"HOME", "PATH", "DOCKER_HOST", "DOCKER_CONTEXT", "CLAUDE_CODE_OAUTH_TOKEN",
+                       "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}:
+                raise ValueError("reserved environment key")
+        return values
+
+
+class TimeoutPolicy(ResourceBase):
+    """用途ごとの警告と最終期限、停止猶予を分離する。"""
+
+    kind: Literal["timeout_policy"]
+    soft_seconds: float = Field(gt=0, allow_inf_nan=False)
+    hard_seconds: float = Field(gt=0, allow_inf_nan=False)
+    grace_seconds: float = Field(gt=0, le=60, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def ordered(self) -> TimeoutPolicy:
+        """警告が停止期限の後に届く設定を拒む。"""
+        if self.soft_seconds >= self.hard_seconds:
+            raise ValueError("soft threshold must precede hard deadline")
+        return self
+
+
+class ExecutionBudget(ResourceBase):
+    """Workspace command の resource 上限。provider 課金は観測値として別に扱う。"""
+
+    kind: Literal["budget"]
+    reservation_ref: Ref
+    mode: Literal["observed"]
+    resource_scope: Literal["workspace_commands"] = "workspace_commands"
+    deadline: datetime
+    memory_bytes: int = Field(ge=16 * 1024 * 1024)
+    pids_limit: int = Field(ge=1)
+    cpus: float = Field(gt=0, allow_inf_nan=False)
+    output_limit_bytes: int = Field(ge=1024, le=8 * 1024 * 1024)
+
+    @field_validator("deadline")
+    @classmethod
+    def aware(cls, value: datetime) -> datetime:
+        """Caller と Worker の timezone 解釈を一致させる。"""
+        if value.tzinfo is None:
+            raise ValueError("deadline must include a timezone")
+        return value
+
+
+class ExecutionGrant(ResourceBase):
+    """認証主体に紐づく不変 Grant。principal は body に持たない。"""
+
+    kind: Literal["grant"]
+    grant_id: Ref
+    version: int = Field(ge=1)
+    caller_run_ref: Ref
+    workspace_ref: Ref
+    isolation: Literal["sandbox", "native"]
+    network: Literal["none"]
+    command_spec_refs: list[Ref] = Field(default_factory=list)
+    runtime_profiles: list[Ref] = Field(default_factory=list)
+    resource_refs: list[Ref] = Field(default_factory=list)
+    policy_ref: Ref
+    not_before: datetime
+    expires_at: datetime
+    max_seconds: float = Field(gt=0, allow_inf_nan=False)
+    delegation: Literal["none"]
+
+    @model_validator(mode="after")
+    def valid_interval(self) -> ExecutionGrant:
+        """曖昧な時刻や空の許可期間を拒む。"""
+        if self.not_before.tzinfo is None or self.expires_at.tzinfo is None:
+            raise ValueError("grant timestamps must include a timezone")
+        if self.not_before >= self.expires_at:
+            raise ValueError("grant interval is empty")
+        return self
+
+
+class InputText(ResourceBase):
+    """信頼度を持つ入力。出所に応じた注入位置は runtime が決める。"""
+
+    kind: Literal["text"]
+    text: str = Field(min_length=1, max_length=262144)
+    provenance: Provenance
+
+
+class AgentDefinition(ResourceBase):
+    """System 指示と出力契約を Caller が版として固定する。"""
+
+    kind: Literal["agent_definition"]
+    instructions: str = Field(min_length=1, max_length=65536)
+    output_contract: Literal["text", "json"]
+    max_turns: int = Field(ge=1, le=1000)
+    timeout_policy_ref: Ref
+
+
+Resource = Annotated[
+    CommandSpec | ArgumentList | WorkingDirectory | Environment | TimeoutPolicy
+    | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec,
+    Field(discriminator="kind"),
+]
+RESOURCE_ADAPTER = TypeAdapter(Resource)
+
+
+class ResourceEnvelope(ContractModel):
+    """Resource を登録する versioned envelope。"""
+
+    resource: Resource
+
+
+class WorkspaceRegistration(ContractModel):
+    """Caller の管理ディレクトリに存在する独立 clone を登録する。"""
+
+    schema_version: Literal["1"]
+    path: Ref
+    caller_workspace_ref: Ref
+
+
+class CallerPolicy(ContractModel):
+    """HTTP body から変更できない認証主体の権限上限。"""
+
+    token_env: str
+    workspace_roots: list[Path] = Field(min_length=1)
+    runtime_profiles: list[str] = Field(default_factory=list)
+    isolation_modes: list[Literal["sandbox", "native"]] = Field(default_factory=lambda: ["sandbox"])
+    env_keys: list[str] = Field(default_factory=list)
+    provenance: list[Provenance] = Field(
+        default_factory=lambda: ["project", "agent_generated", "external_untrusted", "mixed"],
+    )
+    max_seconds: float = Field(gt=0, allow_inf_nan=False)
+    max_memory_bytes: int = Field(ge=16 * 1024 * 1024)
+    max_pids: int = Field(ge=1)
+    max_cpus: float = Field(gt=0, allow_inf_nan=False)
+    max_concurrent: int = Field(ge=1)
+
+
+class NativeRuntimeProfile(ContractModel):
+    """隔離 adapter が解釈する固定 profile。Caller domain は内容を解釈しない。"""
+
+    provider: Literal["claude"]
+    model: str = Field(min_length=1)
+    cli_binary: Path
+    credential_mode: Literal["runtime_managed", "environment"]
+    credential_env: str | None = None
+    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
+
+    @model_validator(mode="after")
+    def fixed_configuration(self) -> NativeRuntimeProfile:
+        """自動選択 alias と曖昧な credential source を拒否する。"""
+        if self.model in {"opus", "sonnet", "haiku", "best", "inherit"}:
+            raise ValueError("Native runtime requires an explicit model identifier")
+        if self.credential_mode == "environment" and not self.credential_env:
+            raise ValueError("environment mode requires a credential environment name")
+        if self.credential_mode == "runtime_managed" and self.credential_env is not None:
+            raise ValueError("runtime_managed mode cannot override credential environment")
+        return self
+
+
+class NativeExecutionConfig(ContractModel):
+    """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
+
+    schema_version: Literal["1"]
+    image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    callers: dict[str, CallerPolicy] = Field(min_length=1)
+    runtime_profiles: dict[str, NativeRuntimeProfile] = Field(default_factory=dict)
+    native_worker: Literal["systemd-bwrap-v1"] | None = None
+
+    def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
+        """環境から取得した token と照合し、自己申告ではない principal を返す。"""
+        scheme, _, token = authorization.partition(" ")
+        matches = []
+        for principal, policy in self.callers.items():
+            expected = os.environ.get(policy.token_env, "")
+            if expected and secrets.compare_digest(token.encode(), expected.encode()):
+                matches.append((principal, policy))
+        if scheme.lower() != "bearer" or len(matches) != 1:
+            raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
+        return matches[0]
+
+    def validate_credentials(self) -> None:
+        """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
+        tokens = [os.environ.get(policy.token_env) for policy in self.callers.values()]
+        if not all(tokens) or len(set(tokens)) != len(tokens):
+            raise ValueError("Native callers require distinct nonempty token environment variables")
+        for policy in self.callers.values():
+            if "native" in policy.isolation_modes and self.native_worker is None:
+                raise ValueError("Native caller isolation requires an explicitly configured native worker")
+            if set(policy.runtime_profiles) - self.runtime_profiles.keys():
+                raise ValueError("Caller policy references an unknown runtime profile")
+            for root in policy.workspace_roots:
+                resolved = root.resolve(strict=True)
+                if not resolved.is_dir() or Path(__file__).resolve().is_relative_to(resolved):
+                    raise ValueError("Workspace root must exclude the controller installation")

@@ -18,9 +18,13 @@ vision: |
 
 - [x] AHS PR #31 を実装ブランチへ取り込み、Codex SDK/CLI 更新と lockfile を検証 ✅ 2026-09-12
 - [x] Native agent/command 受付契約、capability 公開、未対応要求の開始前拒否 ✅ 2026-09-12
-- [-] 共通実行境界の導入: 初回の契約部分を実装。LocalWorker、sandbox/native、Caller/Grant、credential 分離と command 実行は未実装 🏗️ 2026-09-12
-- [ ] durable Attempt、dispatch idempotency、workspace writer、停止確認と Operation journal
-- [ ] 故障注入による実行保証の適合確認と TaskHub Native dispatch の有効化
+- [x] Caller/Grant、Docker sandbox、credential を分離した Claude agent/command 実行 ✅ 2026-09-12
+- [x] durable Attempt、dispatch idempotency、workspace writer、停止確認と local process journal ✅ 2026-09-12
+- [x] 明示 opt-in native の systemd/bubblewrap 実装と実機適合確認 ✅ 2026-09-12
+- [x] ArtifactCaptureSpec、terminal manifest、command_completed reason、confirmed stop 後の収集 ✅ 2026-09-12
+- [x] Native Claude の immutable image ArtifactRef、digest/媒体/provenance 検証と入力上限 ✅ 2026-09-12
+- [x] 専用 DB/Docker と TaskHub Native client の実 HTTP 接続試験 ✅ 2026-09-12
+- [ ] TaskHub 縦断 workflow、画像 evidence workflow、外部 Operation handler との接続
 
 ## Phase 1: v1 MVP (基盤)
 - [x] OpenAI 互換 API (`/v1/chat/completions`, `/v1/models`, `/health`) ✅ 2026-04-13

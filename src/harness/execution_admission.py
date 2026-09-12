@@ -1,0 +1,200 @@
+"""不変参照を解決し、Caller / Grant / Worker の共通範囲で開始計画を固定する。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+from importlib.metadata import version
+from pathlib import Path
+from typing import TypeVar
+
+from .capabilities import CapabilityManifest
+from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest
+from .execution_artifacts import ArtifactCaptureSpec
+from .execution_resources import (
+    AgentDefinition, ArgumentList, CallerPolicy, CommandSpec, Environment, ExecutionBudget, ExecutionError,
+    ExecutionGrant, InputText, NativeRuntimeProfile, ResourceBase, TimeoutPolicy, WorkingDirectory,
+)
+from .execution_store import ExecutionStore
+from .execution_images import (
+    MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, IMAGE_ARTIFACT_REF_PATTERN, validate_image_artifact,
+)
+
+ResourceType = TypeVar("ResourceType", bound=ResourceBase)
+
+def workspace_path(policy: CallerPolicy, value: str) -> Path:
+    """許可 root 自体や symlink を workspace として公開しない。"""
+    original = Path(value)
+    try:
+        path = original.resolve(strict=True)
+        roots = [root.resolve(strict=True) for root in policy.workspace_roots]
+    except OSError as exc:
+        raise ExecutionError("invalid_request", "Workspace path is unavailable") from exc
+    if not original.is_absolute() or original.is_symlink() or not path.is_dir():
+        raise ExecutionError("permission_denied", "Workspace must be a real directory", 403)
+    if not any(path != root and path.is_relative_to(root) for root in roots):
+        raise ExecutionError("permission_denied", "Workspace is outside caller roots", 403)
+    return path
+
+
+class ExecutionAdmission:
+    """Ref 解決と実効設定を担当し、Task の意味や retry 要否を判断しない。"""
+
+    def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str, profiles: dict[str, NativeRuntimeProfile] | None = None):
+        self.store = store
+        self.manifest = manifest
+        self.image_id = image_id
+        self.profiles = profiles or {}
+
+    async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
+        """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
+        required = ["native_execution", request.requirements.isolation, *request.requirements.capabilities]
+        if isinstance(request, CommandExecution):
+            required.append("command_execution")
+        unsupported = [name for name in required if self.manifest.capabilities[name].status != "supported"]
+        if unsupported:
+            raise ExecutionError("unsupported_capability", "Unsupported capabilities: " + ", ".join(unsupported), 501)
+        if request.requirements.isolation not in policy.isolation_modes:
+            raise ExecutionError("permission_denied", "Isolation mode is outside caller ceiling", 403)
+        if isinstance(request, CommandExecution) and request.fixture_refs:
+            raise ExecutionError("unsupported_capability", "Fixture mounts are not supported by this worker", 501)
+        workspace = await self.store.workspace(principal, request.workspace_ref)
+        path = workspace_path(policy, workspace["path"])
+        info = path.stat()
+        if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
+            raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
+        grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
+        budget = await self._get(principal, request.budgets_ref, ExecutionBudget)
+        now = datetime.now(timezone.utc)
+        if not grant.not_before <= now < grant.expires_at:
+            raise ExecutionError("permission_denied", "Grant is outside its validity interval", 403)
+        if (grant.workspace_ref, grant.caller_run_ref, grant.isolation) != (
+            request.workspace_ref, request.caller_run_ref, request.requirements.isolation,
+        ):
+            raise ExecutionError("permission_denied", "Grant scope does not match execution", 403)
+        if isinstance(request, CommandExecution):
+            plan, timeout = await self._command(principal, policy, grant, request)
+        else:
+            plan, timeout = await self._agent(principal, policy, grant, request)
+        if timeout.hard_seconds > min(grant.max_seconds, policy.max_seconds):
+            raise ExecutionError("permission_denied", "Timeout exceeds caller or grant ceiling", 403)
+        if (budget.memory_bytes > policy.max_memory_bytes or budget.pids_limit > policy.max_pids
+                or budget.cpus > policy.max_cpus):
+            raise ExecutionError("permission_denied", "Budget exceeds caller resource ceiling", 403)
+        deadline = min(budget.deadline, grant.expires_at)
+        if deadline <= now:
+            raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
+        return {
+            "schema_version": "1",
+            "worker_id": "local-docker" if grant.isolation == "sandbox" else "local-systemd-bwrap-v1",
+            "image_id": self.image_id if grant.isolation == "sandbox" else None,
+            "isolation": grant.isolation, "network": grant.network, "credential_mode": "isolated",
+            "workspace_id": workspace["id"], "generation": workspace["generation"],
+            "workspace_path": str(path), "workspace_device": info.st_dev, "workspace_inode": info.st_ino,
+            **plan,
+            "timeout": timeout.model_dump(mode="json"), "budget": budget.model_dump(mode="json"),
+            "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
+            "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
+        }
+
+    async def _command(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: CommandExecution) -> tuple[dict, TimeoutPolicy]:
+        if request.command_spec_ref not in grant.command_spec_refs:
+            raise ExecutionError("permission_denied", "Command is outside grant scope", 403)
+        refs = [request.argv_ref, request.cwd_ref, request.budgets_ref, request.timeout_policy_ref, *request.env_refs]
+        if request.artifact_spec_ref is not None:
+            refs.append(request.artifact_spec_ref)
+        self._scope(grant, refs)
+        command = await self._get(principal, request.command_spec_ref, CommandSpec)
+        args = await self._get(principal, request.argv_ref, ArgumentList)
+        cwd = await self._get(principal, request.cwd_ref, WorkingDirectory)
+        timeout = await self._get(principal, request.timeout_policy_ref, TimeoutPolicy)
+        env = {}
+        for ref in request.env_refs:
+            resource = await self._get(principal, ref, Environment)
+            if not set(resource.values).issubset(policy.env_keys):
+                raise ExecutionError("permission_denied", "Environment key is outside caller ceiling", 403)
+            if set(resource.values) & set(env):
+                raise ExecutionError("invalid_request", "Environment refs define duplicate keys")
+            env.update(resource.values)
+        plan = {"kind": "command", "argv": [command.executable, *args.values], "cwd": cwd.path, "env": env}
+        if request.artifact_spec_ref is not None:
+            spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
+            plan["artifact_spec"] = spec.model_dump(mode="json")
+        return plan, timeout
+
+    async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution) -> tuple[dict, TimeoutPolicy]:
+        profile = self.profiles.get(request.runtime_profile)
+        if profile is None:
+            raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
+        if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
+            raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
+        if request.skill_refs or request.mcp_refs or set(request.tool_refs) - {"builtin:sandbox-exec@1"}:
+            raise ExecutionError("unsupported_capability", "Requested agent resources are not supported", 501)
+        definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
+        refs = [request.agent_definition_ref, request.budgets_ref, definition.timeout_policy_ref, *request.tool_refs]
+        if request.artifact_spec_ref is not None:
+            refs.append(request.artifact_spec_ref)
+        refs.extend(item.content_ref for item in request.inputs)
+        self._scope(grant, refs)
+        timeout = await self._get(principal, definition.timeout_policy_ref, TimeoutPolicy)
+        inputs = []
+        image_count = 0
+        image_total_bytes = 0
+        for item in request.inputs:
+            if item.kind == "image":
+                if item.provenance == "trusted":
+                    raise ExecutionError("permission_denied", "Image input cannot claim trusted provenance", 403)
+                if item.provenance not in policy.provenance:
+                    raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
+                image = await self._image(principal, item.content_ref)
+                image_count += 1
+                image_total_bytes += image["size"]
+                if image_count > MAX_IMAGE_COUNT or image_total_bytes > MAX_IMAGE_TOTAL_BYTES:
+                    raise ExecutionError("invalid_request", "Image input aggregate exceeds the limit", 400)
+                inputs.append({
+                    "kind": "image", "provenance": item.provenance,
+                    "artifact_ref": item.content_ref, "digest": image["digest"],
+                    "media_type": image["media_type"], "size": image["size"],
+                })
+                continue
+            content = await self._get(principal, item.content_ref, InputText)
+            if content.provenance != item.provenance or content.provenance not in policy.provenance:
+                raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
+            if item.kind == "instructions" and content.provenance != "trusted":
+                raise ExecutionError("permission_denied", "Instructions require caller-issued trusted provenance", 403)
+            inputs.append({"kind": item.kind, "provenance": content.provenance, "text": content.text})
+        binary = profile.cli_binary.resolve(strict=True)
+        with binary.open("rb") as stream:
+            binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        plan = {
+            "kind": "agent", "runtime_profile": request.runtime_profile, "provider": profile.provider,
+            "model": profile.model, "cli_binary": str(binary),
+            "cli_digest": binary_digest,
+            "sdk_version": version("claude-agent-sdk"),
+            "definition": definition.model_dump(mode="json"), "inputs": inputs,
+            "tool_refs": request.tool_refs,
+        }
+        if request.artifact_spec_ref is not None:
+            spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
+            plan["artifact_spec"] = spec.model_dump(mode="json")
+        return plan, timeout
+
+    async def _image(self, principal: str, ref: str) -> dict:
+        """既存 immutable ArtifactRef の identity・媒体・signature を admission で固定する。"""
+        if IMAGE_ARTIFACT_REF_PATTERN.fullmatch(ref) is None:
+            raise ExecutionError("invalid_request", "Image input requires an existing ArtifactRef", 400)
+        try:
+            artifact = await self.store.artifact(principal, ref)
+        except ExecutionError as exc:
+            raise ExecutionError("invalid_request", "Image ArtifactRef is unavailable", 400) from exc
+        return validate_image_artifact(ref, artifact)
+
+    def _scope(self, grant: ExecutionGrant, refs: list[str]) -> None:
+        if not set(refs).issubset(grant.resource_refs):
+            raise ExecutionError("permission_denied", "Execution resource is outside grant scope", 403)
+
+    async def _get(self, principal: str, ref: str, expected: type[ResourceType]) -> ResourceType:
+        resource = await self.store.resource(principal, ref)
+        if not isinstance(resource, expected):
+            raise ExecutionError("invalid_request", "Resource kind does not match reference use")
+        return resource
