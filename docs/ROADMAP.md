@@ -24,7 +24,10 @@ vision: |
 - [x] ArtifactCaptureSpec、terminal manifest、command_completed reason、confirmed stop 後の収集 ✅ 2026-09-12
 - [x] Native Claude の immutable image ArtifactRef、digest/媒体/provenance 検証と入力上限 ✅ 2026-09-12
 - [x] 専用 DB/Docker と TaskHub Native client の実 HTTP 接続試験 ✅ 2026-09-12
-- [ ] TaskHub 縦断 workflow、画像 evidence workflow、外部 Operation handler との接続
+- [x] 実 provider Coding / Review、5 stage 検証、fresh Repair と新 Candidate PASS の TaskHub 縦断試験 ✅ 2026-09-12
+- [x] Repository Context Pack / Skill の immutable pin、依存 closure と provenance 境界 ✅ 2026-09-12
+- [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続
+- [-] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形、別用途の適用
 
 ## Phase 1: v1 MVP (基盤)
 - [x] OpenAI 互換 API (`/v1/chat/completions`, `/v1/models`, `/health`) ✅ 2026-04-13
