@@ -327,6 +327,7 @@ class NativeRuntimeProfile(ContractModel):
 
     provider: Literal["claude"]
     model: str = Field(min_length=1)
+    compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
     credential_mode: Literal["runtime_managed", "environment"]
     credential_env: str | None = None

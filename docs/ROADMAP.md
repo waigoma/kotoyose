@@ -29,6 +29,7 @@ vision: |
 - [x] ArtifactStore の Postgres / Local FS / S3 選択、実 MinIO / Native HTTP の保存・認可・復旧試験 ✅ 2026-09-12
 - [x] Output Artifact の Caller retention CAS、機械的な保持条件、GC / tombstone と TaskHub HTTP 接続 ✅ 2026-09-13
 - [x] [外部 MCP](features/external-mcp.md) の管理者上限、Tool pin、送信前 journal、unknown 効果の照合と TaskHub 実 HTTP 適合 ✅ 2026-09-13
+- [x] [圧縮 mode と context 観測](features/context-compression.md): runtime 標準の許可、保証不能 mode の開始前拒否、欠測と実測の区別 ✅ 2026-09-13
 - [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続
 - [-] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形、別用途の適用
 

@@ -25,6 +25,7 @@ from .execution_images import (
 from .remote_worker_contract import read_workspace_challenge
 from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
 from .mcp_resources import McpResourceResolver
+from .compression_contract import CompressionPolicy
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -252,6 +253,8 @@ class ExecutionAdmission:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
             raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
+        if profile.compression_mode != 'runtime_managed':
+            raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
         self._scope(grant, request.mcp_refs)
         if request.mcp_refs and not self.mcp_resolver.servers:
             raise ExecutionError('unsupported_capability', 'External MCP transport is not configured', 501)
@@ -369,6 +372,7 @@ class ExecutionAdmission:
             "model": profile.model, "cli_binary": str(binary),
             "cli_digest": binary_digest,
             "sdk_version": version("claude-agent-sdk"),
+            'compression_policy': CompressionPolicy().model_dump(mode='json'),
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
             "tool_refs": [*request.tool_refs, *(item['tool_ref'] for item in mcp_tools)], "skills": skills,
             "mcp_tools": mcp_tools,

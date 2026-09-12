@@ -8,6 +8,7 @@ from pydantic import Field
 
 from .execution_contract import ContractModel
 from .execution_resources import content_digest
+from .compression_contract import CompressionPolicy
 
 
 _DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
@@ -45,6 +46,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     sdk_version: str | None = None
     sdk_state: Literal["resolved", "not_applicable"]
     resource_refs: dict[str, str]
+    compression_policy: CompressionPolicy | None = None
 
 
 def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
@@ -102,4 +104,5 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         cli_digest=cli_digest, cli_state="resolved" if cli_digest else "not_applicable",
         sdk_version=sdk_version, sdk_state="resolved" if sdk_version else "not_applicable",
         resource_refs=resource_refs,
+        compression_policy=snapshot.get('compression_policy'),
     )

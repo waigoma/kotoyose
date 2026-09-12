@@ -79,6 +79,14 @@ class ExecutionService:
             self.manifest.capabilities["external_mcp"] = CapabilitySupport(
                 status="supported", reason="Caller-scoped pinned Streamable HTTP tools with operation journal; unknown effects require evidence reconciliation.",
             )
+        if config.runtime_profiles:
+            self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
+                status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
+            )
+            self.manifest.capabilities['context_observation'] = CapabilitySupport(
+                status='conditional', reason='Only runtime-reported boundaries and bounded context samples are recorded; absence is not zero.',
+                conditions=('The pinned CLI must implement compact_boundary and get_context_usage; observation coverage remains partial.',),
+            )
         if config.native_worker is not None:
             self.manifest.capabilities["native"] = CapabilitySupport(
                 status="supported",
@@ -352,7 +360,11 @@ class ExecutionService:
         """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
         row = await self.store.attempt(principal, attempt_id)
         generation = row["generation"] + (row["stop_confirmation"] == "confirmed" and row["side_effect_resolution"] == "resolved")
+        compression = {}
+        if row['snapshot'].get('compression_policy') is not None:
+            compression = {'compression': {'policy': row['snapshot']['compression_policy'], **(await self.store.context_observation(attempt_id))}}
         return {
+            **compression,
             "schema_version": "1", "attempt_id": row["id"], "caller_run_ref": row["request"]["caller_run_ref"],
             "status": row["status"], "reason": row["reason"], "stop_confirmation": row["stop_confirmation"],
             "side_effect_resolution": row["side_effect_resolution"], "exit_code": row["exit_code"],

@@ -11,6 +11,7 @@ CapabilityName = Literal[
     "artifact_access", "workspace_refs", "execution_grants", "sandbox", "native",
     "credential_isolation", "operation_journal", "caller_controlled_compression",
     "strict_cost", "repository_context_pack", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
+    "runtime_managed_compression", "manual_compression", "context_observation",
 ]
 
 
@@ -69,6 +70,9 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "client_tools": "Durable authenticated client tool transport is not enabled.",
     "artifact_retention": "Caller retention policy and artifact GC are not enabled.",
     "external_mcp": "Administrator-pinned external MCP transport is not configured.",
+    "runtime_managed_compression": "Runtime-managed compression policy is not configured.",
+    "manual_compression": "Manual runtime compression has no conformance-tested operation.",
+    "context_observation": "Runtime context observations are not available on this entry point.",
 }
 
 

@@ -36,6 +36,8 @@ class AgentExecutor:
         profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
         if profile is None or profile.model != snapshot["model"]:
             raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        if profile.compression_mode != 'runtime_managed':
+            raise ExecutionError('unsupported_capability', 'Runtime compression policy changed after admission', 501)
         binary = profile.cli_binary.resolve(strict=True)
         with binary.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != snapshot["cli_digest"]:
@@ -125,6 +127,9 @@ class AgentExecutor:
             return await self.store.client_tools.call(attempt['principal'], attempt['id'], tool_ref, arguments,
                                                      datetime.fromisoformat(snapshot['deadline']), cancel)
 
+        async def compression_event(kind: str, payload: dict) -> None:
+            await self.store.append_event(attempt['id'], kind, payload)
+
         external_specs = [
             {'resource_ref': item['tool_ref'], 'name': item['tool']['alias'], 'description': item['tool']['description'],
              'input_schema': item['tool']['input_schema'], 'effect': item['tool']['ceiling']['effect'],
@@ -143,6 +148,7 @@ class AgentExecutor:
             client_tool_specs=tuple([*snapshot.get("client_tools", []), *external_specs]),
             approval_bindings=tuple(snapshot.get("approval_bindings", [])),
             client_tool_call=external_tool_call,
+            compression_event=compression_event,
         )
         result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)

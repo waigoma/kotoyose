@@ -21,6 +21,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     create_sdk_mcp_server,
     tool,
@@ -31,6 +32,7 @@ from .execution_images import (
     MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, NativeImageInput, image_signature_valid,
 )
 from .client_tool_bridge import ClientToolCallOutcome
+from .native_compression import NativeCompressionObserver
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
@@ -89,6 +91,7 @@ class NativeAgentJob:
     client_tool_specs: tuple[dict[str, Any], ...] = ()
     approval_bindings: tuple[dict[str, Any], ...] = ()
     client_tool_call: Callable[[str, Mapping[str, Any]], Awaitable[ClientToolCallOutcome]] | None = None
+    compression_event: Callable[[str, dict], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +163,7 @@ class NativeClaudeWorker:
         process: Any = None
         content = bytearray()
         usage = _unknown_usage()
+        compression = NativeCompressionObserver(job.compression_event)
         reason = "sdk_error"
         status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"] = "failed"
         empty_dir: str | None = None
@@ -206,7 +210,9 @@ class NativeClaudeWorker:
                     raise asyncio.CancelledError
                 await client.query(_query_input(job) if job.image_inputs else job.prompt)
                 async for message in client.receive_response():
-                    if isinstance(message, AssistantMessage):
+                    if isinstance(message, SystemMessage) and message.subtype == 'compact_boundary':
+                        await compression.boundary(message.data)
+                    elif isinstance(message, AssistantMessage):
                         for block in message.content:
                             if isinstance(block, TextBlock):
                                 encoded = _redact_text(block.text, job).encode("utf-8")
@@ -224,6 +230,7 @@ class NativeClaudeWorker:
                         else:
                             reason = "completed"
                             status = "succeeded"
+                await compression.sample(client, invocation.deadline)
                 if invocation.tool_overflow:
                     reason = "tool_output_limit_exceeded"
                     status = "failed"

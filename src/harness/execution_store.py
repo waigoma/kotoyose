@@ -532,6 +532,12 @@ class ExecutionStore:
             attempt_id, after, limit,
         )]
 
+    async def context_observation(self, attempt_id: str) -> dict:
+        """既に所有確認した Attempt の最後の観測を返し、欠測を明示する。"""
+        row = await self.pool.fetchrow("SELECT payload,created_at FROM harness.execution_events WHERE attempt_id=$1 AND type='context_usage' ORDER BY sequence DESC LIMIT 1", attempt_id)
+        return {'observation': json.loads(row['payload']) if row else {'state': 'unobserved', 'source': 'provider_runtime', 'reason': 'no_sample_recorded'},
+                'observed_at': row['created_at'].isoformat() if row else None}
+
     async def confirm_stop(self, attempt_id: str) -> None:
         """process 停止と外部副作用を分離し、全条件の確定時だけ writer を解放する。"""
         async with self.pool.acquire() as conn, conn.transaction():
