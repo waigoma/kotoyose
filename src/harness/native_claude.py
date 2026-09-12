@@ -561,7 +561,7 @@ def _validate_job(job: NativeAgentJob) -> None:
         if spec["name"] in names or spec["name"] == "request_approval":
             raise ValueError
         names.add(spec["name"])
-        if spec["effect"] not in {"set", "play", "append", "read"}:
+        if spec["effect"] not in {"set", "play", "append", "read", "write"}:
             raise ValueError
     for binding in job.approval_bindings:
         if not isinstance(binding, Mapping) or set(binding) != {"approval_id", "subject_digest", "wait_seconds", "mode"}:

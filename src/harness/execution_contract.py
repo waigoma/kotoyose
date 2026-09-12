@@ -80,7 +80,7 @@ class AgentExecution(ExecutionBase):
     inputs: list[ExecutionInput] = Field(min_length=1)
     tool_refs: list[Ref] = Field(default_factory=list)
     skill_refs: list[Ref] = Field(default_factory=list)
-    mcp_refs: list[Ref] = Field(default_factory=list)
+    mcp_refs: list[Ref] = Field(default_factory=list, max_length=32)
     approval_bindings: list[ApprovalBinding] = Field(default_factory=list, max_length=32)
     client_key: str | None = Field(default=None, min_length=1, max_length=128)
 

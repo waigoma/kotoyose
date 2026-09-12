@@ -21,6 +21,8 @@ from .input_artifacts import (
 from .input_artifact_store import InputArtifactRepository
 from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
+from .execution_operation_guard import authorize_operation
+from .mcp_operation_store import McpOperationRepository
 
 
 _SCHEMA = """
@@ -123,12 +125,14 @@ class ExecutionStore:
         self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
         self.client_tools = ClientToolRepository(self.pool, self._event)
         self.artifact_retention = ArtifactRetentionRepository(self.pool, self.artifact_storage)
+        self.mcp_calls = McpOperationRepository(self.pool, self._event)
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
         await self.client_tools.initialize()
         await self.artifact_retention.initialize()
+        await self.mcp_calls.initialize()
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
@@ -412,25 +416,7 @@ class ExecutionStore:
     async def prepare_operation(self, attempt_id: str, kind: str) -> str:
         """Agent tool / provider の起動 intent を、取消・世代照合の後に保存する。"""
         async with self.pool.acquire() as conn, conn.transaction():
-            initial = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1", attempt_id)
-            if initial is None:
-                raise ExecutionError("invalid_request", "Unknown attempt", 404)
-            request = json.loads(initial["request"])
-            grant = await conn.fetchrow(
-                "SELECT revoked_at,(payload->>'expires_at')::timestamptz > now() AS valid "
-                "FROM harness.execution_resources WHERE principal=$1 AND ref=$2 FOR UPDATE",
-                initial["principal"], request["execution_grant_ref"],
-            )
-            row = await conn.fetchrow(
-                "SELECT a.* FROM harness.execution_attempts a JOIN harness.execution_workspaces w ON w.id=a.workspace_id "
-                "WHERE a.id=$1 AND w.generation=a.generation AND w.writer_attempt=a.id FOR UPDATE OF a", attempt_id,
-            )
-            if row is None or row["status"] != "running" or grant is None or grant["revoked_at"] or not grant["valid"]:
-                raise ExecutionError("permission_denied", "Attempt no longer admits operations", 403)
-            if await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND state='unknown')", attempt_id,
-            ):
-                raise ExecutionError("request_conflict", "Prior operation has an unresolved outcome", 409)
+            await authorize_operation(conn, attempt_id)
             operation_id = str(uuid4())
             await conn.execute(
                 "INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,$3,'prepared')",
@@ -479,6 +465,7 @@ class ExecutionStore:
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
             if row is None or row["finished_at"] is not None:
                 return
+            await self.mcp_calls.cancel_in_transaction(conn, row['principal'], attempt_id)
             if row["status"] == "cancelling" and row["reason"] == "coordinator_restarted":
                 status, reason = "worker_lost", row["reason"]
             elif row["status"] == "cancelling" and stop == "confirmed":
@@ -506,7 +493,7 @@ class ExecutionStore:
                     backend_name, identity, blob.key if identity else None, blob.size,
                 )
                 await self.artifact_retention.register(conn, ref)
-            effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind='client_tool' AND state <> 'confirmed')", attempt_id)
+            effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind IN ('client_tool','mcp_tool') AND state <> 'confirmed')", attempt_id)
             resolution = "resolved" if stop == "confirmed" and not effects_pending else "unresolved"
             await conn.execute(
                 "UPDATE harness.execution_attempts SET status=$2,reason=$3,stop_confirmation=$4,"
@@ -551,7 +538,7 @@ class ExecutionStore:
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
             if row is None or row["finished_at"] is None or (row["stop_confirmation"] == "confirmed" and row["side_effect_resolution"] == "resolved"):
                 return
-            await conn.execute("UPDATE harness.execution_operations SET state='confirmed',updated_at=now() WHERE attempt_id=$1 AND kind <> 'client_tool'", attempt_id)
+            await conn.execute("UPDATE harness.execution_operations SET state='confirmed',updated_at=now() WHERE attempt_id=$1 AND kind NOT IN ('client_tool','mcp_tool')", attempt_id)
             pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND state <> 'confirmed')", attempt_id)
             resolution = "unresolved" if pending else "resolved"
             await conn.execute("UPDATE harness.execution_attempts SET stop_confirmation='confirmed',side_effect_resolution=$2 WHERE id=$1", attempt_id, resolution)

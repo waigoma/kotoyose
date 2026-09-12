@@ -30,6 +30,7 @@ from .execution_jobs import CommandJob
 from .process_identity import ProcessIdentity, stop_identified_process
 from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
+from .mcp_contract import McpBindingResource
 
 log = structlog.get_logger()
 
@@ -74,6 +75,10 @@ class ExecutionService:
                 "Administrator must configure output_artifact_limits.gc_interval_seconds to run GC.",
             ),
         )
+        if config.mcp_servers:
+            self.manifest.capabilities["external_mcp"] = CapabilitySupport(
+                status="supported", reason="Caller-scoped pinned Streamable HTTP tools with operation journal; unknown effects require evidence reconciliation.",
+            )
         if config.native_worker is not None:
             self.manifest.capabilities["native"] = CapabilitySupport(
                 status="supported",
@@ -81,6 +86,7 @@ class ExecutionService:
             )
         self.admission = ExecutionAdmission(
             store, self.manifest, config.image_id, config.runtime_profiles, config.worker_capabilities,
+            config.mcp_servers,
         )
         self.agent_executor = AgentExecutor(config, store, worker)
         self._tasks: dict[str, asyncio.Task] = {}
@@ -249,6 +255,8 @@ class ExecutionService:
             raise ExecutionError("permission_denied", "Caller cannot issue agent instructions", 403)
         if isinstance(resource, ClientToolSpec) and "trusted" not in policy.provenance:
             raise ExecutionError("permission_denied", "Caller cannot issue client tool definitions", 403)
+        if isinstance(resource, McpBindingResource):
+            await self.admission.mcp_resolver.validate(policy, resource)
         return await self.store.put_resource(principal, resource)
 
     async def register_workspace(self, principal: str, policy: CallerPolicy, body: WorkspaceRegistration) -> str:
@@ -392,7 +400,7 @@ class ExecutionService:
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker)
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
-                if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool"}):
+                if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool", "mcp_tool"}):
                     stop = "unconfirmed"
                 observed_stop = stop
                 artifacts: dict[str, bytes | CapturedArtifact] = {"output": result.content}
@@ -484,7 +492,7 @@ class ExecutionService:
             return await worker.stop(attempt["id"], attempt["generation"], 5)
         confirmations = []
         for operation in await self.store.operations(attempt["id"]):
-            if operation["kind"] in {"local_execution", "client_tool"} or operation["state"] == "confirmed":
+            if operation["kind"] in {"local_execution", "client_tool", "mcp_tool"} or operation["state"] == "confirmed":
                 continue
             if operation["kind"] == "sandbox_command":
                 stop = await worker.stop(operation["id"], attempt["generation"], 5)

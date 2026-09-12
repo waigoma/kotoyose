@@ -23,6 +23,8 @@ from .execution_images import (
     MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, IMAGE_ARTIFACT_REF_PATTERN, validate_image_artifact,
 )
 from .remote_worker_contract import read_workspace_challenge
+from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
+from .mcp_resources import McpResourceResolver
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -55,11 +57,13 @@ class ExecutionAdmission:
 
     def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str,
                  profiles: dict[str, NativeRuntimeProfile] | None = None,
-                 worker_capabilities: dict[str, WorkerCapabilityConfig] | None = None):
+                 worker_capabilities: dict[str, WorkerCapabilityConfig] | None = None,
+                 mcp_servers: dict[str, ExternalMcpServerConfig] | None = None):
         self.store = store
         self.manifest = manifest
         self.image_id = image_id
         self.profiles = profiles or {}
+        self.mcp_resolver = McpResourceResolver(mcp_servers or {})
         self.worker_capabilities = (
             default_worker_capabilities() if worker_capabilities is None else dict(worker_capabilities)
         )
@@ -248,8 +252,18 @@ class ExecutionAdmission:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
             raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
-        if request.mcp_refs:
-            raise ExecutionError("unsupported_capability", "Requested agent MCP resources are not supported", 501)
+        self._scope(grant, request.mcp_refs)
+        if request.mcp_refs and not self.mcp_resolver.servers:
+            raise ExecutionError('unsupported_capability', 'External MCP transport is not configured', 501)
+        mcp_tools: list[dict] = []
+        for ref in request.mcp_refs:
+            binding = await self._get(principal, ref, McpBindingResource)
+            await self.mcp_resolver.validate(policy, binding)
+            for tool in binding.tools:
+                mcp_tools.append({'tool_ref': f'{ref}#{tool.alias}', 'binding_ref': ref,
+                                  'binding': binding.model_dump(mode='json'), 'tool': tool.model_dump(mode='json')})
+        if len(mcp_tools) > 64:
+            raise ExecutionError('permission_denied', 'MCP tool surface exceeds limit', 403)
         definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
         client_tools: list[dict] = []
         for tool_ref in request.tool_refs:
@@ -272,7 +286,7 @@ class ExecutionAdmission:
             raise ExecutionError("invalid_request", "Client tools require a fixed client_key", 400)
         if len({item.approval_id for item in request.approval_bindings}) != len(request.approval_bindings):
             raise ExecutionError("invalid_request", "Approval bindings must be unique", 400)
-        names = [tool["name"] for tool in client_tools]
+        names = [tool["name"] for tool in client_tools] + [item['tool']['alias'] for item in mcp_tools]
         if len(set(names)) != len(names) or "request_approval" in names:
             raise ExecutionError("invalid_request", "Client tool names must be distinct and unreserved", 400)
         refs = [request.agent_definition_ref, request.budgets_ref, definition.timeout_policy_ref, *request.tool_refs]
@@ -356,7 +370,8 @@ class ExecutionAdmission:
             "cli_digest": binary_digest,
             "sdk_version": version("claude-agent-sdk"),
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
-            "tool_refs": request.tool_refs, "skills": skills,
+            "tool_refs": [*request.tool_refs, *(item['tool_ref'] for item in mcp_tools)], "skills": skills,
+            "mcp_tools": mcp_tools,
             "client_tools": client_tools,
             "approval_bindings": [item.model_dump(mode="json") for item in request.approval_bindings],
             "client_key": request.client_key,

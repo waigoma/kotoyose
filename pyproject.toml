@@ -16,6 +16,7 @@ dependencies = [
     "pyyaml>=6.0",
     "httpx>=0.28.1",
     "jsonschema>=4.26.0",
+    "mcp==1.27.0",
     "cursor-sdk>=1.0.31",
     "openai-codex==0.154.0",
 ]

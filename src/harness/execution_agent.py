@@ -16,6 +16,7 @@ from .command_worker import CommandWorker
 from .execution_jobs import CommandJob, WorkerResult
 from .native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput
 from .process_identity import capture_process_identity
+from .mcp_broker import ExternalMcpBroker
 
 
 class AgentExecutor:
@@ -26,6 +27,7 @@ class AgentExecutor:
         self.store = store
         self.worker = worker
         self.runtime = NativeClaudeWorker()
+        self.mcp_broker = ExternalMcpBroker(config, store)
 
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
@@ -117,6 +119,18 @@ class AgentExecutor:
                 "source_revision": skill["source_revision"],
                 "dependency_closure": skill.get("dependency_closure", []),
             })
+        async def external_tool_call(tool_ref, arguments):
+            if any(item['tool_ref'] == tool_ref for item in snapshot.get('mcp_tools', [])):
+                return await self.mcp_broker.call(attempt['principal'], attempt['id'], tool_ref, dict(arguments), cancel)
+            return await self.store.client_tools.call(attempt['principal'], attempt['id'], tool_ref, arguments,
+                                                     datetime.fromisoformat(snapshot['deadline']), cancel)
+
+        external_specs = [
+            {'resource_ref': item['tool_ref'], 'name': item['tool']['alias'], 'description': item['tool']['description'],
+             'input_schema': item['tool']['input_schema'], 'effect': item['tool']['ceiling']['effect'],
+             'max_payload_bytes': item['tool']['ceiling']['max_argument_bytes'],
+             'timeout_seconds': item['tool']['ceiling']['timeout_seconds']} for item in snapshot.get('mcp_tools', [])
+        ]
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=profile.model, cli_binary=binary,
             credential_name=profile.credential_name, credential_value=credential,
@@ -126,12 +140,9 @@ class AgentExecutor:
             timeout_seconds=min(remaining, timeout["hard_seconds"]), grace_seconds=timeout["grace_seconds"],
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
             image_inputs=tuple(images),
-            client_tool_specs=tuple(snapshot.get("client_tools", [])),
+            client_tool_specs=tuple([*snapshot.get("client_tools", []), *external_specs]),
             approval_bindings=tuple(snapshot.get("approval_bindings", [])),
-            client_tool_call=lambda tool_ref, arguments: self.store.client_tools.call(
-                attempt["principal"], attempt["id"], tool_ref, arguments,
-                datetime.fromisoformat(snapshot["deadline"]), cancel,
-            ),
+            client_tool_call=external_tool_call,
         )
         result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)

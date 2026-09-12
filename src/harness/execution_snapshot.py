@@ -70,6 +70,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
     resource_refs.update({f"fixture_ref:{index}": ref for index, ref in enumerate(execution.get("fixture_refs", [])) if isinstance(ref, str)})
     resource_refs.update({f"tool_ref:{index}": ref for index, ref in enumerate(execution.get("tool_refs", [])) if isinstance(ref, str)})
     resource_refs.update({f"skill_ref:{index}": ref for index, ref in enumerate(execution.get("skill_refs", [])) if isinstance(ref, str)})
+    resource_refs.update({f"mcp_ref:{index}": ref for index, ref in enumerate(execution.get("mcp_refs", [])) if isinstance(ref, str)})
     provider = snapshot.get("provider") if runtime_kind == "agent" else None
     model = snapshot.get("model") if runtime_kind == "agent" else None
     cli_digest = snapshot.get("cli_digest") if runtime_kind == "agent" else None

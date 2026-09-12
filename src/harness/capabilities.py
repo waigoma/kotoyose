@@ -10,7 +10,7 @@ CapabilityName = Literal[
     "dispatch_idempotency", "durable_events", "confirmed_cancel", "safe_resume",
     "artifact_access", "workspace_refs", "execution_grants", "sandbox", "native",
     "credential_isolation", "operation_journal", "caller_controlled_compression",
-    "strict_cost", "repository_context_pack", "skill_resources", "client_tools", "artifact_retention",
+    "strict_cost", "repository_context_pack", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
 ]
 
 
@@ -68,6 +68,7 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "skill_resources": "Pinned Skill resources are not enabled by the runtime.",
     "client_tools": "Durable authenticated client tool transport is not enabled.",
     "artifact_retention": "Caller retention policy and artifact GC are not enabled.",
+    "external_mcp": "Administrator-pinned external MCP transport is not configured.",
 }
 
 

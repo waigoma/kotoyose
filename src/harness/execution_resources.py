@@ -20,6 +20,7 @@ from .artifact_storage_config import ArtifactStorageConfig
 from .artifact_retention import OutputArtifactLimits
 from .input_artifacts import InputArtifactLimits
 from .remote_worker_contract import RemoteWorkerRef
+from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
 
 Provenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
 PINNED_RESOURCE_MAX_DEPENDENCIES = 64
@@ -277,7 +278,7 @@ class SkillResource(PinnedContentResource):
 Resource = Annotated[
     CommandSpec | ArgumentList | WorkingDirectory | Environment | TimeoutPolicy
     | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec
-    | RepositoryContextPack | SkillResource | ClientToolSpec,
+    | RepositoryContextPack | SkillResource | ClientToolSpec | McpBindingResource,
     Field(discriminator="kind"),
 ]
 RESOURCE_ADAPTER = TypeAdapter(Resource)
@@ -308,6 +309,7 @@ class CallerPolicy(ContractModel):
     token_env: str
     workspace_roots: list[Path] = Field(min_length=1)
     runtime_profiles: list[str] = Field(default_factory=list)
+    mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
     isolation_modes: list[Literal["sandbox", "native"]] = Field(default_factory=lambda: ["sandbox"])
     env_keys: list[str] = Field(default_factory=list)
     provenance: list[Provenance] = Field(
@@ -482,6 +484,7 @@ class NativeExecutionConfig(ContractModel):
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     runtime_profiles: dict[str, NativeRuntimeProfile] = Field(default_factory=dict)
+    mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
     input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
@@ -520,7 +523,12 @@ class NativeExecutionConfig(ContractModel):
                 raise ValueError("Native caller isolation requires an explicitly configured native worker")
             if set(policy.runtime_profiles) - self.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")
+            if set(policy.mcp_servers) - self.mcp_servers.keys():
+                raise ValueError("Caller policy references an unknown MCP server")
             for root in policy.workspace_roots:
                 resolved = root.resolve(strict=True)
                 if not resolved.is_dir() or Path(__file__).resolve().is_relative_to(resolved):
                     raise ValueError("Workspace root must exclude the controller installation")
+        for server in self.mcp_servers.values():
+            if server.credential_env and not os.environ.get(server.credential_env):
+                raise ValueError("MCP server requires its configured credential environment variable")
