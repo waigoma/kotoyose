@@ -12,6 +12,7 @@ import asyncpg
 
 from .execution_resources import ExecutionError, Resource, canonical_json, content_digest, RESOURCE_ADAPTER
 from .execution_artifacts import CapturedArtifact
+from .artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
 
 
 _SCHEMA = """
@@ -62,6 +63,11 @@ CREATE TABLE IF NOT EXISTS harness.execution_artifacts (
     media_type text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (attempt_id, name)
 );
+ALTER TABLE harness.execution_artifacts ALTER COLUMN content DROP NOT NULL;
+ALTER TABLE harness.execution_artifacts ADD COLUMN IF NOT EXISTS storage_backend text NOT NULL DEFAULT 'postgres';
+ALTER TABLE harness.execution_artifacts ADD COLUMN IF NOT EXISTS storage_identity text;
+ALTER TABLE harness.execution_artifacts ADD COLUMN IF NOT EXISTS storage_key text;
+ALTER TABLE harness.execution_artifacts ADD COLUMN IF NOT EXISTS byte_size bigint;
 CREATE TABLE IF NOT EXISTS harness.execution_operations (
     id text PRIMARY KEY, attempt_id text NOT NULL REFERENCES harness.execution_attempts(id),
     kind text NOT NULL, state text NOT NULL, result jsonb,
@@ -81,8 +87,9 @@ def _decoded(row: asyncpg.Record) -> dict:
 class ExecutionStore:
     """No-op fallback を持たない実行台帳。全書き込みは caller と世代で限定する。"""
 
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: asyncpg.Pool, artifacts: ArtifactBlobRegistry | None = None):
         self.pool = pool
+        self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
@@ -272,7 +279,8 @@ class ExecutionStore:
             raise ExecutionError("invalid_request", "Unknown attempt", 404)
         result = _decoded(row)
         result["artifacts"] = [dict(item) for item in await self.pool.fetch(
-            "SELECT ref,name,digest,octet_length(content) AS size,media_type FROM harness.execution_artifacts WHERE attempt_id=$1",
+            "SELECT ref,name,digest,COALESCE(byte_size,octet_length(content)) AS size,media_type "
+            "FROM harness.execution_artifacts WHERE attempt_id=$1",
             attempt_id,
         )]
         return result
@@ -402,11 +410,21 @@ class ExecutionStore:
                 else:
                     content, media_type = value, "text/plain; charset=utf-8"
                 digest = hashlib.sha256(content).hexdigest()
+                ref = f"artifact:{attempt_id}:{name}:{digest}"
+                blob = ArtifactBlob.from_content(ref, content, media_type)
+                backend_name = self.artifact_storage.default
+                identity = None
+                stored_content = content
+                if backend_name != "postgres":
+                    backend = self.artifact_storage.resolve(backend_name)
+                    # 外部保存は rollback できない。immutable key の孤児は許容し、read-back 前の成功確定は許さない。
+                    await backend.put(blob, content)
+                    identity, stored_content = backend.identity, None
                 await conn.execute(
-                    "INSERT INTO harness.execution_artifacts(ref,attempt_id,name,digest,content,media_type) "
-                    "VALUES($1,$2,$3,$4,$5,$6)",
-                    f"artifact:{attempt_id}:{name}:{digest}", attempt_id, name, digest, content,
-                    media_type,
+                    "INSERT INTO harness.execution_artifacts(ref,attempt_id,name,digest,content,media_type,"
+                    "storage_backend,storage_identity,storage_key,byte_size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                    ref, attempt_id, name, digest, stored_content, media_type,
+                    backend_name, identity, blob.key if identity else None, blob.size,
                 )
             resolution = "resolved" if stop == "confirmed" else "unresolved"
             await conn.execute(
@@ -477,7 +495,27 @@ class ExecutionStore:
         )
         if row is None:
             raise ExecutionError("invalid_request", "Unknown artifact", 404)
-        return dict(row)
+        result = dict(row)
+        size = result["byte_size"]
+        if size is None and result["content"] is not None:
+            size = len(result["content"])
+        if not isinstance(size, int) or size < 0:
+            raise ExecutionError("artifact_storage_error", "Artifact size metadata is invalid", 503)
+        blob = ArtifactBlob(result["storage_key"] or hashlib.sha256(ref.encode()).hexdigest(),
+                            result["digest"], size, result["media_type"])
+        try:
+            if result["storage_backend"] == "postgres":
+                if result["content"] is None:
+                    raise ArtifactStorageError("Inline artifact content is absent")
+                result["content"] = blob.verify(result["content"])
+            else:
+                if not result["storage_identity"] or not result["storage_key"]:
+                    raise ArtifactStorageError("Artifact storage locator is incomplete")
+                backend = self.artifact_storage.resolve(result["storage_backend"], result["storage_identity"])
+                result["content"] = await backend.read(blob)
+        except ArtifactStorageError as exc:
+            raise ExecutionError("artifact_storage_error", "Saved artifact location, digest, or size could not be verified", 503) from exc
+        return {key: value for key, value in result.items() if not key.startswith("storage_")}
 
     async def _event(self, conn: asyncpg.Connection, attempt_id: str, event_type: str, payload: dict) -> None:
         sequence = await conn.fetchval(

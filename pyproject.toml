@@ -24,6 +24,9 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=1.0",
 ]
+s3 = [
+    "boto3>=1.35.99",
+]
 
 [project.scripts]
 harness-native-claude = "harness.provider_jail:main"

@@ -1,0 +1,104 @@
+"""Attempt の resolved 設定を秘密情報なしで再照合する wire projection。"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field
+
+from .execution_contract import ContractModel
+from .execution_resources import content_digest
+
+
+_DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
+
+
+class ResolvedAttemptSnapshot(ContractModel):
+    """保存済み Attempt / Grant の参照と実効制約だけを公開する。"""
+
+    schema_version: Literal["1"] = "1"
+    attempt_id: str = Field(min_length=1)
+    attempt_sequence: int = Field(ge=0)
+    request_digest: str = Field(pattern=_DIGEST)
+    execution_grant_ref: str = Field(min_length=1)
+    grant_digest: str = Field(pattern=_DIGEST)
+    runtime_kind: Literal["command", "agent"]
+    isolation: Literal["sandbox", "native"]
+    network: Literal["none"]
+    external_capabilities: tuple[str, ...]
+    worker_id: str = Field(min_length=1)
+    worker_capability_state: Literal["resolved", "unobserved"] = "unobserved"
+    worker_os: Literal["linux", "windows", "macos"] | None = None
+    worker_applications: tuple[str, ...] = ()
+    worker_gpu: Literal["none", "nvidia", "amd", "intel"] | None = None
+    worker_isolation_modes: tuple[Literal["sandbox", "native"], ...] = ()
+    worker_native: bool | None = None
+    worker_workspace_locality: Literal["local", "remote"] | None = None
+    image_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    image_state: Literal["resolved", "not_applicable"]
+    provider: str | None = None
+    provider_state: Literal["resolved", "not_applicable"]
+    model: str | None = None
+    model_state: Literal["resolved", "not_applicable"]
+    cli_digest: str | None = Field(default=None, pattern=_DIGEST)
+    cli_state: Literal["resolved", "not_applicable"]
+    sdk_version: str | None = None
+    sdk_state: Literal["resolved", "not_applicable"]
+    resource_refs: dict[str, str]
+
+
+def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
+    """Attempt の保存 snapshot から本文・path・env・credential を除外して作る。"""
+    request = attempt["request"]
+    execution = request
+    snapshot = attempt["snapshot"]
+    grant = snapshot.get("grant")
+    if not isinstance(grant, dict):
+        raise ValueError("Attempt snapshot has no persisted Grant projection")
+    runtime_kind = execution.get("kind")
+    if runtime_kind not in {"command", "agent"}:
+        raise ValueError("Attempt snapshot has an unknown runtime kind")
+    resource_refs = {
+        name: execution[name]
+        for name in (
+            "command_spec_ref", "argv_ref", "cwd_ref", "budgets_ref", "timeout_policy_ref",
+            "artifact_spec_ref", "agent_definition_ref", "execution_grant_ref",
+        )
+        if isinstance(execution.get(name), str)
+    }
+    resource_refs.update({f"env_ref:{index}": ref for index, ref in enumerate(execution.get("env_refs", [])) if isinstance(ref, str)})
+    resource_refs.update({f"fixture_ref:{index}": ref for index, ref in enumerate(execution.get("fixture_refs", [])) if isinstance(ref, str)})
+    resource_refs.update({f"tool_ref:{index}": ref for index, ref in enumerate(execution.get("tool_refs", [])) if isinstance(ref, str)})
+    resource_refs.update({f"skill_ref:{index}": ref for index, ref in enumerate(execution.get("skill_refs", [])) if isinstance(ref, str)})
+    provider = snapshot.get("provider") if runtime_kind == "agent" else None
+    model = snapshot.get("model") if runtime_kind == "agent" else None
+    cli_digest = snapshot.get("cli_digest") if runtime_kind == "agent" else None
+    sdk_version = snapshot.get("sdk_version") if runtime_kind == "agent" else None
+    image_digest = snapshot.get("image_id")
+    worker = snapshot.get("worker_capabilities")
+    if not isinstance(worker, dict):
+        worker = None
+    return ResolvedAttemptSnapshot(
+        attempt_id=attempt["id"], attempt_sequence=attempt["sequence"],
+        request_digest=attempt["request_digest"], execution_grant_ref=request["execution_grant_ref"],
+        grant_digest=content_digest(grant), runtime_kind=runtime_kind,
+        isolation=grant["isolation"], network=grant["network"],
+        external_capabilities=tuple(
+            capability for capability in execution.get("requirements", {}).get("capabilities", [])
+            if isinstance(capability, str) and (capability.startswith("external") or capability in {"network", "internet"})
+        ),
+        worker_id=snapshot["worker_id"],
+        worker_capability_state="resolved" if worker is not None else "unobserved",
+        worker_os=worker.get("os") if worker else None,
+        worker_applications=tuple(worker.get("applications", ())) if worker else (),
+        worker_gpu=worker.get("gpu") if worker else None,
+        worker_isolation_modes=tuple(worker.get("isolation_modes", ())) if worker else (),
+        worker_native=worker.get("native") if worker else None,
+        worker_workspace_locality=worker.get("workspace_locality") if worker else None,
+        image_digest=image_digest, image_state="resolved" if image_digest else "not_applicable",
+        provider=provider, provider_state="resolved" if provider else "not_applicable",
+        model=model, model_state="resolved" if model else "not_applicable",
+        cli_digest=cli_digest, cli_state="resolved" if cli_digest else "not_applicable",
+        sdk_version=sdk_version, sdk_state="resolved" if sdk_version else "not_applicable",
+        resource_refs=resource_refs,
+    )

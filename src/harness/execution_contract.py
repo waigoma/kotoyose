@@ -16,11 +16,22 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class WorkerRequirements(ContractModel):
+    """Worker 選択時に緩和してはならない実行環境の条件。"""
+
+    os: Literal["linux", "windows", "macos"] | None = None
+    applications: list[str] = Field(default_factory=list, max_length=64)
+    gpu: Literal["none", "any", "nvidia", "amd", "intel"] = "none"
+    workspace_locality: Literal["local", "remote", "any"] = "any"
+    native: Literal["forbidden", "allowed", "required"] = "allowed"
+
+
 class ExecutionRequirements(ContractModel):
     """隔離 mode は sandbox が既定。native への自動 fallback は許可しない。"""
 
     isolation: Literal["sandbox", "native"] = "sandbox"
     capabilities: list[CapabilityName] = Field(default_factory=list)
+    worker_requirements: WorkerRequirements = Field(default_factory=WorkerRequirements)
 
 
 class ExecutionInput(ContractModel):

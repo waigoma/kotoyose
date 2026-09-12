@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from . import db
+from .artifact_storage_factory import create_artifact_storage
 from .execution_resources import NativeExecutionConfig
 from .execution_service import ExecutionService
 from .execution_store import ExecutionStore
@@ -18,6 +19,9 @@ async def start_execution_service() -> ExecutionService | None:
     config = NativeExecutionConfig.model_validate_json(Path(config_path).read_text())
     if db._pool is None:
         raise RuntimeError("Native execution requires DATABASE_URL and a durable Postgres store")
-    service = ExecutionService(config, ExecutionStore(db._pool), DockerLocalWorker(config.image_id))
+    storage = create_artifact_storage(config.artifact_storage, [
+        root for caller in config.callers.values() for root in caller.workspace_roots
+    ])
+    service = ExecutionService(config, ExecutionStore(db._pool, storage), DockerLocalWorker(config.image_id))
     await service.start()
     return service

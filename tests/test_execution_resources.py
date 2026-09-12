@@ -20,6 +20,7 @@ from harness.execution_resources import (
     ExecutionError,
     ExecutionGrant,
     NativeExecutionConfig,
+    WorkerCapabilityConfig,
     ResourceEnvelope,
     TimeoutPolicy,
     WorkingDirectory,
@@ -413,3 +414,90 @@ def test_native_caller_permission_requires_explicit_worker_configuration(tmp_pat
         config.validate_credentials()
     config.native_worker = "systemd-bwrap-v1"
     config.validate_credentials()
+
+
+def test_worker_requirements_are_typed_and_unknown_fields_are_rejected():
+    """OS / GPU / locality の条件を自由形式 metadata として扱わない。"""
+    request = _request(requirements={
+        "isolation": "sandbox",
+        "worker_requirements": {
+            "os": "linux", "applications": ["sh"], "gpu": "none",
+            "workspace_locality": "local", "native": "forbidden",
+        },
+    })
+    assert request.requirements.worker_requirements.os == "linux"
+    with pytest.raises(ValidationError):
+        _request(requirements={"worker_requirements": {"os": "linux", "kernel_escape": True}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "worker_requirements, message",
+    [
+        ({"os": "windows"}, "os=windows"),
+        ({"gpu": "nvidia"}, "gpu=nvidia"),
+        ({"applications": ["blender"]}, "application"),
+        ({"workspace_locality": "remote"}, "workspace_locality=remote"),
+    ],
+)
+async def test_worker_hard_requirement_mismatch_rejects_before_admission_snapshot(
+    tmp_path, worker_requirements, message,
+):
+    """Local Ubuntu Worker と一致しない条件で worker fallback を行わない。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    resources = _resources()
+    store = _MemoryStore(resources, {
+        "id": "workspace-id", "path": str(workspace),
+        "device": workspace.stat().st_dev, "inode": workspace.stat().st_ino, "generation": 0,
+    })
+    admission = ExecutionAdmission(store, _manifest(), "sha256:" + "c" * 64)
+    request = _request(requirements={"worker_requirements": worker_requirements})
+    with pytest.raises(ExecutionError, match=message):
+        await admission.resolve("caller-a", _policy(tmp_path), request)
+
+
+@pytest.mark.asyncio
+async def test_worker_capability_is_admin_selected_and_persisted_in_snapshot(tmp_path):
+    """管理者設定した Local capability だけを選択結果へ保存する。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    resources = _resources()
+    store = _MemoryStore(resources, {
+        "id": "workspace-id", "path": str(workspace),
+        "device": workspace.stat().st_dev, "inode": workspace.stat().st_ino, "generation": 0,
+    })
+    worker = WorkerCapabilityConfig(
+        worker_id="local-docker", os="linux", applications=[],
+        isolation_modes=["sandbox"], workspace_locality="local",
+    )
+    admission = ExecutionAdmission(
+        store, _manifest(), "sha256:" + "c" * 64,
+        worker_capabilities={"local-docker": worker},
+    )
+    request = _request(requirements={"worker_requirements": {"os": "linux"}})
+    snapshot = await admission.resolve("caller-a", _policy(tmp_path), request)
+    assert snapshot["worker_id"] == "local-docker"
+    assert snapshot["worker_capabilities"] == worker.model_dump(mode="json")
+
+
+def test_unverified_local_worker_capability_and_registry_key_are_rejected(tmp_path):
+    """未検証の app / GPU と registry identity の差替えを管理者設定から許可しない。"""
+    with pytest.raises(ValueError, match="application inventory"):
+        WorkerCapabilityConfig(
+            worker_id="local-docker", os="linux", applications=["blender"],
+            isolation_modes=["sandbox"],
+        )
+    with pytest.raises(ValueError, match="Linux local CPU"):
+        WorkerCapabilityConfig(
+            worker_id="local-docker", os="linux", gpu="nvidia", isolation_modes=["sandbox"],
+        )
+    with pytest.raises(ValueError, match="Unknown Worker ID"):
+        WorkerCapabilityConfig(worker_id="remote-1", os="linux", isolation_modes=["sandbox"])
+    policy = _policy(tmp_path)
+    worker = WorkerCapabilityConfig(worker_id="local-docker", os="linux", isolation_modes=["sandbox"])
+    with pytest.raises(ValueError, match="registry key"):
+        NativeExecutionConfig(
+            schema_version="1", image_id="sha256:" + "a" * 64,
+            callers={"caller": policy}, worker_capabilities={"wrong-key": worker},
+        )

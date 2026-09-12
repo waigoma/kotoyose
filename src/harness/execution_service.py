@@ -17,6 +17,7 @@ from .capabilities import CapabilitySupport, capability_manifest
 from .command_worker import CommandWorker
 from .execution_admission import ExecutionAdmission, workspace_path
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
+from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
 from .execution_contract import ExecutionRequest
 from .execution_resources import (
@@ -62,7 +63,9 @@ class ExecutionService:
                 status="supported",
                 reason="Explicit Linux host binaries with systemd cgroups and bubblewrap; workspace-only filesystem and no network.",
             )
-        self.admission = ExecutionAdmission(store, self.manifest, config.image_id, config.runtime_profiles)
+        self.admission = ExecutionAdmission(
+            store, self.manifest, config.image_id, config.runtime_profiles, config.worker_capabilities,
+        )
         self.agent_executor = AgentExecutor(config, store, worker)
         self._tasks: dict[str, asyncio.Task] = {}
         self._cancels: dict[str, asyncio.Event] = {}
@@ -275,6 +278,7 @@ class ExecutionService:
         attempt_id, snapshot = attempt["id"], attempt["snapshot"]
         warning = None
         launched = False
+        observed_stop = None
         try:
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
@@ -298,6 +302,7 @@ class ExecutionService:
                 stop = result.stop_confirmation
                 if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] != "local_execution"):
                     stop = "unconfirmed"
+                observed_stop = stop
                 artifacts: dict[str, bytes | CapturedArtifact] = {"output": result.content}
                 artifacts, manifest, contract_valid = await self._capture_artifacts(snapshot, path, stop, artifacts)
                 status, reason = result.status, result.reason
@@ -317,6 +322,7 @@ class ExecutionService:
             )
             launched = True
             result = await worker.execute(job, cancel)
+            observed_stop = result.stop_confirmation
             artifacts: dict[str, bytes | CapturedArtifact] = {
                 "stdout": result.stdout, "stderr": result.stderr,
             }
@@ -331,8 +337,11 @@ class ExecutionService:
                 artifacts, artifact_manifest=manifest,
             )
         except Exception as exc:
-            stop = await self._stop_attempt(attempt) if launched else "confirmed"
-            reason = exc.code if isinstance(exc, ExecutionError) else "worker_failure"
+            # Artifact 保存後処理の障害で、既に得た停止証拠を GC 済み unit の再照会で失わない。
+            stop = ("confirmed" if observed_stop == "confirmed" or not launched
+                    else await self._stop_attempt(attempt))
+            reason = (exc.code if isinstance(exc, ExecutionError) else
+                      "artifact_storage_error" if isinstance(exc, ArtifactStorageError) else "worker_failure")
             await self.store.finish(attempt_id, "failed", reason, stop, None, {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:

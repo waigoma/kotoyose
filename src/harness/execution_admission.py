@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import TypeVar
 
 from .capabilities import CapabilityManifest
-from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest
+from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
-    ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory,
+    ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
+    default_worker_capabilities,
 )
 from .execution_store import ExecutionStore
 from .execution_images import (
@@ -51,11 +52,16 @@ def workspace_path(policy: CallerPolicy, value: str) -> Path:
 class ExecutionAdmission:
     """Ref 解決と実効設定を担当し、Task の意味や retry 要否を判断しない。"""
 
-    def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str, profiles: dict[str, NativeRuntimeProfile] | None = None):
+    def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str,
+                 profiles: dict[str, NativeRuntimeProfile] | None = None,
+                 worker_capabilities: dict[str, WorkerCapabilityConfig] | None = None):
         self.store = store
         self.manifest = manifest
         self.image_id = image_id
         self.profiles = profiles or {}
+        self.worker_capabilities = (
+            default_worker_capabilities() if worker_capabilities is None else dict(worker_capabilities)
+        )
 
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
@@ -75,6 +81,7 @@ class ExecutionAdmission:
         if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
             raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
         grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
+        worker = self._select_worker(request.requirements.worker_requirements, grant.isolation)
         budget = await self._get(principal, request.budgets_ref, ExecutionBudget)
         now = datetime.now(timezone.utc)
         if not grant.not_before <= now < grant.expires_at:
@@ -97,7 +104,8 @@ class ExecutionAdmission:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
         return {
             "schema_version": "1",
-            "worker_id": "local-docker" if grant.isolation == "sandbox" else "local-systemd-bwrap-v1",
+            "worker_id": worker.worker_id,
+            "worker_capabilities": worker.model_dump(mode="json"),
             "image_id": self.image_id if grant.isolation == "sandbox" else None,
             "isolation": grant.isolation, "network": grant.network, "credential_mode": "isolated",
             "workspace_id": workspace["id"], "generation": workspace["generation"],
@@ -107,6 +115,38 @@ class ExecutionAdmission:
             "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
         }
+
+    def _select_worker(self, requirements: WorkerRequirements, isolation: str) -> WorkerCapabilityConfig:
+        """管理者登録済み Worker の能力を exact match し、条件を弱めない。"""
+        worker_id = "local-docker" if isolation == "sandbox" else "local-systemd-bwrap-v1"
+        worker = self.worker_capabilities.get(worker_id)
+        if worker is None:
+            raise ExecutionError("unsupported_capability", f"No configured Worker satisfies {isolation}", 501)
+        if worker.worker_id != worker_id:
+            raise ExecutionError("unsupported_capability", "Worker registry identity does not match selection", 501)
+        if isolation not in worker.isolation_modes:
+            raise ExecutionError("unsupported_capability", f"Worker does not support {isolation} isolation", 501)
+        if requirements.os is not None and requirements.os != worker.os:
+            raise ExecutionError("unsupported_capability", f"No Worker satisfies os={requirements.os}", 501)
+        if not set(requirements.applications).issubset(worker.applications):
+            raise ExecutionError("unsupported_capability", "Worker application requirements are unavailable", 501)
+        if requirements.gpu not in {"none", "any"} and worker.gpu not in {requirements.gpu, "any"}:
+            raise ExecutionError("unsupported_capability", f"No Worker satisfies gpu={requirements.gpu}", 501)
+        if requirements.gpu == "any" and worker.gpu == "none":
+            raise ExecutionError("unsupported_capability", "No Worker provides a GPU", 501)
+        if requirements.workspace_locality != "any" and requirements.workspace_locality != worker.workspace_locality:
+            raise ExecutionError(
+                "unsupported_capability",
+                f"No Worker satisfies workspace_locality={requirements.workspace_locality}",
+                501,
+            )
+        if requirements.native == "required" and not worker.native:
+            raise ExecutionError("unsupported_capability", "No Worker provides native execution", 501)
+        if requirements.native == "forbidden" and isolation == "native":
+            raise ExecutionError("invalid_request", "Native requirement conflicts with native isolation", 400)
+        if isolation == "native" and not worker.native:
+            raise ExecutionError("unsupported_capability", "Native isolation requires a native Worker", 501)
+        return worker
 
     async def _command(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: CommandExecution) -> tuple[dict, TimeoutPolicy]:
         if request.command_spec_ref not in grant.command_spec_refs:

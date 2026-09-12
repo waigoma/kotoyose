@@ -8,6 +8,7 @@ from ..auth import require_api_key
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope
 from ..execution_response import unsupported_response
+from ..execution_snapshot import resolved_attempt_snapshot
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
 
 
@@ -113,6 +114,13 @@ async def get_events(attempt_id: str, request: Request, after: int = Query(0, ge
     """再接続時も同じ sequence を返し、consumer に重複排除可能な cursor を渡す。"""
     events = await execution_service(request).store.events(request.state.execution_principal, attempt_id, after, limit)
     return {"schema_version": "1", "events": events, "next_cursor": events[-1]["sequence"] if events else after}
+
+
+@router.get("/v1/attempts/{attempt_id}/snapshot")
+async def get_attempt_snapshot(attempt_id: str, request: Request) -> dict:
+    """Attempt 所有者へ、実行本文を含まない resolved snapshot を返す。"""
+    attempt = await execution_service(request).store.attempt(request.state.execution_principal, attempt_id)
+    return resolved_attempt_snapshot(attempt).model_dump(mode="json")
 
 
 @router.get("/v1/artifacts/{ref}")

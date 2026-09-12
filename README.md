@@ -37,10 +37,13 @@ Claude agent は固定した runtime profile と provider credential を使い�
 Agent の image input は同じ Caller が所有し Grant に含めた immutable ArtifactRef に限り、PNG、JPEG、GIF、WEBP の実 signature、digest、provenance を検証します。
 image は 1 枚 20 MiB、合計 20 MiB、最大 5 枚までです。
 
-`ArtifactCaptureSpec` による workspace 相対 artifact は confirmed stop 後だけ収集し、bytes、media type、digest、manifest を terminal transaction に保存します。
+`ArtifactCaptureSpec` による workspace 相対 artifact は confirmed stop 後だけ収集します。
+bytes の保存と照合後に、media type、digest、manifest を terminal transaction に保存します。
+保存先は Postgres / Local FS / S3 (MinIO) から選択できます。設定と復旧条件は [Artifact 保存 backend](docs/features/artifact-storage.md) を参照してください。
 required artifact の欠落や収集失敗は `status=failed`、`reason=output_contract_error` になり、未確認停止では writer lease を保持します。
 legacy の `/v1/chat/completions` は既存経路として残りますが、`safe_resume`、`strict_cost`、`operation_journal`、Caller 制御の圧縮など未保証の capability 要求は開始前に拒否されます。
-TaskHub の縦断 workflow、visual review の evidence orchestration、remote worker、外部 Operation handler、汎用 skills API、benchmark は未完了です。
+TaskHub との Coding / Verification / fresh Repair の縦断試験は完了しています。
+Judge / integration queue の接続、remote worker、外部 Operation handler、Memory / client tools / Child Run は引き続き実装中です。
 
 ## 前提
 

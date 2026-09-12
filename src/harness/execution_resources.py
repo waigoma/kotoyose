@@ -13,8 +13,9 @@ from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_validator
 
-from .execution_contract import ContractModel, Ref
+from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .execution_artifacts import ArtifactCaptureSpec
+from .artifact_storage_config import ArtifactStorageConfig
 
 Provenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
 PINNED_RESOURCE_MAX_DEPENDENCIES = 64
@@ -308,6 +309,53 @@ class NativeRuntimeProfile(ContractModel):
         return self
 
 
+class WorkerCapabilityConfig(ContractModel):
+    """管理者が登録する Worker の実能力。Caller の要求で拡張しない。"""
+
+    worker_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    os: Literal["linux", "windows", "macos"]
+    applications: list[str] = Field(default_factory=list, max_length=256)
+    gpu: Literal["none", "nvidia", "amd", "intel"] = "none"
+    isolation_modes: list[Literal["sandbox", "native"]] = Field(min_length=1)
+    native: bool = False
+    workspace_locality: Literal["local", "remote"] = "local"
+
+    @model_validator(mode="after")
+    def validate_registered_worker(self) -> WorkerCapabilityConfig:
+        """現在の Local backend が実際に検証できる capability だけを受け付ける。"""
+        if self.native and "native" not in self.isolation_modes:
+            raise ValueError("native worker must support native isolation")
+        if self.worker_id == "local-docker":
+            if self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none":
+                raise ValueError("local-docker supports only Linux local CPU sandbox execution")
+            if self.isolation_modes != ["sandbox"] or self.native:
+                raise ValueError("local-docker has fixed sandbox capability")
+            if self.applications:
+                raise ValueError("local-docker application inventory is not verified")
+        elif self.worker_id == "local-systemd-bwrap-v1":
+            if self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none":
+                raise ValueError("local-systemd-bwrap-v1 supports only Linux local CPU native execution")
+            if self.isolation_modes != ["native"] or not self.native:
+                raise ValueError("local-systemd-bwrap-v1 has fixed native capability")
+            if self.applications:
+                raise ValueError("local-systemd-bwrap-v1 application inventory is not verified")
+        else:
+            raise ValueError(f"Unknown Worker ID: {self.worker_id}")
+        return self
+
+
+def default_worker_capabilities() -> dict[str, WorkerCapabilityConfig]:
+    """既存 LocalWorker の実装に対応する保守的な管理者初期値。"""
+    return {
+        "local-docker": WorkerCapabilityConfig(
+            worker_id="local-docker", os="linux", isolation_modes=["sandbox"],
+        ),
+        "local-systemd-bwrap-v1": WorkerCapabilityConfig(
+            worker_id="local-systemd-bwrap-v1", os="linux", isolation_modes=["native"], native=True,
+        ),
+    }
+
+
 class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
@@ -316,6 +364,18 @@ class NativeExecutionConfig(ContractModel):
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     runtime_profiles: dict[str, NativeRuntimeProfile] = Field(default_factory=dict)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
+    artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
+    worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
+        default_factory=default_worker_capabilities, min_length=1,
+    )
+
+    @model_validator(mode="after")
+    def worker_registry_is_consistent(self) -> NativeExecutionConfig:
+        """設定 key と Worker identity を一致させ、未実装 backend を登録しない。"""
+        for key, worker in self.worker_capabilities.items():
+            if key != worker.worker_id:
+                raise ValueError("Worker registry key must equal worker_id")
+        return self
 
     def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
         """環境から取得した token と照合し、自己申告ではない principal を返す。"""
