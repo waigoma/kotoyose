@@ -1,0 +1,89 @@
+"""公開する実行保証と、互換 API の必須能力要求を一元管理する。"""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+CapabilityName = Literal[
+    "legacy_chat", "native_execution", "command_execution", "durable_attempts",
+    "dispatch_idempotency", "durable_events", "confirmed_cancel", "safe_resume",
+    "artifact_access", "workspace_refs", "execution_grants", "sandbox", "native",
+    "credential_isolation", "operation_journal", "caller_controlled_compression",
+    "strict_cost",
+]
+
+
+class CapabilitySupport(BaseModel):
+    """保証の状態。conditional は条件を検証するまで supported と扱わない。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    status: Literal["supported", "unsupported", "conditional"]
+    reason: str
+    conditions: tuple[str, ...] = ()
+
+
+class CapabilityManifest(BaseModel):
+    """API の契約能力。provider の起動可否や model の品質は表さない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal["1"] = "1"
+    chat_requirements_schema_version: Literal["1"] = "1"
+    capabilities: dict[CapabilityName, CapabilitySupport]
+
+
+class ChatRequirements(BaseModel):
+    """metadata.ahs の要求。未知の制約を無視して実行しない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal["1"]
+    required_capabilities: list[CapabilityName] = Field(default_factory=list)
+
+
+class ChatMetadata(BaseModel):
+    """他クライアントの metadata を保持し、AHS 専用領域だけを検証する。"""
+
+    model_config = ConfigDict(extra="allow")
+    ahs: ChatRequirements | None = None
+
+
+_UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
+    "native_execution": "Native execution dispatch is not implemented.",
+    "command_execution": "Commands do not yet use a common execution boundary.",
+    "durable_attempts": "Interactions are not durable execution Attempts.",
+    "dispatch_idempotency": "Chat requests do not deduplicate dispatches.",
+    "durable_events": "Activity streams do not provide durable Attempt replay.",
+    "confirmed_cancel": "Disconnect does not prove process and child termination.",
+    "safe_resume": "Session continuation does not establish safe redispatch.",
+    "artifact_access": "Authorized immutable ArtifactRef access is not implemented.",
+    "workspace_refs": "Legacy cwd paths do not enforce workspace generations.",
+    "execution_grants": "Caller-scoped immutable Execution Grants are not enforced.",
+    "sandbox": "Platform sandbox and credential isolation are not yet verified.",
+    "native": "Explicit native execution with Grant enforcement is not implemented.",
+    "credential_isolation": "Provider login and working shell isolation is not verified.",
+    "operation_journal": "External operations are not journaled and reconciled.",
+    "caller_controlled_compression": "Disabling runtime compaction is not guaranteed.",
+    "strict_cost": "Usage reporting does not guarantee a monetary ceiling.",
+}
+
+
+def capability_manifest() -> CapabilityManifest:
+    """現在の共通境界で提供する能力を返す。SDK の名前から保証を推測しない。"""
+    return CapabilityManifest(capabilities={
+        "legacy_chat": CapabilitySupport(
+            status="supported",
+            reason="OpenAI-compatible chat protocol; runtime availability is checked separately.",
+        ),
+        **{
+            name: CapabilitySupport(status="unsupported", reason=reason)
+            for name, reason in _UNSUPPORTED_REASONS.items()
+        },
+    })
+
+
+def unsupported_capabilities(required: list[CapabilityName]) -> list[CapabilityName]:
+    """要求順を維持して未保証の能力を返す。conditional も自動採用しない。"""
+    capabilities = capability_manifest().capabilities
+    return list(dict.fromkeys(
+        name for name in required if capabilities[name].status != "supported"
+    ))

@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .capabilities import ChatMetadata
 from .runtime.base import RuntimeImageInput, RuntimePrompt, RuntimeTextInput
 
 
@@ -131,6 +132,8 @@ class ChatCompletionRequest(BaseModel):
     # per-request cwd 上書き。preset の allow_cwd_override=True の場合のみ有効。
     # OpenAI 互換クライアントはこのフィールドを送らないだけで、既存動作は変わらない。
     cwd: str | None = None
+    # AHS 専用 metadata は strict に検証し、未知の保証要求を落とさない。
+    metadata: ChatMetadata | None = None
 
     model_config = ConfigDict(json_schema_extra={
         "examples": [

@@ -12,6 +12,16 @@ vision: |
 
 # agent-harness-server 構築ロードマップ
 
+## Agent Platform v2 Phase 1A: 共通実行境界
+
+詳細: [初回実装の対応表と残作業](features/agent-platform-v2-phase1a.md)。既存の Phase 番号とは別の v2 仕様の導入順。
+
+- [x] AHS PR #31 を実装ブランチへ取り込み、Codex SDK/CLI 更新と lockfile を検証 ✅ 2026-09-12
+- [x] Native agent/command 受付契約、capability 公開、未対応要求の開始前拒否 ✅ 2026-09-12
+- [-] 共通実行境界の導入: 初回の契約部分を実装。LocalWorker、sandbox/native、Caller/Grant、credential 分離と command 実行は未実装 🏗️ 2026-09-12
+- [ ] durable Attempt、dispatch idempotency、workspace writer、停止確認と Operation journal
+- [ ] 故障注入による実行保証の適合確認と TaskHub Native dispatch の有効化
+
 ## Phase 1: v1 MVP (基盤)
 - [x] OpenAI 互換 API (`/v1/chat/completions`, `/v1/models`, `/health`) ✅ 2026-04-13
 - [x] HARNESS_TOKEN による Bearer 認証 ✅ 2026-04-13

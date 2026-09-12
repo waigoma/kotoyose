@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import start_event_writer, stream_activity
 from ..auth import require_api_key
+from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
     CompletionPorts,
     TurnContext,
@@ -39,6 +40,7 @@ from ..chat_usage import (
     extract_tokens as _extract_tokens,
 )
 from ..config import get_config
+from ..execution_response import unsupported_response
 from ..interactions import (
     backfill_conversation_key,
     get_interaction_for_conversation,
@@ -137,6 +139,11 @@ async def chat_completions(
     x_conversation_key: str | None = Header(default=None),
 ):
     request_id = getattr(request.state, "request_id", "unknown")
+
+    if req.metadata is not None and req.metadata.ahs is not None:
+        missing = unsupported_capabilities(req.metadata.ahs.required_capabilities)
+        if missing:
+            return unsupported_response(missing, request_id)
 
     preset = get_config().preset_for(req.model)
     provider = preset.provider
