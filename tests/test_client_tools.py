@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hashlib
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -152,6 +153,38 @@ async def test_tool_schema_and_grant_are_rechecked_before_delivery(client_attemp
     await h.store.revoke_grant("caller-a", attempt["request"]["execution_grant_ref"])
     assert (await delivery(h)).status_code == 403
     assert await h.store.pool.fetchval("SELECT state FROM harness.execution_client_calls WHERE id=$1", call["id"]) == "pending"
+
+
+@pytest.mark.asyncio
+async def test_call_normalizes_integral_float_and_rejects_out_of_range_integer(store, tmp_path):
+    service, _ = await _service_for_admission(store, tmp_path)
+    policy = service.config.callers["caller-a"]
+    tool = await service.register_resource("caller-a", policy, ClientToolSpec(
+        schema_version="1", kind="client_tool", name="number_set", description="Set number.",
+        input_schema={"type": "object", "additionalProperties": False,
+                      "properties": {"value": {"type": "integer"}}, "required": ["value"]},
+        effect="set", timeout_seconds=2,
+    ))
+    request, _, _ = await _resources(service, policy, tmp_path / "workspace", tool_refs=[tool])
+    request = type(request).model_validate({**request.model_dump(mode="json"), "client_key": "client:fixture"})
+    snapshot = await service.admission.resolve("caller-a", policy, request)
+    attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
+    await store.mark_running(attempt["id"])
+    await store.client_tools.register_connection("caller-a", attempt["id"], "client:fixture", 0)
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=10)
+
+    call = await store.client_tools.create_call(
+        "caller-a", attempt["id"], "client:fixture", 0, tool, {"value": 1.0}, deadline,
+    )
+    assert call["arguments_digest"] == hashlib.sha256(b'{"value":1}').hexdigest()
+    assert call["arguments"] == {"value": 1}
+    assert type(call["arguments"]["value"]) is int
+    with pytest.raises(ExecutionError) as exc:
+        await store.client_tools.create_call(
+            "caller-a", attempt["id"], "client:fixture", 0, tool, {"value": 9007199254740993}, deadline,
+        )
+    assert exc.value.code == "invalid_request"
+    assert exc.value.status == 400
 
 
 @pytest.mark.asyncio

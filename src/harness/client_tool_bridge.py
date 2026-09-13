@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import asyncpg
 
+from .client_tool_digest import client_tool_arguments_canonical, normalize_client_tool_arguments
 from .execution_resources import ExecutionError, canonical_json
 from .execution_contract import ContractModel
 from pydantic import Field
@@ -191,7 +192,9 @@ class ClientToolRepository:
         if not isinstance(arguments, Mapping):
             raise ExecutionError("invalid_request", "Client tool arguments must be an object", 400)
         try:
-            encoded = canonical_json(dict(arguments)).encode("utf-8")
+            arguments = normalize_client_tool_arguments(dict(arguments))
+            canonical = client_tool_arguments_canonical(arguments)
+            encoded = canonical.encode("utf-8")
         except (TypeError, ValueError) as exc:
             raise ExecutionError("invalid_request", "Client tool arguments are not JSON", 400) from exc
         if not encoded or len(encoded) > CLIENT_TOOL_MAX_ARGUMENT_BYTES:
@@ -218,7 +221,7 @@ class ClientToolRepository:
                 if len(encoded) > spec["max_payload_bytes"]:
                     raise ExecutionError("invalid_request", "Tool arguments exceed pinned limit", 400)
                 try:
-                    Draft202012Validator(spec["input_schema"]).validate(dict(arguments))
+                    Draft202012Validator(spec["input_schema"]).validate(arguments)
                 except ValidationError as exc:
                     raise ExecutionError("invalid_request", "Tool arguments do not match pinned schema", 400) from exc
                 deadline = min(deadline, datetime.now(timezone.utc) + timedelta(seconds=spec["timeout_seconds"]))
@@ -235,7 +238,7 @@ class ClientToolRepository:
                 "INSERT INTO harness.execution_client_calls(id,attempt_id,principal,connection_id,client_key,generation,"
                 "tool_ref,arguments,arguments_digest,operation_id,state,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,'pending',$11) RETURNING *",
                 call_id, attempt_id, principal, connection["id"], client_key, generation, tool_ref,
-                canonical_json(dict(arguments)), digest, operation_id, deadline,
+                canonical, digest, operation_id, deadline,
             )
             await conn.execute(
                 "INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'client_tool','prepared')",
