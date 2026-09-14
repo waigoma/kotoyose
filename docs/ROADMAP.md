@@ -32,9 +32,13 @@ vision: |
 - [x] [圧縮 mode と context 観測](features/context-compression.md): runtime 標準の許可、保証不能 mode の開始前拒否、欠測と実測の区別 ✅ 2026-09-13
 - [x] [選択ファイルの checkpoint](features/workspace-checkpoints.md): 停止済み世代の保存、fresh workspace への復元、明示保持解除と TaskHub HTTP 接続 ✅ 2026-09-13
 - [x] [Workspace 本体の保持 / GC](features/workspace-retention.md): 世代 CAS、削除 fence、回復 bytes の再確認、tombstone と復元先の初期 pin ✅ 2026-09-13
-- [ ] 回復点を使う workflow の自動選択と未完了復元の運用経路
-- [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続
-- [-] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形、別用途の適用
+- [x] 回復点を使う workflow の選択と未完了復元の運用経路: 未完了復元の照会・再試行・破棄は AHS 側、repository identity の再構築と workflow 選択は TaskHub 側で実装 ✅ 2026-09-15
+- [x] [client tool 引数 digest の正準化](features/agent-platform-v2-client-tools.md): 共有 vector で TaskHub と一致 ✅ 2026-09-14
+- [x] [safe resume](features/agent-platform-v2-safe-resume.md): 不変 manifest、§14.1 の安全条件の admission 照合、旧 Attempt の fencing、native / durable_state の申告、TaskHub 適合試験 fixture ✅ 2026-09-15
+- [x] [Memory の境界](features/agent-platform-v2-memory.md): MCP pin の narrowing、memory_snapshot resource、revocation epoch 照合、memory_bootstrap capability ✅ 2026-09-15
+- [x] [benchmark runner](standards/agent-development-standard-v1.md): replay 制約、外部呼び出しの fixture 隔離、反復変動、分類分布の偏り警告、AHS 指標と caller_metrics の分離、保持参照 ✅ 2026-09-15
+- [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続。残り: provider-native resume、remote agent、provider-native Subagent、caller-controlled 圧縮の対応 backend と適合試験
+- [x] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形を完成実装に合わせて更新し、最小非 coding Caller への適用条件を表にした ✅ 2026-09-14
 - [-] [Agent Platform v2 Phase 3 の評価計画と未提供能力の有効化条件](features/agent-platform-v2-phase3-evaluation.md) を文書化済み。code search / RAG と Skill 自己生成の実測は未実施
 
 ## Phase 1: v1 MVP (基盤)
