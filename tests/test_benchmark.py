@@ -47,6 +47,18 @@ def test_documented_example_matches_normalized_request_and_cache_contract() -> N
         assert len(_load_manifest(root / relative).cases) == 1
 
 
+def test_phase3_evaluation_manifest_examples_load() -> None:
+    root = Path(__file__).resolve().parents[1] / "docs/standards/examples"
+    expected_case_counts = {
+        "code-search-evaluation.json": 3,
+        "skill-generation-evaluation.json": 2,
+    }
+    for relative, expected_case_count in expected_case_counts.items():
+        manifest = _load_manifest(root / relative)
+        assert len(manifest.cases) == expected_case_count
+        assert all(case.pins.replay_constraints for case in manifest.cases)
+
+
 def _request(key: str, *, isolation: str = "sandbox") -> ExecutionEnvelope:
     return ExecutionEnvelope.model_validate({
         "execution": {

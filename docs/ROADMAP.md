@@ -35,6 +35,7 @@ vision: |
 - [ ] 回復点を使う workflow の自動選択と未完了復元の運用経路
 - [-] 外部 Operation handler、完全版 Native API、Memory / client tools / Child Run の接続
 - [-] [Agent Development Standard v1](standards/agent-development-standard-v1.md) の文書・checklist・schema 雛形、別用途の適用
+- [-] [Agent Platform v2 Phase 3 の評価計画と未提供能力の有効化条件](features/agent-platform-v2-phase3-evaluation.md) を文書化済み。code search / RAG と Skill 自己生成の実測は未実施
 
 ## Phase 1: v1 MVP (基盤)
 - [x] OpenAI 互換 API (`/v1/chat/completions`, `/v1/models`, `/health`) ✅ 2026-04-13
