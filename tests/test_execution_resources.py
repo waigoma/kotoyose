@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,14 @@ def test_artifact_capture_spec_is_a_versioned_resource():
         }
     }).resource
     assert isinstance(resource, ArtifactCaptureSpec)
+
+
+def test_client_tool_template_validates_as_a_versioned_resource():
+    """標準の client tool 雛形は登録用 resource envelope として検証できる。"""
+    path = Path(__file__).resolve().parents[1] / "docs/standards/templates/client-tool.json"
+    payload = {"resource": json.loads(path.read_text(encoding="utf-8"))}
+    resource = ResourceEnvelope.model_validate(payload).resource
+    assert resource.kind == "client_tool"
 
 
 @pytest.mark.parametrize(
