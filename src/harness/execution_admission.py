@@ -10,13 +10,16 @@ from pathlib import Path
 from typing import TypeVar
 
 from .capabilities import CapabilityManifest
-from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements
+from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements, ResumeRequest
+from .execution_resume import build_resume_manifest, check_predecessor, operations_digest, unsafe
+from .runtime.resume import ResumeSupport
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     default_worker_capabilities,
+    content_digest,
 )
 from .execution_store import ExecutionStore
 from .execution_images import (
@@ -133,6 +136,54 @@ class ExecutionAdmission:
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
             **({"remote_binding": remote_binding.public_snapshot()} if remote_binding else {}),
         }
+
+    async def resolve_resume(self, principal: str, policy: CallerPolicy, previous: dict,
+                             request: ResumeRequest, support: ResumeSupport) -> dict:
+        """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
+        check_predecessor(previous)
+        if previous["snapshot"].get("kind") != "agent" or request.execution.kind != "agent":
+            raise unsafe("execution_kind_unsupported")
+        operations = await self.store.operations(previous["id"])
+        operations_digest(operations)
+        try:
+            await self.store.workspace(principal, request.execution.workspace_ref)
+        except ExecutionError as exc:
+            raise unsafe("workspace_mismatch") from exc
+        try:
+            grant = await self._get(principal, request.execution.execution_grant_ref, ExecutionGrant)
+        except ExecutionError as exc:
+            raise unsafe("grant_mismatch") from exc
+        now = datetime.now(timezone.utc)
+        if (not grant.not_before <= now < grant.expires_at
+                or grant.workspace_ref != request.execution.workspace_ref
+                or grant.caller_run_ref != request.execution.caller_run_ref
+                or grant.isolation != request.execution.requirements.isolation):
+            raise unsafe("grant_mismatch")
+        if isinstance(request.execution, AgentExecution):
+            profile = self.profiles.get(request.execution.runtime_profile)
+            if profile is None:
+                raise unsafe("runtime_mismatch")
+            if profile.provider != previous["snapshot"].get("provider"):
+                raise unsafe("provider_mismatch")
+            if request.execution.runtime_profile not in grant.runtime_profiles:
+                raise unsafe("grant_mismatch")
+        if request.checkpoint_ref is not None:
+            try:
+                checkpoint = await self.store.checkpoints.get(principal, request.checkpoint_ref)
+                artifact = await self.store.artifact(principal, checkpoint["artifact"]["ref"])
+                if hashlib.sha256(artifact["content"]).hexdigest() != request.checkpoint_digest:
+                    raise unsafe("checkpoint_mismatch")
+            except ExecutionError as exc:
+                raise unsafe("checkpoint_mismatch") from exc
+        try:
+            snapshot = await self.resolve(principal, policy, request.execution)
+        except (OSError, ExecutionError) as exc:
+            raise unsafe("admission_rejected") from exc
+        manifest = build_resume_manifest(principal, previous, operations, request, snapshot, support)
+        snapshot["resume_manifest"] = manifest.model_dump(mode="json")
+        snapshot["resume_manifest_digest"] = content_digest(snapshot["resume_manifest"])
+        snapshot["resume_mode"] = manifest.mode
+        return snapshot
 
     def _shared_binding(self, worker: WorkerCapabilityConfig, caller_ref: str, path: Path):
         """remote path を推測せず、管理者の shared filesystem binding だけを検証する。"""

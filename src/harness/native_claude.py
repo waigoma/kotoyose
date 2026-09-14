@@ -33,6 +33,8 @@ from .execution_images import (
 )
 from .client_tool_bridge import ClientToolCallOutcome
 from .native_compression import NativeCompressionObserver
+from .execution_contract import ResumeMode
+from .runtime.resume import ResumeSupport
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
@@ -92,6 +94,8 @@ class NativeAgentJob:
     approval_bindings: tuple[dict[str, Any], ...] = ()
     client_tool_call: Callable[[str, Mapping[str, Any]], Awaitable[ClientToolCallOutcome]] | None = None
     compression_event: Callable[[str, dict], Awaitable[None]] | None = None
+    resume_mode: ResumeMode | None = None
+    provider_session_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +108,7 @@ class NativeAgentResult:
     stop_confirmation: Literal["confirmed", "unconfirmed"]
     usage: NativeUsage
     required_action: dict[str, str] | None = None
+    provider_session_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -132,6 +137,14 @@ class NativeClaudeWorker:
             repository_launcher if repository_launcher.is_file() else installed_launcher
         )
 
+    def resume_support(self) -> ResumeSupport:
+        """SDK の resume 引数だけでは、jail の終了で失う会話の保持を保証できない。"""
+        return ResumeSupport(("durable_state",), "provider_session_state_not_retained")
+
+    def resume_session_ref(self, session_id: str | None) -> str | None:
+        """観測した SDK ID は再開可能な ref と異なり、tmpfs 構成では公開しない。"""
+        return None
+
     async def execute(
         self,
         job: NativeAgentJob,
@@ -143,6 +156,9 @@ class NativeClaudeWorker:
         """SDK 接続、process 停止、結果分類を同じ owner task で管理する。"""
         try:
             _validate_job(job)
+            if job.resume_mode == "native" or job.provider_session_ref is not None:
+                # 継続状態を持たない構成で fresh conversation を native と偽らない。
+                raise ValueError("Native session state is not retained")
         except (TypeError, ValueError):
             return _result("failed", "invalid_job", b"", "unconfirmed")
         allowed_refs = {_TOOL_REF, "builtin:request-approval@1"}
@@ -163,6 +179,7 @@ class NativeClaudeWorker:
         process: Any = None
         content = bytearray()
         usage = _unknown_usage()
+        session_id = None
         compression = NativeCompressionObserver(job.compression_event)
         reason = "sdk_error"
         status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"] = "failed"
@@ -223,6 +240,9 @@ class NativeClaudeWorker:
                                     status = "failed"
                                     raise _OutputLimit
                     elif isinstance(message, ResultMessage):
+                        observed_id = getattr(message, "session_id", None)
+                        if isinstance(observed_id, str) and observed_id:
+                            session_id = observed_id
                         usage = _extract_usage(message)
                         if message.is_error:
                             reason = "provider_error"
@@ -267,13 +287,14 @@ class NativeClaudeWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and not confirmed:
             status, reason = "worker_lost", "worker_lost"
-        return _result(
+        return NativeAgentResult(
             status,
             reason,
             bytes(content),
             "confirmed" if confirmed else "unconfirmed",
             usage,
             invocation.required_action,
+            session_id,
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:

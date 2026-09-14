@@ -1,10 +1,11 @@
 """Native / compatibility 入口で共有する Caller 認証境界。"""
 
-from fastapi import Depends, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .auth import require_api_key
 from .execution_resources import ExecutionError
+from .execution_contract import ResumeRequest
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -29,3 +30,17 @@ def execution_service(request: Request):
     if service is None:
         raise ExecutionError("unsupported_capability", "Native execution is not configured", 501)
     return service
+
+
+resume_router = APIRouter(dependencies=[Depends(authorize_execution)])
+
+
+@resume_router.post("/v1/attempts/{attempt_id}/resume", status_code=202)
+async def resume_attempt(attempt_id: str, body: ResumeRequest, request: Request) -> dict:
+    """新 Attempt の受理証と固定した再開経路を返す。旧 Attempt の状態は復活させない。"""
+    service = execution_service(request)
+    new_id = await service.resume(request.state.execution_principal, request.state.execution_policy, attempt_id, body)
+    description = await service.describe(request.state.execution_principal, new_id)
+    return {"schema_version": "1", "attempt_id": new_id,
+            "resume_manifest": description["resume_manifest"],
+            "resume_manifest_digest": description["resume_manifest_digest"], "resume_mode": description["resume_mode"]}

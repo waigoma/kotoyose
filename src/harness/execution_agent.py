@@ -17,6 +17,7 @@ from .execution_jobs import CommandJob, WorkerResult
 from .native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput
 from .process_identity import capture_process_identity
 from .mcp_broker import ExternalMcpBroker
+from .runtime.resume import ResumeAdapter
 
 
 class AgentExecutor:
@@ -32,6 +33,11 @@ class AgentExecutor:
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
+        if snapshot.get("resume_mode") is not None:
+            if (not isinstance(self.runtime, ResumeAdapter)
+                    or snapshot["resume_mode"] not in self.runtime.resume_support().modes):
+                raise ExecutionError("resume_unsafe", "Resume adapter changed after admission", 409,
+                                     reason_code="adapter_unsupported")
         command_worker = worker if worker is not None else self.worker
         profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
         if profile is None or profile.model != snapshot["model"]:
@@ -121,6 +127,10 @@ class AgentExecutor:
                 "source_revision": skill["source_revision"],
                 "dependency_closure": skill.get("dependency_closure", []),
             })
+        if snapshot.get("resume_manifest") is not None:
+            # durable_state では会話を生成せず、検証済みの継続根拠を task data として渡す。
+            data.append({"kind": "resume", "provenance": "verified_fact",
+                         "manifest": snapshot["resume_manifest"], "manifest_digest": snapshot["resume_manifest_digest"]})
         async def external_tool_call(tool_ref, arguments):
             if any(item['tool_ref'] == tool_ref for item in snapshot.get('mcp_tools', [])):
                 return await self.mcp_broker.call(attempt['principal'], attempt['id'], tool_ref, dict(arguments), cancel)
@@ -149,6 +159,8 @@ class AgentExecutor:
             approval_bindings=tuple(snapshot.get("approval_bindings", [])),
             client_tool_call=external_tool_call,
             compression_event=compression_event,
+            resume_mode=snapshot.get("resume_mode"),
+            provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
         )
         result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)

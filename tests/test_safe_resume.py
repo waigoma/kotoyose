@@ -1,0 +1,323 @@
+"""再開の同値分割、admission 競合、旧世代の遅延応答を専用 DB で検証する。"""
+
+import asyncio
+from copy import deepcopy
+from dataclasses import replace
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from harness.checkpoint_contract import CheckpointCapture
+from harness.execution_contract import AgentExecution, ResumeError, ResumeRequest
+from harness.execution_resources import AgentDefinition, ExecutionError, InputText, NativeRuntimeProfile, content_digest
+from harness.native_claude import NativeClaudeWorker
+from harness.runtime.resume import ResumeSupport
+from tests.test_execution_service import DATABASE_URL, IMAGE_ID, native, _execution, _terminal
+from tests.test_execution_agent import _FakeAgentRuntime, store
+from tests.test_client_tools import client_attempt, connect, create, delivery, result
+
+
+pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedicated Native test PG and image required")
+
+
+class _ResumeRuntime(_FakeAgentRuntime):
+    def __init__(self, modes=("durable_state",), retain_session=True):
+        super().__init__()
+        self.modes = modes
+        self.jobs = []
+        self.retain_session = retain_session
+        self.started = asyncio.Event()
+        self.release = None
+
+    def resume_support(self):
+        return ResumeSupport(self.modes, "provider_session_state_not_retained")
+
+    def resume_session_ref(self, session_id):
+        return session_id if "native" in self.modes and self.retain_session else None
+
+    async def execute(self, job, *args, **kwargs):
+        self.jobs.append(job)
+        self.started.set()
+        if self.release is not None:
+            await self.release.wait()
+        response = await super().execute(job, *args, **kwargs)
+        return replace(response, provider_session_id="provider-session:" + job.attempt_id)
+
+
+async def _resume_body(service, principal, old_id):
+    old = await service.store.attempt(principal, old_id)
+    description = await service.describe(principal, old_id)
+    grant = await service.store.resource(principal, old["request"]["execution_grant_ref"])
+    new_grant = grant.model_copy(update={"version": grant.version + 1, "workspace_ref": description["workspace_ref"]})
+    grant_ref = await service.store.put_resource(principal, new_grant)
+    return {
+        "schema_version": "1", "predecessor_snapshot_digest": content_digest(old["snapshot"]),
+        "execution": {**old["request"], "idempotency_key": str(uuid4()),
+                      "workspace_ref": description["workspace_ref"], "execution_grant_ref": grant_ref},
+    }
+
+
+async def _source(native, monkeypatch, modes=("durable_state",), retain_session=True):
+    client, workspace, service, isolation = native
+    body = (await _execution(client, workspace, ["true"], isolation))["execution"]
+    principal = "test-caller"
+    policy = service.config.callers[principal]
+    profile = NativeRuntimeProfile(provider="claude", model="claude-sonnet-4-5", cli_binary=Path("/usr/bin/sh"),
+                                   credential_mode="environment", credential_env="AHS_SAFE_RESUME_PROVIDER_TOKEN",
+                                   credential_name="ANTHROPIC_API_KEY")
+    monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
+    monkeypatch.setattr(service.config, "runtime_profiles", {"profile-agent": profile})
+    monkeypatch.setattr(service.admission, "profiles", service.config.runtime_profiles)
+    monkeypatch.setattr(policy, "runtime_profiles", ["profile-agent"])
+    runtime = _ResumeRuntime(modes, retain_session)
+    monkeypatch.setattr(service.agent_executor, "runtime", runtime)
+    definition = await service.store.put_resource(principal, AgentDefinition(
+        schema_version="1", kind="agent_definition", instructions="Continue the task from durable workspace state.",
+        output_contract="text", max_turns=2, timeout_policy_ref=body["timeout_policy_ref"],
+    ))
+    content = await service.store.put_resource(principal, InputText(
+        schema_version="1", kind="text", text="Task input", provenance="project",
+    ))
+    grant = await service.store.resource(principal, body["execution_grant_ref"])
+    grant_ref = await service.store.put_resource(principal, grant.model_copy(update={
+        "version": 2, "runtime_profiles": ["profile-agent"], "resource_refs": [*grant.resource_refs, definition, content],
+    }))
+    common = {key: value for key, value in body.items() if key in AgentExecution.model_fields}
+    request = AgentExecution.model_validate({
+        **common, "kind": "agent", "execution_grant_ref": grant_ref, "agent_definition_ref": definition,
+        "runtime_profile": "profile-agent", "inputs": [{"kind": "task_request", "provenance": "project", "content_ref": content}],
+    })
+    response = await client.post("/v1/executions", json={"execution": request.model_dump(mode="json")})
+    assert response.status_code == 202, response.text
+    old_id = response.json()["attempt_id"]
+    terminal = await _terminal(client, old_id)
+    assert terminal["status"] == "succeeded", terminal
+    return SimpleNamespace(client=client, workspace=workspace, service=service, store=service.store,
+                           principal=principal, policy=policy, old_id=old_id, runtime=runtime,
+                           body=await _resume_body(service, principal, old_id))
+
+
+async def _post(h, body=None):
+    return await h.client.post(f"/v1/attempts/{h.old_id}/resume", json=h.body if body is None else body)
+
+
+async def test_safe_resume_pins_manifest_and_continues_durable_workspace(native, monkeypatch):
+    assert (await native[0].get("/v1/capabilities")).json()["capabilities"]["safe_resume"]["status"] == "unsupported"
+    h = await _source(native, monkeypatch)
+    (h.workspace / "durable.txt").write_text("prior work")
+    response = await _post(h)
+    assert response.status_code == 202, response.text
+    receipt = response.json()
+    new_id = receipt["attempt_id"]
+    assert new_id != h.old_id
+    manifest = receipt["resume_manifest"]
+    assert manifest["predecessor_attempt_id"] == h.old_id
+    assert manifest["mode"] == receipt["resume_mode"] == "durable_state"
+    assert manifest["provider_session_ref"] is None
+    assert manifest["provider_session_reason"]
+    assert manifest["stop_confirmation"] == "confirmed" and manifest["side_effect_resolution"] == "resolved"
+    assert manifest["workspace_generation"] == 1 and manifest["grant_version"] == 3
+    assert manifest["resume_request_key"] == h.body["execution"]["idempotency_key"]
+    assert content_digest(manifest) == receipt["resume_manifest_digest"]
+    terminal = await _terminal(h.client, new_id)
+    assert terminal["status"] == "succeeded", terminal
+    assert terminal["workspace_generation"] == 2
+    snapshot = (await h.client.get(f"/v1/attempts/{new_id}/snapshot")).json()
+    assert snapshot["resume_manifest"] == manifest
+    assert snapshot["resume_manifest_digest"] == receipt["resume_manifest_digest"]
+    assert snapshot["resume_mode"] == "durable_state"
+    assert (h.workspace / "durable.txt").read_text() == "prior work"
+    assert h.runtime.jobs[-1].resume_mode == "durable_state"
+    assert h.runtime.jobs[-1].provider_session_ref is None
+    assert receipt["resume_manifest_digest"] in h.runtime.jobs[-1].prompt
+    old = await h.store.attempt(h.principal, h.old_id)
+    assert old["status"] == "succeeded" and old["resumed_by"] == new_id
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("terminal", "attempt_not_terminal"), ("stop", "stop_unconfirmed"),
+    ("effects", "effects_unresolved"), ("unknown", "operation_unknown"),
+    ("workspace", "workspace_mismatch"), ("grant", "grant_mismatch"),
+    ("revoked", "grant_mismatch"), ("provider", "provider_mismatch"),
+    ("runtime", "runtime_mismatch"), ("snapshot", "snapshot_mismatch"),
+    ("budget", "admission_rejected"), ("run", "grant_mismatch"),
+])
+async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatch, case, reason):
+    h = await _source(native, monkeypatch)
+    changes = {"terminal": "status='running',finished_at=NULL", "stop": "stop_confirmation='unconfirmed'",
+               "effects": "side_effect_resolution='unresolved'"}
+    if case in changes:
+        await h.store.pool.execute(f"UPDATE harness.execution_attempts SET {changes[case]} WHERE id=$1", h.old_id)
+    elif case == "unknown":
+        await h.store.resolve_operation("execution:" + h.old_id, "unconfirmed")
+    elif case == "workspace":
+        h.body["execution"]["workspace_ref"] = h.body["execution"]["workspace_ref"].rsplit(":", 1)[0] + ":0"
+    elif case == "grant":
+        h.body["execution"]["execution_grant_ref"] = "resource:other-principal"
+    elif case == "revoked":
+        await h.store.revoke_grant(h.principal, h.body["execution"]["execution_grant_ref"])
+    elif case in {"provider", "runtime"}:
+        profile = h.service.config.runtime_profiles["profile-agent"]
+        h.service.config.runtime_profiles["profile-agent"] = profile.model_copy(update={
+            "provider" if case == "provider" else "model": "changed",
+        })
+    elif case == "snapshot":
+        h.body["predecessor_snapshot_digest"] = "0" * 64
+    elif case == "budget":
+        monkeypatch.setattr(h.policy, "max_memory_bytes", 1)
+    elif case == "run":
+        h.body["execution"]["caller_run_ref"] = "another-run"
+    response = await _post(h)
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "resume_unsafe"
+    assert response.json()["error"]["reason_code"] == reason
+    ResumeError.model_validate(response.json()["error"])
+    assert len(h.runtime.jobs) == 1
+    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+
+
+async def test_resume_replay_is_durable_scoped_and_conflicting_manifest_is_rejected(native, monkeypatch):
+    h = await _source(native, monkeypatch)
+    old = await h.store.attempt(h.principal, h.old_id)
+    # 同じ文字列 key を dispatch と resume に使っても API operation の scope は独立する。
+    h.body["execution"]["idempotency_key"] = old["request"]["idempotency_key"]
+    responses = await asyncio.gather(*(_post(h) for _ in range(4)))
+    assert all(response.status_code == 202 for response in responses), [r.text for r in responses]
+    assert len({r.json()["attempt_id"] for r in responses}) == 1
+    receipt = responses[0].json()
+    await _terminal(h.client, receipt["attempt_id"])
+    changed_key = deepcopy(h.body)
+    changed_key["execution"]["idempotency_key"] = str(uuid4())
+    assert (await _post(h, changed_key)).json()["error"]["reason_code"] == "already_resumed"
+    normalized = {**h.body, "checkpoint_ref": None, "checkpoint_digest": None}
+    assert (await _post(h, normalized)).json() == receipt
+    await h.store.initialize()
+    await h.store.revoke_grant(h.principal, h.body["execution"]["execution_grant_ref"])
+    monkeypatch.setattr(h.service, "_accepting", False)
+    assert (await _post(h)).json() == receipt
+    changed = deepcopy(h.body)
+    changed["predecessor_snapshot_digest"] = "f" * 64
+    conflict = await _post(h, changed)
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "request_conflict"
+    other_source = await h.client.post(f"/v1/attempts/{receipt['attempt_id']}/resume", json=h.body)
+    assert other_source.status_code == 409
+    replay = await h.client.post("/v1/executions", json={"execution": old["request"]})
+    assert replay.json()["attempt_id"] == h.old_id
+    assert len(h.runtime.jobs) == 2
+
+
+async def test_late_client_worker_and_compression_updates_are_fenced(client_attempt, monkeypatch):
+    h = client_attempt
+    await connect(h)
+    call = await create(h)
+    await delivery(h)
+    assert (await result(h, call)).status_code == 200
+    await h.store.finish(h.id, "cancelled", "user_cancelled", "confirmed", None, {})
+    body = await _resume_body(h.service, "caller-a", h.id)
+    runtime = _ResumeRuntime()
+    runtime.release = asyncio.Event()
+    monkeypatch.setattr(h.service.agent_executor, "runtime", runtime)
+    monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "fake-provider-only")
+    response = await h.client.post(f"/v1/attempts/{h.id}/resume", json=body)
+    assert response.status_code == 202, response.text
+    new_id = response.json()["attempt_id"]
+    try:
+        async with asyncio.timeout(10):
+            await runtime.started.wait()
+        before = await h.service.describe("caller-a", new_id)
+        assert before["status"] == "running"
+        assert (await result(h, call, value={"expression": "late"})).status_code in {401, 409}
+        rejected = await h.client.post(f"/v1/attempts/{h.id}/client-connections", json={
+            "schema_version": "1", "client_key": "client:fixture", "generation": 1,
+        })
+        assert rejected.status_code == 409
+        assert not await h.store.mark_running(h.id)
+        with pytest.raises(ExecutionError):
+            await h.store.prepare_operation(h.id, "sandbox_command")
+        await h.store.append_event(h.id, "compact_boundary", {"late": True})
+        await h.store.resolve_operation("execution:" + h.id, "unconfirmed")
+        await h.store.finish(h.id, "failed", "late_worker", "confirmed", 9, {})
+        assert await h.service.describe("caller-a", new_id) == before
+        assert not any(event["type"] == "compact_boundary" for event in await h.store.events("caller-a", h.id, 0, 100))
+        assert all(op["state"] == "confirmed" for op in await h.store.operations(h.id))
+        assert (await h.store.attempt("caller-a", h.id))["status"] == "cancelled"
+    finally:
+        runtime.release.set()
+        await _terminal(h.client, new_id)
+        await h.service.close()
+
+
+@pytest.mark.parametrize("modes,retain_session", [(("native", "durable_state"), True),
+                                                 (("native", "durable_state"), False),
+                                                 (("durable_state",), False), ((), False)])
+async def test_adapter_modes_and_capability_are_explicit(native, monkeypatch, modes, retain_session):
+    h = await _source(native, monkeypatch, modes, retain_session)
+    capabilities = (await h.client.get("/v1/capabilities")).json()
+    capability = capabilities["capabilities"]["safe_resume"]
+    assert capability["status"] == ("supported" if modes else "unsupported")
+    assert capabilities["safe_resume_modes"] == list(modes)
+    response = await _post(h)
+    if not modes:
+        assert response.json()["error"]["reason_code"] == "adapter_unsupported"
+    else:
+        assert response.status_code == 202, response.text
+        expected = "native" if "native" in modes and retain_session else "durable_state"
+        assert response.json()["resume_mode"] == expected
+        await _terminal(h.client, response.json()["attempt_id"])
+        assert h.runtime.jobs[-1].resume_mode == expected
+        assert h.runtime.jobs[-1].provider_session_ref == (
+            "provider-session:" + h.old_id if expected == "native" else None
+        )
+    monkeypatch.setattr(h.service.agent_executor, "runtime", _FakeAgentRuntime())
+    assert (await h.client.get("/v1/capabilities")).json()["capabilities"]["safe_resume"]["status"] == "unsupported"
+    adapter = NativeClaudeWorker()
+    assert adapter.resume_support().modes == ("durable_state",)
+    assert adapter.resume_session_ref("observed-sdk-id") is None
+
+
+@pytest.mark.parametrize("change,reason", [("workspace", "workspace_mismatch"), ("operation", "operation_unknown"), ("grant", "grant_mismatch")])
+async def test_safety_is_rechecked_inside_admission_transaction(native, monkeypatch, change, reason):
+    h = await _source(native, monkeypatch)
+    request = ResumeRequest.model_validate(h.body)
+    old = await h.store.attempt(h.principal, h.old_id)
+    snapshot = await h.service.admission.resolve_resume(h.principal, h.policy, old, request, h.service.resume_support())
+    if change == "workspace":
+        await h.store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", old["workspace_id"])
+    elif change == "operation":
+        await h.store.resolve_operation("execution:" + h.old_id, "unconfirmed")
+    else:
+        await h.store.revoke_grant(h.principal, request.execution.execution_grant_ref)
+    with pytest.raises(ExecutionError) as caught:
+        await h.store.admit(h.principal, request.execution.model_dump(mode="json"), snapshot, 2)
+    assert caught.value.code == "resume_unsafe" and caught.value.reason_code == reason
+    assert (await h.store.attempt(h.principal, h.old_id))["resumed_by"] is None
+    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+
+
+@pytest.mark.parametrize("changed", [None, "files", "digest", "released"])
+async def test_selected_checkpoint_digest_is_verified_before_resume(native, monkeypatch, changed):
+    h = await _source(native, monkeypatch)
+    data = b"checkpoint evidence"
+    (h.workspace / "state.txt").write_bytes(data)
+    receipt = await h.store.checkpoints.capture(h.principal, CheckpointCapture(
+        schema_version="1", request_id=uuid4(), workspace_ref=h.body["execution"]["workspace_ref"],
+        source_attempt_id=h.old_id, files=[{"path": "state.txt", "digest": hashlib.sha256(data).hexdigest(),
+                                        "size": len(data), "mode": "0644", "origin": "generated"}],
+    ))
+    h.body.update(checkpoint_ref=receipt["checkpoint_ref"], checkpoint_digest=receipt["artifact"]["digest"])
+    if changed == "files":
+        (h.workspace / "state.txt").write_bytes(b"changed")
+    elif changed == "digest":
+        h.body["checkpoint_digest"] = "0" * 64
+    elif changed == "released":
+        await h.store.pool.execute("UPDATE harness.execution_checkpoints SET released_at=now() WHERE source_attempt_id=$1", h.old_id)
+    response = await _post(h)
+    if changed:
+        assert response.status_code == 409 and response.json()["error"]["reason_code"] == "checkpoint_mismatch"
+    else:
+        assert response.status_code == 202, response.text
+        assert response.json()["resume_manifest"]["checkpoint_digest"] == receipt["artifact"]["digest"]
+        await _terminal(h.client, response.json()["attempt_id"])

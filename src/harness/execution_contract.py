@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .capabilities import CapabilityName
 
@@ -111,3 +111,85 @@ class ExecutionCancellation(ContractModel):
 
     schema_version: Literal["1"]
     idempotency_key: Ref
+
+
+ResumeMode = Literal["native", "durable_state"]
+ResumeReason = Literal[
+    "attempt_not_terminal", "stop_unconfirmed", "effects_unresolved", "operation_unknown",
+    "workspace_mismatch", "workspace_unavailable", "snapshot_mismatch", "checkpoint_mismatch",
+    "grant_mismatch", "runtime_mismatch", "provider_mismatch", "run_mismatch",
+    "already_resumed", "adapter_unsupported", "execution_kind_unsupported", "admission_rejected",
+]
+SnapshotDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class ResumeRequest(ContractModel):
+    """新 Attempt の意図と必要な回復点を固定する。key は execution.idempotency_key。"""
+
+    schema_version: Literal["1"]
+    execution: ExecutionRequest
+    predecessor_snapshot_digest: SnapshotDigest
+    checkpoint_ref: Ref | None = None
+    checkpoint_digest: SnapshotDigest | None = None
+
+    @model_validator(mode="after")
+    def checkpoint_pair(self):
+        """回復点を指定した場合は bytes の期待値も必須にする。"""
+        if (self.checkpoint_ref is None) != (self.checkpoint_digest is None):
+            raise ValueError("checkpoint_ref and checkpoint_digest must be supplied together")
+        return self
+
+
+class ResumeManifest(ContractModel):
+    """AHS が停止証拠と継続経路を固定する不変 manifest。digest は自身を含まない。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["1"] = "1"
+    predecessor_attempt_id: Ref
+    predecessor_generation: int = Field(ge=0)
+    predecessor_status: Literal[
+        "succeeded", "failed", "cancelled", "timeout", "worker_lost", "budget_exceeded", "approval_required",
+    ]
+    predecessor_sequence: int = Field(ge=0)
+    stop_confirmation: Literal["confirmed"]
+    side_effect_resolution: Literal["resolved"]
+    operations_digest: SnapshotDigest
+    predecessor_snapshot_digest: SnapshotDigest
+    provider_session_ref: Ref | None
+    provider_session_reason: Ref | None
+    provider: Ref
+    runtime_profile: Ref
+    mode: ResumeMode
+    workspace_ref: Ref
+    workspace_generation: int = Field(ge=0)
+    checkpoint_ref: Ref | None
+    checkpoint_digest: SnapshotDigest | None
+    execution_grant_ref: Ref
+    grant_version: int = Field(ge=1)
+    grant_digest: SnapshotDigest
+    principal: Ref
+    caller_run_ref: Ref
+    resume_request_key: Ref
+    request_digest: SnapshotDigest
+
+    @model_validator(mode="after")
+    def session_evidence(self):
+        """native の宣言には ref、durable_state には会話を継続しない理由を要求する。"""
+        if self.mode == "native":
+            if self.provider_session_ref is None or self.provider_session_reason is not None:
+                raise ValueError("Native resume requires a retained session ref")
+        elif self.provider_session_ref is not None or self.provider_session_reason is None:
+            raise ValueError("Durable-state resume requires a non-native reason")
+        return self
+
+
+class ResumeError(ContractModel):
+    """resume_unsafe の error 詳細。HTTP は既存と同じ error object で包む。"""
+
+    type: Literal["resume_unsafe"] = "resume_unsafe"
+    code: Literal["resume_unsafe"] = "resume_unsafe"
+    message: str
+    request_id: str
+    retryable: bool
+    safe_to_retry: bool
+    reason_code: ResumeReason

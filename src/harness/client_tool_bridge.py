@@ -107,6 +107,8 @@ class ClientToolRepository:
             attempt = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 AND principal=$2 FOR UPDATE", attempt_id, principal)
             if attempt is None:
                 raise ExecutionError("invalid_request", "Unknown attempt", 404)
+            if attempt["resumed_by"] is not None:
+                raise ExecutionError("request_conflict", "Attempt was fenced by resume", 409)
             if json.loads(attempt["snapshot"]).get("client_key") != client_key:
                 raise ExecutionError("permission_denied", "Client key is not bound to this Attempt", 403)
             prior = await conn.fetchrow(

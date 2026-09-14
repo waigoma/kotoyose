@@ -55,7 +55,8 @@ class CompatibilityExecution:
             required = request.metadata.ahs.required_capabilities
             unsupported = [name for name in required if
                 self.service.manifest.capabilities[name].status != "supported"
-                or name in {"command_execution", "native", "client_tools"}]
+                # safe_resume は Native の resume manifest と fencing でのみ成立し、互換 chat の Session 継続では保証しない。
+                or name in {"command_execution", "native", "client_tools", "safe_resume"}]
             if unsupported:
                 raise ExecutionError("unsupported_capability", "Chat does not support: " + ", ".join(unsupported), 501)
         for message in request.messages:

@@ -14,14 +14,16 @@ from dataclasses import asdict
 import asyncpg
 import structlog
 
-from .capabilities import CapabilitySupport, capability_manifest
+from .capabilities import CapabilitySupport, capability_manifest, safe_resume_capability
 from .command_worker import CommandWorker
 from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
 from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
-from .execution_contract import ExecutionRequest
+from .execution_contract import ExecutionRequest, ResumeRequest
+from .execution_resume import resume_request_digest, unsafe
+from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
@@ -107,6 +109,7 @@ class ExecutionService:
             config.mcp_servers,
         )
         self.agent_executor = AgentExecutor(config, store, worker)
+        self.resume_support()
         self._tasks: dict[str, asyncio.Task] = {}
         self._cancels: dict[str, asyncio.Event] = {}
         self._lease: asyncpg.Connection | None = None
@@ -330,12 +333,54 @@ class ExecutionService:
         await self._prepare_remote(snapshot)
         attempt, created = await self.store.admit(principal, payload, snapshot, policy.max_concurrent)
         if created:
-            cancel = asyncio.Event()
-            self._cancels[attempt["id"]] = cancel
-            task = asyncio.create_task(self._execute(attempt, cancel))
-            self._tasks[attempt["id"]] = task
-            task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
+            self._schedule(attempt)
         return attempt["id"]
+
+    def resume_support(self) -> ResumeSupport:
+        """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
+        runtime = self.agent_executor.runtime
+        support = ResumeSupport((), "adapter_unsupported")
+        if (self.config.runtime_profiles and isinstance(runtime, ResumeAdapter)
+                and any(worker.workspace_locality == "local" for worker in self.config.worker_capabilities.values())):
+            support = runtime.resume_support()
+        self.manifest.capabilities["safe_resume"] = safe_resume_capability(support.modes)
+        self.manifest.safe_resume_modes = support.modes
+        return support
+
+    async def resume(self, principal: str, policy: CallerPolicy, attempt_id: str, request: ResumeRequest) -> str:
+        """受理済み再送を先に返し、初回だけ安全条件と fencing を原子的に固定する。"""
+        prior = await self.store.replay(principal, request.execution.idempotency_key,
+                                        resume_request_digest(attempt_id, request), operation="resume")
+        if prior:
+            return prior["id"]
+        if not self._accepting:
+            raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
+        support = self.resume_support()
+        if not support.modes:
+            raise unsafe("adapter_unsupported")
+        previous = await self.store.attempt(principal, attempt_id)
+        try:
+            snapshot = await self.admission.resolve_resume(principal, policy, previous, request, support)
+            attempt, created = await self.store.admit(
+                principal, request.execution.model_dump(mode="json"), snapshot, policy.max_concurrent,
+            )
+        except ExecutionError:
+            # 並行する同一 POST が先に受理した場合、世代変化による拒否より受理証を優先する。
+            prior = await self.store.replay(principal, request.execution.idempotency_key,
+                                            resume_request_digest(attempt_id, request), operation="resume")
+            if prior:
+                return prior["id"]
+            raise
+        if created:
+            self._schedule(attempt)
+        return attempt["id"]
+
+    def _schedule(self, attempt: dict) -> None:
+        cancel = asyncio.Event()
+        self._cancels[attempt["id"]] = cancel
+        task = asyncio.create_task(self._execute(attempt, cancel))
+        self._tasks[attempt["id"]] = task
+        task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
 
     def _finished(self, attempt_id: str, task: asyncio.Task) -> None:
         self._tasks.pop(attempt_id, None)
@@ -397,6 +442,9 @@ class ExecutionService:
             compression = {'compression': {'policy': row['snapshot']['compression_policy'], **(await self.store.context_observation(attempt_id))}}
         return {
             **compression,
+            **({"resume_manifest": row["snapshot"]["resume_manifest"],
+                "resume_manifest_digest": row["snapshot"]["resume_manifest_digest"],
+                "resume_mode": row["snapshot"]["resume_mode"]} if "resume_manifest" in row["snapshot"] else {}),
             "schema_version": "1", "attempt_id": row["id"], "caller_run_ref": row["request"]["caller_run_ref"],
             "status": row["status"], "reason": row["reason"], "stop_confirmation": row["stop_confirmation"],
             "side_effect_resolution": row["side_effect_resolution"], "exit_code": row["exit_code"],
@@ -456,6 +504,11 @@ class ExecutionService:
                     attempt_id, status, reason, stop, None, artifacts,
                     result.usage, manifest,
                     required_action=result.required_action,
+                    provider_session_ref=(
+                        self.agent_executor.runtime.resume_session_ref(result.provider_session_id)
+                        if isinstance(self.agent_executor.runtime, ResumeAdapter)
+                        and "native" in self.agent_executor.runtime.resume_support().modes else None
+                    ),
                 )
                 return
             job = CommandJob(

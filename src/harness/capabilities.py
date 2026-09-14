@@ -32,6 +32,7 @@ class CapabilityManifest(BaseModel):
     schema_version: Literal["1"] = "1"
     chat_requirements_schema_version: Literal["1"] = "1"
     capabilities: dict[CapabilityName, CapabilitySupport]
+    safe_resume_modes: tuple[Literal["native", "durable_state"], ...] = ()
 
 
 class ChatRequirements(BaseModel):
@@ -98,3 +99,13 @@ def unsupported_capabilities(required: list[CapabilityName]) -> list[CapabilityN
     return list(dict.fromkeys(
         name for name in required if capabilities[name].status != "supported"
     ))
+
+
+def safe_resume_capability(modes: tuple[str, ...]) -> CapabilitySupport:
+    """Native admission と adapter が両方保証する経路だけを公開する。"""
+    if not modes:
+        return CapabilitySupport(status="unsupported", reason=_UNSUPPORTED_REASONS["safe_resume"])
+    return CapabilitySupport(
+        status="supported",
+        reason="Native Agent resume with immutable manifest, confirmed stop, resolved operations and generation fencing: " + ", ".join(modes) + ".",
+    )

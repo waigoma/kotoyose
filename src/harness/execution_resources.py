@@ -33,11 +33,13 @@ _REVISION_PATTERN = r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 class ExecutionError(Exception):
     """実行の受理可否と、再送の安全性を独立に伝える。"""
 
-    def __init__(self, code: str, message: str, status: int = 422, *, safe_to_retry: bool = True):
+    def __init__(self, code: str, message: str, status: int = 422, *, safe_to_retry: bool = True,
+                 reason_code: str | None = None):
         super().__init__(message)
         self.code = code
         self.status = status
         self.safe_to_retry = safe_to_retry
+        self.reason_code = reason_code
 
 
 def canonical_json(value: object) -> str:

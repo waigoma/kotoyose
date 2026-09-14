@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from .execution_contract import ContractModel
+from .execution_contract import ContractModel, ResumeManifest, ResumeMode
 from .execution_resources import content_digest
 from .compression_contract import CompressionPolicy
 
@@ -47,6 +47,10 @@ class ResolvedAttemptSnapshot(ContractModel):
     sdk_state: Literal["resolved", "not_applicable"]
     resource_refs: dict[str, str]
     compression_policy: CompressionPolicy | None = None
+    snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
+    resume_manifest: ResumeManifest | None = None
+    resume_manifest_digest: str | None = Field(default=None, pattern=_DIGEST)
+    resume_mode: ResumeMode | None = None
 
 
 def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
@@ -105,4 +109,8 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         sdk_version=sdk_version, sdk_state="resolved" if sdk_version else "not_applicable",
         resource_refs=resource_refs,
         compression_policy=snapshot.get('compression_policy'),
+        snapshot_digest=content_digest(snapshot),
+        resume_manifest=snapshot.get("resume_manifest"),
+        resume_manifest_digest=snapshot.get("resume_manifest_digest"),
+        resume_mode=snapshot.get("resume_mode"),
     )

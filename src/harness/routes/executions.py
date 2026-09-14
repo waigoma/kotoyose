@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..execution_http import authorize_execution as authorize, execution_service
+from ..execution_http import authorize_execution as authorize, execution_service, resume_router
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope
 from ..execution_response import unsupported_response
@@ -22,12 +22,15 @@ router = APIRouter(dependencies=[Depends(authorize)])
 router.include_router(external_mcp_router)
 router.include_router(checkpoints_router)
 router.include_router(workspace_retention_router)
+router.include_router(resume_router)
 
 
 @router.get("/v1/capabilities", response_model=CapabilityManifest)
 async def get_capabilities(request: Request) -> CapabilityManifest:
     """現在の保証を返す。未対応を host 実行で代替しない。"""
     service = getattr(request.app.state, "execution_service", None)
+    if service is not None:
+        service.resume_support()
     return service.manifest if service is not None else capability_manifest()
 
 

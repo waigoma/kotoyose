@@ -1,0 +1,86 @@
+"""Resume の停止証拠と互換性を照合する。fresh Handoff の選択は Caller に委ねる。"""
+
+from .execution_contract import ResumeManifest, ResumeReason, ResumeRequest
+from .execution_resources import ExecutionError, content_digest
+from .runtime.resume import ResumeSupport
+
+
+TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timeout", "worker_lost", "budget_exceeded", "approval_required"})
+
+
+def unsafe(reason: ResumeReason) -> ExecutionError:
+    """機械判定可能な拒否理由を既存 error envelope に付加する。"""
+    return ExecutionError("resume_unsafe", "Resume safety condition failed: " + reason, 409,
+                          reason_code=reason)
+
+
+def resume_request_digest(attempt_id: str, request: ResumeRequest) -> str:
+    """同じ key の別 predecessor への付け替えも request conflict にする。"""
+    return content_digest({"predecessor_attempt_id": attempt_id, **request.model_dump(mode="json")})
+
+
+def check_predecessor(previous: dict) -> None:
+    """終端と実停止・副作用確定を独立に検査し、同じ旧 Attempt の分岐再開を拒否する。"""
+    conditions: tuple[tuple[bool, ResumeReason], ...] = (
+        (previous["finished_at"] is not None and previous["status"] in TERMINAL, "attempt_not_terminal"),
+        (previous["stop_confirmation"] == "confirmed", "stop_unconfirmed"),
+        (previous["side_effect_resolution"] == "resolved", "effects_unresolved"),
+        (previous.get("resumed_by") is None, "already_resumed"),
+    )
+    for valid, reason in conditions:
+        if not valid:
+            raise unsafe(reason)
+
+
+def operations_digest(operations: list[dict]) -> str:
+    """Operation の確定内容を証拠とし、更新時刻だけの変化に依存しない。"""
+    if any(item["state"] != "confirmed" for item in operations):
+        raise unsafe("operation_unknown")
+    return content_digest([
+        {key: item[key] for key in ("id", "kind", "state", "result")}
+        for item in sorted(operations, key=lambda item: item["id"])
+    ])
+
+
+def build_resume_manifest(principal: str, previous: dict, operations: list[dict],
+                          request: ResumeRequest, snapshot: dict, support: ResumeSupport) -> ResumeManifest:
+    """解決済み設定と停止証拠だけから mode と manifest を作り、Caller の申告を信用しない。"""
+    old = previous["snapshot"]
+    execution = request.execution
+    if old.get("kind") != "agent" or execution.kind != "agent":
+        raise unsafe("execution_kind_unsupported")
+    conditions: tuple[tuple[bool, ResumeReason], ...] = (
+        (content_digest(old) == request.predecessor_snapshot_digest, "snapshot_mismatch"),
+        (previous["request"]["caller_run_ref"] == execution.caller_run_ref, "run_mismatch"),
+        (snapshot["workspace_id"] == previous["workspace_id"]
+         and snapshot["generation"] == previous["generation"] + 1, "workspace_mismatch"),
+        (snapshot["provider"] == old["provider"], "provider_mismatch"),
+        (all(snapshot.get(key) == old.get(key) for key in (
+            "runtime_profile", "model", "cli_digest", "sdk_version", "compression_policy",
+            "isolation", "image_id", "worker_id", "worker_capabilities",
+        )), "runtime_mismatch"),
+    )
+    for valid, reason in conditions:
+        if not valid:
+            raise unsafe(reason)
+    session_ref = previous.get("provider_session_ref") if "native" in support.modes else None
+    mode = "native" if session_ref else "durable_state"
+    if mode not in support.modes:
+        raise unsafe("adapter_unsupported")
+    grant = snapshot["grant"]
+    return ResumeManifest(
+        predecessor_attempt_id=previous["id"], predecessor_generation=previous["generation"],
+        predecessor_status=previous["status"], predecessor_sequence=previous["sequence"],
+        stop_confirmation="confirmed", side_effect_resolution="resolved",
+        operations_digest=operations_digest(operations),
+        predecessor_snapshot_digest=request.predecessor_snapshot_digest,
+        provider_session_ref=session_ref,
+        provider_session_reason=None if session_ref else support.reason,
+        provider=snapshot["provider"], runtime_profile=execution.runtime_profile, mode=mode,
+        workspace_ref=execution.workspace_ref, workspace_generation=snapshot["generation"],
+        checkpoint_ref=request.checkpoint_ref, checkpoint_digest=request.checkpoint_digest,
+        execution_grant_ref=execution.execution_grant_ref, grant_version=grant["version"],
+        grant_digest=content_digest(grant), principal=principal, caller_run_ref=execution.caller_run_ref,
+        resume_request_key=execution.idempotency_key,
+        request_digest=resume_request_digest(previous["id"], request),
+    )

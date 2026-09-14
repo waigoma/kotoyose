@@ -27,6 +27,10 @@ from .workspace_registration import reject_workspace_overlap
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
+from .execution_contract import ResumeManifest
+from .execution_resume import unsafe
+from .execution_resume_store import lock_predecessor, verify_workspace
+from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
 
 
 _SCHEMA = """
@@ -66,6 +70,12 @@ ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS usage jsonb NOT 
     DEFAULT '{"source":"unknown","cost":null,"input_tokens":null,"output_tokens":null}';
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS artifact_manifest jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS required_action jsonb;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS api_operation text NOT NULL DEFAULT 'dispatch';
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS resumed_by text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS provider_session_ref text;
+ALTER TABLE harness.execution_attempts DROP CONSTRAINT IF EXISTS execution_attempts_principal_idempotency_key_key;
+CREATE UNIQUE INDEX IF NOT EXISTS execution_attempt_request_identity
+    ON harness.execution_attempts(principal,api_operation,idempotency_key);
 CREATE TABLE IF NOT EXISTS harness.execution_events (
     attempt_id text NOT NULL REFERENCES harness.execution_attempts(id),
     sequence bigint NOT NULL, type text NOT NULL, payload jsonb NOT NULL,
@@ -242,11 +252,11 @@ class ExecutionStore:
             raise ExecutionError("request_conflict", "Workspace generation is stale", 409)
         return _decoded(row)
 
-    async def replay(self, principal: str, key: str, digest: str) -> dict | None:
+    async def replay(self, principal: str, key: str, digest: str, *, operation: str = "dispatch") -> dict | None:
         """期限切れや終端後でも、既に受理した同一 dispatch の受理証を返す。"""
         row = await self.pool.fetchrow(
-            "SELECT * FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2",
-            principal, key,
+            "SELECT * FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 AND api_operation=$3",
+            principal, key, operation,
         )
         if row is not None and row["request_digest"] != digest:
             raise ExecutionError("request_conflict", "Idempotency key has a different request", 409)
@@ -254,36 +264,52 @@ class ExecutionStore:
 
     async def admit(self, principal: str, request: dict, snapshot: dict, max_concurrent: int) -> tuple[dict, bool]:
         """排他・取消・期限を再照合し、dispatch intent と最初の event を同時に保存する。"""
-        digest = content_digest(request)
+        resume = ResumeManifest.model_validate(snapshot["resume_manifest"]) if "resume_manifest" in snapshot else None
+        operation = "resume" if resume else "dispatch"
+        digest = resume.request_digest if resume else content_digest(request)
         async with self.pool.acquire() as conn, conn.transaction():
             # principal 単位で予約数と key を直列化し、別 workspace の過剰 admission も防ぐ。
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-caller:" + principal)
             prior = await conn.fetchrow(
-                "SELECT * FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2",
-                principal, request["idempotency_key"],
+                "SELECT * FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 AND api_operation=$3",
+                principal, request["idempotency_key"], operation,
             )
             if prior is not None:
                 if prior["request_digest"] != digest:
                     raise ExecutionError("request_conflict", "Idempotency key has a different request", 409)
                 return _decoded(prior), False
-            if await conn.fetchval(
+            if operation == "dispatch" and await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM harness.execution_cancellations "
                 "WHERE principal=$1 AND idempotency_key=$2)", principal, request["idempotency_key"],
             ):
                 raise ExecutionError("request_conflict", "Dispatch admission was cancelled", 409)
+            if resume and resume.checkpoint_ref:
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", CHECKPOINT_RETENTION_LOCK)
             grant = await conn.fetchrow(
-                "SELECT revoked_at,(payload->>'expires_at')::timestamptz > now() AS valid "
+                "SELECT payload,revoked_at,(payload->>'expires_at')::timestamptz > now() "
+                "AND (payload->>'not_before')::timestamptz <= now() AS valid "
                 "FROM harness.execution_resources WHERE principal=$1 AND ref=$2 FOR UPDATE",
                 principal, request["execution_grant_ref"],
             )
             if grant is None or grant["revoked_at"] is not None or not grant["valid"]:
+                if resume:
+                    raise unsafe("grant_mismatch")
                 raise ExecutionError("permission_denied", "Grant is no longer valid", 403)
+            if resume:
+                if (resume.principal != principal or content_digest(json.loads(grant["payload"])) != resume.grant_digest
+                        or datetime.fromisoformat(snapshot["deadline"]) <= datetime.now(timezone.utc)):
+                    raise unsafe("grant_mismatch")
+                await lock_predecessor(conn, resume)
             workspace = await conn.fetchrow(
                 "SELECT * FROM harness.execution_workspaces WHERE id=$1 AND principal=$2 FOR UPDATE",
                 snapshot["workspace_id"], principal,
             )
             if workspace is None or workspace["lifecycle_state"] != "active" or workspace["generation"] != snapshot["generation"] or workspace["writer_attempt"]:
+                if resume:
+                    raise unsafe("workspace_mismatch")
                 raise ExecutionError("request_conflict", "Workspace writer or generation changed", 409)
+            if resume:
+                await verify_workspace(conn, resume, workspace)
             active = await conn.fetchval(
                 "SELECT count(*) FROM harness.execution_attempts WHERE principal=$1 "
                 "AND (finished_at IS NULL OR stop_confirmation='unconfirmed')", principal,
@@ -293,10 +319,13 @@ class ExecutionStore:
             attempt_id = str(uuid4())
             await conn.execute(
                 "INSERT INTO harness.execution_attempts(id,principal,idempotency_key,request_digest,request,"
-                "snapshot,workspace_id,generation,status) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,'dispatched')",
+                "snapshot,workspace_id,generation,status,api_operation) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,'dispatched',$9)",
                 attempt_id, principal, request["idempotency_key"], digest, canonical_json(request),
-                canonical_json(snapshot), workspace["id"], workspace["generation"],
+                canonical_json(snapshot), workspace["id"], workspace["generation"], operation,
             )
+            if resume:
+                await conn.execute("UPDATE harness.execution_attempts SET resumed_by=$2 WHERE id=$1", resume.predecessor_attempt_id, attempt_id)
+                await conn.execute("UPDATE harness.execution_client_connections SET state='revoked' WHERE attempt_id=$1 AND state='active'", resume.predecessor_attempt_id)
             input_refs = sorted({
                 item.get("content_ref") for item in request.get("inputs", [])
                 if isinstance(item, dict) and str(item.get("content_ref", "")).startswith("artifact:input:")
@@ -323,7 +352,11 @@ class ExecutionStore:
                 "INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'local_execution','prepared')",
                 "execution:" + attempt_id, attempt_id,
             )
-            await self._event(conn, attempt_id, "dispatched", {"workspace_ref": request["workspace_ref"]})
+            await self._event(conn, attempt_id, "dispatched", {
+                "workspace_ref": request["workspace_ref"],
+                **({"predecessor_attempt_id": resume.predecessor_attempt_id,
+                    "resume_manifest_digest": snapshot["resume_manifest_digest"], "resume_mode": resume.mode} if resume else {}),
+            })
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1", attempt_id)
             return _decoded(row), True
 
@@ -338,7 +371,7 @@ class ExecutionStore:
                 "VALUES($1,$2) ON CONFLICT DO NOTHING", principal, key,
             )
             row = await conn.fetchrow(
-                "SELECT id FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE",
+                "SELECT id FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 AND api_operation='dispatch' FOR UPDATE",
                 principal, key,
             )
             if row is None:
@@ -436,10 +469,16 @@ class ExecutionStore:
 
     async def resolve_operation(self, operation_id: str, stop: str) -> None:
         """操作の停止確認を記録し、unknown のまま次の tool が始まることを防ぐ。"""
-        await self.pool.execute(
-            "UPDATE harness.execution_operations SET state=$2,updated_at=now() WHERE id=$1",
-            operation_id, "confirmed" if stop == "confirmed" else "unknown",
-        )
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT a.resumed_by FROM harness.execution_attempts a JOIN harness.execution_operations o "
+                "ON o.attempt_id=a.id WHERE o.id=$1 FOR UPDATE OF a", operation_id,
+            )
+            if row is not None and row["resumed_by"] is None:
+                await conn.execute(
+                    "UPDATE harness.execution_operations SET state=$2,updated_at=now() WHERE id=$1",
+                    operation_id, "confirmed" if stop == "confirmed" else "unknown",
+                )
 
     async def operations(self, attempt_id: str) -> list[dict]:
         """復旧処理が実体を照合するための controller-issued 操作一覧を返す。"""
@@ -458,6 +497,7 @@ class ExecutionStore:
         usage: dict | None = None,
         artifact_manifest: Sequence[dict] = (),
         required_action: dict | None = None,
+        provider_session_ref: str | None = None,
     ) -> None:
         """Evidence 保存・停止確認・writer 解放・終端 event の部分確定を防ぐ。"""
         identity = await self.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
@@ -489,6 +529,8 @@ class ExecutionStore:
             )
             if usage is not None:
                 await conn.execute("UPDATE harness.execution_attempts SET usage=$2::jsonb WHERE id=$1", attempt_id, canonical_json(usage))
+            if provider_session_ref is not None:
+                await conn.execute("UPDATE harness.execution_attempts SET provider_session_ref=$2 WHERE id=$1", attempt_id, provider_session_ref)
             await conn.execute(
                 "UPDATE harness.execution_operations SET state=$2,result=$3::jsonb,updated_at=now() "
                 "WHERE attempt_id=$1 AND kind='local_execution'",
