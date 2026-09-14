@@ -27,6 +27,7 @@ from harness.benchmark import (
     HttpNativeExecutionClient,
     ReplayPins,
     SideEffectPolicy,
+    _load_manifest,
     main,
 )
 from harness.app import app
@@ -40,10 +41,10 @@ from harness.execution_resources import content_digest
 
 
 def test_documented_example_matches_normalized_request_and_cache_contract() -> None:
-    """wire default の追加時も、同梱 example の cache identity を古いままにしない。"""
-    path = Path(__file__).resolve().parents[1] / "docs/standards/examples/research-benchmark.json"
-    manifest = BenchmarkManifest.model_validate_json(path.read_text())
-    assert len(manifest.cases) == 1
+    """wire default の追加時も、同梱 template / example の identity を古いままにしない。"""
+    root = Path(__file__).resolve().parents[1] / "docs/standards"
+    for relative in ("templates/benchmark-manifest.json", "examples/research-benchmark.json"):
+        assert len(_load_manifest(root / relative).cases) == 1
 
 
 def _request(key: str, *, isolation: str = "sandbox") -> ExecutionEnvelope:
@@ -201,6 +202,16 @@ class SnapshotFake(FakeAHS):
         return self._resolved
 
 
+class RetainingFake(FakeAHS):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.retained = []
+
+    async def retain(self, reference):
+        self.retained.append(reference)
+        return {"schema_version": "1", "ref": reference.ref, "state": "active"}
+
+
 class GapEvents(FakeAHS):
     async def events(self, attempt_id: str, after: int = 0):
         return {"events": [
@@ -251,6 +262,39 @@ def test_manifest_pins_task_and_acceptance_and_rejects_unknown_fields() -> None:
     altered["task_definition"]["definition"] = "changed"
     with pytest.raises(ValidationError, match="task_definition_digest"):
         DatasetCase.model_validate(altered)
+
+
+@pytest.mark.asyncio
+async def test_new_pin_and_replay_constraint_are_reported_as_constrained() -> None:
+    payload = _case(_request("bench-constrained")).model_dump(mode="json")
+    payload["pins"]["runtime_policy_digest"] = "9" * 64
+    payload["pins"]["replay_constraints"] = [{
+        "pin": "memory_snapshot_digest", "reason": "source ACL cannot be retained",
+    }]
+    payload["cache"]["key_material"]["pins_digest"] = content_digest(
+        ReplayPins.model_validate(payload["pins"]).model_dump(mode="json")
+    )
+    payload["cache"]["key_digest"] = content_digest(payload["cache"]["key_material"])
+    case = DatasetCase.model_validate(payload)
+    manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
+    report = await BenchmarkRunner(FakeAHS([_terminal()], [
+        {"sequence": 1, "type": "dispatch"}, {"sequence": 2, "type": "succeeded"},
+    ])).run(manifest)
+    assert report.runs[0].pin_verification == "constrained"
+    assert report.replay[0]["pin_verification"] == "constrained"
+    assert report.replay[0]["replay_constraints"][0]["pin"] == "memory_snapshot_digest"
+    declared = report.replay[0]["declared_pins"]
+    assert {
+        "repository_revision", "untracked_inputs_digest", "task_definition_digest",
+        "acceptance_digest", "profile_digest", "scope_digest", "agent_definition_digest",
+        "preset_resolution_digest", "runtime_policy_digest", "cli_digest", "runtime_version",
+        "image_digest", "lockfile_digest", "skill_schema_digests", "mcp_schema_digests",
+        "tool_schema_digests", "pack_generator", "memory_snapshot_digest", "fixture_digest",
+        "external_response_fixture_digest",
+    } <= declared.keys()
+    assert report.llm_reproducibility == "not_guaranteed"
+    assert report.dataset_summary["expected_failure_classification_distribution"]["success"] == 1
+    assert any("only expected-success" in warning for warning in report.warnings)
 
 
 def test_real_external_side_effect_is_rejected() -> None:
@@ -321,6 +365,83 @@ async def test_unsupported_native_is_recorded_without_submit_or_fallback() -> No
 
 
 @pytest.mark.asyncio
+async def test_external_call_without_response_fixture_is_unsupported_before_submit() -> None:
+    request = _request("bench-external")
+    request_payload = request.model_dump(mode="json")
+    request_payload["execution"]["requirements"]["capabilities"].append("external_mcp")
+    case_payload = _case(ExecutionEnvelope.model_validate(request_payload)).model_dump(mode="json")
+    case_payload["side_effects"] = {
+        "mode": "read_only", "response_fixture_ref": None,
+        "external_calls": None, "mutation_replay": "forbidden",
+    }
+    case = DatasetCase.model_validate(case_payload)
+    manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
+    fake = FakeAHS([], [])
+    report = await BenchmarkRunner(fake).run(manifest)
+    assert report.runs[0].status == "unsupported"
+    assert report.runs[0].unsupported.required_capabilities == ("external_response_fixture",)
+    assert fake.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_three_repetitions_report_variation_cache_mismatch_and_ahs_metrics() -> None:
+    payload = _case(
+        _request("bench-repeat-1"), _request("bench-repeat-2"), _request("bench-repeat-3"),
+    ).model_dump(mode="json")
+    conditions = [
+        {"warmup": "cold", "reuse": "disabled", "cache_snapshot_digest": None},
+        {"warmup": "warm", "reuse": "prewarmed", "cache_snapshot_digest": "a" * 64},
+        {"warmup": "cold", "reuse": "disabled", "cache_snapshot_digest": None},
+    ]
+    payload["cache"]["repetition_conditions"] = conditions
+    payload["cache"]["key_material"]["repetition_conditions"] = conditions
+    payload["cache"]["key_digest"] = content_digest(payload["cache"]["key_material"])
+    case = DatasetCase.model_validate(payload)
+    snapshots = []
+    for cost in (.1, .2, .3):
+        snapshot = _terminal()
+        snapshot["sequence"] = 6
+        snapshot["usage"] = {
+            "cost": cost, "input_tokens": 10, "output_tokens": 5,
+            "cache_read_tokens": 2, "cache_write_tokens": 1,
+        }
+        snapshots.append(snapshot)
+    events = [
+        {"sequence": 1, "type": "dispatch", "created_at": "2026-09-12T00:00:00Z"},
+        {"sequence": 2, "type": "client_tool_result",
+         "payload": {"operation_id": "op-1", "state": "unknown"}},
+        {"sequence": 3, "type": "client_tool_result",
+         "payload": {"operation_id": "op-1", "state": "succeeded"}},
+        {"sequence": 4, "type": "infra_retry"},
+        {"sequence": 5, "type": "running", "created_at": "2026-09-12T00:00:01Z"},
+        {"sequence": 6, "type": "succeeded", "created_at": "2026-09-12T00:00:03Z"},
+    ]
+    manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
+    report = await BenchmarkRunner(FakeAHS(snapshots, events)).run(manifest)
+    variation = report.case_variation[0]
+    assert variation["planned_repetitions"] == variation["observed_repetitions"] == 3
+    assert variation["success_rate"] == 1
+    assert variation["cost"]["mean"] == pytest.approx(.2)
+    assert variation["cost"]["population_stddev"] > 0
+    assert variation["cache_conditions_consistent"] is False
+    assert report.ahs_metrics["runtime_success_rate"] == 1
+    assert report.ahs_metrics["active_seconds"]["total"] == 6
+    assert report.ahs_metrics["wait_seconds"]["total"] == 3
+    assert report.ahs_metrics["cost"]["total"] == pytest.approx(.6)
+    assert report.ahs_metrics["input_tokens"]["total"] == 30
+    assert report.ahs_metrics["output_tokens"]["total"] == 15
+    assert report.ahs_metrics["cache_read_tokens"]["total"] == 6
+    assert report.ahs_metrics["cache_write_tokens"]["total"] == 3
+    assert report.ahs_metrics["infra_retry_count"] == 3
+    assert report.ahs_metrics["infra_retry_observation"] == "durable_attempt_events"
+    assert report.ahs_metrics["outcome_unknown_operation_resolution_rate"] == 1
+    assert report.ahs_metrics["outcome_unknown_operation_observation"] == "durable_client_tool_events"
+    assert report.ahs_metrics["cache_conditions_consistent"] is False
+    assert all(value is None for value in report.caller_metrics.values())
+    assert any("inconsistent cache/warmup" in warning for warning in report.warnings)
+
+
+@pytest.mark.asyncio
 async def test_timeout_and_event_failure_do_not_guess_terminal_success() -> None:
     case = _case(_request("bench-timeout"), expected=FailureClassification.OUTCOME_UNKNOWN)
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
@@ -352,6 +473,7 @@ async def test_worker_lost_and_contract_error_keep_distinct_failure_classes() ->
     ]
     report = await BenchmarkRunner(FakeAHS([_terminal("worker_lost")], worker_lost_events), wait_timeout=1).run(worker_lost_manifest)
     assert report.runs[0].classification == FailureClassification.WORKER_LOST
+    assert report.dataset_summary["expected_failure_classification_distribution"]["environment_failure"] == 1
 
     contract_case = _case(_request("bench-contract"), expected=FailureClassification.CONTRACT_ERROR)
     contract_manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[contract_case])
@@ -451,6 +573,48 @@ async def test_resolved_snapshot_is_observed_separately_from_declared_pins() -> 
     assert any("omits declared pins" in note for note in report.runs[0].measurement_notes)
     assert report.runs[0].observed_pins["model"] is None
     assert report.runs[0].observed_pins["model_state"] == "not_applicable"
+
+
+@pytest.mark.asyncio
+async def test_retention_references_apply_existing_apis_and_record_fixture_gap() -> None:
+    payload = _case(_request("bench-retention")).model_dump(mode="json")
+    payload["retention_references"] = [
+        {
+            "kind": "artifact", "ref": "artifact:evidence",
+            "request": {
+                "schema_version": "1", "request_id": "retention:artifact:benchmark",
+                "expected_version": 0, "expires_at": "2027-09-15T00:00:00Z",
+                "pins": ["benchmark:command.fixture"], "proof_ref": "benchmark:adopted:1",
+                "acknowledged_required_action_ref": None,
+            },
+        },
+        {
+            "kind": "workspace", "ref": "workspace:bench:0",
+            "request": {
+                "schema_version": "1", "request_id": "retention:workspace:benchmark",
+                "expected_version": 0, "workspace_ref": "workspace:bench:0",
+                "expires_at": "2027-09-15T00:00:00Z",
+                "pins": ["benchmark:command.fixture"], "proof_ref": "benchmark:adopted:1",
+                "recovery": {"mode": "discard", "decision_ref": "benchmark:replayable:1"},
+                "acknowledged_required_actions": [],
+            },
+        },
+        {
+            "kind": "fixture", "ref": "fixture:public-report",
+            "pin": "benchmark:command.fixture", "proof_ref": "benchmark:adopted:1",
+        },
+    ]
+    case = DatasetCase.model_validate(payload)
+    manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
+    fake = RetainingFake([_terminal()], [
+        {"sequence": 1, "type": "dispatch"}, {"sequence": 2, "type": "succeeded"},
+    ])
+    report = await BenchmarkRunner(fake).run(manifest)
+    assert [reference.kind for reference in fake.retained] == ["artifact", "workspace"]
+    assert [record["status"] for record in report.retention_requests] == [
+        "applied", "applied", "record_only",
+    ]
+    assert "fixture retention API" in report.retention_requests[2]["reason"]
 
 
 def test_cli_validation_only_writes_no_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

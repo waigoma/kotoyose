@@ -18,14 +18,22 @@ import time
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Mapping, Protocol, Sequence
+from typing import Annotated, Any, Literal, Mapping, Protocol, Sequence
 
 import httpx
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from .artifact_retention import ArtifactRetentionChange
+from .benchmark_policy import external_fixture_ready
+from .benchmark_reporting import (
+    ahs_metrics, caller_metrics, case_variations, dataset_summary, event_metrics,
+    pinned_replay_payload, replay_constraints, replay_summary,
+)
+from .benchmark_retention import request_retention
 from .execution_contract import ContractModel, ExecutionEnvelope
 from .execution_resources import content_digest
 from .execution_snapshot import ResolvedAttemptSnapshot
+from .workspace_retention import WorkspaceRetentionChange
 
 
 _DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
@@ -49,6 +57,18 @@ class FailureClassification(StrEnum):
     OUTCOME_UNKNOWN = "outcome_unknown"
     UNSUPPORTED_CAPABILITY = "unsupported_capability"
     CONTRACT_ERROR = "contract_error"
+    REPAIR_EFFECTIVE = "repair_effective"
+    FINAL_FAILURE = "final_failure"
+    INTERRUPTED = "interrupted"
+    FALSE_POSITIVE = "false_positive"
+    ENVIRONMENT_FAILURE = "environment_failure"
+
+
+class ReplayConstraint(ContractModel):
+    """内容またはアクセス権を保持できず、検証済み replay にできない pin。"""
+
+    pin: str = Field(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_]*$")
+    reason: str = Field(min_length=1, max_length=2048)
 
 
 class ReplayPins(ContractModel):
@@ -67,6 +87,7 @@ class ReplayPins(ContractModel):
     scope_digest: str = Field(pattern=_DIGEST)
     agent_definition_digest: str | None = Field(default=None, pattern=_DIGEST)
     preset_resolution_digest: str = Field(pattern=_DIGEST)
+    runtime_policy_digest: str | None = Field(default=None, pattern=_DIGEST)
     cli_digest: str | None = Field(default=None, pattern=_DIGEST)
     runtime_version: str = Field(min_length=1, max_length=256)
     image_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
@@ -79,6 +100,7 @@ class ReplayPins(ContractModel):
     fixture_digest: str = Field(pattern=_DIGEST)
     external_response_fixture_digest: str | None = Field(default=None, pattern=_DIGEST)
     unreplayable_inputs: tuple[str, ...] = ()
+    replay_constraints: tuple[ReplayConstraint, ...] = ()
 
     @model_validator(mode="after")
     def applicable_runtime_pins(self) -> ReplayPins:
@@ -113,6 +135,24 @@ class ReplayPins(ContractModel):
             raise ValueError("schema digest lists must contain unique SHA-256 digests")
         return values
 
+    @field_validator("replay_constraints")
+    @classmethod
+    def distinct_constraints(
+        cls, values: tuple[ReplayConstraint, ...],
+    ) -> tuple[ReplayConstraint, ...]:
+        """同じ pin の制約を複数理由へ分散させず、report の判定を一意にする。"""
+        if len({value.pin for value in values}) != len(values):
+            raise ValueError("replay constraint pins must be distinct")
+        return values
+
+
+class RepetitionCacheCondition(ContractModel):
+    """一つの repetition を開始するときに Caller が揃える cache 状態。"""
+
+    warmup: Literal["cold", "warm", "recorded"]
+    reuse: Literal["disabled", "within_manifest", "prewarmed"]
+    cache_snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
+
 
 class CacheConditions(ContractModel):
     """cold / warm と cache key の条件を記録する。"""
@@ -121,6 +161,7 @@ class CacheConditions(ContractModel):
     key_material: dict[str, Any]
     warmup: str
     reuse: str
+    repetition_conditions: tuple[RepetitionCacheCondition, ...] = ()
 
     @field_validator("warmup")
     @classmethod
@@ -136,12 +177,20 @@ class CacheConditions(ContractModel):
             raise ValueError("reuse must be disabled, within_manifest, or prewarmed")
         return value
 
+    def condition_for(self, repetition: int) -> RepetitionCacheCondition:
+        """旧 manifest は case 共通条件を各 repetition の条件として解釈する。"""
+        if self.repetition_conditions:
+            return self.repetition_conditions[repetition - 1]
+        return RepetitionCacheCondition(warmup=self.warmup, reuse=self.reuse)
+
 
 class SideEffectPolicy(ContractModel):
     """benchmark から実外部変更を排除する宣言。"""
 
     mode: str
     response_fixture_ref: str | None = None
+    external_calls: Literal["none", "fixture_replay"] | None = None
+    mutation_replay: Literal["forbidden"] = "forbidden"
 
     @field_validator("mode")
     @classmethod
@@ -155,7 +204,47 @@ class SideEffectPolicy(ContractModel):
         """mock 応答も、固定 fixture の参照なしには再現可能と扱わない。"""
         if self.mode == "isolated_mock" and not self.response_fixture_ref:
             raise ValueError("isolated_mock requires response_fixture_ref")
+        if self.external_calls == "fixture_replay" and not self.response_fixture_ref:
+            raise ValueError("fixture_replay requires response_fixture_ref")
         return self
+
+
+class ArtifactRetentionReference(ContractModel):
+    """既存の output Artifact retention CAS へ渡す保持要求。"""
+
+    kind: Literal["artifact"]
+    ref: str = Field(min_length=1)
+    request: ArtifactRetentionChange
+
+
+class WorkspaceRetentionReference(ContractModel):
+    """既存の workspace retention CAS へ渡す保持要求。"""
+
+    kind: Literal["workspace"]
+    ref: str = Field(min_length=1)
+    request: WorkspaceRetentionChange
+
+    @model_validator(mode="after")
+    def current_workspace_ref(self) -> WorkspaceRetentionReference:
+        """CAS body と endpoint が別 workspace を指す要求を送らない。"""
+        if self.request.workspace_ref != self.ref:
+            raise ValueError("workspace retention request must match ref")
+        return self
+
+
+class FixtureRetentionReference(ContractModel):
+    """更新 API がない fixture store に対して Caller が維持する保持理由。"""
+
+    kind: Literal["fixture"]
+    ref: str = Field(min_length=1)
+    pin: str = Field(min_length=1)
+    proof_ref: str = Field(min_length=1)
+
+
+RetentionReference = Annotated[
+    ArtifactRetentionReference | WorkspaceRetentionReference | FixtureRetentionReference,
+    Field(discriminator="kind"),
+]
 
 
 class AcceptanceSpec(ContractModel):
@@ -201,6 +290,7 @@ class DatasetCase(ContractModel):
     pins: ReplayPins
     cache: CacheConditions
     side_effects: SideEffectPolicy
+    retention_references: list[RetentionReference] = Field(default_factory=list, max_length=256)
 
     @model_validator(mode="after")
     def request_is_native_or_explicit(self) -> DatasetCase:
@@ -211,16 +301,34 @@ class DatasetCase(ContractModel):
             raise ValueError("task_definition_digest does not match task_definition")
         if self.pins.acceptance_digest.removeprefix("sha256:") != content_digest(self.acceptance.model_dump(mode="json")):
             raise ValueError("acceptance_digest does not match acceptance")
-        expected_key_material = {
-            "request_digests": [content_digest(request.model_dump(mode="json")) for request in self.requests],
-            "pins_digest": content_digest(self.pins.model_dump(mode="json")),
-            "warmup": self.cache.warmup,
-            "reuse": self.cache.reuse,
-        }
-        if self.cache.key_material != expected_key_material:
+        request_digests = [content_digest(request.model_dump(mode="json")) for request in self.requests]
+        pin_payloads = [self.pins.model_dump(mode="json")]
+        compatible_pins = pinned_replay_payload(self.pins)
+        if compatible_pins != pin_payloads[0]:
+            pin_payloads.append(compatible_pins)
+        expected_key_materials = [{
+            "request_digests": request_digests, "pins_digest": content_digest(pin_payload),
+            "warmup": self.cache.warmup, "reuse": self.cache.reuse,
+        } for pin_payload in pin_payloads]
+        if self.cache.repetition_conditions:
+            if len(self.cache.repetition_conditions) != len(self.requests):
+                raise ValueError("repetition cache conditions must match request count")
+            for material in expected_key_materials:
+                material["repetition_conditions"] = [
+                    value.model_dump(mode="json") for value in self.cache.repetition_conditions
+                ]
+        if self.cache.key_material not in expected_key_materials:
             raise ValueError("cache key_material does not match requests, pins, and cache conditions")
-        if self.cache.key_digest.removeprefix("sha256:") != content_digest(expected_key_material):
+        if self.cache.key_digest.removeprefix("sha256:") != content_digest(self.cache.key_material):
             raise ValueError("cache key_digest does not match key_material")
+        if (
+            self.side_effects.external_calls == "fixture_replay"
+            and self.pins.external_response_fixture_digest is None
+        ):
+            raise ValueError("fixture_replay requires external_response_fixture_digest")
+        identities = [(value.kind, value.ref) for value in self.retention_references]
+        if len(identities) != len(set(identities)):
+            raise ValueError("retention references must be distinct")
         return self
 
 
@@ -293,8 +401,9 @@ class BenchmarkRun(ContractModel):
     runtime_success: bool
     acceptance_success: bool | None
     execution_certification: Literal["certified", "uncertified", "unsupported"]
-    pin_verification: Literal["verified", "unverified"]
+    pin_verification: Literal["verified", "unverified", "constrained"]
     observed_pins: dict[str, Any] | None = None
+    replay_constraints: tuple[ReplayConstraint, ...] = ()
     reason: str | None = None
     stop_confirmation: str | None = None
     side_effect_resolution: str | None = None
@@ -306,6 +415,7 @@ class BenchmarkRun(ContractModel):
     events: list[dict[str, Any]] = Field(default_factory=list)
     artifacts: list[ArtifactObservation] = Field(default_factory=list)
     cache: CacheConditions
+    repetition_cache_condition: RepetitionCacheCondition
     side_effects: SideEffectPolicy
     unsupported: NativeUnsupportedManifest | None = None
     measurement_notes: tuple[str, ...] = ()
@@ -323,6 +433,14 @@ class BenchmarkReport(ContractModel):
     suite_id: str
     manifest_digest: str = Field(pattern=_DIGEST)
     generated_at: datetime
+    dataset_summary: dict[str, Any]
+    warnings: tuple[str, ...]
+    replay: list[dict[str, Any]]
+    case_variation: list[dict[str, Any]]
+    ahs_metrics: dict[str, Any]
+    caller_metrics: dict[str, Any]
+    retention_requests: list[dict[str, Any]]
+    llm_reproducibility: Literal["not_guaranteed"] = "not_guaranteed"
     runs: list[BenchmarkRun]
     summary: dict[str, Any]
     reproducibility_limits: tuple[str, ...]
@@ -340,6 +458,8 @@ class NativeExecutionClient(Protocol):
     async def events(self, attempt_id: str, after: int = 0) -> Mapping[str, Any]: ...
 
     async def artifact(self, ref: str) -> ArtifactPayload: ...
+
+    async def retain(self, reference: RetentionReference) -> Mapping[str, Any]: ...
 
 
 class HttpNativeExecutionClient:
@@ -387,6 +507,21 @@ class HttpNativeExecutionClient:
         response.raise_for_status()
         etag = response.headers.get("etag", "").strip('"')
         return ArtifactPayload(content=response.content, media_type=response.headers.get("content-type", ""), digest=etag)
+
+    async def retain(self, reference: RetentionReference) -> Mapping[str, Any]:
+        """Manifest に固定した CAS body を既存 retention endpoint へそのまま渡す。"""
+        if isinstance(reference, ArtifactRetentionReference):
+            path = f"/v1/artifacts/{reference.ref}/retention"
+        elif isinstance(reference, WorkspaceRetentionReference):
+            path = f"/v1/workspaces/{reference.ref}/retention"
+        else:
+            raise BenchmarkError("fixture retention has no mutable AHS API")
+        response = await self._http.put(path, json=reference.request.model_dump(mode="json"))
+        response.raise_for_status()
+        value = response.json()
+        if not isinstance(value, Mapping):
+            raise BenchmarkError("AHS retention response is not an object")
+        return value
 
     async def resolved_snapshot(self, attempt_id: str) -> ResolvedAttemptSnapshot:
         """Attempt 所有者に束縛された read-only projection を取得する。"""
@@ -581,7 +716,7 @@ def _snapshot_evidence(
     declared_pin_names = {
         "repository_revision", "untracked_inputs_digest", "task_definition_digest",
         "acceptance_digest", "provider", "model", "prompt_digest", "profile_digest",
-        "scope_digest", "agent_definition_digest", "preset_resolution_digest", "cli_digest",
+        "scope_digest", "agent_definition_digest", "preset_resolution_digest", "runtime_policy_digest", "cli_digest",
         "runtime_version", "image_digest", "lockfile_digest", "skill_schema_digests",
         "mcp_schema_digests", "tool_schema_digests", "pack_generator", "memory_snapshot_digest",
         "fixture_digest", "external_response_fixture_digest",
@@ -598,32 +733,6 @@ def _snapshot_evidence(
     return "certified" if cert else "uncertified", "verified" if pin_verified else "unverified", observed_pins, note
 
 
-def _event_metrics(events: Sequence[Mapping[str, Any]]) -> tuple[float | None, float | None, tuple[str, ...]]:
-    """event timestamp に根拠がある値だけを計算し、欠落を 0 と解釈しない。"""
-    parsed: list[tuple[datetime, Mapping[str, Any]]] = []
-    for event in events:
-        raw = event.get("created_at")
-        if not isinstance(raw, str):
-            continue
-        try:
-            parsed.append((datetime.fromisoformat(raw.replace("Z", "+00:00")), event))
-        except ValueError:
-            continue
-    parsed.sort(key=lambda item: item[0])
-    running = next((stamp for stamp, event in parsed if event.get("type") in {"running", "started"}), None)
-    finished = next((stamp for stamp, event in reversed(parsed) if event.get("type") in {
-        "finished", "succeeded", "failed", "cancelled", "timeout", "worker_lost",
-    }), None)
-    first = parsed[0][0] if parsed else None
-    notes: list[str] = []
-    if running is None or finished is None:
-        notes.append("active/wait time unavailable because running and terminal event timestamps were incomplete")
-        return None, None, tuple(notes)
-    active = max(0.0, (finished - running).total_seconds())
-    wait = max(0.0, (running - first).total_seconds()) if first else None
-    return active, wait, tuple(notes)
-
-
 class BenchmarkRunner:
     """Manifest の順序・request・repetition を変更せず AHS へ送る runner。"""
 
@@ -636,6 +745,8 @@ class BenchmarkRunner:
 
     async def run(self, manifest: BenchmarkManifest) -> BenchmarkReport:
         capabilities = await self.client.capabilities()
+        retention_records = await request_retention(self.client, manifest.cases)
+        composition, warnings = dataset_summary(manifest.cases)
         runs: list[BenchmarkRun] = []
         self._halted = False
         for case in manifest.cases:
@@ -651,10 +762,19 @@ class BenchmarkRunner:
         for run in runs:
             counts[run.classification.value] = counts.get(run.classification.value, 0) + 1
         walls = [run.wall_seconds for run in runs if run.wall_seconds is not None]
+        variations = case_variations(manifest.cases, runs)
+        warnings.extend(
+            f"Case {value['case_id']} has inconsistent cache/warmup conditions across repetitions."
+            for value in variations if not value["cache_conditions_consistent"]
+        )
         return BenchmarkReport(
             suite_id=manifest.suite_id,
             manifest_digest=manifest.digest,
             generated_at=datetime.now(timezone.utc),
+            dataset_summary=composition, warnings=tuple(warnings),
+            replay=replay_summary(manifest.cases, runs),
+            case_variation=variations, ahs_metrics=ahs_metrics(runs, variations),
+            caller_metrics=caller_metrics(), retention_requests=retention_records,
             runs=runs,
             summary={"total_runs": len(runs), "classifications": counts,
                      "runtime_successes": sum(run.runtime_success for run in runs),
@@ -674,7 +794,29 @@ class BenchmarkRunner:
         repetition: int, capabilities: Mapping[str, Any],
     ) -> BenchmarkRun:
         request_digest = content_digest(request.model_dump(mode="json"))
-        pins_digest = content_digest(case.pins.model_dump(mode="json"))
+        pins_digest = str(case.cache.key_material["pins_digest"])
+        constraints = replay_constraints(case.pins)
+        pin_verification = "constrained" if constraints else "unverified"
+        cache_condition = case.cache.condition_for(repetition)
+        if not external_fixture_ready(case, request):
+            unsupported = NativeUnsupportedManifest(
+                required_capabilities=("external_response_fixture",), observed={},
+                reason="External calls require a pinned response fixture; no execution was submitted.",
+            )
+            return BenchmarkRun(
+                case_id=case.case_id, repetition=repetition, request_digest=request_digest,
+                pins_digest=pins_digest, status="unsupported",
+                classification=FailureClassification.UNSUPPORTED_CAPABILITY,
+                expected_classification=case.expected_failure_classification,
+                classification_match=(
+                    case.expected_failure_classification == FailureClassification.UNSUPPORTED_CAPABILITY
+                ),
+                runtime_success=False, acceptance_success=None, execution_certification="unsupported",
+                pin_verification=pin_verification, replay_constraints=constraints,
+                reason=unsupported.reason, cache=case.cache,
+                repetition_cache_condition=cache_condition,
+                side_effects=case.side_effects, unsupported=unsupported,
+            )
         if request.execution.kind != "command" or request.execution.requirements.isolation != "sandbox":
             unsupported = NativeUnsupportedManifest(
                 required_capabilities=("certified_sandbox_command",), observed={},
@@ -686,7 +828,9 @@ class BenchmarkRunner:
                 expected_classification=case.expected_failure_classification,
                 classification_match=case.expected_failure_classification == FailureClassification.UNSUPPORTED_CAPABILITY,
                 runtime_success=False, acceptance_success=None, execution_certification="unsupported",
-                pin_verification="unverified", reason=unsupported.reason, cache=case.cache,
+                pin_verification=pin_verification, replay_constraints=constraints,
+                reason=unsupported.reason, cache=case.cache,
+                repetition_cache_condition=cache_condition,
                 side_effects=case.side_effects, unsupported=unsupported,
             )
         unsupported = _unsupported(capabilities, _required_capabilities(request))
@@ -697,7 +841,9 @@ class BenchmarkRunner:
                 expected_classification=case.expected_failure_classification,
                 classification_match=case.expected_failure_classification == FailureClassification.UNSUPPORTED_CAPABILITY,
                 runtime_success=False, acceptance_success=None, execution_certification="unsupported",
-                pin_verification="unverified", reason=unsupported.reason, cache=case.cache,
+                pin_verification=pin_verification, replay_constraints=constraints,
+                reason=unsupported.reason, cache=case.cache,
+                repetition_cache_condition=cache_condition,
                 side_effects=case.side_effects, unsupported=unsupported,
             )
         started = time.monotonic()
@@ -732,8 +878,10 @@ class BenchmarkRunner:
                 classification_match=case.expected_failure_classification == FailureClassification.OUTCOME_UNKNOWN,
                 reason="benchmark wait timeout; no cancellation or redispatch was attempted",
                 wall_seconds=time.monotonic() - started, events=events, cache=case.cache,
+                repetition_cache_condition=cache_condition,
                 side_effects=case.side_effects, runtime_success=False, acceptance_success=None,
-                execution_certification="uncertified", pin_verification="unverified",
+                execution_certification="uncertified", pin_verification=pin_verification,
+                replay_constraints=constraints,
                 measurement_notes=("terminal state was not observed; later repetitions were not started",),
             )
         except Exception as exc:
@@ -745,12 +893,13 @@ class BenchmarkRunner:
                 expected_classification=case.expected_failure_classification,
                 classification_match=False, reason=type(exc).__name__, wall_seconds=time.monotonic() - started,
                 events=events, cache=case.cache, side_effects=case.side_effects,
+                repetition_cache_condition=cache_condition,
                 runtime_success=False, acceptance_success=None, execution_certification="uncertified",
-                pin_verification="unverified",
+                pin_verification=pin_verification, replay_constraints=constraints,
                 measurement_notes=("AHS response or event collection failed; outcome was not guessed",),
             )
         assert snapshot is not None
-        active, wait, metric_notes = _event_metrics(events)
+        active, wait, metric_notes = event_metrics(events)
         classification = _classification(snapshot, acceptance_success)
         if classification == FailureClassification.OUTCOME_UNKNOWN or snapshot.stop_confirmation != "confirmed" or snapshot.side_effect_resolution != "resolved":
             self._halted = True
@@ -764,6 +913,8 @@ class BenchmarkRunner:
         certification, pin_verification, observed_pins, evidence_notes = _snapshot_evidence(
             snapshot, case, request, resolved,
         )
+        if constraints:
+            pin_verification = "constrained"
         reason = snapshot.reason
         if acceptance_success is False and reason is None:
             reason = "acceptance_failed"
@@ -777,7 +928,8 @@ class BenchmarkRunner:
             stop_confirmation=snapshot.stop_confirmation, side_effect_resolution=snapshot.side_effect_resolution,
             exit_code=snapshot.exit_code, wall_seconds=time.monotonic() - started, active_seconds=active,
             wait_seconds=wait, usage=snapshot.usage, events=events, artifacts=snapshot.artifacts,
-            cache=case.cache, side_effects=case.side_effects,
+            cache=case.cache, repetition_cache_condition=cache_condition,
+            side_effects=case.side_effects, replay_constraints=constraints,
             measurement_notes=metric_notes + acceptance_notes + evidence_notes,
         )
 
