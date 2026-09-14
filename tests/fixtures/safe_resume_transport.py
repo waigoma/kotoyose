@@ -114,6 +114,14 @@ def _taskhub_execution(execution: dict) -> dict:
 async def safe_resume_fixture(mode: Literal['native', 'durable_state']) -> dict:
     """停止・副作用解決済み predecessor と TaskHub 用の ResumeRequest を作る。"""
     service = app.state.execution_service
+    # 前回の fixture round で resume した Attempt は provider を持たず dispatched のまま残り、
+    # Caller の同時実行枠を占有して次の admission を 409 にする。round ごとに閉じる。
+    dangling = await service.store.pool.fetch(
+        "SELECT id FROM harness.execution_attempts WHERE principal=$1 AND finished_at IS NULL",
+        'caller-a',
+    )
+    for row in dangling:
+        await service.store.finish(row['id'], 'cancelled', 'fixture', 'confirmed', 0, {})
     root = app.state.fixture_root / str(uuid4())
     modes = ('native', 'durable_state') if mode == 'native' else ('durable_state',)
     service.agent_executor.runtime = _FixtureResumeAdapter(modes)
