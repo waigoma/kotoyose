@@ -41,7 +41,7 @@ _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
     "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs", "workspace_checkpoints",
     "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
-    "client_tools",
+    "memory_bootstrap", "client_tools",
 )
 
 
@@ -81,7 +81,16 @@ class ExecutionService:
         )
         if config.mcp_servers:
             self.manifest.capabilities["external_mcp"] = CapabilitySupport(
-                status="supported", reason="Caller-scoped pinned Streamable HTTP tools with operation journal; unknown effects require evidence reconciliation.",
+                status="supported", reason="Caller-scoped pinned Streamable HTTP tools with remote, administrator and Caller narrowing validation; unknown effects require evidence reconciliation.",
+            )
+            self.manifest.capabilities["memory_bootstrap"] = CapabilitySupport(
+                status="supported",
+                reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tools can be enforced through configured external_mcp with Caller narrowing.",
+            )
+        else:
+            self.manifest.capabilities["memory_bootstrap"] = CapabilitySupport(
+                status="supported",
+                reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
         if config.runtime_profiles:
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(

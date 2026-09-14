@@ -268,6 +268,25 @@ class RepositoryContextPack(PinnedContentResource):
         return REPOSITORY_CONTEXT_PACK_MAX_BYTES
 
 
+class MemorySnapshot(PinnedContentResource):
+    """Memory Platform が生成し、Caller が選択した bootstrap の不変入力。"""
+
+    kind: Literal["memory_snapshot"]
+    provenance: Literal["agent_generated", "external_untrusted", "mixed"]
+    namespace_refs: list[Ref] = Field(min_length=1, max_length=64)
+    captured_at: datetime
+    revocation_epoch: Annotated[str, Field(min_length=1, max_length=256, pattern=r"^\S+$")]
+
+    @model_validator(mode="after")
+    def valid_memory_identity(self) -> MemorySnapshot:
+        """失効再評価に必要な時点と namespace 集合を曖昧にしない。"""
+        if self.captured_at.tzinfo is None:
+            raise ValueError("memory snapshot captured_at must include a timezone")
+        if len(set(self.namespace_refs)) != len(self.namespace_refs):
+            raise ValueError("memory snapshot namespace_refs must be unique")
+        return self
+
+
 class SkillResource(PinnedContentResource):
     """実行面を追加しない、本文だけの pinned Skill resource。"""
 
@@ -281,7 +300,7 @@ class SkillResource(PinnedContentResource):
 Resource = Annotated[
     CommandSpec | ArgumentList | WorkingDirectory | Environment | TimeoutPolicy
     | ExecutionBudget | ExecutionGrant | InputText | AgentDefinition | ArtifactCaptureSpec
-    | RepositoryContextPack | SkillResource | ClientToolSpec | McpBindingResource,
+    | RepositoryContextPack | MemorySnapshot | SkillResource | ClientToolSpec | McpBindingResource,
     Field(discriminator="kind"),
 ]
 RESOURCE_ADAPTER = TypeAdapter(Resource)

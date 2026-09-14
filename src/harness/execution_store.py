@@ -354,6 +354,8 @@ class ExecutionStore:
             )
             await self._event(conn, attempt_id, "dispatched", {
                 "workspace_ref": request["workspace_ref"],
+                **({"memory_snapshots": snapshot["memory_snapshots"]}
+                   if snapshot.get("memory_snapshots") else {}),
                 **({"predecessor_attempt_id": resume.predecessor_attempt_id,
                     "resume_manifest_digest": snapshot["resume_manifest_digest"], "resume_mode": resume.mode} if resume else {}),
             })

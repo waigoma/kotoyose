@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
+from jsonschema import ValidationError
+
 from .client_tool_bridge import ClientToolCallOutcome
 from .execution_resources import ExecutionError, NativeExecutionConfig, canonical_json
-from .mcp_contract import McpBindingResource
+from .mcp_contract import McpBindingResource, PinnedMcpTool, validate_pinned_mcp_arguments
 from .mcp_resources import server_for_pin, verify_mcp_surface
 from .mcp_transport import StreamableMcpTransport
 
@@ -40,6 +42,10 @@ class ExternalMcpBroker:
                     await verify_mcp_surface(session, pin)
                     if cancel.is_set():
                         raise ExecutionError('permission_denied', 'MCP call was cancelled', 403)
+                    try:
+                        validate_pinned_mcp_arguments(PinnedMcpTool.model_validate(spec['tool']), arguments)
+                    except ValidationError as exc:
+                        raise ExecutionError('permission_denied', 'MCP arguments exceed allowed schema', 403) from exc
                     await self.store.mcp_calls.mark_sent(principal, attempt_id, call['id'])
                     sent = True
                     result = await session.call_tool(spec['tool']['name'], arguments, call['id'], spec['tool']['ceiling']['timeout_seconds'])

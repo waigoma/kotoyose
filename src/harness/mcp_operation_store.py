@@ -8,11 +8,11 @@ from typing import Awaitable, Callable
 from uuid import uuid4
 
 import asyncpg
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import ValidationError
 
 from .execution_operation_guard import authorize_operation
 from .execution_resources import ExecutionError, canonical_json
-from .mcp_contract import mcp_content_digest
+from .mcp_contract import PinnedMcpTool, mcp_content_digest, validate_pinned_mcp_arguments
 
 
 _SCHEMA = """
@@ -74,8 +74,7 @@ class McpOperationRepository:
             if len(encoded.encode()) > ceiling['max_argument_bytes']:
                 raise ExecutionError('invalid_request', 'MCP arguments exceed pinned ceiling', 400)
             try:
-                Draft202012Validator(spec['tool']['input_schema']).validate(arguments)
-                Draft202012Validator(ceiling['argument_constraints']).validate(arguments)
+                validate_pinned_mcp_arguments(PinnedMcpTool.model_validate(spec['tool']), arguments)
             except ValidationError as exc:
                 raise ExecutionError('permission_denied', 'MCP arguments exceed allowed schema', 403) from exc
             if await conn.fetchval('SELECT count(*) FROM harness.execution_mcp_calls WHERE attempt_id=$1', attempt_id) >= 1000:

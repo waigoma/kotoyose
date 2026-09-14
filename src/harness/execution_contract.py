@@ -37,11 +37,26 @@ class ExecutionRequirements(ContractModel):
 class ExecutionInput(ContractModel):
     """出所つき入力参照。trusted の自己申告だけで指示権限を与えない。"""
 
-    kind: Literal["instructions", "task_request", "repository_context", "handoff", "image"]
+    kind: Literal[
+        "instructions", "task_request", "repository_context", "memory_snapshot", "handoff", "image",
+    ]
     provenance: Literal[
         "trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed",
     ]
     content_ref: Ref
+    expected_revocation_epoch: str | None = Field(
+        default=None, min_length=1, max_length=256, pattern=r"^\S+$",
+        exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def memory_epoch_is_explicit(self) -> "ExecutionInput":
+        """Memory snapshot の再利用判断を Caller の明示した失効世代に束縛する。"""
+        if self.kind == "memory_snapshot" and self.expected_revocation_epoch is None:
+            raise ValueError("memory_snapshot input requires expected_revocation_epoch")
+        if self.kind != "memory_snapshot" and self.expected_revocation_epoch is not None:
+            raise ValueError("expected_revocation_epoch is only valid for memory_snapshot input")
+        return self
 
 
 class ApprovalBinding(ContractModel):

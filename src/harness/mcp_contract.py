@@ -62,6 +62,92 @@ def validate_mcp_schema(schema: dict) -> None:
         raise ValueError('MCP input schema is invalid') from exc
 
 
+_NARROWING_KEYWORDS = frozenset({
+    'type', 'const', 'enum', 'required', 'properties', 'additionalProperties',
+})
+
+
+def _validate_narrowing_shape(schema: dict, path: str = '$') -> None:
+    """一般の schema 包含判定を避け、単調性を証明できる語彙だけに限定する。"""
+    unsupported = set(schema) - _NARROWING_KEYWORDS
+    if unsupported:
+        raise ValueError(f'MCP narrowing uses unsupported keywords at {path}')
+    schema_type = schema.get('type')
+    if schema_type is not None and (
+        not isinstance(schema_type, str)
+        or schema_type not in {'object', 'array', 'string', 'number', 'integer', 'boolean', 'null'}
+    ):
+        raise ValueError(f'MCP narrowing uses an unsupported type at {path}')
+    if 'const' in schema and 'enum' in schema:
+        raise ValueError(f'MCP narrowing must not combine const and enum at {path}')
+    required = schema.get('required', [])
+    if not isinstance(required, list) or any(not isinstance(item, str) for item in required):
+        raise ValueError(f'MCP narrowing required must contain strings at {path}')
+    if len(set(required)) != len(required):
+        raise ValueError(f'MCP narrowing required must be unique at {path}')
+    properties = schema.get('properties', {})
+    if not isinstance(properties, dict) or any(not isinstance(item, dict) for item in properties.values()):
+        raise ValueError(f'MCP narrowing properties must contain schemas at {path}')
+    if 'additionalProperties' in schema and not isinstance(schema['additionalProperties'], bool):
+        raise ValueError(f'MCP narrowing additionalProperties must be boolean at {path}')
+    for name, child in properties.items():
+        _validate_narrowing_shape(child, f'{path}.properties.{name}')
+
+
+def _json_identity(value: object) -> str:
+    """Python の bool/int 同値化を使わず JSON 値として enum 包含を比べる。"""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+
+
+def validate_narrowing_constraints(ceiling: dict, narrowing: dict) -> None:
+    """Caller 制約が管理者制約と同等以下だと証明できない場合は拒否する。"""
+    validate_mcp_schema(narrowing)
+    _validate_narrowing_shape(ceiling, '$ceiling')
+    _validate_narrowing_shape(narrowing, '$narrowing')
+
+    def compare(upper: dict, lower: dict, path: str) -> None:
+        upper_type = upper.get('type')
+        lower_type = lower.get('type')
+        if upper_type is not None:
+            type_is_narrower = lower_type == upper_type or (upper_type == 'number' and lower_type == 'integer')
+            if not type_is_narrower:
+                raise ValueError(f'MCP narrowing removes or changes type at {path}')
+
+        if 'const' in upper:
+            if 'const' not in lower or _json_identity(lower['const']) != _json_identity(upper['const']):
+                raise ValueError(f'MCP narrowing removes or changes const at {path}')
+        elif 'enum' in upper:
+            allowed = {_json_identity(item) for item in upper['enum']}
+            if 'const' in lower:
+                selected = {_json_identity(lower['const'])}
+            elif 'enum' in lower:
+                selected = {_json_identity(item) for item in lower['enum']}
+            else:
+                raise ValueError(f'MCP narrowing removes enum at {path}')
+            if not selected.issubset(allowed):
+                raise ValueError(f'MCP narrowing expands enum at {path}')
+
+        upper_required = set(upper.get('required', []))
+        lower_required = set(lower.get('required', []))
+        if not upper_required.issubset(lower_required):
+            raise ValueError(f'MCP narrowing removes required properties at {path}')
+
+        upper_properties = upper.get('properties', {})
+        lower_properties = lower.get('properties', {})
+        for name, upper_child in upper_properties.items():
+            lower_child = lower_properties.get(name)
+            if lower_child is None:
+                raise ValueError(f'MCP narrowing removes property constraints at {path}.{name}')
+            compare(upper_child, lower_child, f'{path}.{name}')
+        added = set(lower_properties) - set(upper_properties)
+        if added and upper.get('additionalProperties') is False:
+            raise ValueError(f'MCP narrowing adds properties outside a closed ceiling at {path}')
+        if upper.get('additionalProperties') is False and lower.get('additionalProperties') is not False:
+            raise ValueError(f'MCP narrowing reopens additional properties at {path}')
+
+    compare(ceiling, narrowing, '$')
+
+
 class McpToolCeiling(ContractModel):
     """Tool annotation ではなく、管理者が定める効果と引数・通信の上限。"""
 
@@ -124,11 +210,21 @@ class PinnedMcpTool(ContractModel):
     input_schema: dict
     tool_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
     ceiling: McpToolCeiling
+    narrowing_constraints: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    narrowing_digest: str | None = Field(
+        default=None, pattern=r'^[0-9a-f]{64}$', exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode='after')
     def pinned_schema(self) -> PinnedMcpTool:
         """Caller が登録した schema 自体も admission 前に検査する。"""
         validate_mcp_schema(self.input_schema)
+        if (self.narrowing_constraints is None) != (self.narrowing_digest is None):
+            raise ValueError('MCP narrowing schema and digest must be supplied together')
+        if self.narrowing_constraints is not None:
+            validate_narrowing_constraints(self.ceiling.argument_constraints, self.narrowing_constraints)
+            if mcp_content_digest(self.narrowing_constraints) != self.narrowing_digest:
+                raise ValueError('MCP narrowing digest does not match schema')
         return self
 
 
@@ -160,6 +256,25 @@ class McpPinRequest(ContractModel):
     schema_version: Literal['1']
     server_id: Ref
     tools: dict[str, str] = Field(min_length=1, max_length=32)
+    narrowing_constraints: dict[str, dict] = Field(default_factory=dict, max_length=32)
+
+    @model_validator(mode='after')
+    def narrowing_targets_selected_tools(self) -> McpPinRequest:
+        """別 Tool の制約を binding に紛れ込ませず、対象名を tools と一致させる。"""
+        if set(self.narrowing_constraints) - set(self.tools):
+            raise ValueError('MCP narrowing targets an unselected tool')
+        for schema in self.narrowing_constraints.values():
+            validate_mcp_schema(schema)
+            _validate_narrowing_shape(schema)
+        return self
+
+
+def validate_pinned_mcp_arguments(tool: PinnedMcpTool, arguments: dict) -> None:
+    """送信対象を remote、管理者、Caller の独立した 3 制約すべてで検査する。"""
+    Draft202012Validator(tool.input_schema).validate(arguments)
+    Draft202012Validator(tool.ceiling.argument_constraints).validate(arguments)
+    if tool.narrowing_constraints is not None:
+        Draft202012Validator(tool.narrowing_constraints).validate(arguments)
 
 
 class McpReconciliationRequest(ContractModel):

@@ -16,7 +16,7 @@ from .runtime.resume import ResumeSupport
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
-    ExecutionGrant, InputText, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
+    ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     default_worker_capabilities,
     content_digest,
@@ -351,6 +351,7 @@ class ExecutionAdmission:
         self._scope(grant, refs)
         timeout = await self._get(principal, definition.timeout_policy_ref, TimeoutPolicy)
         inputs = []
+        memory_snapshots = []
         skills = []
         image_count = 0
         image_total_bytes = 0
@@ -369,6 +370,39 @@ class ExecutionAdmission:
                     "kind": "image", "provenance": item.provenance,
                     "artifact_ref": item.content_ref, "digest": image["digest"],
                     "media_type": image["media_type"], "size": image["size"],
+                })
+                continue
+            if item.kind == "memory_snapshot":
+                resolved = await self._pinned(
+                    principal, item.content_ref, MemorySnapshot, grant, policy,
+                )
+                memory = resolved.root
+                if memory.provenance != item.provenance:
+                    raise ExecutionError("permission_denied", "Memory snapshot provenance is invalid", 403)
+                if memory.revocation_epoch != item.expected_revocation_epoch:
+                    raise ExecutionError(
+                        "memory_snapshot_epoch_mismatch",
+                        "Memory snapshot revocation epoch does not match Caller expectation",
+                        409,
+                    )
+                audit = {
+                    "resource_ref": item.content_ref,
+                    "content_digest": memory.content_digest,
+                    "revocation_epoch": memory.revocation_epoch,
+                    "captured_at": memory.captured_at.isoformat(),
+                }
+                memory_snapshots.append(audit)
+                inputs.append({
+                    "kind": item.kind,
+                    "provenance": memory.provenance,
+                    "content_ref": item.content_ref,
+                    "text": memory.content,
+                    "content_digest": memory.content_digest,
+                    "namespace_refs": list(memory.namespace_refs),
+                    "captured_at": memory.captured_at.isoformat(),
+                    "revocation_epoch": memory.revocation_epoch,
+                    "source_revision": memory.source_revision,
+                    "dependency_closure": list(resolved.closure),
                 })
                 continue
             if item.kind == "repository_context":
@@ -425,6 +459,7 @@ class ExecutionAdmission:
             "sdk_version": version("claude-agent-sdk"),
             'compression_policy': CompressionPolicy().model_dump(mode='json'),
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
+            "memory_snapshots": memory_snapshots,
             "tool_refs": [*request.tool_refs, *(item['tool_ref'] for item in mcp_tools)], "skills": skills,
             "mcp_tools": mcp_tools,
             "client_tools": client_tools,
@@ -464,6 +499,9 @@ class ExecutionAdmission:
         closure: list[dict] = []
         count = 0
         total_bytes = 0
+        dependency_types: tuple[type[ResourceBase], ...] = (RepositoryContextPack, SkillResource)
+        if expected is MemorySnapshot:
+            dependency_types = (*dependency_types, MemorySnapshot)
 
         async def visit(current_ref: str, expected_type: type[ResourceBase] | None = None) -> ResourceBase | None:
             nonlocal count, total_bytes
@@ -476,7 +514,7 @@ class ExecutionAdmission:
             if count > 64:
                 raise ExecutionError("invalid_request", "Pinned resource dependency graph is too large")
             resource = await self._get(principal, current_ref, expected_type or ResourceBase)
-            if expected_type is None and not isinstance(resource, (RepositoryContextPack, SkillResource)):
+            if expected_type is None and not isinstance(resource, dependency_types):
                 raise ExecutionError(
                     "invalid_request",
                     "Pinned resource dependencies must be repository packs or skills",

@@ -5,7 +5,14 @@ from __future__ import annotations
 import asyncio
 
 from .execution_resources import CallerPolicy, ExecutionError
-from .mcp_contract import ExternalMcpServerConfig, McpBindingResource, McpPinRequest, PinnedMcpTool, mcp_content_digest
+from .mcp_contract import (
+    ExternalMcpServerConfig,
+    McpBindingResource,
+    McpPinRequest,
+    PinnedMcpTool,
+    mcp_content_digest,
+    validate_narrowing_constraints,
+)
 from .mcp_transport import McpSessionPort, StreamableMcpTransport
 
 
@@ -53,6 +60,11 @@ class McpResourceResolver:
             raise ExecutionError('permission_denied', 'MCP server is outside Caller ceiling', 403)
         if set(request.tools) - server.tools.keys():
             raise ExecutionError('permission_denied', 'MCP tool is outside administrator ceiling', 403)
+        try:
+            for name, narrowing in request.narrowing_constraints.items():
+                validate_narrowing_constraints(server.tools[name].argument_constraints, narrowing)
+        except ValueError as exc:
+            raise ExecutionError('invalid_request', 'MCP narrowing does not monotonically restrict the administrator ceiling', 400) from exc
         async with asyncio.timeout(server.connect_timeout_seconds):
             async with self.transport.connect(server) as session:
                 available = await session.list_tools()
@@ -66,7 +78,11 @@ class McpResourceResolver:
                     trust_profile_ref=server.trust_profile_ref,
                     tools=[PinnedMcpTool(name=name, alias=alias, description=indexed[name].get('description') or '',
                                          input_schema=indexed[name]['inputSchema'], tool_digest=mcp_content_digest(indexed[name]),
-                                         ceiling=server.tools[name]) for name, alias in request.tools.items()],
+                                         ceiling=server.tools[name],
+                                         narrowing_constraints=request.narrowing_constraints.get(name),
+                                         narrowing_digest=(mcp_content_digest(request.narrowing_constraints[name])
+                                                           if name in request.narrowing_constraints else None))
+                           for name, alias in request.tools.items()],
                 )
 
     async def validate(self, policy: CallerPolicy, pin: McpBindingResource) -> None:

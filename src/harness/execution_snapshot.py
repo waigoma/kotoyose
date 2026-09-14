@@ -14,6 +14,15 @@ from .compression_contract import CompressionPolicy
 _DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
 
 
+class ResolvedMemorySnapshot(ContractModel):
+    """Memory 本文を除き、失効再評価に必要な pin identity だけを公開する。"""
+
+    resource_ref: str = Field(min_length=1)
+    content_digest: str = Field(pattern=_DIGEST)
+    revocation_epoch: str = Field(min_length=1, max_length=256)
+    captured_at: str = Field(min_length=1)
+
+
 class ResolvedAttemptSnapshot(ContractModel):
     """保存済み Attempt / Grant の参照と実効制約だけを公開する。"""
 
@@ -46,6 +55,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     sdk_version: str | None = None
     sdk_state: Literal["resolved", "not_applicable"]
     resource_refs: dict[str, str]
+    memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
     compression_policy: CompressionPolicy | None = None
     snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
     resume_manifest: ResumeManifest | None = None
@@ -77,6 +87,14 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
     resource_refs.update({f"tool_ref:{index}": ref for index, ref in enumerate(execution.get("tool_refs", [])) if isinstance(ref, str)})
     resource_refs.update({f"skill_ref:{index}": ref for index, ref in enumerate(execution.get("skill_refs", [])) if isinstance(ref, str)})
     resource_refs.update({f"mcp_ref:{index}": ref for index, ref in enumerate(execution.get("mcp_refs", [])) if isinstance(ref, str)})
+    memory_snapshots = tuple(
+        ResolvedMemorySnapshot.model_validate(item)
+        for item in snapshot.get("memory_snapshots", [])
+    )
+    resource_refs.update({
+        f"memory_snapshot_ref:{index}": item.resource_ref
+        for index, item in enumerate(memory_snapshots)
+    })
     provider = snapshot.get("provider") if runtime_kind == "agent" else None
     model = snapshot.get("model") if runtime_kind == "agent" else None
     cli_digest = snapshot.get("cli_digest") if runtime_kind == "agent" else None
@@ -108,6 +126,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         cli_digest=cli_digest, cli_state="resolved" if cli_digest else "not_applicable",
         sdk_version=sdk_version, sdk_state="resolved" if sdk_version else "not_applicable",
         resource_refs=resource_refs,
+        memory_snapshots=memory_snapshots,
         compression_policy=snapshot.get('compression_policy'),
         snapshot_digest=content_digest(snapshot),
         resume_manifest=snapshot.get("resume_manifest"),

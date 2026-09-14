@@ -18,14 +18,19 @@ from tests.test_execution_store import store  # noqa: F401
 from tests.test_mcp_transport import remote  # noqa: F401
 
 
-async def admitted(store, remote, root):
+async def admitted(store, remote, root, *, pin_request=None):
     server, _, state = remote
     config = _config(root)
     config.mcp_servers['fixture'] = server
     config.callers['caller-a'].mcp_servers.append('fixture')
     service = ExecutionService(config, store, _NoopWorker())
     policy = config.callers['caller-a']
-    binding = await service.admission.mcp_resolver.pin(policy, McpPinRequest(schema_version='1', server_id='fixture', tools={'append': 'fixture_append'}))
+    binding = await service.admission.mcp_resolver.pin(
+        policy,
+        pin_request or McpPinRequest(
+            schema_version='1', server_id='fixture', tools={'append': 'fixture_append'},
+        ),
+    )
     ref = await service.register_resource('caller-a', policy, binding)
     request, _, _ = await _resources(service, policy, root / 'workspace', tool_refs=[])
     grant = await store.resource('caller-a', request.execution_grant_ref)

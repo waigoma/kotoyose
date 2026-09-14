@@ -62,3 +62,43 @@ async def mcp_fixture(request: Request):
 async def mcp_observation():
     """HTTP 再送で外部効果が増えていないことだけを返す。"""
     return {'callCount': len(app.state.mcp_calls)}
+
+
+@app.post('/mcp-narrowing-fixture')
+async def mcp_narrowing_fixture(request: Request):
+    """TaskHub が pin request と binding の narrowing wire を実 HTTP で照合できるようにする。"""
+    service = app.state.execution_service
+    server = ExternalMcpServerConfig(
+        endpoint=str(request.base_url) + 'mcp-remote', server_name='fixture', server_version='1',
+        trust_profile_ref='operator:fixture', allow_insecure_loopback=True,
+        tools={'append': {
+            'effect': 'write',
+            'argument_constraints': {
+                'type': 'object', 'required': ['value'],
+                'properties': {'value': {'type': 'string', 'enum': ['one', 'two']}},
+            },
+        }},
+    )
+    service.config.mcp_servers['fixture'] = server
+    service.admission.mcp_resolver.servers = service.config.mcp_servers
+    policy = service.config.callers['caller-a']
+    if 'fixture' not in policy.mcp_servers:
+        policy.mcp_servers.append('fixture')
+    narrowing = {
+        'type': 'object', 'required': ['value'],
+        'properties': {'value': {'type': 'string', 'const': 'one'}},
+        'additionalProperties': False,
+    }
+    binding = await service.admission.mcp_resolver.pin(
+        policy,
+        McpPinRequest(
+            schema_version='1', server_id='fixture', tools={'append': 'fixture_append'},
+            narrowing_constraints={'append': narrowing},
+        ),
+    )
+    binding_ref = await service.store.put_resource('caller-a', binding)
+    return {
+        'bindingRef': binding_ref,
+        'narrowingConstraints': binding.tools[0].narrowing_constraints,
+        'narrowingDigest': binding.tools[0].narrowing_digest,
+    }
