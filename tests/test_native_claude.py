@@ -14,7 +14,9 @@ import anyio
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
-from harness.native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput, _is_json_object
+from harness.native_claude import (
+    NativeAgentJob, NativeClaudeWorker, NativeImageInput, _extract_json_object, _is_json_object,
+)
 from harness.client_tool_bridge import ClientToolCallOutcome
 
 
@@ -417,6 +419,19 @@ def test_json_contract_rejects_nonfinite_numbers():
     assert _is_json_object(b'{"value": NaN}') is False
     assert _is_json_object(b'{"value": Infinity}') is False
     assert _is_json_object(b'{"value": -Infinity}') is False
+    assert _extract_json_object(b'{"value": NaN}') is None
+
+
+def test_json_contract_extracts_single_object_from_mixed_output():
+    # tool 呼び出しの前後の自由文や fence は判定に使わず、最後の object だけを正規化して残す。
+    assert _extract_json_object(b'{"verdict": "PASS"}') == b'{"verdict":"PASS"}'
+    fenced = 'I will inspect the evidence.\n```json\n{"verdict": "FAIL", "findings": []}\n```\n'
+    assert _extract_json_object(fenced.encode()) == b'{"verdict":"FAIL","findings":[]}'
+    trailing = b'Checking files first. {"verdict":"PASS","findings":[]}'
+    assert _extract_json_object(trailing) == b'{"verdict":"PASS","findings":[]}'
+    assert _extract_json_object(b'free prose') is None
+    assert _extract_json_object(b'[1, 2]') is None
+    assert _extract_json_object(b'{"a": 1} and more prose') is None
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import re
 import math
 import shutil
 import sys
@@ -255,9 +256,12 @@ class NativeClaudeWorker:
                     reason = "tool_output_limit_exceeded"
                     status = "failed"
                 elif status == "succeeded" and job.output_contract == "json":
-                    if not _is_json_object(bytes(content)):
+                    extracted = _extract_json_object(bytes(content))
+                    if extracted is None:
                         reason = "invalid_json_output"
                         status = "failed"
+                    else:
+                        content = bytearray(extracted)
         except _OutputLimit:
             invocation.terminal = True
         except _ProcessIdentityError:
@@ -727,6 +731,41 @@ def _is_json_object(value: bytes) -> bool:
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return False
     return isinstance(parsed, dict)
+
+
+_JSON_FENCE = re.compile(r"```(?:json)?\s*\n(.*?)\n\s*```", re.DOTALL)
+
+
+def _extract_json_object(value: bytes) -> bytes | None:
+    """json 契約の出力から唯一の JSON object を取り出し、正規化した bytes を返す。
+
+    provider は tool 呼び出しの前後に自由文を挟むことがある。判定は構造化 JSON にだけ基づくため、
+    全文が object でなければ、最後の fenced block か末尾の object だけを採用する。どれも object で
+    なければ None (invalid_json_output) を返す。
+    """
+    try:
+        text = value.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    candidates = [text.strip()]
+    candidates.extend(match.group(1).strip() for match in _JSON_FENCE.finditer(text))
+    decoder = json.JSONDecoder(parse_constant=_reject_json_constant)
+    for candidate in reversed(candidates):
+        try:
+            parsed = json.loads(candidate, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    stripped = text.rstrip()
+    for start in (index for index, char in enumerate(stripped) if char == "{"):
+        try:
+            parsed, end = decoder.raw_decode(stripped, start)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(parsed, dict) and stripped[end:].strip() == "":
+            return json.dumps(parsed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return None
 
 
 def _reject_json_constant(_value: str) -> Any:
