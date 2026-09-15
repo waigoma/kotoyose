@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+import structlog
+
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
@@ -38,6 +40,7 @@ from .execution_contract import ResumeMode
 from .runtime.resume import ResumeSupport
 
 
+log = structlog.get_logger()
 _TOOL_REF = "builtin:sandbox-exec@1"
 _ALLOWED_TOOL = "mcp__sandbox__exec"
 _SDK_PROTOCOL_OVERHEAD = 64 * 1024
@@ -248,6 +251,13 @@ class NativeClaudeWorker:
                         if message.is_error:
                             reason = "provider_error"
                             status = "failed"
+                            # 失敗の種別 (max turns / execution error) は provider の result にしか無い。
+                            log.warning(
+                                "native.provider_error",
+                                subtype=getattr(message, "subtype", None),
+                                num_turns=getattr(message, "num_turns", None),
+                                errors=getattr(message, "errors", None),
+                            )
                         else:
                             reason = "completed"
                             status = "succeeded"
