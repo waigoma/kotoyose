@@ -347,7 +347,13 @@ class NativeClaudeWorker:
             },
         }
 
-        @tool("exec", "Execute one command in the admitted sandbox.", schema)
+        @tool(
+            "exec",
+            "Execute one command in the admitted sandbox. argv is the program and its arguments "
+            "(no shell, no network). cwd is relative to the workspace root; use \".\" for the root. "
+            "Absolute paths and \"..\" are denied.",
+            schema,
+        )
         async def sandbox_exec(arguments: Any) -> dict[str, Any]:
             return await self._dispatch_tool(arguments, job, invocation, execute_tool)
 
