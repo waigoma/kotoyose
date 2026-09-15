@@ -25,6 +25,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=1.0",
+    "ruff>=0.16",
 ]
 s3 = [
     "boto3>=1.35.99",
@@ -43,3 +44,13 @@ packages = ["src/harness"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 160
+target-version = "py313"
+
+[tool.ruff.lint]
+# gate `lint` の規則。構文エラー・未定義名・比較の誤用など、実行時に必ず壊れる
+# 種類だけを選ぶ。既存コードは 2026-09-15 時点でこの集合を満たしており、
+# style 系 (E, W) や未使用 import (F401) は 87 件あるため段階的に広げる。
+select = ["E9", "F63", "F7", "F82"]
