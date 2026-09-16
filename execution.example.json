@@ -1,0 +1,66 @@
+{
+  "schema_version": "1",
+  "image_id": "sha256:REPLACE_WITH_THE_BUILT_IMAGE_ID_0000000000000000000000000000000",
+  "callers": {
+    "taskhub": {
+      "token_env": "HARNESS_TOKEN",
+      "workspace_roots": [
+        "/absolute/path/to/native-workspaces"
+      ],
+      "runtime_profiles": [
+        "taskhub-coding",
+        "taskhub-review"
+      ],
+      "isolation_modes": [
+        "sandbox"
+      ],
+      "env_keys": [
+        "TMPDIR"
+      ],
+      "provenance": [
+        "project",
+        "agent_generated",
+        "external_untrusted",
+        "mixed",
+        "trusted",
+        "verified_fact"
+      ],
+      "max_seconds": 1800,
+      "max_memory_bytes": 6442450944,
+      "max_pids": 1024,
+      "max_cpus": 2,
+      "max_concurrent": 4
+    }
+  },
+  "runtime_profiles": {
+    "taskhub-coding": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-5",
+      "compression_mode": "runtime_managed",
+      "cli_binary": "/absolute/path/to/claude",
+      "credential_mode": "runtime_managed"
+    },
+    "taskhub-review": {
+      "provider": "claude",
+      "model": "claude-sonnet-4-5",
+      "compression_mode": "runtime_managed",
+      "cli_binary": "/absolute/path/to/claude",
+      "credential_mode": "runtime_managed"
+    }
+  },
+  "worker_capabilities": {
+    "local-docker": {
+      "worker_id": "local-docker",
+      "os": "linux",
+      "applications": [],
+      "gpu": "none",
+      "isolation_modes": [
+        "sandbox"
+      ],
+      "native": false,
+      "workspace_locality": "local",
+      "remote_connection": null,
+      "workspace_bindings": []
+    }
+  }
+}
