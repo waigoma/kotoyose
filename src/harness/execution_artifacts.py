@@ -11,6 +11,7 @@ from typing import Literal, Mapping
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .execution_contract import ContractModel
+from .artifact_media import validate_artifact_media_type
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -28,17 +29,9 @@ class ArtifactSpecEntry(ContractModel):
 
     name: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
     path: str = Field(min_length=1, max_length=4096)
-    media_type: Literal[
-        "text/plain",
-        "application/json",
-        "image/png",
-        "image/jpeg",
-        "image/gif",
-        "image/webp",
-        "application/zip",
-        "video/webm",
-        "application/octet-stream",
-    ]
+    media_type: str
+    _media_type = field_validator("media_type")(validate_artifact_media_type)
+
     required: bool = False
     max_bytes: int = Field(ge=1, le=MAX_ARTIFACT_BYTES)
 
