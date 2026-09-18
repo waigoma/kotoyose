@@ -30,7 +30,11 @@ class ArtifactSpecEntry(ContractModel):
     name: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
     path: str = Field(min_length=1, max_length=4096)
     media_type: str
-    _media_type = field_validator("media_type")(validate_artifact_media_type)
+
+    @field_validator("media_type")
+    @classmethod
+    def validate_media_type(cls, value: str) -> str:
+        return validate_artifact_media_type(value)
 
     required: bool = False
     max_bytes: int = Field(ge=1, le=MAX_ARTIFACT_BYTES)
