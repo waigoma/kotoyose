@@ -123,17 +123,28 @@ def test_spec_rejects_path_traversal_and_nonportable_path(path: str):
         _entry("artifact", path)
 
 
-def test_spec_rejects_duplicate_paths_and_unknown_media_type():
+def test_spec_rejects_duplicate_paths_and_malformed_media_type():
     with pytest.raises(ValidationError):
         _spec(_entry("one", "same.txt"), _entry("two", "same.txt"))
-    with pytest.raises(ValidationError):
-        ArtifactSpecEntry(
-            name="artifact",
-            path="a.txt",
-            media_type="text/html",
-            required=True,
-            max_bytes=10,
-        )
+
+    valid = ArtifactSpecEntry(
+        name="artifact",
+        path="a.txt",
+        media_type="text/html",
+        required=True,
+        max_bytes=10,
+    )
+    assert valid.media_type == "text/html"
+
+    for media_type in ("text/html; charset=utf-8", "text/plain\r\nX-Test: evil", "not-a-type"):
+        with pytest.raises(ValidationError):
+            ArtifactSpecEntry(
+                name="artifact",
+                path="a.txt",
+                media_type=media_type,
+                required=True,
+                max_bytes=10,
+            )
 
 
 def test_symlink_traversal_fifo_and_hardlink_are_errors(tmp_path: Path):
