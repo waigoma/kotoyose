@@ -18,7 +18,7 @@ dependencies = [
     "jsonschema>=4.26.0",
     "mcp==1.27.0",
     "cursor-sdk>=1.0.31",
-    "openai-codex==0.154.0",
+    "openai-codex==0.155.1",
 ]
 
 [project.optional-dependencies]
