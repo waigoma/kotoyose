@@ -94,7 +94,11 @@ async def stream_conversation_events(conversation_key: str, request: Request, af
     interaction = await get_interaction_for_conversation(conversation_key)
     # interaction が無いときは、Native 無効時と同じく空の stream を返す (最初の要求前に
     # 購読する legacy client を 501 にしない)。Native alias の会話だけ Attempt events へ誘導する。
-    if interaction is not None and uses_native_execution(request, interaction["model"]):
+    if (
+        interaction is not None
+        and getattr(request.app.state, "execution_service", None) is not None
+        and uses_native_execution(request, interaction.get("model") or "")
+    ):
         raise ExecutionError("unsupported_capability", "Use principal-scoped Native Attempt events", 501)
     if interaction is None:
         return StreamingResponse(iter(()), media_type="text/event-stream")
