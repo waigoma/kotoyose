@@ -2361,7 +2361,15 @@ async function selectInteractionDetail(id,historyMode){
     pane.appendChild(responseSection);
     if(it.error_message)pane.appendChild(makeDetailSection('ERROR',it.error_message));
     function formatMeta(detail){
+      let stored=detail.metadata||{};
+      if(typeof stored==='string'){
+        try{stored=JSON.parse(stored);}catch(e){stored={};}
+      }
       return 'request_id: '+detail.request_id+'\n'+
+        'source: '+(detail.source||'')+'\n'+
+        'provider: '+(detail.provider||'')+'\n'+
+        (stored.principal?'principal: '+stored.principal+'\n':'')+
+        (stored.cost_usd!=null?'cost_usd: '+stored.cost_usd+'\n':'')+
         'session_event: '+(detail.session_event||'')+'\n'+
         'streamed: '+detail.streamed+'\n'+
         'received_at: '+detail.received_at+'\n'+

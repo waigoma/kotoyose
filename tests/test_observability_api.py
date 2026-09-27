@@ -16,13 +16,14 @@ def _no_auth(monkeypatch):
 
 
 def test_get_interactions_returns_envelope():
-    fake_data = {"items": [{"id": 1, "model": "x"}], "total": 1, "limit": 50, "offset": 0}
+    fake_data = {"items": [{"id": 1, "model": "x", "source": "native-agent"}], "total": 1, "limit": 50, "offset": 0}
     with patch("harness.routes.observability.list_interactions", new=AsyncMock(return_value=fake_data)):
         res = client.get("/admin/interactions")
     assert res.status_code == 200
     body = res.json()
     assert body["total"] == 1
     assert body["items"][0]["id"] == 1
+    assert body["items"][0]["source"] == "native-agent"
 
 
 def test_get_interactions_passes_query_params():
@@ -34,13 +35,13 @@ def test_get_interactions_passes_query_params():
 
     with patch("harness.routes.observability.list_interactions", new=fake_list):
         res = client.get(
-            "/admin/interactions?limit=10&offset=20&model=harness-chat&source=discord&status=completed"
+            "/admin/interactions?limit=10&offset=20&model=grok-test&source=native-agent&status=completed"
         )
     assert res.status_code == 200
     assert captured["limit"] == 10
     assert captured["offset"] == 20
-    assert captured["model"] == "harness-chat"
-    assert captured["source"] == "discord"
+    assert captured["model"] == "grok-test"
+    assert captured["source"] == "native-agent"
     assert captured["status"] == "completed"
 
 

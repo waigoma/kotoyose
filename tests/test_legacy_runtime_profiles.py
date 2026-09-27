@@ -21,6 +21,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from harness import config as config_module
+from harness import db, agent_interactions, activity
+from harness.interactions import list_interactions
 from harness import legacy_agent
 from harness.capabilities import capability_manifest
 from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
@@ -437,7 +439,9 @@ async def legacy_store():
 
 
 @pytest.mark.parametrize("mode", ["success", "cancel", "deadline"])
-async def test_legacy_attempt_persists_output_usage_stop_and_workspace(legacy_config, legacy_store, tmp_path, mode):
+async def test_legacy_attempt_persists_output_usage_stop_and_workspace(legacy_config, legacy_store, tmp_path, mode, monkeypatch):
+    monkeypatch.setattr(db, "DATABASE_URL", os.environ["HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL"])
+    await db.init_db()
     config_module.get_config().models["grok"].cursor["test_mode"] = mode
     workspace = tmp_path / "candidate"
     template, request = _case(legacy_config, workspace)
@@ -505,5 +509,31 @@ async def test_legacy_attempt_persists_output_usage_stop_and_workspace(legacy_co
         events = await store.events("caller", attempt_id, 0, 100)
         assert any(item["type"] == "provider_started" for item in events)
         assert any(item["type"] == "provider_finished" for item in events)
+        await asyncio.gather(*list(agent_interactions._tasks))
+        await asyncio.gather(*list(activity._event_writer_tasks))
+        rows = await store.pool.fetch(
+            "SELECT * FROM harness.interactions WHERE request_id=$1",
+            f"native-agent:{attempt_id}:0",
+        )
+        assert len(rows) == 1
+        row = rows[0]
+        metadata = json.loads(row["metadata"])
+        assert row["conversation_key"] == f"attempt:{attempt_id}"
+        assert (row["source"], row["provider"], row["model"]) == ("native-agent", "cursor", "grok-test")
+        assert row["status"] == ("completed" if mode == "success" else "failed")
+        assert metadata["principal"] == "caller"
+        if mode == "success":
+            assert (row["tokens_in"], row["tokens_out"], metadata["cost_usd"]) == (7, 5, 0.25)
+            listed = await list_interactions(source="native-agent", model="grok-test", status="completed")
+            assert [item["id"] for item in listed["items"]] == [row["id"]]
+            assert listed["items"][0]["source"] == "native-agent"
+            kinds = await store.pool.fetch(
+                "SELECT kind FROM harness.interaction_events WHERE interaction_id=$1 ORDER BY seq", row["id"],
+            )
+            assert {event["kind"] for event in kinds} >= {"tool_use", "text"}
+        else:
+            assert ("timeout" if mode == "deadline" else mode) in row["error_message"]
     finally:
         await service.close()
+        await db._pool.close()
+        db._pool = None

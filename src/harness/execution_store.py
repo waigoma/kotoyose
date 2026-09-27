@@ -500,15 +500,17 @@ class ExecutionStore:
         artifact_manifest: Sequence[dict] = (),
         required_action: dict | None = None,
         provider_session_ref: str | None = None,
-    ) -> None:
+    ) -> tuple[str, str | None, str | None] | None:
         """Evidence 保存・停止確認・writer 解放・終端 event の部分確定を防ぐ。"""
         identity = await self.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
         if identity is not None:
             await self.client_tools.cancel_attempt(identity["principal"], attempt_id)
         async with self.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
-            if row is None or row["finished_at"] is not None:
-                return
+            if row is None:
+                return None
+            if row["finished_at"] is not None:
+                return row["status"], row["reason"], row["stop_confirmation"]
             await self.mcp_calls.cancel_in_transaction(conn, row['principal'], attempt_id)
             if row["status"] == "cancelling" and row["reason"] == "coordinator_restarted":
                 status, reason = "worker_lost", row["reason"]
@@ -552,6 +554,7 @@ class ExecutionStore:
                 "previous_workspace_ref": json.loads(row["request"])["workspace_ref"],
                 "workspace_ref": f"workspace:{row['workspace_id']}:{row['generation'] + (resolution == 'resolved')}",
             })
+            return status, reason, stop
 
     async def events(self, principal: str, attempt_id: str, after: int, limit: int) -> list[dict]:
         """Cursor より後の永続 event を順序付きで再送する。"""
