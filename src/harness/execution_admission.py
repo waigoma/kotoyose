@@ -17,7 +17,7 @@ from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
-    ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
+    ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     default_worker_capabilities,
     content_digest,
 )
@@ -29,6 +29,7 @@ from .remote_worker_contract import read_workspace_challenge
 from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
 from .mcp_resources import McpResourceResolver
 from .compression_contract import CompressionPolicy
+from .legacy_runtime import legacy_runtime_snapshot, validate_legacy_request
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -60,7 +61,7 @@ class ExecutionAdmission:
     """Ref 解決と実効設定を担当し、Task の意味や retry 要否を判断しない。"""
 
     def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str,
-                 profiles: dict[str, NativeRuntimeProfile] | None = None,
+                 profiles: dict[str, RuntimeProfile] | None = None,
                  worker_capabilities: dict[str, WorkerCapabilityConfig] | None = None,
                  mcp_servers: dict[str, ExternalMcpServerConfig] | None = None):
         self.store = store
@@ -74,6 +75,11 @@ class ExecutionAdmission:
 
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
+        profile = self.profiles.get(request.runtime_profile) if isinstance(request, AgentExecution) else None
+        legacy = profile is not None and profile.backend == "legacy"
+        # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
+        if legacy:
+            validate_legacy_request(request)
         required = ["native_execution", request.requirements.isolation, *request.requirements.capabilities]
         if isinstance(request, CommandExecution):
             required.append("command_execution")
@@ -95,6 +101,7 @@ class ExecutionAdmission:
         worker = self._select_worker(
             request.requirements.worker_requirements, grant.isolation,
             caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
+            legacy_agent=legacy,
         )
         remote_binding = None
         if worker.workspace_locality == "remote":
@@ -140,6 +147,9 @@ class ExecutionAdmission:
     async def resolve_resume(self, principal: str, policy: CallerPolicy, previous: dict,
                              request: ResumeRequest, support: ResumeSupport) -> dict:
         """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
+        profile = self.profiles.get(request.execution.runtime_profile) if isinstance(request.execution, AgentExecution) else None
+        if previous["snapshot"].get("backend") == "legacy" or (profile and profile.backend == "legacy"):
+            raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
         check_predecessor(previous)
         if previous["snapshot"].get("kind") != "agent" or request.execution.kind != "agent":
             raise unsafe("execution_kind_unsupported")
@@ -213,11 +223,13 @@ class ExecutionAdmission:
         *,
         caller_ref: str | None = None,
         workspace_path: Path | None = None,
+        legacy_agent: bool = False,
     ) -> WorkerCapabilityConfig:
         """管理者登録済み Worker の能力を exact match し、条件を弱めない。"""
         if requirements.native == "forbidden" and isolation == "native":
             raise ExecutionError("invalid_request", "Native requirement conflicts with native isolation", 400)
         candidates = [worker for worker in self.worker_capabilities.values() if isolation in worker.isolation_modes]
+        candidates = [worker for worker in candidates if (worker.worker_id == "local-legacy-agent") == legacy_agent]
         if requirements.workspace_locality != "any":
             candidates = [worker for worker in candidates if worker.workspace_locality == requirements.workspace_locality]
         if isolation == "native":
@@ -304,7 +316,9 @@ class ExecutionAdmission:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
             raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
-        if profile.compression_mode != 'runtime_managed':
+        if profile.backend == "legacy":
+            validate_legacy_request(request)
+        elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
         self._scope(grant, request.mcp_refs)
         if request.mcp_refs and not self.mcp_resolver.servers:
@@ -449,15 +463,23 @@ class ExecutionAdmission:
                 "content": skill.content, "source_revision": skill.source_revision,
                 "dependency_closure": list(resolved.closure),
             })
-        binary = profile.cli_binary.resolve(strict=True)
-        with binary.open("rb") as stream:
-            binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if profile.backend == "legacy":
+            try:
+                runtime = legacy_runtime_snapshot(profile.legacy_model)
+            except ValueError as exc:
+                raise ExecutionError("unsupported_capability", str(exc), 501) from exc
+        else:
+            binary = profile.cli_binary.resolve(strict=True)
+            with binary.open("rb") as stream:
+                binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            runtime = {
+                "backend": "native", "provider": profile.provider, "model": profile.model,
+                "cli_binary": str(binary), "cli_digest": binary_digest,
+                "sdk_version": version("claude-agent-sdk"),
+                "compression_policy": CompressionPolicy().model_dump(mode="json"),
+            }
         plan = {
-            "kind": "agent", "runtime_profile": request.runtime_profile, "provider": profile.provider,
-            "model": profile.model, "cli_binary": str(binary),
-            "cli_digest": binary_digest,
-            "sdk_version": version("claude-agent-sdk"),
-            'compression_policy': CompressionPolicy().model_dump(mode='json'),
+            "kind": "agent", "runtime_profile": request.runtime_profile, **runtime,
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
             "memory_snapshots": memory_snapshots,
             "tool_refs": [*request.tool_refs, *(item['tool_ref'] for item in mcp_tools)], "skills": skills,

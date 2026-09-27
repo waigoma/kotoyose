@@ -474,10 +474,11 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
     return float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else _DEFAULT_TIMEOUT_SECONDS
 
 
-def _normalize_usage(usage: TokenUsage | Any) -> dict[str, int] | None:
+def _normalize_usage(usage: TokenUsage | Any) -> dict[str, int | None] | None:
     if usage is None:
         return None
-    return {key: int(getattr(usage, key, 0)) for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "total_tokens")}
+    return {key: int(value) if (value := getattr(usage, key, None)) is not None else None
+            for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "total_tokens")}
 
 
 def _runtime_event_from_message(message: Any) -> RuntimeEvent | None:

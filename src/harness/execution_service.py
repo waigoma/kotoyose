@@ -34,6 +34,7 @@ from .process_identity import ProcessIdentity, stop_identified_process
 from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
 from .mcp_contract import McpBindingResource
+from .legacy_runtime import resolve_legacy_model
 
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
@@ -72,7 +73,9 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
-        self.manifest = capability_manifest()
+        self.manifest = capability_manifest(legacy_profiles=any(
+            profile.backend == "legacy" for profile in config.runtime_profiles.values()
+        ))
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
@@ -97,7 +100,7 @@ class ExecutionService:
                 status="supported",
                 reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
-        if config.runtime_profiles:
+        if any(profile.backend == "native" for profile in config.runtime_profiles.values()):
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
                 status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
             )
@@ -113,13 +116,15 @@ class ExecutionService:
         self.manifest.capabilities['workspace_checkpoints'] = CapabilitySupport(
             status='supported', reason='Stopped generations can capture explicit regular-file manifests and restore fresh workspaces; Session and Git control state are excluded.',
         )
-        if config.native_worker is not None:
+        if config.native_worker is not None and self.manifest.capabilities["native"].status != "supported":
             self.manifest.capabilities["native"] = CapabilitySupport(
                 status="supported",
                 reason="Explicit Linux host binaries with systemd cgroups and bubblewrap; workspace-only filesystem and no network.",
             )
         self.admission = ExecutionAdmission(
-            store, self.manifest, config.image_id, config.runtime_profiles, config.worker_capabilities,
+            store, self.manifest, config.image_id, config.runtime_profiles,
+            {key: capability for key, capability in config.worker_capabilities.items()
+             if key in self.workers or key == "local-legacy-agent" or capability.workspace_locality == "remote"},
             config.mcp_servers,
         )
         self.agent_executor = AgentExecutor(config, store, worker)
@@ -136,7 +141,11 @@ class ExecutionService:
     async def start(self) -> None:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
-        if self.config.runtime_profiles:
+        native_profiles = [profile for profile in self.config.runtime_profiles.values() if profile.backend == "native"]
+        for profile in self.config.runtime_profiles.values():
+            if profile.backend == "legacy":
+                resolve_legacy_model(profile.legacy_model)
+        if native_profiles:
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
                     f"Native Claude adapter requires the conformance-tested SDK {NATIVE_CLAUDE_SDK_VERSION}"
@@ -144,7 +153,7 @@ class ExecutionService:
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
             from .provider_jail import build_jail_command
-            for profile in self.config.runtime_profiles.values():
+            for profile in native_profiles:
                 build_jail_command(profile.cli_binary, [])
         local_ready = await asyncio.gather(*(
             worker.probe() for worker_id, worker in self.workers.items()
@@ -356,7 +365,7 @@ class ExecutionService:
         """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
         runtime = self.agent_executor.runtime
         support = ResumeSupport((), "adapter_unsupported")
-        if (self.config.runtime_profiles and isinstance(runtime, ResumeAdapter)
+        if (any(profile.backend == "native" for profile in self.config.runtime_profiles.values()) and isinstance(runtime, ResumeAdapter)
                 and any(worker.workspace_locality == "local" for worker in self.config.worker_capabilities.values())):
             support = runtime.resume_support()
         self.manifest.capabilities["safe_resume"] = safe_resume_capability(support.modes)
@@ -371,6 +380,9 @@ class ExecutionService:
             return prior["id"]
         if not self._accepting:
             raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
+        profile = self.config.runtime_profiles.get(getattr(request.execution, "runtime_profile", None))
+        if profile is not None and profile.backend == "legacy":
+            raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
         support = self.resume_support()
         if not support.modes:
             raise unsafe("adapter_unsupported")
@@ -492,7 +504,7 @@ class ExecutionService:
                 await self.store.finish(attempt_id, "cancelled", "cancelled_before_start", "confirmed", None, {})
                 return
             timeout, budget = snapshot["timeout"], snapshot["budget"]
-            worker = self._worker_for(snapshot)
+            worker = None if snapshot.get("backend") == "legacy" else self._worker_for(snapshot)
             if snapshot.get("worker_capabilities", {}).get("workspace_locality") == "remote":
                 capability = self.config.worker_capabilities[snapshot["worker_id"]]
                 binding = next(item for item in capability.workspace_bindings
@@ -598,7 +610,7 @@ class ExecutionService:
 
     async def _stop_attempt(self, attempt: dict) -> str:
         try:
-            worker = self._worker_for(attempt["snapshot"])
+            worker = None if attempt["snapshot"].get("backend") == "legacy" else self._worker_for(attempt["snapshot"])
         except ExecutionError:
             return "unconfirmed"
         if attempt["snapshot"]["kind"] == "command":
@@ -610,7 +622,11 @@ class ExecutionService:
             if operation["kind"] == "sandbox_command":
                 stop = await worker.stop(operation["id"], attempt["generation"], 5)
             elif operation["kind"] == "provider_process" and operation["result"]:
-                stop = await stop_identified_process(ProcessIdentity(**operation["result"]), 5)
+                if attempt["snapshot"].get("backend") == "legacy":
+                    from .legacy_agent import stop_recovered_group
+                    stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
+                else:
+                    stop = await stop_identified_process(ProcessIdentity(**operation["result"]), 5)
             else:
                 stop = "unconfirmed"
             confirmations.append(stop)
