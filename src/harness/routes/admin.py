@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ValidationError, field_validator
 
 from ..auth import require_basic_auth
@@ -53,7 +53,7 @@ def _save_config_or_422(config) -> None:
     """複数階層にまたがる config 不変条件の違反を 422 として返す。"""
     try:
         save_config(config)
-    except ValidationError as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -78,6 +78,8 @@ def _config_to_dict() -> dict[str, Any]:
 
     def preset_dict(preset) -> dict[str, Any]:
         return {
+            "execution": preset.execution,
+            "native": preset.native.model_dump(mode="json") if preset.native is not None else None,
             "provider": preset.provider,
             "model": preset.model,
             "runtime_ref": preset.runtime_ref,
@@ -155,7 +157,10 @@ def _config_to_dict() -> dict[str, Any]:
     ),
 )
 async def reload_config_endpoint():
-    cfg = reload_config()
+    try:
+        cfg = reload_config()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     model_ids = list(cfg.models.keys()) or ["harness-chat"]
     log.info("admin.config.reloaded", models=model_ids)
     return {
@@ -175,6 +180,31 @@ async def reload_config_endpoint():
 )
 async def show_config():
     return _config_to_dict()
+
+
+@router.get("/native/options", summary="Native alias の選択肢取得")
+async def native_options(request: Request):
+    """編集に必要な公開 policy 上限だけを返し、認証情報は投影しない。"""
+    service = getattr(request.app.state, "execution_service", None)
+    if service is None:
+        return {"enabled": False, "callers": [], "runtime_profiles": []}
+    config = service.config
+    return {
+        "enabled": True,
+        "callers": [
+            {
+                "name": name,
+                "runtime_profiles": policy.runtime_profiles,
+                "workspace_roots": [str(root) for root in policy.workspace_roots],
+                "max_seconds": policy.max_seconds,
+                "max_memory_bytes": policy.max_memory_bytes,
+                "max_pids": policy.max_pids,
+                "max_cpus": policy.max_cpus,
+            }
+            for name, policy in config.callers.items()
+        ],
+        "runtime_profiles": list(config.runtime_profiles),
+    }
 
 
 class UpdateSettingsRequest(BaseModel):

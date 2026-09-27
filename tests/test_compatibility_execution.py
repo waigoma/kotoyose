@@ -16,8 +16,8 @@ import pytest
 import pytest_asyncio
 
 from harness.app import app
-from harness.compatibility_config import CompatibilityConfig
 from harness.compatibility_execution import CompatibilityExecution
+from harness.config import HarnessConfig
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -98,7 +98,13 @@ async def native_chat(tmp_path, monkeypatch):
     runtime = ObservedRuntime()
     service.agent_executor.runtime = runtime
     await service.start()
-    compatibility_config = CompatibilityConfig.model_validate({"schema_version": "1", "callers": defaults})
+    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
+    alias_config = HarnessConfig(models={
+        alias: {"execution": "native", "native": {**profile, "callers": [principal]}}
+        for principal, profiles in defaults.items() for alias, profile in profiles.items()
+    })
+    monkeypatch.setattr("harness.config._config", alias_config)
+    compatibility_config = alias_config.compatibility_config
     adapter = CompatibilityExecution(service, compatibility_config)
     previous = getattr(app.state, "execution_service", None)
     previous_adapter = getattr(app.state, "compatibility_adapter", None)
@@ -203,14 +209,14 @@ async def test_lost_dispatch_receipt_and_concurrent_reconnect_start_only_once(na
 
 
 @pytest.mark.asyncio
-async def test_missing_compatibility_defaults_never_fall_back_to_legacy(native_chat, monkeypatch):
+async def test_yaml_native_alias_needs_no_compatibility_file(native_chat, monkeypatch):
     h = native_chat
     app.state.compatibility_adapter = None
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
     response = await h.client.post("/v1/chat/completions", json=request_body())
-    assert response.status_code == 501
+    assert response.status_code == 200, response.text
     h.legacy.assert_not_called()
-    assert await h.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await h.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
 
 
 @pytest.mark.asyncio
