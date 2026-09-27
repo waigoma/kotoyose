@@ -10,6 +10,7 @@ admin の保存はいずれも定義・preset の**全置換**である
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -102,6 +103,7 @@ def test_resource_definition_fields_are_all_collected(admin_js: str, model):
     assert _missing(body, model) == []
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node 未導入")
 def test_admin_url_state_parser_and_serializer():
     """URL helper を Node で直接動かし、prefix と特殊文字の往復を確認する。"""
     script = r"""
