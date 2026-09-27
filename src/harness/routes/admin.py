@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ValidationError, field_validator
 
 from ..auth import require_basic_auth
@@ -180,6 +180,31 @@ async def reload_config_endpoint():
 )
 async def show_config():
     return _config_to_dict()
+
+
+@router.get("/native/options", summary="Native alias の選択肢取得")
+async def native_options(request: Request):
+    """編集に必要な公開 policy 上限だけを返し、認証情報は投影しない。"""
+    service = getattr(request.app.state, "execution_service", None)
+    if service is None:
+        return {"enabled": False, "callers": [], "runtime_profiles": []}
+    config = service.config
+    return {
+        "enabled": True,
+        "callers": [
+            {
+                "name": name,
+                "runtime_profiles": policy.runtime_profiles,
+                "workspace_roots": [str(root) for root in policy.workspace_roots],
+                "max_seconds": policy.max_seconds,
+                "max_memory_bytes": policy.max_memory_bytes,
+                "max_pids": policy.max_pids,
+                "max_cpus": policy.max_cpus,
+            }
+            for name, policy in config.callers.items()
+        ],
+        "runtime_profiles": list(config.runtime_profiles),
+    }
 
 
 class UpdateSettingsRequest(BaseModel):

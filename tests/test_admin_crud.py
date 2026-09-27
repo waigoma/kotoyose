@@ -1,5 +1,6 @@
 """CRUD エンドポイントの統合テスト。"""
 import re
+from types import SimpleNamespace
 import yaml
 import pytest
 from fastapi.testclient import TestClient
@@ -65,6 +66,76 @@ def test_create_model(isolated_config):
     with open(isolated_config) as f:
         data = yaml.safe_load(f)
     assert "new-chat" in data["models"]
+
+
+def test_native_options_disabled(isolated_config, monkeypatch):
+    monkeypatch.setattr(app.state, "execution_service", None, raising=False)
+    response = client.get("/admin/native/options")
+    assert response.status_code == 200
+    assert response.json() == {"enabled": False, "callers": [], "runtime_profiles": []}
+
+
+def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch):
+    secret = "never-return-this-token-or-hash"
+    policy = SimpleNamespace(
+        token_env=secret,
+        token_hash=secret,
+        runtime_profiles=["claude-native"],
+        workspace_roots=[isolated_config.parent / "workspace"],
+        max_seconds=300,
+        max_memory_bytes=512 * 1024 * 1024,
+        max_pids=128,
+        max_cpus=2.0,
+    )
+    service = SimpleNamespace(config=SimpleNamespace(
+        callers={"reviewer": policy}, runtime_profiles={"claude-native": SimpleNamespace(credential_env=secret)}
+    ))
+    monkeypatch.setattr(app.state, "execution_service", service, raising=False)
+
+    response = client.get("/admin/native/options")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "enabled": True,
+        "callers": [{
+            "name": "reviewer", "runtime_profiles": ["claude-native"],
+            "workspace_roots": [str(isolated_config.parent / "workspace")],
+            "max_seconds": 300, "max_memory_bytes": 512 * 1024 * 1024,
+            "max_pids": 128, "max_cpus": 2.0,
+        }],
+        "runtime_profiles": ["claude-native"],
+    }
+    assert secret not in response.text
+
+
+def test_native_alias_admin_save_round_trip(isolated_config):
+    native = {
+        "callers": ["reviewer"], "runtime_profile": "claude-native",
+        "workspace_path": str(isolated_config.parent / "workspace"),
+        "caller_workspace_ref": "workspace:reviewer", "policy_ref": "policy:reviewer",
+        "policy_version": 2, "expires_at": "2030-01-01T12:00:00+09:00",
+        "instructions": "Review the change.", "accept_system_instructions": True,
+        "tool_refs": ["builtin:sandbox-exec@1"], "max_turns": 12,
+        "timeout": {"schema_version": "1", "kind": "timeout_policy",
+                    "soft_seconds": 120, "hard_seconds": 300, "grace_seconds": 10},
+        "memory_bytes": 512 * 1024 * 1024, "pids_limit": 128,
+        "cpus": 1.5, "output_limit_bytes": 1024 * 1024,
+    }
+    response = client.post("/admin/models", json={
+        "model_id": "native-review", "preset": {"execution": "native", "native": native}
+    })
+    assert response.status_code == 200, response.text
+    saved = client.get("/admin/config").json()["models"]["native-review"]
+    assert saved["execution"] == "native"
+    assert saved["native"] == native
+
+    response = client.put("/admin/models/native-review", json={
+        "execution": "legacy", "native": saved["native"]
+    })
+    assert response.status_code == 200, response.text
+    saved = client.get("/admin/config").json()["models"]["native-review"]
+    assert saved["execution"] == "legacy"
+    assert saved["native"] == native
 
 
 def test_settings_api_masks_secrets_and_updates_partially(isolated_config):

@@ -6,6 +6,9 @@
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML;}
 
 let cfg=null,cur=null,deny=[];
+let nativeOptions={enabled:false,callers:[],runtime_profiles:[]};
+let sessionViewState=null;
+let navigationGeneration=0;
 let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
 let antigravityDiagnosticsGeneration=0;
@@ -118,7 +121,7 @@ async function api(path,opts){
       if(e&&e.error&&e.error.message)msg=e.error.message;
       else if(e&&e.detail)msg=typeof e.detail==='string'?e.detail:JSON.stringify(e.detail);
     }catch(e2){}
-    throw new Error(msg);
+    const error=new Error(msg);error.status=r.status;throw error;
   }
   return r.json();
 }
@@ -131,8 +134,8 @@ function showErr(msg){
 
 async function loadConfig(){
   try{
-    const data=await Promise.all([api('/admin/config'),api('/admin/settings')]);
-    cfg=data[0];cfg.settings=data[1];
+    const data=await Promise.all([api('/admin/config'),api('/admin/settings'),api('/admin/native/options')]);
+    cfg=data[0];cfg.settings=data[1];nativeOptions=data[2];
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
   }catch(e){showErr(e.message);}
@@ -250,8 +253,67 @@ function renderResourceSidebar(type,listId,resources){
   });
 }
 
-function selectItem(type,id){
+// URL state: ?view=<resource>&id=<name>, ?view=<resource>&new=1,
+// ?view=defaults|settings|obs-recent|obs-sessions|obs-stats,
+// ?view=obs-recent&detail=<interaction>, ?view=obs-session&id=<conversation>&session=<runtime id>&provider=<provider>.
+// User actions push; refreshes and popstate restores render without adding history.
+const URL_RESOURCE_VIEWS=['model','runtime_model','skill','agent','mcp','prompt_file'];
+function parseViewState(search){
+  const params=new URLSearchParams(search),view=params.get('view')||'defaults';
+  if(URL_RESOURCE_VIEWS.includes(view))return {view:view,id:params.get('id')||'',isNew:params.get('new')==='1'};
+  if(['defaults','settings','obs-recent','obs-sessions','obs-stats'].includes(view))return {view:view,detail:view==='obs-recent'?params.get('detail')||'':''};
+  if(view==='obs-session')return {view:view,id:params.get('id')||'',session:params.get('session')||'',provider:params.get('provider')||''};
+  return null;
+}
+function serializeViewState(state,pathname,hash){
+  const params=new URLSearchParams();params.set('view',state.view);
+  if(state.isNew)params.set('new','1');else if(state.id)params.set('id',state.id);
+  if(state.detail)params.set('detail',state.detail);
+  if(state.session)params.set('session',state.session);
+  if(state.provider)params.set('provider',state.provider);
+  return pathname+'?'+params.toString()+hash;
+}
+function currentViewState(){
+  if(!cur)return {view:'defaults'};
+  if(cur.type==='new')return {view:'model',isNew:true};
+  if(URL_RESOURCE_VIEWS.includes(cur.type))return cur.id==='__new__'?{view:cur.type,isNew:true}:{view:cur.type,id:cur.id};
+  if(cur.type==='obs'){
+    if(sessionViewState)return Object.assign({view:'obs-session'},sessionViewState);
+    return {view:'obs-'+cur.id,detail:cur.id==='recent'?activeInteractionId:null};
+  }
+  return {view:cur.type};
+}
+function writeViewUrl(mode){
+  if(mode==='none')return;
+  const url=serializeViewState(currentViewState(),location.pathname,location.hash);
+  if(url===location.pathname+location.search+location.hash&&mode!=='replace')return;
+  history[mode==='replace'?'replaceState':'pushState'](null,'',url);
+}
+function restoreViewState(state,mode){
+  if(!state){selectItem('defaults','defaults','replace');return;}
+  if(URL_RESOURCE_VIEWS.includes(state.view)){
+    if(state.isNew){if(state.view==='model')handleNewModel(mode);else handleNewResource(state.view,mode);return;}
+    const collection=state.view==='model'?cfg.models:cfg[RESOURCE_CONFIG[state.view].collection];
+    if(!state.id||!collection||!Object.prototype.hasOwnProperty.call(collection,state.id)){selectItem('defaults','defaults','replace');return;}
+    selectItem(state.view,state.id,mode);return;
+  }
+  if(state.view==='defaults'||state.view==='settings'){selectItem(state.view,state.view,mode);return;}
+  if(state.view==='obs-session'){
+    if(!state.id){selectItem('defaults','defaults','replace');return;}
+    openSessionView(state.id,state.session||null,state.provider||null,mode);return;
+  }
+  if(['obs-recent','obs-sessions','obs-stats'].includes(state.view)){
+    showObs(state.view.slice(4),mode);
+    if(state.view==='obs-recent'&&state.detail)selectInteractionDetail(state.detail,mode==='replace'?'replace':'none');
+    return;
+  }
+  selectItem('defaults','defaults','replace');
+}
+
+function selectItem(type,id,historyMode){
+  navigationGeneration++;
   stopObsPoll();
+  closeDrawer(false);sessionViewState=null;
   cur={type:type,id:id};
   // 選択項目が閉じたセクション内にある場合は自動で開く (明示的なユーザー操作のときのみ)
   const sectionKey=TYPE_TO_SIDEBAR_SECTION[type];
@@ -266,6 +328,7 @@ function selectItem(type,id){
     renderForm(type,id,p,false);
   }
   renderSidebar();
+  writeViewUrl(historyMode||'push');
 }
 
 function renderSettingsForm(){
@@ -300,15 +363,17 @@ async function handleSettingsSave(){
   const payload={};
   ['cursor_api_key','anthropic_auth_token'].forEach(function(field){const input=document.getElementById('setting-'+field);if(input.dataset.clear==='true')payload[field]='';else if(input.value)payload[field]=input.value;});
   const base=document.getElementById('setting-anthropic_base_url');if(base.value!==(cfg.settings.anthropic_base_url||''))payload.anthropic_base_url=base.value;
-  try{await api('/admin/settings',{method:'PUT',body:JSON.stringify(payload)});await loadConfig();clearDirty();selectItem('settings','settings');}catch(e){showErr(e.message);}
+  try{await api('/admin/settings',{method:'PUT',body:JSON.stringify(payload)});await loadConfig();clearDirty();selectItem('settings','settings','none');}catch(e){showErr(e.message);}
 }
 
-function handleNewResource(type){
+function handleNewResource(type,historyMode){
   if(!confirmDiscardChanges())return;
+  navigationGeneration++;
   cur={type:type,id:'__new__'};
   const blank=type==='skill'?{description:'',plugin:'',skill:'',fallback_prompt:null}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
   renderResourceForm(type,'',blank,true);
   renderSidebar();
+  writeViewUrl(historyMode||'push');
 }
 
 function promptDefaultPath(name){
@@ -350,6 +415,7 @@ function handleResourceClone(type){
   if(name)name.value=newName;
   renderSidebar();
   markDirty();
+  writeViewUrl('push');
 }
 
 function renderResourceForm(type,id,resource,isNew){
@@ -473,11 +539,13 @@ async function loadPromptContent(name){
   }
 }
 
-function handleNewModel(){
+function handleNewModel(historyMode){
   if(!confirmDiscardChanges())return;
+  navigationGeneration++;
   cur={type:'new',id:'__new__'};
   renderForm('model','',{provider:'claude',model:null,bare:true,codex_home:null,cwd:'~/harness-workspace',cwd_allowed_roots:null,deny:[],mcp_servers:{},memory_enabled:false,memory_force:false,memory_source:null,memory_channel:null,memory_sender:null,fixed_conversation_key:null,thinking:null,thinking_budget_tokens:null,effort:null,allow_cwd_override:false,setting_sources:null,plugins:[],skills:null,agents:{},codex:{},cursor:{},gemini:{},antigravity:{}},true);
   renderSidebar();
+  writeViewUrl(historyMode||'push');
 }
 
 function handleClone(){
@@ -496,6 +564,130 @@ function handleClone(){
   if(keyEl)keyEl.value=newKey;
   renderSidebar();
   markDirty();
+  writeViewUrl('push');
+}
+
+const NATIVE_MIB=1024*1024;
+const NATIVE_KIB=1024;
+function nativeLocalDateTime(value){
+  if(!value)return '';
+  const date=new Date(value);
+  if(Number.isNaN(date.getTime()))return '';
+  const pad=function(n){return String(n).padStart(2,'0');};
+  return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+'T'+pad(date.getHours())+':'+pad(date.getMinutes())+':'+pad(date.getSeconds());
+}
+function nativeDateWithOffset(value){
+  if(!value)return '';
+  const date=new Date(value);
+  if(Number.isNaN(date.getTime()))return value;
+  const minutes=-date.getTimezoneOffset(),abs=Math.abs(minutes),pad=function(n){return String(n).padStart(2,'0');};
+  return value+(minutes>=0?'+':'-')+pad(Math.floor(abs/60))+':'+pad(abs%60);
+}
+function nativeCallers(){
+  return ((document.getElementById('native-callers')||{}).value||'').split(',').map(function(s){return s.trim();}).filter(Boolean);
+}
+function updateNativeHints(){
+  const expiry=document.getElementById('native-expiry'),status=document.getElementById('native-expiry-status');
+  if(!expiry||!status)return;
+  const expiryDate=new Date(expiry.value),days=Math.ceil((expiryDate.getTime()-Date.now())/86400000);
+  const expired=Number.isFinite(days)&&expiryDate.getTime()<=Date.now();
+  status.classList.toggle('native-warning',!!expiry.value&&Number.isFinite(days)&&(days<14||expired));
+  status.textContent=!expiry.value?'有効期限を指定してください':!Number.isFinite(days)?'日時を確認してください':expired?'期限切れ ('+Math.ceil((Date.now()-expiryDate.getTime())/86400000)+' 日経過)':days<14?'⚠ 残り '+days+' 日':'残り '+days+' 日';
+  const hint=document.getElementById('native-policy-hints');
+  if(!nativeOptions.enabled){if(hint)hint.textContent='';return;}
+  const warnings=[];
+  const names=nativeCallers();
+  const selected=names.map(function(name){return nativeOptions.callers.find(function(c){return c.name===name;});}).filter(Boolean);
+  if(names.length!==selected.length)warnings.push('未登録の Caller が含まれています');
+  const value=function(id){return Number((document.getElementById(id)||{}).value);};
+  if(selected.length){
+    [['native-hard-seconds','max_seconds',1,'hard_seconds'],['native-memory-mib','max_memory_bytes',NATIVE_MIB,'memory_bytes'],['native-pids','max_pids',1,'pids_limit'],['native-cpus','max_cpus',1,'cpus']].forEach(function(spec){
+      const limit=value(spec[0])*spec[2];
+      if(Number.isFinite(limit)&&selected.every(function(c){return limit>c[spec[1]];}))warnings.push(spec[3]+' が選択 Caller の上限を超えています');
+    });
+    const path=((document.getElementById('native-workspace-path')||{}).value||'').trim().replace(/\/$/,'');
+    if(path&&selected.some(function(c){return !c.workspace_roots.some(function(root){root=root.replace(/\/$/,'');return path===root||path.startsWith(root+'/');});}))warnings.push('workspace_path が一部の Caller の workspace_roots 外です');
+    const profile=((document.getElementById('native-runtime-profile')||{}).value||'').trim();
+    if(profile&&selected.every(function(c){return !c.runtime_profiles.includes(profile);}))warnings.push('runtime_profile が選択 Caller に許可されていません');
+  }
+  if(hint)hint.textContent=warnings.length?'⚠ '+warnings.join(' / '):'';
+}
+function renderNativeSettings(grid,p){
+  const native=p.native||{},timeout=native.timeout||{};
+  grid.appendChild(mkSection('実行方式'));
+  const mode=mkBlock(true);mode.appendChild(mkLabel('実行方式'));
+  const buttons=document.createElement('div');buttons.className='toggle-group';
+  [['legacy','従来'],['native','Native']].forEach(function(item){
+    const button=document.createElement('button');button.type='button';button.id='execution-'+item[0];button.className='tbtn'+((p.execution||'legacy')===item[0]?' active':'');button.textContent=item[1];
+    if(item[0]==='native'&&!nativeOptions.enabled&&(p.execution||'legacy')!=='native')button.disabled=true;
+    button.addEventListener('click',function(){
+      buttons.querySelectorAll('.tbtn').forEach(function(el){el.classList.toggle('active',el===button);});
+      section.classList.toggle('hidden',item[0]!=='native'&&nativeOptions.enabled);markDirty();
+    });buttons.appendChild(button);
+  });
+  mode.appendChild(buttons);grid.appendChild(mode);
+  const section=document.createElement('div');section.id='native-settings';section.className='native-settings'+((p.execution||'legacy')==='native'||!nativeOptions.enabled?'':' hidden');
+  section.appendChild(mkSection('Native 設定'));
+  if(!nativeOptions.enabled){const note=mkHelp('Native 実行はサーバーで無効です。設定値は保持されます。');note.className+=' full';section.appendChild(note);}
+  function field(label,id,value,opts){
+    const block=mkBlock(!!(opts&&opts.full));block.appendChild(mkLabel(label));
+    const input=document.createElement(opts&&opts.textarea?'textarea':'input');input.className='field-input';input.id=id;
+    if(input.tagName==='INPUT'){input.type=opts&&opts.type||'text';if(opts&&opts.step)input.step=opts.step;if(opts&&opts.min)input.min=opts.min;}
+    input.value=value==null?'':value;
+    if(!nativeOptions.enabled)input.disabled=true;
+    input.addEventListener('input',function(){section.dataset.touched='true';updateNativeHints();});input.addEventListener('change',updateNativeHints);
+    block.appendChild(input);section.appendChild(block);return {block:block,input:input};
+  }
+  const caller=field('CALLERS (カンマ区切り)','native-callers',(native.callers||[]).join(', '));
+  const callerChoices=document.createElement('datalist');callerChoices.id='native-caller-choices';
+  nativeOptions.callers.forEach(function(c){const option=document.createElement('option');option.value=c.name;callerChoices.appendChild(option);});
+  caller.input.setAttribute('list',callerChoices.id);caller.block.appendChild(callerChoices);
+  const callerChips=document.createElement('div');callerChips.className='tp-chips';
+  nativeOptions.callers.forEach(function(c){const chip=document.createElement('button');chip.type='button';chip.className='tp-chip';chip.textContent=c.name;chip.disabled=!nativeOptions.enabled;chip.addEventListener('click',function(){const selected=nativeCallers(),index=selected.indexOf(c.name);if(index>=0)selected.splice(index,1);else selected.push(c.name);caller.input.value=selected.join(', ');section.dataset.touched='true';markDirty();updateNativeHints();});callerChips.appendChild(chip);});
+  caller.block.appendChild(callerChips);
+  const profile=field('RUNTIME PROFILE','native-runtime-profile',native.runtime_profile||'');
+  const profileChoices=document.createElement('datalist');profileChoices.id='native-profile-choices';
+  nativeOptions.runtime_profiles.forEach(function(name){const option=document.createElement('option');option.value=name;profileChoices.appendChild(option);});
+  profile.input.setAttribute('list',profileChoices.id);profile.block.appendChild(profileChoices);
+  const workspace=field('WORKSPACE PATH (絶対パス)','native-workspace-path',native.workspace_path||'',{full:true});
+  const browse=document.createElement('button');browse.type='button';browse.className='add-btn';browse.textContent='📂';browse.title='サーバー上の作業ディレクトリを選択';browse.disabled=!nativeOptions.enabled;
+  browse.addEventListener('click',function(){openDirectoryBrowser(function(path){workspace.input.value=path;markDirty();updateNativeHints();});});workspace.block.appendChild(browse);
+  field('CALLER WORKSPACE REF','native-caller-workspace-ref',native.caller_workspace_ref||'');
+  field('POLICY REF','native-policy-ref',native.policy_ref||'');
+  field('POLICY VERSION','native-policy-version',native.policy_version??1,{type:'number',min:'1'});
+  const expiry=field('EXPIRES AT (ローカル時刻)','native-expiry',nativeLocalDateTime(native.expires_at),{type:'datetime-local'});
+  const expiryStatus=mkHelp('');expiryStatus.id='native-expiry-status';expiryStatus.className+=' native-expiry-chip';expiry.block.appendChild(expiryStatus);
+  field('INSTRUCTIONS','native-instructions',native.instructions||'',{textarea:true,full:true});
+  const accept=mkBlock(false);accept.appendChild(mkLabel('SYSTEM INSTRUCTIONS'));
+  const acceptButtons=document.createElement('div');acceptButtons.className='toggle-group';
+  [['on','ON',true],['off','OFF',false]].forEach(function(item){const button=document.createElement('button');button.type='button';button.id='native-accept-'+item[0];button.className='tbtn'+(!!native.accept_system_instructions===item[2]?' active':'');button.textContent=item[1];button.disabled=!nativeOptions.enabled;button.addEventListener('click',function(){acceptButtons.querySelectorAll('.tbtn').forEach(function(el){el.classList.toggle('active',el===button);});section.dataset.touched='true';markDirty();});acceptButtons.appendChild(button);});
+  accept.appendChild(acceptButtons);section.appendChild(accept);
+  const tool=mkBlock(false);tool.appendChild(mkLabel('TOOL REFS'));
+  const toolLabel=document.createElement('label');const toolCheckbox=document.createElement('input');toolCheckbox.type='checkbox';toolCheckbox.id='native-sandbox-tool';toolCheckbox.checked=(native.tool_refs||[]).includes('builtin:sandbox-exec@1');toolCheckbox.disabled=!nativeOptions.enabled;toolCheckbox.addEventListener('change',function(){section.dataset.touched='true';});toolLabel.appendChild(toolCheckbox);toolLabel.appendChild(document.createTextNode(' builtin:sandbox-exec@1'));tool.appendChild(toolLabel);section.appendChild(tool);
+  field('MAX TURNS','native-max-turns',native.max_turns??10,{type:'number',min:'1'});
+  field('TIMEOUT SOFT (秒)','native-soft-seconds',timeout.soft_seconds??120,{type:'number',min:'0',step:'any'});
+  field('TIMEOUT HARD (秒)','native-hard-seconds',timeout.hard_seconds??300,{type:'number',min:'0',step:'any'});
+  field('TIMEOUT GRACE (秒)','native-grace-seconds',timeout.grace_seconds??10,{type:'number',min:'0',step:'any'});
+  field('MEMORY (MiB)','native-memory-mib',native.memory_bytes==null?512:native.memory_bytes/NATIVE_MIB,{type:'number',min:'16',step:'any'});
+  field('PIDS LIMIT','native-pids',native.pids_limit??128,{type:'number',min:'1'});
+  field('CPUS','native-cpus',native.cpus??1,{type:'number',min:'0',step:'any'});
+  field('OUTPUT LIMIT (KiB)','native-output-kib',native.output_limit_bytes==null?1024:native.output_limit_bytes/NATIVE_KIB,{type:'number',min:'1',step:'any'});
+  const hints=mkHelp('');hints.id='native-policy-hints';hints.className+=' full native-warning';section.appendChild(hints);
+  grid.appendChild(section);
+}
+function collectNativeSettings(){
+  const get=function(id){return document.getElementById(id).value.trim();};
+  return {
+    callers:nativeCallers(),runtime_profile:get('native-runtime-profile'),workspace_path:get('native-workspace-path'),
+    caller_workspace_ref:get('native-caller-workspace-ref'),policy_ref:get('native-policy-ref'),policy_version:Number(get('native-policy-version')),
+    expires_at:nativeDateWithOffset(get('native-expiry')),instructions:document.getElementById('native-instructions').value,
+    accept_system_instructions:document.getElementById('native-accept-on').classList.contains('active'),
+    tool_refs:document.getElementById('native-sandbox-tool').checked?['builtin:sandbox-exec@1']:[],
+    max_turns:Number(get('native-max-turns')),
+    timeout:{schema_version:'1',kind:'timeout_policy',soft_seconds:Number(get('native-soft-seconds')),hard_seconds:Number(get('native-hard-seconds')),grace_seconds:Number(get('native-grace-seconds'))},
+    memory_bytes:Math.round(Number(get('native-memory-mib'))*NATIVE_MIB),pids_limit:Number(get('native-pids')),
+    cpus:Number(get('native-cpus')),output_limit_bytes:Math.round(Number(get('native-output-kib'))*NATIVE_KIB),
+  };
 }
 
 function renderForm(type,id,p,isNew){
@@ -564,6 +756,8 @@ function renderForm(type,id,p,isNew){
 
   const grid=document.createElement('div');
   grid.className='fields-grid model-fields-grid';
+
+  if(!isDef)renderNativeSettings(grid,p);
 
   // Provider を先に確定すると、後続の候補と設定項目を runtime に合わせて絞り込める。
   grid.appendChild(mkSection('Provider & Model'));
@@ -1090,6 +1284,7 @@ function renderForm(type,id,p,isNew){
   panel.appendChild(grid);
 
   // DOM 接続後に FORCE の初期 disabled 状態を設定
+  updateNativeHints();
   applyForceDisabled(!!p.memory_enabled);
   applyThinkingBudgetVisibility();
 
@@ -1104,6 +1299,7 @@ function renderForm(type,id,p,isNew){
   autoResizeTextarea(document.getElementById('f-cursor-model-params-json'));
   autoResizeTextarea(document.getElementById('f-gemini-config'));
   autoResizeTextarea(document.getElementById('f-antigravity-config'));
+  autoResizeTextarea(document.getElementById('native-instructions'));
   clearDirty();
   applyRuntimeRefSelection(false);
 }
@@ -1666,7 +1862,12 @@ function collectPreset(){
   // codex.model_provider の合成に既存 preset の object 定義 (wire_api 明示や http_headers 等、
   // API 経由でのみ設定された未知キー) を参照するため、preset 本体より先に解決しておく。
   const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
+  const nativeSection=document.getElementById('native-settings');
+  const execution=nativeSection?(document.getElementById('execution-native').classList.contains('active')?'native':'legacy'):(existing&&existing.execution)||'legacy';
+  const native=nativeSection&&(execution==='native'||(existing&&existing.native)||nativeSection.dataset.touched==='true')?collectNativeSettings():(existing&&existing.native)||null;
   const preset={
+    execution:execution,
+    native:native,
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
     runtime_ref:((document.getElementById('f-runtime-ref')||{}).value||'').trim()||null,
@@ -1736,7 +1937,7 @@ function collectPreset(){
     // (制限なし) へ黙って緩む。tests/test_admin_ui_field_parity.py が
     // ModelPreset の全 field を「収集する or ここで保持する」のどちらかに
     // 収まっているか検査するので、field を足したらどちらかへ入れること。
-    ['execution','native','timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation'].forEach(function(key){
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
@@ -1780,6 +1981,7 @@ async function handleSave(){
     }
     if(shouldClear)clearDirty();
     renderSidebar();
+    if(shouldClear)writeViewUrl('replace');
   }catch(e){showErr(e.message);}
 }
 
@@ -1858,6 +2060,7 @@ async function handleResourceSave(type){
         loadPromptContent(sourceId);
       }
     }else if(stillCurrent&&type!=='prompt_file')clearDirty();renderSidebar();
+    if(stillCurrent)writeViewUrl('replace');
   }catch(e){showErr(e.message);}
 }
 
@@ -1894,7 +2097,7 @@ async function handleResourceDelete(type){
   try{
     await api(resourceBase(type)+'/'+encodeURIComponent(sourceId),{method:'DELETE'});
     const resources=cfg[RESOURCE_CONFIG[type].collection];delete resources[sourceId];
-    if(isCurrentItem(type,sourceId)){cur=null;clearDirty();const panel=document.getElementById('panel');while(panel.firstChild)panel.removeChild(panel.firstChild);const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';panel.appendChild(ph);}
+    if(isCurrentItem(type,sourceId)){clearDirty();selectItem('defaults','defaults','replace');}
     renderSidebar();
   }catch(e){showErr(e.message);}
 }
@@ -1906,12 +2109,8 @@ async function handleDelete(){
     await api('/admin/models/'+encodeURIComponent(sourceId),{method:'DELETE'});
     delete cfg.models[sourceId];
     if(!isCurrentItem('model',sourceId)){renderSidebar();return;}
-    cur=null;
-    const panel=document.getElementById('panel');
-    while(panel.firstChild)panel.removeChild(panel.firstChild);
-    const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';
-    panel.appendChild(ph);
     clearDirty();
+    selectItem('defaults','defaults','replace');
     renderSidebar();
   }catch(e){showErr(e.message);}
 }
@@ -1919,14 +2118,9 @@ async function handleDelete(){
 function handleCancel(){
   clearDirty();
   if(cur&&cur.type!=='new'&&cur.id!=='__new__'){
-    selectItem(cur.type,cur.id);
+    selectItem(cur.type,cur.id,'none');
   }else{
-    cur=null;
-    const panel=document.getElementById('panel');
-    while(panel.firstChild)panel.removeChild(panel.firstChild);
-    const ph=document.createElement('div');ph.className='placeholder';ph.textContent='← 左から項目を選んでください';
-    panel.appendChild(ph);
-    renderSidebar();
+    selectItem('defaults','defaults','replace');
   }
 }
 
@@ -1936,7 +2130,7 @@ async function handleReload(){
     await api('/admin/reload',{method:'POST'});
     document.getElementById('last-reload').textContent='\u25CF 最終 reload: '+new Date().toLocaleString('ja-JP');
     await loadConfig();
-    if(cur&&cur.type!=='new'&&cur.id!=='__new__')selectItem(cur.type,cur.id);
+    if(cur&&cur.type!=='new'&&cur.id!=='__new__')selectItem(cur.type,cur.id,'none');
     clearDirty();
   }catch(e){showErr(e.message);}
 }
@@ -2039,7 +2233,7 @@ async function loadInteractions(){
   const url='/admin/interactions?limit=50';
   try{
     const data=await api(url);
-    renderInteractions(data.items||[]);
+    if(cur&&cur.type==='obs'&&cur.id==='recent')renderInteractions(data.items||[]);
   }catch(e){showErr(e.message);}
 }
 
@@ -2129,15 +2323,17 @@ function makeDetailSection(label,content){
   sec.appendChild(lbl);sec.appendChild(c);return sec;
 }
 
-async function selectInteractionDetail(id){
+async function selectInteractionDetail(id,historyMode){
   stopInteractionEvents();
   activeInteractionId=id;
+  writeViewUrl(historyMode||'push');
   try{
     const results=await Promise.all([
       api('/admin/interactions/'+id),
       api('/admin/interactions/'+id+'/events')
     ]);
     const it=results[0];
+    if(activeInteractionId!==id)return;
     const initialEvents=results[1].items||[];
     const body=document.getElementById('obs-drawer-body');
     const titleEl=document.getElementById('obs-drawer-title');
@@ -2280,20 +2476,28 @@ async function selectInteractionDetail(id){
     if(it.status==='in_progress'){
       subscribeInteractionEvents();
     }
-  }catch(e){showErr(e.message);}
+  }catch(e){
+    if(activeInteractionId===id){
+      if(e.status===404)selectItem('defaults','defaults','replace');
+      else{closeDrawer(false);writeViewUrl('replace');}
+    }
+    showErr(e.message);
+  }
 }
 
-function closeDrawer(){
+function closeDrawer(updateUrl){
+  const wasOpen=!!activeInteractionId;
   stopInteractionEvents();
   activeInteractionId=null;
   document.getElementById('obs-drawer-overlay').classList.remove('open');
   document.getElementById('obs-drawer').classList.remove('open');
+  if(updateUrl!==false&&wasOpen)writeViewUrl('push');
 }
 
 async function loadSessions(){
   try{
     const data=await api('/admin/sessions?limit=50');
-    renderSessions(data.items||[]);
+    if(cur&&cur.type==='obs'&&cur.id==='sessions'&&!sessionViewState)renderSessions(data.items||[]);
   }catch(e){showErr(e.message);}
 }
 
@@ -2417,13 +2621,18 @@ async function handleDeleteSession(key,sessionId,provider){
   }catch(e){showErr(e.message);}
 }
 
-async function openSessionView(key,sessionId,provider){
+async function openSessionView(key,sessionId,provider,historyMode){
+  const generation=++navigationGeneration;
   stopObsPoll();
   try{
     let url='/admin/sessions/'+encodeURIComponent(key);
     if(sessionId)url+='?runtime_session_id='+encodeURIComponent(sessionId);
     if(provider)url+=(sessionId?'&':'?')+'provider='+encodeURIComponent(provider);
     const data=await api(url);
+    if(generation!==navigationGeneration)return;
+    closeDrawer(false);cur={type:'obs',id:'sessions'};
+    sessionViewState={id:key,session:sessionId||'',provider:provider||''};
+    renderSidebar();writeViewUrl(historyMode||'push');
     const panel=document.getElementById('panel');
     while(panel.firstChild)panel.removeChild(panel.firstChild);
 
@@ -2436,11 +2645,7 @@ async function openSessionView(key,sessionId,provider){
 
     const back=document.createElement('button');
     back.className='btn btn-cancel';back.textContent='← Sessions';
-    back.addEventListener('click',function(){
-      cur={type:'obs',id:'sessions'};
-      clearActive();document.getElementById('obs-sessions').classList.add('active');
-      loadSessions();
-    });
+    back.addEventListener('click',function(){showObs('sessions');});
     header.appendChild(back);panel.appendChild(header);
 
     (data.turns||[]).forEach(function(t){
@@ -2472,22 +2677,24 @@ async function openSessionView(key,sessionId,provider){
 
       panel.appendChild(asstBlk);
     });
-  }catch(e){showErr(e.message);}
+  }catch(e){if(generation===navigationGeneration){showErr(e.message);selectItem('defaults','defaults','replace');}}
 }
 
-document.getElementById('obs-sessions').addEventListener('click',function(){
-  if(!confirmDiscardChanges())return;
-  clearActive();this.classList.add('active');cur={type:'obs',id:'sessions'};
+function showObs(view,historyMode){
+  navigationGeneration++;
   stopObsPoll();
-  closeDrawer();
-  loadSessions();
-  obsPollHandle=setInterval(loadSessions,5000);
-});
+  closeDrawer(false);sessionViewState=null;
+  cur={type:'obs',id:view};renderSidebar();writeViewUrl(historyMode||'push');
+  if(view==='sessions'){loadSessions();obsPollHandle=setInterval(loadSessions,5000);}
+  else if(view==='stats'){loadStats();obsPollHandle=setInterval(loadStats,10000);}
+  else{loadInteractions();obsPollHandle=setInterval(loadInteractions,5000);}
+}
+document.getElementById('obs-sessions').addEventListener('click',function(){if(confirmDiscardChanges())showObs('sessions');});
 
 async function loadStats(){
   try{
     const s=await api('/admin/stats');
-    renderStats(s);
+    if(cur&&cur.type==='obs'&&cur.id==='stats')renderStats(s);
   }catch(e){showErr(e.message);}
 }
 
@@ -2542,26 +2749,12 @@ function renderStats(s){
   panel.appendChild(grid);
 }
 
-document.getElementById('obs-stats').addEventListener('click',function(){
-  if(!confirmDiscardChanges())return;
-  clearActive();this.classList.add('active');cur={type:'obs',id:'stats'};
-  stopObsPoll();
-  closeDrawer();
-  loadStats();
-  obsPollHandle=setInterval(loadStats,10000);
-});
+document.getElementById('obs-stats').addEventListener('click',function(){if(confirmDiscardChanges())showObs('stats');});
 
 document.getElementById('obs-drawer-close').addEventListener('click',closeDrawer);
 document.getElementById('obs-drawer-overlay').addEventListener('click',closeDrawer);
 
-document.getElementById('obs-recent').addEventListener('click',function(){
-  if(!confirmDiscardChanges())return;
-  clearActive();this.classList.add('active');cur={type:'obs',id:'recent'};
-  stopObsPoll();
-  closeDrawer();
-  loadInteractions();
-  obsPollHandle=setInterval(loadInteractions,5000);
-});
+document.getElementById('obs-recent').addEventListener('click',function(){if(confirmDiscardChanges())showObs('recent');});
 
 // パネルへの入力で dirty フラグを立てる (フォーム表示中のみ反応)
 const _panelEl=document.getElementById('panel');
@@ -2576,5 +2769,9 @@ window.addEventListener('beforeunload',function(e){
   if(hasUnsavedChanges()){e.preventDefault();e.returnValue='';}
 });
 
-loadConfig();
+window.addEventListener('popstate',function(){
+  if(!confirmDiscardChanges()){writeViewUrl('push');return;}
+  restoreViewState(parseViewState(location.search),'none');
+});
+loadConfig().then(function(){if(cfg)restoreViewState(parseViewState(location.search),'replace');});
 })();

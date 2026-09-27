@@ -10,6 +10,7 @@ admin の保存はいずれも定義・preset の**全置換**である
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -99,3 +100,25 @@ def test_resource_definition_fields_are_all_collected(admin_js: str, model):
     """個別リソースタブの収集漏れ = タブで保存するとその値が消える。"""
     body = _function_body(admin_js, "handleResourceSave")
     assert _missing(body, model) == []
+
+
+def test_admin_url_state_parser_and_serializer():
+    """URL helper を Node で直接動かし、prefix と特殊文字の往復を確認する。"""
+    script = r"""
+const fs=require('fs'),assert=require('assert');
+const source=fs.readFileSync(process.argv[1],'utf8');
+const start=source.indexOf('const URL_RESOURCE_VIEWS=');
+const end=source.indexOf('function currentViewState()',start);
+assert(start>=0&&end>start);
+const helpers=Function(source.slice(start,end)+';return {parseViewState,serializeViewState};')();
+const url=helpers.serializeViewState({view:'model',id:'secretary/chat 空'},'/prefix/admin/ui','#part');
+assert.strictEqual(url,'/prefix/admin/ui?view=model&id=secretary%2Fchat+%E7%A9%BA#part');
+assert.deepStrictEqual(helpers.parseViewState(new URL(url,'https://example.test').search),
+  {view:'model',id:'secretary/chat 空',isNew:false});
+assert.deepStrictEqual(helpers.parseViewState('?view=obs-recent&detail=request-1'),
+  {view:'obs-recent',detail:'request-1'});
+assert.deepStrictEqual(helpers.parseViewState('?view=runtime_model&new=1'),
+  {view:'runtime_model',id:'',isNew:true});
+assert.strictEqual(helpers.parseViewState('?view=unknown'),null);
+"""
+    subprocess.run(["node", "-e", script, str(ADMIN_JS)], check=True, capture_output=True, text=True)
