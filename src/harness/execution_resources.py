@@ -347,6 +347,7 @@ class CallerPolicy(ContractModel):
 class NativeRuntimeProfile(ContractModel):
     """隔離 adapter が解釈する固定 profile。Caller domain は内容を解釈しない。"""
 
+    backend: Literal["native"] = "native"
     provider: Literal["claude"]
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
@@ -365,6 +366,22 @@ class NativeRuntimeProfile(ContractModel):
         if self.credential_mode == "runtime_managed" and self.credential_env is not None:
             raise ValueError("runtime_managed mode cannot override credential environment")
         return self
+
+
+class LegacyRuntimeProfile(ContractModel):
+    """管理者の models alias を host で実行する明示的な opt-in。"""
+
+    backend: Literal["legacy"]
+    legacy_model: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def registered_alias(self) -> LegacyRuntimeProfile:
+        from .legacy_runtime import resolve_legacy_model
+        resolve_legacy_model(self.legacy_model)
+        return self
+
+
+RuntimeProfile = Annotated[NativeRuntimeProfile | LegacyRuntimeProfile, Field(discriminator="backend")]
 
 
 class SharedWorkspaceBinding(ContractModel):
@@ -450,6 +467,10 @@ class WorkerCapabilityConfig(ContractModel):
                 raise ValueError("local-systemd-bwrap-v1 has fixed native capability")
             if self.applications:
                 raise ValueError("local-systemd-bwrap-v1 application inventory is not verified")
+        elif self.worker_id == "local-legacy-agent":
+            if (self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none"
+                    or self.isolation_modes != ["native"] or not self.native or self.applications):
+                raise ValueError("local-legacy-agent supports only Linux host agent execution")
         elif self.worker_id.startswith("remote-"):
             if self.remote_connection is None:
                 raise ValueError("Unknown Worker ID: remote worker requires an explicit connection")
@@ -506,7 +527,7 @@ class NativeExecutionConfig(ContractModel):
     schema_version: Literal["1"]
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
-    runtime_profiles: dict[str, NativeRuntimeProfile] = Field(default_factory=dict)
+    runtime_profiles: dict[str, RuntimeProfile] = Field(default_factory=dict)
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
@@ -517,12 +538,25 @@ class NativeExecutionConfig(ContractModel):
         default_factory=default_worker_capabilities, min_length=1,
     )
 
+    @field_validator("runtime_profiles", mode="before")
+    @classmethod
+    def default_profile_backend(cls, profiles):
+        """backend のない既存 Claude 設定を discriminated union へ移行する。"""
+        if isinstance(profiles, dict):
+            return {key: {"backend": "native", **value} if isinstance(value, dict) else value
+                    for key, value in profiles.items()}
+        return profiles
+
     @model_validator(mode="after")
     def worker_registry_is_consistent(self) -> NativeExecutionConfig:
         """設定 key と Worker identity を一致させ、未実装 backend を登録しない。"""
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
+        if any(profile.backend == "legacy" for profile in self.runtime_profiles.values()):
+            self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
+                worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
+            ))
         return self
 
     def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
@@ -543,7 +577,9 @@ class NativeExecutionConfig(ContractModel):
         if not all(tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
-            if "native" in policy.isolation_modes and self.native_worker is None:
+            if ("native" in policy.isolation_modes and self.native_worker is None
+                    and not any(self.runtime_profiles.get(ref) is not None
+                                and self.runtime_profiles[ref].backend == "legacy" for ref in policy.runtime_profiles)):
                 raise ValueError("Native caller isolation requires an explicitly configured native worker")
             if set(policy.runtime_profiles) - self.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")

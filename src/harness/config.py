@@ -214,6 +214,8 @@ class ModelPreset(BaseModel):
     @model_validator(mode="after")
     def _validate_native_execution(self) -> "ModelPreset":
         """Native alias の明示設定を必須とし、legacy 設定で代用しない。"""
+        if self.execution == "native" and self.provider != "claude":
+            raise ValueError("execution='native' is supported only for claude aliases")
         if self.execution == "native" and self.native is None:
             raise ValueError("native settings are required when execution='native'")
         return self
@@ -531,6 +533,9 @@ class HarnessConfig(BaseModel):
                 raise ValueError(
                     f"{preset_name}.runtime_ref: 不明な runtime model '{preset.runtime_ref}' です"
                 )
+            if (preset.execution == "native" and preset.runtime_ref is not None
+                    and self.runtime_models[preset.runtime_ref].provider != "claude"):
+                raise ValueError("execution='native' is supported only for claude aliases")
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")

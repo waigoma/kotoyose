@@ -80,9 +80,9 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
 }
 
 
-def capability_manifest() -> CapabilityManifest:
+def capability_manifest(*, legacy_profiles: bool = False) -> CapabilityManifest:
     """現在の共通境界で提供する能力を返す。SDK の名前から保証を推測しない。"""
-    return CapabilityManifest(capabilities={
+    manifest = CapabilityManifest(capabilities={
         "legacy_chat": CapabilitySupport(
             status="supported",
             reason="OpenAI-compatible chat protocol; runtime availability is checked separately.",
@@ -92,6 +92,12 @@ def capability_manifest() -> CapabilityManifest:
             for name, reason in _UNSUPPORTED_REASONS.items()
         },
     })
+    if legacy_profiles:
+        manifest.capabilities["native"] = CapabilitySupport(
+            status="supported",
+            reason="host execution for legacy-backed runtime profiles; no sandbox, no credential isolation",
+        )
+    return manifest
 
 
 def unsupported_capabilities(required: list[CapabilityName]) -> list[CapabilityName]:

@@ -34,7 +34,19 @@ class ResolvedAttemptSnapshot(ContractModel):
     grant_digest: str = Field(pattern=_DIGEST)
     runtime_kind: Literal["command", "agent"]
     isolation: Literal["sandbox", "native"]
-    network: Literal["none"]
+    network: Literal["none", "unrestricted"]
+    backend: Literal["native", "legacy"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    legacy_model: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    runtime_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    tools_mode: Literal["provider_native"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    credential_isolation: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    sandbox: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    network_policy_enforced: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    safe_resume: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    compression_control: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_turns_enforced: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    resource_limits: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    cli_version: str | None = Field(default=None, exclude_if=lambda value: value is None)
     external_capabilities: tuple[str, ...]
     worker_id: str = Field(min_length=1)
     worker_capability_state: Literal["resolved", "unobserved"] = "unobserved"
@@ -107,7 +119,12 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         attempt_id=attempt["id"], attempt_sequence=attempt["sequence"],
         request_digest=attempt["request_digest"], execution_grant_ref=request["execution_grant_ref"],
         grant_digest=content_digest(grant), runtime_kind=runtime_kind,
-        isolation=grant["isolation"], network=grant["network"],
+        isolation=grant["isolation"], network=snapshot.get("network", grant["network"]),
+        **{key: snapshot.get(key) for key in (
+            "backend", "legacy_model", "runtime_ref", "tools_mode", "credential_isolation", "sandbox",
+            "network_policy_enforced", "safe_resume", "compression_control", "max_turns_enforced",
+            "resource_limits", "cli_version",
+        )},
         external_capabilities=tuple(
             capability for capability in execution.get("requirements", {}).get("capabilities", [])
             if isinstance(capability, str) and (capability.startswith("external") or capability in {"network", "internet"})

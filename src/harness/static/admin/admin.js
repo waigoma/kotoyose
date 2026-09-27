@@ -616,7 +616,7 @@ function renderNativeSettings(grid,p){
   const native=p.native||{},timeout=native.timeout||{};
   grid.appendChild(mkSection('実行方式'));
   const mode=mkBlock(true);mode.appendChild(mkLabel('実行方式'));
-  const buttons=document.createElement('div');buttons.className='toggle-group';
+  const buttons=document.createElement('div');buttons.className='toggle-group';buttons.id='execution-mode-toggle';
   [['legacy','従来'],['native','Native']].forEach(function(item){
     const button=document.createElement('button');button.type='button';button.id='execution-'+item[0];button.className='tbtn'+((p.execution||'legacy')===item[0]?' active':'');button.textContent=item[1];
     if(item[0]==='native'&&!nativeOptions.enabled&&(p.execution||'legacy')!=='native')button.disabled=true;
@@ -625,7 +625,9 @@ function renderNativeSettings(grid,p){
       section.classList.toggle('hidden',item[0]!=='native'&&nativeOptions.enabled);markDirty();
     });buttons.appendChild(button);
   });
-  mode.appendChild(buttons);grid.appendChild(mode);
+  mode.appendChild(buttons);
+  const legacyNote=mkHelp('従来 — この provider の Native chat は未対応です。Native API では legacy runtime profile を指定できます。');
+  legacyNote.id='execution-legacy-note';legacyNote.classList.add('hidden');mode.appendChild(legacyNote);grid.appendChild(mode);
   const section=document.createElement('div');section.id='native-settings';section.className='native-settings'+((p.execution||'legacy')==='native'||!nativeOptions.enabled?'':' hidden');
   section.appendChild(mkSection('Native 設定'));
   if(!nativeOptions.enabled){const note=mkHelp('Native 実行はサーバーで無効です。設定値は保持されます。');note.className+=' full';section.appendChild(note);}
@@ -1715,6 +1717,14 @@ async function loadAntigravityDiagnostics(provider){
 }
 
 function applyProviderVisibility(provider){
+  const executionToggle=document.getElementById('execution-mode-toggle');
+  const legacyNote=document.getElementById('execution-legacy-note');
+  const nativeSection=document.getElementById('native-settings');
+  if(executionToggle){
+    executionToggle.classList.toggle('hidden',provider!=='claude');
+    if(legacyNote)legacyNote.classList.toggle('hidden',provider==='claude');
+    if(nativeSection)nativeSection.classList.toggle('hidden',provider!=='claude'||(!document.getElementById('execution-native').classList.contains('active')&&nativeOptions.enabled));
+  }
   const capabilities=PROVIDER_CAPABILITIES[provider]||new Set();
   const note=document.getElementById('provider-behavior-note');
   if(note)note.textContent=PROVIDER_NOTES[provider]||'';
@@ -1863,7 +1873,7 @@ function collectPreset(){
   // API 経由でのみ設定された未知キー) を参照するため、preset 本体より先に解決しておく。
   const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
   const nativeSection=document.getElementById('native-settings');
-  const execution=nativeSection?(document.getElementById('execution-native').classList.contains('active')?'native':'legacy'):(existing&&existing.execution)||'legacy';
+  const execution=((document.getElementById('f-provider')||{}).value||'claude')!=='claude'?'legacy':nativeSection?(document.getElementById('execution-native').classList.contains('active')?'native':'legacy'):(existing&&existing.execution)||'legacy';
   const native=nativeSection&&(execution==='native'||(existing&&existing.native)||nativeSection.dataset.touched==='true')?collectNativeSettings():(existing&&existing.native)||null;
   const preset={
     execution:execution,
