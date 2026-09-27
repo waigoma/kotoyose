@@ -8,7 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "claude-agent-sdk>=0.2.152",
+    "claude-agent-sdk>=0.2.160",
     "pydantic>=2.0",
     "python-dotenv>=1.0",
     "structlog>=24.0",
@@ -17,8 +17,8 @@ dependencies = [
     "httpx>=0.28.1",
     "jsonschema>=4.26.0",
     "mcp==1.27.0",
-    "cursor-sdk>=1.0.31",
-    "openai-codex==0.154.0",
+    "cursor-sdk>=1.0.32",
+    "openai-codex==0.157.1",
 ]
 
 [project.optional-dependencies]
