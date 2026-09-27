@@ -35,6 +35,11 @@ from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
 from .mcp_contract import McpBindingResource
 
+# Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
+# claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
+# 上げるときは Native の conformance を取り直してから、三か所を同時に変える。
+NATIVE_CLAUDE_SDK_VERSION = "0.2.152"
+
 log = structlog.get_logger()
 
 _IMPLEMENTED = (
@@ -132,8 +137,10 @@ class ExecutionService:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
         if self.config.runtime_profiles:
-            if version("claude-agent-sdk") != "0.2.152":
-                raise RuntimeError("Native Claude adapter requires the conformance-tested SDK 0.2.152")
+            if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
+                raise RuntimeError(
+                    f"Native Claude adapter requires the conformance-tested SDK {NATIVE_CLAUDE_SDK_VERSION}"
+                )
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
             from .provider_jail import build_jail_command
