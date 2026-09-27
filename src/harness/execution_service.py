@@ -38,7 +38,7 @@ from .mcp_contract import McpBindingResource
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
 # 上げるときは Native の conformance を取り直してから、三か所を同時に変える。
-NATIVE_CLAUDE_SDK_VERSION = "0.2.152"
+NATIVE_CLAUDE_SDK_VERSION = "0.2.160"
 
 log = structlog.get_logger()
 

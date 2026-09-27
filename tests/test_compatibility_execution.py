@@ -236,7 +236,9 @@ async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(n
     assert first.json()["id"] != other_result.json()["id"]
     foreign = await h.client.get("/v1/artifacts/" + first.json()["ahs"]["output_artifact_ref"], headers=other)
     assert foreign.status_code == 404
-    assert (await h.client.get("/v1/conversations/shared/events/stream")).status_code == 501
+    # interaction の無い会話は Native 無効時と同じく空の stream (#36)。
+    empty = await h.client.get("/v1/conversations/shared/events/stream")
+    assert empty.status_code == 200 and empty.text == ""
 
 
 @pytest.mark.asyncio
