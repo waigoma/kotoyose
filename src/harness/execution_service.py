@@ -579,8 +579,12 @@ class ExecutionService:
                     else await self._stop_attempt(attempt))
             reason = (exc.code if isinstance(exc, ExecutionError) else
                       "artifact_storage_error" if isinstance(exc, ArtifactStorageError) else "worker_failure")
-            terminal = ("failed", reason, stop, b"", {})
-            await self.store.finish(attempt_id, "failed", reason, stop, None, {})
+            status = "failed"
+            finished = await self.store.finish(attempt_id, status, reason, stop, None, {})
+            # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
+            if finished is not None:
+                status, reason, stop = finished
+            terminal = (status, reason, stop, b"", {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:
             if interaction is not None:

@@ -55,6 +55,28 @@ async def test_agent_interaction_terminal_failures_and_bounded_activity(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_agent_interaction_success_records_completion_with_usage(monkeypatch):
+    received = AsyncMock(return_value=7)
+    failed = AsyncMock()
+    completed = AsyncMock()
+    monkeypatch.setattr(agent_interactions, "record_received", received)
+    monkeypatch.setattr(agent_interactions, "record_failed", failed)
+    monkeypatch.setattr(agent_interactions, "record_completed", completed)
+    monkeypatch.setattr(agent_interactions, "start_event_writer", lambda _: asyncio.Queue())
+
+    interaction = agent_interactions.AgentInteraction(_attempt())
+    usage = {"source": "provider", "cost": 0.25, "input_tokens": 120, "output_tokens": 30}
+    interaction.finish("succeeded", "completed", "confirmed", b"done", usage)
+    await asyncio.gather(*list(agent_interactions._tasks))
+
+    failed.assert_not_awaited()
+    completed.assert_awaited_once()
+    recorded = repr(completed.await_args)
+    for expected in ("done", "120", "30", "0.25"):
+        assert expected in recorded
+
+
+@pytest.mark.asyncio
 async def test_agent_interaction_db_failure_does_not_interrupt_attempt(monkeypatch):
     pool = MagicMock()
     pool.fetchrow = AsyncMock(side_effect=RuntimeError("db down"))
