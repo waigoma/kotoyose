@@ -20,6 +20,8 @@ async def list_models(request: Request):
         adapter = compatibility_adapter(request)
         principal, policy = request.state.execution_principal, request.state.execution_policy
         model_ids = [
+            alias for alias, preset in get_config().models.items() if preset.execution == "legacy"
+        ] + [
             alias for alias, profile in adapter.config.callers.get(principal, {}).items()
             if profile.runtime_profile in policy.runtime_profiles
         ]

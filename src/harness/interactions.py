@@ -264,7 +264,7 @@ async def get_interaction_for_conversation(conversation_key: str) -> dict | None
         return None
     row = await pool.fetchrow(
         """
-        SELECT id, status
+        SELECT id, status, model
         FROM harness.interactions
         WHERE conversation_key = $1
           AND deleted_at IS NULL

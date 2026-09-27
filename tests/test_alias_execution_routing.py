@@ -1,0 +1,311 @@
+"""外部 service を起動せず、alias 設定・認証・HTTP 経路・hot reload を検証する。"""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+import pytest
+import yaml
+
+from harness.app import app
+from harness.compatibility_execution import CompatibilityExecution
+from harness.config import HarnessConfig, get_config, reload_config, save_config
+from harness.execution_resources import NativeExecutionConfig
+from harness.routes import chat
+
+
+@pytest.fixture
+def routing(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    native = {
+        "runtime_profile": "profile-chat", "workspace_path": str(tmp_path),
+        "caller_workspace_ref": "chat-workspace", "policy_ref": "policy:chat:1",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        "instructions": "Use the supplied data within the configured permissions.",
+        "callers": ["caller-a"],
+    }
+    save_config(HarnessConfig(models={
+        "legacy-chat": {},
+        "native-chat": {"execution": "native", "native": native},
+        "other-native": {"execution": "native", "native": {**native, "callers": ["caller-b"]}},
+        "blocked-runtime": {"execution": "native", "native": {**native, "runtime_profile": "blocked"}},
+        "inactive-native": {"native": native},
+    }))
+    callers = {}
+    for suffix in ("a", "b"):
+        token_env = "AHS_ALIAS_TEST_CALLER_" + suffix.upper()
+        monkeypatch.setenv(token_env, "alias-token-" + suffix)
+        callers["caller-" + suffix] = {
+            "token_env": token_env, "workspace_roots": [str(tmp_path)],
+            "runtime_profiles": ["profile-chat"],
+            "provenance": ["trusted", "external_untrusted", "agent_generated"],
+            "max_seconds": 600, "max_memory_bytes": 1024 * 1024 * 1024,
+            "max_pids": 256, "max_cpus": 1, "max_concurrent": 2,
+        }
+    service = SimpleNamespace(
+        config=NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "1" * 64, "callers": callers,
+            "runtime_profiles": {"profile-chat": {
+                "provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/usr/bin/claude",
+                "credential_mode": "runtime_managed",
+            }},
+        }),
+        store=SimpleNamespace(pool=None),
+    )
+    monkeypatch.setattr(app.state, "execution_service", service, raising=False)
+    monkeypatch.setattr(app.state, "compatibility_adapter", None, raising=False)
+    legacy = AsyncMock(return_value=(AsyncMock(), False))
+    answer = AsyncMock(return_value=("legacy provider output", None, "legacy-session"))
+    monkeypatch.setattr(chat, "get_or_resume_client", legacy)
+    monkeypatch.setattr(chat, "ask_claude", answer)
+    monkeypatch.setattr(chat, "_cache_identity", lambda *args: ("claude", "alias", "digest"))
+    for name in (
+        "record_received", "record_completed", "record_failed", "_safe_upsert_session",
+        "_rotate_hash_key", "backfill_conversation_key", "_safe_disconnect_client",
+    ):
+        monkeypatch.setattr(chat, name, AsyncMock())
+    monkeypatch.setattr(chat, "record_received", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat, "start_event_writer", lambda *args: asyncio.Queue())
+
+    async def legacy_stream(*args):
+        yield "legacy provider output"
+        yield (None, None, "legacy-session")
+
+    monkeypatch.setattr(chat, "stream_claude", legacy_stream)
+    dispatched = []
+
+    async def dispatch(adapter, principal, policy, body, **kwargs):
+        # Admission 以降だけを置換し、既存の Caller policy 検証は通す。
+        profile = adapter.profile(principal, policy, body.model)
+        dispatched.append((adapter, profile, principal, body.model))
+        return "attempt-test", "request-test"
+
+    monkeypatch.setattr(CompatibilityExecution, "dispatch", dispatch)
+    monkeypatch.setattr("harness.compatibility_http._wait_for_completion", AsyncMock(return_value={
+        "id": "chatcmpl-native", "object": "chat.completion", "created": 1, "model": "native-chat",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "native output"}, "finish_reason": "stop"}],
+        "ahs": {"attempt_id": "attempt-test"}, "usage": None,
+    }))
+    yield SimpleNamespace(
+        client=TestClient(app, headers={"Authorization": "Bearer alias-token-a"}),
+        path=path, native=native, service=service, legacy=legacy, answer=answer, dispatched=dispatched,
+    )
+
+
+def body(model="legacy-chat", **updates):
+    return {"model": model, "messages": [{"role": "user", "content": "hello"}], **updates}
+
+
+@pytest.mark.parametrize("principal", ["a", "b"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("model", ["legacy-chat", "unknown-model", "inactive-native"])
+def test_legacy_alias_reaches_provider_with_native_enabled(routing, principal, stream, model):
+    h = routing
+    response = h.client.post(
+        "/v1/chat/completions", json=body(model, stream=stream),
+        headers={"Authorization": "Bearer alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
+    )
+    assert response.status_code == 200, response.text
+    assert "legacy provider output" in response.text
+    h.legacy.assert_awaited_once_with("legacy-key", model, cwd_override=None)
+    assert h.answer.await_count == (0 if stream else 1)
+    assert not h.dispatched
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_native_alias_routes_through_compatibility_adapter(routing, stream):
+    h = routing
+    response = h.client.post("/v1/chat/completions", json=body("native-chat", stream=stream))
+    assert response.status_code == 200, response.text
+    assert "native output" in response.text
+    assert response.headers["x-ahs-attempt-id"] == "attempt-test"
+    assert len(h.dispatched) == 1
+    adapter, profile, principal, model = h.dispatched[0]
+    assert adapter is app.state.compatibility_adapter
+    assert (principal, model) == ("caller-a", "native-chat")
+    assert profile.workspace_path == h.path.parent
+    h.legacy.assert_not_called()
+
+
+@pytest.mark.parametrize("model,authorization", [
+    ("native-chat", "Bearer alias-token-b"),
+    ("other-native", "Bearer alias-token-a"),
+    ("blocked-runtime", "Bearer alias-token-a"),
+])
+def test_native_alias_rejects_unlisted_caller_or_runtime(routing, model, authorization):
+    h = routing
+    response = h.client.post("/v1/chat/completions", json=body(model), headers={"Authorization": authorization})
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["type"] == "permission_denied"
+    assert not h.dispatched
+    h.legacy.assert_not_called()
+    for path in ("/v1/models", "/v1/conversations/key/events/stream", "/v1/chat/completions"):
+        response = (
+            h.client.post(path, json=body(), headers={"Authorization": "Bearer wrong"})
+            if path.endswith("completions") else h.client.get(path, headers={"Authorization": "Bearer wrong"})
+        )
+        assert response.status_code == 401
+
+
+@pytest.mark.parametrize("principal,native_alias", [("a", "native-chat"), ("b", "other-native")])
+def test_models_union_filters_native_callers_and_runtime_policy(routing, principal, native_alias):
+    response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
+    assert response.status_code == 200
+    assert response.json()["data"] == [
+        {"id": name, "object": "model", "owned_by": "local"}
+        for name in ("legacy-chat", "inactive-native", native_alias)
+    ]
+
+
+def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, monkeypatch):
+    h = routing
+    migration = h.path.parent / "compatibility.json"
+    profile = get_config().models["native-chat"].native.profile().model_dump(mode="json")
+    migration.write_text(json.dumps({"schema_version": "1", "callers": {
+        "caller-a": {"migrated": profile},
+        "caller-b": {"migrated": {**profile, "instructions": "Other Caller policy"}},
+    }}))
+    monkeypatch.setenv("HARNESS_COMPATIBILITY_CONFIG", str(migration))
+    cfg = reload_config()
+    assert cfg.compatibility_config.profile("caller-b", "migrated").instructions == "Other Caller policy"
+    assert {item["id"] for item in h.client.get("/v1/models").json()["data"]} == {
+        "legacy-chat", "inactive-native", "native-chat", "migrated",
+    }
+    assert h.client.post("/v1/chat/completions", json=body("migrated")).status_code == 200
+    assert h.dispatched[-1][3] == "migrated"
+    save_config(cfg)
+    assert "migrated" not in yaml.safe_load(h.path.read_text())["models"]
+    saved = h.path.read_text()
+    response = h.client.post("/admin/models", json={"model_id": "migrated", "preset": {}})
+    assert response.status_code == 422
+    assert "migrated" in response.text
+    assert h.path.read_text() == saved
+    migration.write_text(json.dumps({"schema_version": "1", "callers": {
+        "caller-b": {"legacy-chat": profile, "native-chat": profile},
+    }}))
+    current = get_config()
+    with pytest.raises(ValueError, match="Duplicate model aliases.*legacy-chat, native-chat"):
+        reload_config()
+    assert get_config() is current
+    assert h.client.post("/admin/reload").status_code == 422
+
+
+@pytest.mark.parametrize("invalid,expected", [
+    ({"expires_at": "2026-10-12T00:00:00"}, "expires_at must include a timezone"),
+    ({"callers": None}, "callers"),
+    ({"callers": []}, "callers"),
+    ({"callers": [" "]}, "callers"),
+    ({"workspace_path": "relative/workspace"}, "workspace_path must be absolute"),
+    ({"timeout": {"schema_version": "1", "kind": "timeout_policy", "soft_seconds": 20,
+                  "hard_seconds": 10, "grace_seconds": 1}}, "soft threshold must precede"),
+    ({"cpus": 0}, "cpus"),
+])
+def test_admin_rejects_invalid_native_settings_without_saving(routing, invalid, expected):
+    h = routing
+    native = {**h.native, **invalid}
+    if native.get("callers") is None:
+        del native["callers"]
+    saved = h.path.read_text()
+    current = get_config()
+    for execution in ("native", "legacy"):
+        preset = {"execution": execution, "native": native}
+        for response in (
+            h.client.put("/admin/models/legacy-chat", json=preset),
+            h.client.post("/admin/models", json={"model_id": "new-alias", "preset": preset}),
+        ):
+            assert response.status_code == 422, response.text
+            assert expected in response.json()["error"]["message"]
+    missing = h.client.put("/admin/models/legacy-chat", json={"execution": "native"})
+    assert missing.status_code == 422
+    assert "native settings are required" in missing.text
+    assert h.path.read_text() == saved
+    assert get_config() is current
+
+
+def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
+    h = routing
+    assert h.client.get("/v1/models").status_code == 200
+    old_adapter = app.state.compatibility_adapter
+    native = {**h.native, "instructions": "Updated instruction"}
+    response = h.client.put("/admin/models/legacy-chat", json={"execution": "native", "native": native})
+    assert response.status_code == 200, response.text
+    persisted = yaml.safe_load(h.path.read_text())["models"]["legacy-chat"]
+    assert persisted["execution"] == "native"
+    assert persisted["native"]["workspace_path"] == native["workspace_path"]
+    assert persisted["native"]["expires_at"] == native["expires_at"].replace("+00:00", "Z")
+    returned = h.client.get("/admin/config").json()["models"]["legacy-chat"]
+    assert returned["execution"] == "native"
+    assert returned["native"] == persisted["native"]
+    schema = h.client.get("/openapi.json").json()["components"]["schemas"]
+    assert {"execution", "native"} <= schema["ModelPreset"]["properties"].keys()
+    assert "callers" in schema["NativeAliasSettings"]["required"]
+    assert h.client.post("/v1/chat/completions", json=body()).status_code == 200
+    assert h.dispatched[-1][0] is not old_adapter
+    assert h.dispatched[-1][1].instructions == "Updated instruction"
+    assert h.client.post("/admin/models", json={
+        "model_id": "created-native", "preset": {"execution": "native", "native": native},
+    }).status_code == 200
+    assert h.client.post("/v1/chat/completions", json=body("created-native")).status_code == 200
+    old_adapter = h.dispatched[-1][0]
+    data = yaml.safe_load(h.path.read_text())
+    data["models"]["legacy-chat"]["native"]["instructions"] = "Reloaded instruction"
+    h.path.write_text(yaml.safe_dump(data))
+    assert h.client.post("/admin/reload").status_code == 200
+    assert h.client.post("/v1/chat/completions", json=body()).status_code == 200
+    assert h.dispatched[-1][0] is not old_adapter
+    assert h.dispatched[-1][1].instructions == "Reloaded instruction"
+    assert h.client.put("/admin/models/legacy-chat", json={"execution": "legacy", "native": native}).status_code == 200
+    assert get_config().models["legacy-chat"].native.instructions == native["instructions"]
+    assert h.client.post("/v1/chat/completions", json=body()).json()["choices"][0]["message"]["content"] == "legacy provider output"
+    h.legacy.assert_awaited_once()
+    assert h.client.delete("/admin/models/created-native").status_code == 200
+    assert "created-native" not in {item["id"] for item in h.client.get("/v1/models").json()["data"]}
+    assert not app.state.compatibility_adapter.config.has_model("created-native")
+
+
+def test_native_disabled_preserves_legacy_chat_models_and_unknown_fallback(routing, monkeypatch):
+    h = routing
+    monkeypatch.setattr(app.state, "execution_service", None)
+    response = h.client.get("/v1/models")
+    assert [item["id"] for item in response.json()["data"]] == list(get_config().models)
+    for model in ("legacy-chat", "native-chat", "unknown-model"):
+        response = h.client.post("/v1/chat/completions", json=body(model))
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["message"]["content"] == "legacy provider output"
+    assert h.legacy.await_count == 3
+    assert not h.dispatched
+    save_config(HarnessConfig())
+    assert h.client.get("/v1/models").json()["data"][0]["id"] == "harness-chat"
+
+
+@pytest.mark.parametrize("model,status", [
+    ("legacy-chat", 200), ("inactive-native", 200), ("native-chat", 501), ("other-native", 403), (None, 200),
+])
+def test_conversation_event_stream_uses_alias_execution(routing, monkeypatch, model, status):
+    interaction = {"id": 12, "status": "completed", "model": model} if model is not None else None
+    monkeypatch.setattr(chat, "get_interaction_for_conversation", AsyncMock(return_value=interaction))
+    observed = []
+
+    async def stream_activity(interaction_id, after_seq, *, live):
+        observed.append((interaction_id, after_seq, live))
+        yield "event: activity\ndata: legacy event\n\n"
+
+    monkeypatch.setattr(chat, "stream_activity", stream_activity)
+    response = routing.client.get("/v1/conversations/key/events/stream?after_seq=5")
+    assert response.status_code == status, response.text
+    if model is None:
+        # 最初の interaction 前は Native 無効時と同じ空の stream。
+        assert response.text == ""
+        assert not observed
+    elif status == 200:
+        assert "legacy event" in response.text
+        assert observed == [(12, 5, False)]
+    else:
+        assert not observed

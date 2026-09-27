@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import start_event_writer, stream_activity
 from ..execution_http import authorize_execution
-from ..compatibility_http import native_chat_response
+from ..compatibility_http import native_chat_response, uses_native_execution
 from ..execution_resources import ExecutionError
 from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
@@ -91,9 +91,15 @@ def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, request: Request, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
-    if getattr(request.app.state, "execution_service", None) is not None:
-        raise ExecutionError("unsupported_capability", "Use principal-scoped Native Attempt events", 501)
     interaction = await get_interaction_for_conversation(conversation_key)
+    # interaction が無いときは、Native 無効時と同じく空の stream を返す (最初の要求前に
+    # 購読する legacy client を 501 にしない)。Native alias の会話だけ Attempt events へ誘導する。
+    if (
+        interaction is not None
+        and getattr(request.app.state, "execution_service", None) is not None
+        and uses_native_execution(request, interaction.get("model") or "")
+    ):
+        raise ExecutionError("unsupported_capability", "Use principal-scoped Native Attempt events", 501)
     if interaction is None:
         return StreamingResponse(iter(()), media_type="text/event-stream")
     return StreamingResponse(
@@ -144,7 +150,7 @@ async def chat_completions(
 ):
     request_id = getattr(request.state, "request_id", "unknown")
 
-    if getattr(request.app.state, "execution_service", None) is not None:
+    if uses_native_execution(request, req.model):
         return await native_chat_response(request, req, x_conversation_key)
 
     if req.metadata is not None and req.metadata.ahs is not None:

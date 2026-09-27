@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 import structlog
 import yaml
+
+from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
@@ -79,6 +81,9 @@ class AgentPreset(BaseModel):
 
 
 class ModelPreset(BaseModel):
+    execution: Literal["legacy", "native"] = "legacy"
+    # legacy でも検証・保存し、Native への切替時に設定値を復元できるようにする。
+    native: NativeAliasSettings | None = None
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     runtime_ref: str | None = None  # HarnessConfig.runtime_models の参照名
@@ -205,6 +210,13 @@ class ModelPreset(BaseModel):
     cursor: dict[str, object] = Field(default_factory=dict)
     gemini: dict[str, object] = Field(default_factory=dict)
     antigravity: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_native_execution(self) -> "ModelPreset":
+        """Native alias の明示設定を必須とし、legacy 設定で代用しない。"""
+        if self.execution == "native" and self.native is None:
+            raise ValueError("native settings are required when execution='native'")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -497,6 +509,14 @@ class HarnessConfig(BaseModel):
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
+    _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
+
+    @property
+    def compatibility_config(self) -> CompatibilityConfig:
+        """この設定世代の Native alias を保持する。移行用 JSON は YAML に複製しない。"""
+        if self._compatibility_config is None:
+            self._compatibility_config = load_compatibility_config(self.models)
+        return self._compatibility_config
 
     def resolve_setting(self, field: str, env_var: str) -> str | None:
         """Settings を優先し、未設定時だけ対応する環境変数へフォールバックする。"""
@@ -756,8 +776,12 @@ def _load_yaml_config() -> HarnessConfig:
         # 旧形式 (url-only) を type:http に migrate してから strict validation
         _migrate_legacy_mcp_servers(data)
         _reject_legacy_profile_keys(data)
-        return HarnessConfig.model_validate(data)
-    return HarnessConfig()
+        cfg = HarnessConfig.model_validate(data)
+    else:
+        cfg = HarnessConfig()
+    # 起動・reload 時点で合成を検証し、名前衝突を初回リクエストまで持ち越さない。
+    cfg.compatibility_config
+    return cfg
 
 
 _config = _load_yaml_config()
@@ -784,9 +808,10 @@ def save_config(cfg: HarnessConfig) -> None:
     """
     global _config
     validated = HarnessConfig.model_validate(cfg.model_dump())
+    validated.compatibility_config
     path = os.environ.get("HARNESS_CONFIG", "config.yml")
     with open(path, "w", encoding="utf-8") as f:
-        yaml.dump(validated.model_dump(), f, allow_unicode=True, default_flow_style=False)
+        yaml.safe_dump(validated.model_dump(mode="json"), f, allow_unicode=True, default_flow_style=False)
     _config = validated
 
 
