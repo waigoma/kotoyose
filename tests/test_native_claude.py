@@ -141,13 +141,15 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
         _result_message(usage={"input_tokens": 3, "output_tokens": 4}),
     ]
     started: list[int] = []
+    activity = []
 
     async def on_started(pid: int) -> None:
         started.append(pid)
 
     with patch("harness.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
-            _job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=on_started
+            _job(tmp_path, activity_event=activity.append), asyncio.Event(), _successful_tool,
+            on_process_started=on_started,
         )
 
     assert result.status == "succeeded"
@@ -160,6 +162,7 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
     }
     assert result.stop_confirmation == "confirmed"
     assert started == [1234]
+    assert [(event.kind, event.summary) for event in activity] == [("text", "hello")]
     options = _Client.instances[0].options
     assert options.model == "claude-test"
     assert options.tools == []

@@ -175,6 +175,23 @@ async def test_record_received_returns_id_when_pool_available():
 
 
 @pytest.mark.asyncio
+async def test_native_record_received_uses_request_id_for_idempotency():
+    from harness import interactions
+
+    fake_pool = MagicMock()
+    fake_pool.fetchrow = AsyncMock(side_effect=[{"id": 42}, None])
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        ids = [await interactions.record_received(
+            request_id="native-agent:attempt-1:3", conversation_key="attempt:attempt-1",
+            model="grok-test", source="native-agent", prompt="task", streamed=True,
+            provider="cursor", idempotent=True,
+        ) for _ in range(2)]
+    assert ids == [42, None]
+    sql = fake_pool.fetchrow.await_args.args[0]
+    assert "ON CONFLICT (request_id) DO NOTHING" in sql
+
+
+@pytest.mark.asyncio
 async def test_record_received_returns_none_when_pool_missing():
     """DB プール無し (DATABASE_URL 未設定) なら None を返す (no-op)。"""
     from harness import interactions

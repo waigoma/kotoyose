@@ -416,6 +416,9 @@ async def test_revoke_and_cancel_are_idempotent_and_record_one_transition(store,
     assert first == second == [attempt["id"]]
     assert row["status"] == "cancelling"
     assert event_count == events_after_revoke
+    finished = await store.finish(attempt["id"], "succeeded", "completed", "confirmed", None, {})
+    assert finished is not None
+    assert finished[0] == "cancelled"
 
 
 @pytest.mark.asyncio

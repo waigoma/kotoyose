@@ -20,6 +20,7 @@ from .mcp_broker import ExternalMcpBroker
 from .runtime.resume import ResumeAdapter
 from .legacy_agent import LegacyAgentJob, LegacyAgentWorker
 from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
+from .agent_interactions import AgentInteraction
 
 
 class AgentExecutor:
@@ -33,11 +34,12 @@ class AgentExecutor:
         self.legacy_runtime = LegacyAgentWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
 
-    async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None):
+    async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None,
+                      interaction: AgentInteraction | None = None):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
         if snapshot.get("backend") == "legacy":
-            return await self._execute_legacy(attempt, cancel)
+            return await self._execute_legacy(attempt, cancel, interaction=interaction)
         if snapshot.get("resume_mode") is not None:
             if (not isinstance(self.runtime, ResumeAdapter)
                     or snapshot["resume_mode"] not in self.runtime.resume_support().modes):
@@ -132,6 +134,7 @@ class AgentExecutor:
             approval_bindings=tuple(snapshot.get("approval_bindings", [])),
             client_tool_call=external_tool_call,
             compression_event=compression_event,
+            activity_event=interaction.emit if interaction is not None else None,
             resume_mode=snapshot.get("resume_mode"),
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
         )
@@ -139,7 +142,8 @@ class AgentExecutor:
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result
 
-    async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event):
+    async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event, *,
+                              interaction: AgentInteraction | None = None):
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
         profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
@@ -165,6 +169,8 @@ class AgentExecutor:
                 raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
 
         async def on_event(kind, payload):
+            if interaction is not None:
+                interaction.legacy_progress(kind, payload)
             await self.store.append_event(attempt["id"], kind, payload)
 
         result = await self.legacy_runtime.execute(LegacyAgentJob(

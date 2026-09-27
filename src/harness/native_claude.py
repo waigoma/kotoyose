@@ -26,6 +26,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     TextBlock,
+    ToolUseBlock,
     create_sdk_mcp_server,
     tool,
 )
@@ -38,6 +39,7 @@ from .client_tool_bridge import ClientToolCallOutcome
 from .native_compression import NativeCompressionObserver
 from .execution_contract import ResumeMode
 from .runtime.resume import ResumeSupport
+from .runtime.base import RuntimeEvent
 
 
 log = structlog.get_logger()
@@ -98,6 +100,7 @@ class NativeAgentJob:
     approval_bindings: tuple[dict[str, Any], ...] = ()
     client_tool_call: Callable[[str, Mapping[str, Any]], Awaitable[ClientToolCallOutcome]] | None = None
     compression_event: Callable[[str, dict], Awaitable[None]] | None = None
+    activity_event: Callable[[RuntimeEvent], None] | None = None
     resume_mode: ResumeMode | None = None
     provider_session_ref: str | None = None
 
@@ -236,13 +239,19 @@ class NativeClaudeWorker:
                     elif isinstance(message, AssistantMessage):
                         for block in message.content:
                             if isinstance(block, TextBlock):
-                                encoded = _redact_text(block.text, job).encode("utf-8")
+                                redacted = _redact_text(block.text, job)
+                                if job.activity_event is not None:
+                                    job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
+                                encoded = redacted.encode("utf-8")
                                 content.extend(encoded)
                                 if len(content) > job.output_limit_bytes:
                                     content = content[: job.output_limit_bytes]
                                     reason = "output_limit_exceeded"
                                     status = "failed"
                                     raise _OutputLimit
+                            elif isinstance(block, ToolUseBlock) and job.activity_event is not None:
+                                job.activity_event(RuntimeEvent(kind="tool_use", tool_name=block.name,
+                                                                summary=block.name))
                     elif isinstance(message, ResultMessage):
                         observed_id = getattr(message, "session_id", None)
                         if isinstance(observed_id, str) and observed_id:
@@ -365,7 +374,13 @@ class NativeClaudeWorker:
             schema,
         )
         async def sandbox_exec(arguments: Any) -> dict[str, Any]:
-            return await self._dispatch_tool(arguments, job, invocation, execute_tool)
+            result = await self._dispatch_tool(arguments, job, invocation, execute_tool)
+            if job.activity_event is not None:
+                job.activity_event(RuntimeEvent(
+                    kind="tool_result", tool_name="exec",
+                    summary="failed" if result.get("isError") else "completed",
+                ))
+            return result
 
         servers: dict[str, Any] = {}
         if _TOOL_REF in job.tool_refs:

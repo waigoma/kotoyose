@@ -74,6 +74,8 @@ async def record_received(
     prompt: str,
     streamed: bool,
     provider: str = "claude",
+    metadata: dict | None = None,
+    idempotent: bool = False,
 ) -> int | None:
     """
     リクエスト受付時に INSERT する。返り値は新規行の id (no-op 時は None)。
@@ -86,8 +88,9 @@ async def record_received(
             """
             INSERT INTO harness.interactions
                 (request_id, conversation_key, provider, model, source,
-                 prompt, prompt_chars, streamed, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress')
+                 prompt, prompt_chars, streamed, status, metadata)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress', $9::jsonb)
+            """ + ("ON CONFLICT (request_id) DO NOTHING" if idempotent else "") + """
             RETURNING id
             """,
             request_id,
@@ -98,6 +101,7 @@ async def record_received(
             prompt,
             len(prompt),
             streamed,
+            json.dumps(metadata or {}),
         )
         return row["id"] if row else None
     except Exception as e:
@@ -115,6 +119,7 @@ async def record_completed(
     claude_session_id: str | None = None,
     provider: str = "claude",
     runtime_session_id: str | None = None,
+    metadata: dict | None = None,
 ) -> None:
     """完了時の UPDATE。duration は received_at との差で自動計算。"""
     pool = _get_pool()
@@ -134,6 +139,7 @@ async def record_completed(
                 claude_session_id = $8,
                 provider = $9,
                 runtime_session_id = $10,
+                metadata = metadata || $11::jsonb,
                 completed_at = NOW(),
                 duration_ms = EXTRACT(EPOCH FROM (NOW() - received_at)) * 1000
             WHERE id = $1
@@ -148,12 +154,17 @@ async def record_completed(
             claude_session_id,
             provider,
             runtime_session_id or claude_session_id,
+            json.dumps(metadata or {}),
         )
     except Exception as e:
         log.warning("interactions.record_completed.failed", error=str(e))
 
 
-async def record_failed(interaction_id: int | None, error_message: str) -> None:
+async def record_failed(
+    interaction_id: int | None, error_message: str, *,
+    tokens_in: int | None = None, tokens_out: int | None = None,
+    tokens_source: str | None = None, metadata: dict | None = None,
+) -> None:
     """失敗時の UPDATE。"""
     pool = _get_pool()
     if pool is None or interaction_id is None:
@@ -164,12 +175,20 @@ async def record_failed(interaction_id: int | None, error_message: str) -> None:
             UPDATE harness.interactions
             SET status = 'failed',
                 error_message = $2,
+                tokens_in = $3,
+                tokens_out = $4,
+                tokens_source = $5,
+                metadata = metadata || $6::jsonb,
                 completed_at = NOW(),
                 duration_ms = EXTRACT(EPOCH FROM (NOW() - received_at)) * 1000
             WHERE id = $1
             """,
             interaction_id,
             error_message,
+            tokens_in,
+            tokens_out,
+            tokens_source,
+            json.dumps(metadata or {}),
         )
     except Exception as e:
         log.warning("interactions.record_failed.failed", error=str(e))

@@ -21,6 +21,7 @@ from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
 from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
+from .agent_interactions import AgentInteraction
 from .execution_contract import ExecutionRequest, ResumeRequest
 from .execution_resume import resume_request_digest, unsafe
 from .runtime.resume import ResumeAdapter, ResumeSupport
@@ -490,6 +491,8 @@ class ExecutionService:
         warning = None
         launched = False
         observed_stop = None
+        interaction: AgentInteraction | None = None
+        terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
         try:
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
@@ -516,8 +519,10 @@ class ExecutionService:
                     raise ExecutionError("request_conflict", "Shared workspace binding changed before start", 409)
             warning = asyncio.create_task(self._warn(attempt_id, timeout["soft_seconds"]))
             if snapshot["kind"] == "agent":
+                interaction = AgentInteraction(attempt)
                 launched = True
-                result = await self.agent_executor.execute(attempt, cancel, worker=worker)
+                result = await self.agent_executor.execute(attempt, cancel, worker=worker,
+                                                           interaction=interaction)
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
                 if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool", "mcp_tool"}):
@@ -528,7 +533,7 @@ class ExecutionService:
                 status, reason = result.status, result.reason
                 if status == "succeeded" and stop == "confirmed" and not contract_valid:
                     status, reason = "failed", "output_contract_error"
-                await self.store.finish(
+                finished = await self.store.finish(
                     attempt_id, status, reason, stop, None, artifacts,
                     result.usage, manifest,
                     required_action=result.required_action,
@@ -538,6 +543,9 @@ class ExecutionService:
                         and "native" in self.agent_executor.runtime.resume_support().modes else None
                     ),
                 )
+                if finished is not None:
+                    status, reason, stop = finished
+                terminal = (status, reason, stop, result.content, result.usage)
                 return
             job = CommandJob(
                 attempt_id=attempt_id, generation=attempt["generation"], workspace=path,
@@ -562,15 +570,25 @@ class ExecutionService:
                 attempt_id, status, reason, result.stop_confirmation, result.exit_code,
                 artifacts, artifact_manifest=manifest,
             )
+        except asyncio.CancelledError:
+            terminal = ("cancelled", "execution_cancelled", "unconfirmed", b"", {})
+            raise
         except Exception as exc:
             # Artifact 保存後処理の障害で、既に得た停止証拠を GC 済み unit の再照会で失わない。
             stop = ("confirmed" if observed_stop == "confirmed" or not launched
                     else await self._stop_attempt(attempt))
             reason = (exc.code if isinstance(exc, ExecutionError) else
                       "artifact_storage_error" if isinstance(exc, ArtifactStorageError) else "worker_failure")
-            await self.store.finish(attempt_id, "failed", reason, stop, None, {})
+            status = "failed"
+            finished = await self.store.finish(attempt_id, status, reason, stop, None, {})
+            # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
+            if finished is not None:
+                status, reason, stop = finished
+            terminal = (status, reason, stop, b"", {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:
+            if interaction is not None:
+                interaction.finish(*terminal)
             if warning:
                 warning.cancel()
                 await asyncio.gather(warning, return_exceptions=True)

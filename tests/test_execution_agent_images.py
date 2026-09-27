@@ -24,6 +24,7 @@ from harness.execution_resources import (
 from harness.execution_store import ExecutionStore
 from harness.execution_artifacts import CapturedArtifact
 from harness.native_claude import NativeAgentResult
+from harness.runtime.base import RuntimeEvent
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL")
@@ -151,6 +152,8 @@ class _CapturingRuntime:
         process = await asyncio.create_subprocess_exec("sleep", "30")
         try:
             await on_process_started(process.pid)
+            if job.activity_event is not None:
+                job.activity_event(RuntimeEvent(kind="text", summary="ok"))
             return NativeAgentResult(
                 status="succeeded", reason="completed", content=b"ok", stop_confirmation="confirmed",
                 usage={"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
@@ -183,6 +186,25 @@ async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(s
     assert runtime.calls == 1
     assert runtime.job.image_inputs[0].content.startswith(b"\x89PNG")
     assert runtime.job.image_inputs[0].artifact_ref == image_ref
+
+
+@pytest.mark.asyncio
+async def test_native_executor_forwards_fake_worker_activity(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
+    config = _config(tmp_path)
+    _, _, request, _, _ = await _case(store, tmp_path)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
+    attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
+    await store.mark_running(attempt["id"])
+    runtime = _CapturingRuntime()
+    executor = AgentExecutor(config, store, object())
+    executor.runtime = runtime
+    events = []
+    interaction = type("Interaction", (), {"emit": lambda self, event: events.append(event)})()
+    result = await executor.execute(attempt, asyncio.Event(), interaction=interaction)
+    assert result.status == "succeeded"
+    assert [(event.kind, event.summary) for event in events] == [("text", "ok")]
 
 
 @pytest.mark.asyncio
