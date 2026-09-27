@@ -6,20 +6,32 @@ import json
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .compatibility_config import load_compatibility_config
 from .compatibility_execution import CompatibilityExecution
+from .config import get_config
 from .execution_resources import ExecutionError
 from .models import ChatCompletionRequest
 
 
 def compatibility_adapter(request: Request) -> CompatibilityExecution:
-    """service と同じ寿命で管理者設定を固定し、HTTP body から変更させない。"""
+    """service または設定世代の変更時に、次の受付用 adapter を再構築する。"""
     service = request.app.state.execution_service
+    config = get_config().compatibility_config
     adapter = getattr(request.app.state, "compatibility_adapter", None)
-    if adapter is None or adapter.service is not service:
-        adapter = CompatibilityExecution(service, load_compatibility_config())
+    if adapter is None or adapter.service is not service or adapter.config is not config:
+        adapter = CompatibilityExecution(service, config)
         request.app.state.compatibility_adapter = adapter
     return adapter
+
+
+def uses_native_execution(request: Request, model: str) -> bool:
+    """認証済み principal と alias 設定で経路を選び、Native の拒否を維持する。"""
+    if getattr(request.app.state, "execution_service", None) is None:
+        return False
+    config = get_config().compatibility_config
+    if not config.has_model(model):
+        return False
+    config.profile(request.state.execution_principal, model)
+    return True
 
 
 def error_body(error: ExecutionError, attempt_id: str) -> dict:

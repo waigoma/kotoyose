@@ -1736,7 +1736,7 @@ function collectPreset(){
     // (制限なし) へ黙って緩む。tests/test_admin_ui_field_parity.py が
     // ModelPreset の全 field を「収集する or ここで保持する」のどちらかに
     // 収まっているか検査するので、field を足したらどちらかへ入れること。
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation'].forEach(function(key){
+    ['execution','native','timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }

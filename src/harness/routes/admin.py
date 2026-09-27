@@ -53,7 +53,7 @@ def _save_config_or_422(config) -> None:
     """複数階層にまたがる config 不変条件の違反を 422 として返す。"""
     try:
         save_config(config)
-    except ValidationError as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -78,6 +78,8 @@ def _config_to_dict() -> dict[str, Any]:
 
     def preset_dict(preset) -> dict[str, Any]:
         return {
+            "execution": preset.execution,
+            "native": preset.native.model_dump(mode="json") if preset.native is not None else None,
             "provider": preset.provider,
             "model": preset.model,
             "runtime_ref": preset.runtime_ref,
@@ -155,7 +157,10 @@ def _config_to_dict() -> dict[str, Any]:
     ),
 )
 async def reload_config_endpoint():
-    cfg = reload_config()
+    try:
+        cfg = reload_config()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     model_ids = list(cfg.models.keys()) or ["harness-chat"]
     log.info("admin.config.reloaded", models=model_ids)
     return {
