@@ -1,11 +1,14 @@
 """legacy-backed profile の admission、実 process 停止、durable Attempt を検証する。"""
 
 import asyncio
+import contextlib
+import ctypes
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
 import json
 from pathlib import Path
+import signal
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -18,6 +21,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from harness import config as config_module
+from harness import legacy_agent
 from harness.capabilities import capability_manifest
 from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
 from harness.execution_admission import ExecutionAdmission
@@ -29,8 +33,11 @@ from harness.execution_resources import (
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker
+from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker, stop_recovered_group
 from harness.legacy_agent_runner import _usage
+from harness.legacy_runtime import legacy_runtime_snapshot
+from harness.native_claude import NativeAgentResult
+from harness.process_identity import capture_process_identity
 from harness.runtime.cursor import _normalize_usage
 from harness.runtime.resume import ResumeSupport
 from harness.session import RUNTIME_PROVIDER_REGISTRY
@@ -202,22 +209,52 @@ def test_native_capability_preserves_existing_command_and_claude(legacy_config, 
         assert service.manifest.capabilities[name].status == "supported"
 
 
-@pytest.mark.parametrize("change", ["model", "missing"])
+@pytest.mark.parametrize("change", ["model", "missing", "options", "runtime_model", "runtime_options", "settings", "other_alias", "other_runtime"])
 async def test_legacy_alias_change_fences_admitted_execution(legacy_config, tmp_path, change):
+    cfg = config_module.get_config()
+    if change.startswith("runtime_"):
+        cfg.runtime_models["selected"] = RuntimeModelDefinition(provider="cursor", model="grok-test")
+        cfg.models["grok"] = ModelPreset(runtime_ref="selected")
     service, request = _case(legacy_config, tmp_path / "workspace")
     snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
-    cfg = config_module.get_config()
     if change == "model":
         cfg.models["grok"].model = "changed"
-    else:
+    elif change == "missing":
         del cfg.models["grok"]
+    elif change == "options":
+        cfg.models["grok"].cursor["timeout"] = 123
+    elif change == "runtime_model":
+        cfg.runtime_models["selected"].model = "changed"
+    elif change == "runtime_options":
+        cfg.runtime_models["selected"].anthropic_base_url = "https://provider.invalid"
+    elif change == "settings":
+        cfg.settings.cursor_api_key = "rotated-test-secret"
+    elif change == "other_alias":
+        cfg.models["other"] = ModelPreset(provider="cursor", model="other-model")
+    elif change == "other_runtime":
+        cfg.runtime_models["other"] = RuntimeModelDefinition(provider="cursor", model="other-model")
+    if change in {"settings", "other_alias", "other_runtime"}:
+        assert legacy_runtime_snapshot("grok")["runtime_config_digest"] == snapshot["runtime_config_digest"]
+        result = NativeAgentResult(status="succeeded", reason="completed", content=b"result",
+                                   stop_confirmation="confirmed", usage=_usage(None))
+        service.agent_executor.legacy_runtime.execute = AsyncMock(return_value=result)
+        service.store.prepare_operation = AsyncMock(return_value="operation")
+        service.store.resolve_operation = AsyncMock()
+        assert await service.agent_executor.execute({"id": "attempt", "snapshot": snapshot}, asyncio.Event()) == result
+        service.agent_executor.legacy_runtime.execute.assert_awaited_once()
+        service.store.resolve_operation.assert_awaited_once_with("operation", "confirmed")
+        return
+    if change != "missing":
+        assert legacy_runtime_snapshot("grok")["runtime_config_digest"] != snapshot["runtime_config_digest"]
     with pytest.raises(ExecutionError, match="changed after admission"):
         await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
     assert not (tmp_path / "workspace" / "candidate.txt").exists()
 
 
-@pytest.mark.parametrize("case", ["success", "cancel", "deadline", "overflow", "error", "unknown_usage", "invalid_json", "fenced", "task_cancel", "memory", "pids", "pre_cancel", "expired"])
-async def test_legacy_worker_real_process_group(legacy_config, tmp_path, case):
+@pytest.mark.parametrize("case", ["success", "cancel", "deadline", "overflow", "error", "unknown_usage", "invalid_json", "fenced", "task_cancel", "memory", "pids", "pre_cancel", "expired", "finished_event_error"])
+async def test_legacy_worker_real_process_group(legacy_config, tmp_path, case, monkeypatch):
+    warning = MagicMock()
+    monkeypatch.setattr(legacy_agent.log, "warning", warning)
     cfg = config_module.get_config()
     cfg.models["grok"].cursor["test_mode"] = "cancel" if case == "task_cancel" else case
     job = LegacyAgentJob(workspace=tmp_path, config=cfg.model_dump(mode="json"), legacy_model="grok",
@@ -244,6 +281,8 @@ async def test_legacy_worker_real_process_group(legacy_config, tmp_path, case):
 
     async def event(kind, payload):
         events.append((kind, payload))
+        if case == "finished_event_error" and kind == "provider_finished":
+            raise RuntimeError("event store unavailable")
 
     task = asyncio.create_task(LegacyAgentWorker(RUNNER).execute(job, cancel, on_process_started=started, on_event=event))
     if case in {"cancel", "task_cancel"}:
@@ -269,7 +308,7 @@ async def test_legacy_worker_real_process_group(legacy_config, tmp_path, case):
     assert result.status == expected, result
     if case in {"memory", "pids"}:
         assert result.reason == case + "_limit_exceeded"
-    if case in {"success", "unknown_usage"}:
+    if case in {"success", "unknown_usage", "finished_event_error"}:
         assert result.content == b"legacy output"
         assert (tmp_path / "candidate.txt").read_text() == "instructions\n\ntask data"
         assert (tmp_path / "max_turns").read_text() == "3"
@@ -278,10 +317,88 @@ async def test_legacy_worker_real_process_group(legacy_config, tmp_path, case):
         assert result.usage == (_usage(None) if case == "unknown_usage" else {
             "source": "reported", "cost": 0.25, "input_tokens": 7, "output_tokens": 5,
         })
+    if case == "finished_event_error":
+        warning.assert_called_once_with("legacy_agent.finished_event_failed", error_type="RuntimeError", stop_confirmation="confirmed")
     if (tmp_path / "child.pid").exists():
         child = Path("/proc") / (tmp_path / "child.pid").read_text() / "stat"
         assert not child.exists() or child.read_text().rpartition(")")[2].split()[0] == "Z"
     assert events[-1][0] == "provider_finished"
+
+
+@pytest.mark.parametrize("reap_before_recovery", [False, True])
+async def test_recovered_group_kills_grandchild_after_leader_is_reaped(reap_before_recovery):
+    """TERM で leader が先に回収されても、TERM 無視の孫を KILL して group 消滅を確認する。"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0  # PR_GET_CHILD_SUBREAPER
+    assert libc.prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+    leader = None
+    grandchild = None
+    reaper = None
+    leader_reaped = asyncio.Event()
+    try:
+        leader = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", """
+import os, signal
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(os.getpid(), flush=True)
+    os.close(1)
+while True:
+    signal.pause()
+""", start_new_session=True, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        grandchild = int(await asyncio.wait_for(leader.stdout.readline(), 5))
+        identity = capture_process_identity(leader.pid)
+
+        async def reap():
+            await leader.wait()
+            assert not Path(f"/proc/{leader.pid}").exists()
+            leader_reaped.set()
+            # orphan を test 自身が回収し、PID 1 の reaping 動作へ依存させない。
+            while os.waitpid(grandchild, os.WNOHANG)[0] == 0:
+                await asyncio.sleep(0.01)
+
+        reaper = asyncio.create_task(reap())
+        if reap_before_recovery:
+            leader.terminate()
+            await asyncio.wait_for(leader_reaped.wait(), 5)
+            os.killpg(identity.pid, 0)
+        assert await stop_recovered_group(identity, 0.2) == "confirmed"
+        await asyncio.wait_for(reaper, 5)
+        assert leader_reaped.is_set()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(identity.pid, 0)
+        assert not Path(f"/proc/{grandchild}").exists()
+    finally:
+        try:
+            if leader is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(leader.pid, signal.SIGKILL)
+                await leader.wait()
+            if reaper is not None:
+                await asyncio.wait_for(reaper, 5)
+            elif grandchild is not None:
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(grandchild, 0)
+        finally:
+            assert libc.prctl(36, previous.value, 0, 0, 0) == 0
+
+
+async def test_legacy_limits_tolerate_group_disappearing_during_throttle(tmp_path, monkeypatch):
+    group = 123
+    entry = tmp_path / str(group)
+    entry.mkdir()
+    fields = ["0"] * 22
+    fields[2], fields[11] = str(group), "1000000000"
+    (entry / "stat").write_text("123 (test) " + " ".join(fields))
+    monkeypatch.setattr(legacy_agent, "Path", lambda _: SimpleNamespace(iterdir=lambda: [entry]))
+    killpg = MagicMock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(legacy_agent.os, "killpg", killpg)
+    job = SimpleNamespace(memory_bytes=1024, pids_limit=1, cpus=1)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(legacy_agent._watch_limits(group, job), 0.02)
+    assert [call.args for call in killpg.call_args_list] == [(group, signal.SIGSTOP), (group, signal.SIGCONT)]
 
 
 def test_legacy_usage_preserves_missing_values():

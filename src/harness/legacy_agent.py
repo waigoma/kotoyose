@@ -12,7 +12,13 @@ import signal
 import sys
 from collections.abc import Awaitable, Callable
 
+import structlog
+
 from .native_claude import NativeAgentResult
+from .process_identity import ProcessIdentity, capture_process_identity
+
+
+log = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -151,8 +157,11 @@ class LegacyAgentWorker:
             else:
                 stop = "confirmed"
             await asyncio.gather(*tasks, return_exceptions=True)
-        await on_event("provider_finished", {"backend": "legacy", "status": status, "reason": reason,
-                                             "stop_confirmation": stop})
+        try:
+            await on_event("provider_finished", {"backend": "legacy", "status": status, "reason": reason,
+                                                 "stop_confirmation": stop})
+        except Exception as exc:
+            log.warning("legacy_agent.finished_event_failed", error_type=type(exc).__name__, stop_confirmation=stop)
         return NativeAgentResult(status=status, reason=reason, content=content, stop_confirmation=stop, usage=usage)
 
 
@@ -203,7 +212,8 @@ async def _watch_limits(group: int, job: LegacyAgentJob) -> str:
         delay = peak_cpu / job.cpus - (asyncio.get_running_loop().time() - started)
         if delay > 0:
             try:
-                os.killpg(group, signal.SIGSTOP)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(group, signal.SIGSTOP)
                 await asyncio.sleep(min(delay, 0.1))
             finally:
                 with contextlib.suppress(ProcessLookupError):
@@ -212,19 +222,50 @@ async def _watch_limits(group: int, job: LegacyAgentJob) -> str:
             await asyncio.sleep(0.05)
 
 
-async def stop_recovered_group(identity, grace: float) -> str:
-    """再起動時は identity 一致 group を停止するが、reap の証拠は推測しない。"""
-    from .process_identity import capture_process_identity
+def _recovered_group_exists(identity: ProcessIdentity) -> bool:
+    """所有根拠を再照合し、leaderless group も同じ PGID のまま追跡する。"""
+    try:
+        os.killpg(identity.pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        current = capture_process_identity(identity.pid)
+    except RuntimeError:
+        try:
+            os.stat(f"/proc/{identity.pid}")
+        except FileNotFoundError:
+            # Linux は group ID として使用中の PID を再割当しない。
+            # 同じ boot / UID で leader が不在なら、残る group は元の実行に属する。
+            if (identity.boot_id == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+                    and identity.uid == os.getuid()):
+                return True
+        raise
+    if current != identity or current.uid != os.getuid():
+        raise ValueError("Recovered process group identity does not match")
+    return True
+
+
+async def stop_recovered_group(identity: ProcessIdentity, grace: float) -> str:
+    """回復した group を TERM / KILL し、leader の有無によらず group 消滅を確認する。"""
 
     try:
-        if capture_process_identity(identity.pid) != identity or os.getpgid(identity.pid) != identity.pid:
-            return "unconfirmed"
-        os.killpg(identity.pid, signal.SIGCONT)
-        os.killpg(identity.pid, signal.SIGTERM)
+        if not _recovered_group_exists(identity):
+            return "confirmed"
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(identity.pid, signal.SIGCONT)
+            os.killpg(identity.pid, signal.SIGTERM)
         await asyncio.sleep(grace)
-        # TERM 後に PID が再利用された場合、無関係の process group へ送らない。
-        if capture_process_identity(identity.pid) == identity:
+        if not _recovered_group_exists(identity):
+            return "confirmed"
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(identity.pid, signal.SIGKILL)
+        deadline = asyncio.get_running_loop().time() + 5
+        while True:
+            if not _recovered_group_exists(identity):
+                return "confirmed"
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            await asyncio.sleep(0.01)
     except (OSError, RuntimeError, ValueError):
         pass
     return "unconfirmed"
