@@ -286,7 +286,7 @@ def test_native_disabled_preserves_legacy_chat_models_and_unknown_fallback(routi
 
 
 @pytest.mark.parametrize("model,status", [
-    ("legacy-chat", 200), ("inactive-native", 200), ("native-chat", 501), ("other-native", 403), (None, 501),
+    ("legacy-chat", 200), ("inactive-native", 200), ("native-chat", 501), ("other-native", 403), (None, 200),
 ])
 def test_conversation_event_stream_uses_alias_execution(routing, monkeypatch, model, status):
     interaction = {"id": 12, "status": "completed", "model": model} if model is not None else None
@@ -300,7 +300,11 @@ def test_conversation_event_stream_uses_alias_execution(routing, monkeypatch, mo
     monkeypatch.setattr(chat, "stream_activity", stream_activity)
     response = routing.client.get("/v1/conversations/key/events/stream?after_seq=5")
     assert response.status_code == status, response.text
-    if status == 200:
+    if model is None:
+        # 最初の interaction 前は Native 無効時と同じ空の stream。
+        assert response.text == ""
+        assert not observed
+    elif status == 200:
         assert "legacy event" in response.text
         assert observed == [(12, 5, False)]
     else:

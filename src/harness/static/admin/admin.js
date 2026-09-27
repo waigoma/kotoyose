@@ -2329,8 +2329,8 @@ async function selectInteractionDetail(id,historyMode){
   writeViewUrl(historyMode||'push');
   try{
     const results=await Promise.all([
-      api('/admin/interactions/'+id),
-      api('/admin/interactions/'+id+'/events')
+      api('/admin/interactions/'+encodeURIComponent(id)),
+      api('/admin/interactions/'+encodeURIComponent(id)+'/events')
     ]);
     const it=results[0];
     if(activeInteractionId!==id)return;
