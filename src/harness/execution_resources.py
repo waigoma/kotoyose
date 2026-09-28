@@ -352,6 +352,7 @@ class NativeRuntimeProfile(ContractModel):
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
+    base_url: str | None = None
     credential_mode: Literal["runtime_managed", "environment"]
     credential_env: str | None = None
     credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -361,6 +362,10 @@ class NativeRuntimeProfile(ContractModel):
         """自動選択 alias と曖昧な credential source を拒否する。"""
         if self.model in {"opus", "sonnet", "haiku", "best", "inherit"}:
             raise ValueError("Native runtime requires an explicit model identifier")
+        if self.base_url is not None:
+            parsed = urlsplit(self.base_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or "\x00" in self.base_url:
+                raise ValueError("Native runtime base_url requires an absolute HTTP(S) URL")
         if self.credential_mode == "environment" and not self.credential_env:
             raise ValueError("environment mode requires a credential environment name")
         if self.credential_mode == "runtime_managed" and self.credential_env is not None:
@@ -374,14 +379,62 @@ class LegacyRuntimeProfile(ContractModel):
     backend: Literal["legacy"]
     legacy_model: str = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def registered_alias(self) -> LegacyRuntimeProfile:
+class AliasRuntimeProfile(ContractModel):
+    """config.yml の alias を参照し、Claude の起動設定だけ profile に保持する。"""
+
+    backend: Literal["alias"] = "alias"
+    alias: str = Field(min_length=1)
+    cli_binary: Path | None = None
+    credential_mode: Literal["runtime_managed", "environment"] | None = None
+    credential_env: str | None = None
+    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
+    compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
+
+RuntimeProfile = Annotated[NativeRuntimeProfile | LegacyRuntimeProfile | AliasRuntimeProfile, Field(discriminator="backend")]
+
+
+def resolve_runtime_profile(
+    profile: NativeRuntimeProfile | LegacyRuntimeProfile | AliasRuntimeProfile, *, config=None,
+) -> NativeRuntimeProfile | LegacyRuntimeProfile:
+    """alias の provider を確認し、admission で使う backend と model を確定する。"""
+    if isinstance(profile, LegacyRuntimeProfile):
         from .legacy_runtime import resolve_legacy_model
-        resolve_legacy_model(self.legacy_model)
-        return self
-
-
-RuntimeProfile = Annotated[NativeRuntimeProfile | LegacyRuntimeProfile, Field(discriminator="backend")]
+        resolve_legacy_model(profile.legacy_model, config)
+        return profile
+    if isinstance(profile, NativeRuntimeProfile):
+        return profile
+    from .config import get_config
+    config = config if config is not None else get_config()
+    if profile.alias not in config.models:
+        raise ValueError(f"Unknown models alias: {profile.alias}")
+    preset = config.preset_for(profile.alias)
+    if preset.provider != "claude":
+        from .legacy_runtime import resolve_legacy_model
+        resolve_legacy_model(profile.alias, config)
+        return LegacyRuntimeProfile(backend="legacy", legacy_model=profile.alias)
+    if profile.cli_binary is None:
+        raise ValueError(f"Claude alias '{profile.alias}' requires cli_binary")
+    from .provider_jail import build_jail_command
+    try:
+        build_jail_command(profile.cli_binary, [])
+    except ValueError as exc:
+        raise ValueError(f"Claude alias '{profile.alias}' has an invalid cli_binary: {exc}") from exc
+    if preset.anthropic_base_url and not preset.anthropic_auth_token_env:
+        raise ValueError(f"Claude alias '{profile.alias}' with a custom endpoint requires anthropic_auth_token_env")
+    if preset.anthropic_auth_token_env:
+        credential_mode = "environment"
+        credential_env = preset.anthropic_auth_token_env
+        credential_name = "ANTHROPIC_AUTH_TOKEN"
+    else:
+        credential_mode = profile.credential_mode or "runtime_managed"
+        credential_env = profile.credential_env
+        credential_name = profile.credential_name
+    return NativeRuntimeProfile(
+        provider="claude", model=preset.model or "", cli_binary=profile.cli_binary,
+        base_url=preset.anthropic_base_url,
+        credential_mode=credential_mode, credential_env=credential_env,
+        credential_name=credential_name, compression_mode=profile.compression_mode,
+    )
 
 
 class SharedWorkspaceBinding(ContractModel):
@@ -543,7 +596,8 @@ class NativeExecutionConfig(ContractModel):
     def default_profile_backend(cls, profiles):
         """backend のない既存 Claude 設定を discriminated union へ移行する。"""
         if isinstance(profiles, dict):
-            return {key: {"backend": "native", **value} if isinstance(value, dict) else value
+            return {key: {"backend": "alias" if "alias" in value else "native", **value}
+                    if isinstance(value, dict) else value
                     for key, value in profiles.items()}
         return profiles
 
@@ -553,7 +607,7 @@ class NativeExecutionConfig(ContractModel):
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
-        if any(profile.backend == "legacy" for profile in self.runtime_profiles.values()):
+        if any(profile.backend in {"alias", "legacy"} for profile in self.runtime_profiles.values()):
             self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
                 worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
             ))
@@ -579,7 +633,8 @@ class NativeExecutionConfig(ContractModel):
         for policy in self.callers.values():
             if ("native" in policy.isolation_modes and self.native_worker is None
                     and not any(self.runtime_profiles.get(ref) is not None
-                                and self.runtime_profiles[ref].backend == "legacy" for ref in policy.runtime_profiles)):
+                                and self.runtime_profiles[ref].backend in {"alias", "legacy"}
+                                for ref in policy.runtime_profiles)):
                 raise ValueError("Native caller isolation requires an explicitly configured native worker")
             if set(policy.runtime_profiles) - self.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")

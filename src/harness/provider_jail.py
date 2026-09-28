@@ -89,7 +89,7 @@ def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
 
 
 def provider_environment(source: Mapping[str, str]) -> dict[str, str]:
-    """provider process 用の固定環境を作り、credential 名を一つだけ引き継ぐ。
+    """provider process 用の固定環境を作り、credential と明示 endpoint だけを引き継ぐ。
 
     ``source`` は通常 ``os.environ`` だが、返却値には allowlist の値だけを含める。
     空文字は SDK による host credential の解除として扱い、非空の値が一つだけ必要。
@@ -101,13 +101,19 @@ def provider_environment(source: Mapping[str, str]) -> dict[str, str]:
     credential = source[credential_key]
     if "\x00" in credential:
         raise ValueError("provider credential contains an invalid character")
-    return {
+    environment = {
         "PATH": _FIXED_PATH,
         "HOME": "/home/ahs",
         "LANG": "C.UTF-8",
         "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
         credential_key: credential,
     }
+    base_url = source.get("ANTHROPIC_BASE_URL")
+    if base_url:
+        if "\x00" in base_url:
+            raise ValueError("provider base URL contains an invalid character")
+        environment["ANTHROPIC_BASE_URL"] = base_url
+    return environment
 
 
 def main() -> NoReturn:

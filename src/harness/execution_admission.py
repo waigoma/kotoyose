@@ -18,7 +18,7 @@ from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
-    default_worker_capabilities,
+    default_worker_capabilities, resolve_runtime_profile,
     content_digest,
 )
 from .execution_store import ExecutionStore
@@ -76,6 +76,7 @@ class ExecutionAdmission:
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
         profile = self.profiles.get(request.runtime_profile) if isinstance(request, AgentExecution) else None
+        profile = self._resolved_profile(profile)
         legacy = profile is not None and profile.backend == "legacy"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
         if legacy:
@@ -148,8 +149,14 @@ class ExecutionAdmission:
                              request: ResumeRequest, support: ResumeSupport) -> dict:
         """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
         profile = self.profiles.get(request.execution.runtime_profile) if isinstance(request.execution, AgentExecution) else None
-        if previous["snapshot"].get("backend") == "legacy" or (profile and profile.backend == "legacy"):
+        try:
+            profile = self._resolved_profile(profile)
+        except ExecutionError as exc:
+            raise unsafe("runtime_mismatch") from exc
+        if previous["snapshot"].get("backend") == "legacy":
             raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
+        if profile and profile.backend == "legacy":
+            raise unsafe("provider_mismatch")
         check_predecessor(previous)
         if previous["snapshot"].get("kind") != "agent" or request.execution.kind != "agent":
             raise unsafe("execution_kind_unsupported")
@@ -173,6 +180,10 @@ class ExecutionAdmission:
             profile = self.profiles.get(request.execution.runtime_profile)
             if profile is None:
                 raise unsafe("runtime_mismatch")
+            try:
+                profile = self._resolved_profile(profile)
+            except ExecutionError as exc:
+                raise unsafe("runtime_mismatch") from exc
             if profile.provider != previous["snapshot"].get("provider"):
                 raise unsafe("provider_mismatch")
             if request.execution.runtime_profile not in grant.runtime_profiles:
@@ -311,7 +322,8 @@ class ExecutionAdmission:
         return plan, timeout
 
     async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution) -> tuple[dict, TimeoutPolicy]:
-        profile = self.profiles.get(request.runtime_profile)
+        configured_profile = self.profiles.get(request.runtime_profile)
+        profile = self._resolved_profile(configured_profile)
         if profile is None:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
@@ -478,6 +490,16 @@ class ExecutionAdmission:
                 "sdk_version": version("claude-agent-sdk"),
                 "compression_policy": CompressionPolicy().model_dump(mode="json"),
             }
+            if profile.base_url is not None:
+                runtime["base_url"] = profile.base_url
+        if configured_profile.backend == "alias":
+            runtime["alias"] = configured_profile.alias
+            if profile.backend == "native":
+                runtime.update({
+                    "credential_mode": profile.credential_mode,
+                    "credential_env": profile.credential_env,
+                    "credential_name": profile.credential_name,
+                })
         plan = {
             "kind": "agent", "runtime_profile": request.runtime_profile, **runtime,
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
@@ -492,6 +514,15 @@ class ExecutionAdmission:
             spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
             plan["artifact_spec"] = spec.model_dump(mode="json")
         return plan, timeout
+
+    @staticmethod
+    def _resolved_profile(profile: RuntimeProfile | None):
+        if profile is None:
+            return None
+        try:
+            return resolve_runtime_profile(profile)
+        except ValueError as exc:
+            raise ExecutionError("unsupported_capability", str(exc), 501) from exc
 
     async def _image(self, principal: str, ref: str) -> dict:
         """既存 immutable ArtifactRef の identity・媒体・signature を admission で固定する。"""

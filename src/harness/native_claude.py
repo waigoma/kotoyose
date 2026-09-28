@@ -99,6 +99,7 @@ class NativeAgentJob:
     grace_seconds: float
     output_limit_bytes: int
     tool_refs: tuple[str, ...]
+    base_url: str | None = None
     image_inputs: tuple["NativeImageInput", ...] = ()
     client_tool_specs: tuple[dict[str, Any], ...] = ()
     approval_bindings: tuple[dict[str, Any], ...] = ()
@@ -645,6 +646,7 @@ def _build_options(
         allowed.append("mcp__client__request_approval")
     environment = {key: "" for key in _CREDENTIAL_KEYS}
     environment[job.credential_name] = job.credential_value
+    environment["ANTHROPIC_BASE_URL"] = job.base_url or ""
     environment["AHS_NATIVE_CLAUDE_BINARY"] = str(job.cli_binary)
     return ClaudeAgentOptions(
         tools=[],
@@ -684,6 +686,8 @@ def _validate_job(job: NativeAgentJob) -> None:
     ):
         raise ValueError
     if job.credential_name not in _CREDENTIAL_KEYS:
+        raise ValueError
+    if job.base_url is not None and (not job.base_url or "\x00" in job.base_url):
         raise ValueError
     if (
         not job.credential_value

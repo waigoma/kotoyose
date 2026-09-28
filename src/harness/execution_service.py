@@ -28,6 +28,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
+    resolve_runtime_profile,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
@@ -35,7 +36,6 @@ from .process_identity import ProcessIdentity, stop_identified_process
 from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
 from .mcp_contract import McpBindingResource
-from .legacy_runtime import resolve_legacy_model
 
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
@@ -74,8 +74,15 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
+        resolved_profiles = []
+        for profile in config.runtime_profiles.values():
+            try:
+                resolved_profiles.append(resolve_runtime_profile(profile))
+            except ValueError:
+                continue
         self.manifest = capability_manifest(legacy_profiles=any(
-            profile.backend == "legacy" for profile in config.runtime_profiles.values()
+            profile.backend in {"alias", "legacy"}
+            for profile in config.runtime_profiles.values()
         ))
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
@@ -101,7 +108,7 @@ class ExecutionService:
                 status="supported",
                 reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
-        if any(profile.backend == "native" for profile in config.runtime_profiles.values()):
+        if any(profile.backend == "native" for profile in resolved_profiles):
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
                 status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
             )
@@ -142,10 +149,20 @@ class ExecutionService:
     async def start(self) -> None:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
-        native_profiles = [profile for profile in self.config.runtime_profiles.values() if profile.backend == "native"]
-        for profile in self.config.runtime_profiles.values():
-            if profile.backend == "legacy":
-                resolve_legacy_model(profile.legacy_model)
+        native_profiles = []
+        from .provider_jail import build_jail_command
+        for name, profile in self.config.runtime_profiles.items():
+            try:
+                resolved = resolve_runtime_profile(profile)
+                if resolved.backend == "native":
+                    build_jail_command(resolved.cli_binary, [])
+            except ValueError as exc:
+                if profile.backend == "native":
+                    raise
+                log.error("native.runtime_profile.unresolvable", runtime_profile=name, reason=str(exc))
+                continue
+            if resolved.backend == "native":
+                native_profiles.append(resolved)
         if native_profiles:
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
@@ -153,9 +170,6 @@ class ExecutionService:
                 )
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
-            from .provider_jail import build_jail_command
-            for profile in native_profiles:
-                build_jail_command(profile.cli_binary, [])
         local_ready = await asyncio.gather(*(
             worker.probe() for worker_id, worker in self.workers.items()
             if self.config.worker_capabilities.get(worker_id) is not None
@@ -366,7 +380,13 @@ class ExecutionService:
         """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
         runtime = self.agent_executor.runtime
         support = ResumeSupport((), "adapter_unsupported")
-        if (any(profile.backend == "native" for profile in self.config.runtime_profiles.values()) and isinstance(runtime, ResumeAdapter)
+        native_available = False
+        for profile in self.config.runtime_profiles.values():
+            try:
+                native_available |= resolve_runtime_profile(profile).backend == "native"
+            except ValueError:
+                continue
+        if (native_available and isinstance(runtime, ResumeAdapter)
                 and any(worker.workspace_locality == "local" for worker in self.config.worker_capabilities.values())):
             support = runtime.resume_support()
         self.manifest.capabilities["safe_resume"] = safe_resume_capability(support.modes)
@@ -384,10 +404,17 @@ class ExecutionService:
         profile = self.config.runtime_profiles.get(getattr(request.execution, "runtime_profile", None))
         if profile is not None and profile.backend == "legacy":
             raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
+        previous = await self.store.attempt(principal, attempt_id)
+        if profile is not None and profile.backend == "alias" and previous["snapshot"].get("backend") == "native":
+            try:
+                current = resolve_runtime_profile(profile)
+            except ValueError as exc:
+                raise unsafe("runtime_mismatch") from exc
+            if current.backend != "native":
+                raise unsafe("provider_mismatch")
         support = self.resume_support()
         if not support.modes:
             raise unsafe("adapter_unsupported")
-        previous = await self.store.attempt(principal, attempt_id)
         try:
             snapshot = await self.admission.resolve_resume(principal, policy, previous, request, support)
             attempt, created = await self.store.admit(
