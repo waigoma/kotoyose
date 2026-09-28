@@ -382,3 +382,31 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
         assert not any(event["type"] == "late_event" for event in await store.events("caller-a", attempt_id, 0, 100))
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_writer_finish_stops_writer_before_terminal_event():
+    """取消が遅れて効く DB でも、finish が返る前に writer が止まり、後から書かれない。"""
+    from harness.execution_agent import _ProgressWriter
+    from harness.runtime.base import RuntimeEvent
+
+    order: list[str] = []
+
+    class SlowCancelStore:
+        async def append_event(self, attempt_id, kind, payload):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # driver が実行中の query を止めるまでに時間がかかる状況
+                await asyncio.sleep(1.0)
+                order.append("write")
+
+    writer = _ProgressWriter(SlowCancelStore(), "attempt-1")
+    writer.emit(RuntimeEvent(kind="text", summary="first"))
+    await writer.finish()
+    order.append("finish")
+    writer.emit(RuntimeEvent(kind="text", summary="after finish"))
+    await asyncio.sleep(1.5)
+
+    assert writer.task.done()
+    assert order[-1] == "finish"

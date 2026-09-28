@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 from datetime import datetime, timezone
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -39,10 +40,11 @@ class _ProgressWriter:
         self.queue: asyncio.Queue[RuntimeEvent] = asyncio.Queue(maxsize=_PROGRESS_EVENT_LIMIT)
         self.emitted = 0
         self.failed = False
+        self.closed = False
         self.task = asyncio.create_task(self._write())
 
     def emit(self, event: RuntimeEvent) -> None:
-        if self.failed or self.emitted >= _PROGRESS_EVENT_LIMIT:
+        if self.closed or self.failed or self.emitted >= _PROGRESS_EVENT_LIMIT:
             return
         self.emitted += 1
         self.queue.put_nowait(event)
@@ -51,13 +53,16 @@ class _ProgressWriter:
         while True:
             event = await self.queue.get()
             try:
-                if not self.failed:
+                if not self.failed and not self.closed:
                     await self.store.append_event(self.attempt_id, "provider_progress", asdict(event))
             except Exception as exc:
                 self.failed = True
                 log.warning("native.progress_event_failed", error_type=type(exc).__name__)
             finally:
                 self.queue.task_done()
+            # 取消を飲み込んで戻る driver でも、閉じた後は次の event を待たずに抜ける。
+            if self.closed:
+                return
 
     async def finish(self) -> None:
         """通常時は書き切り、DB 待機が長引けば試行の終了を優先する。"""
@@ -66,10 +71,12 @@ class _ProgressWriter:
         except TimeoutError:
             log.warning("native.progress_events_dropped", remaining=self.queue.qsize())
         finally:
+            # 終端 event より後に provider_progress が並ばないよう、writer を閉じて
+            # 取消が効くまで待つ。asyncpg は取消で実行中の query も止める。
+            self.closed = True
             self.task.cancel()
-            done, _ = await asyncio.wait({self.task}, timeout=0.5)
-            if not done:
-                log.warning("native.progress_writer_stop_timeout")
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.task
 
 
 class AgentExecutor:
