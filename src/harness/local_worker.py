@@ -7,8 +7,12 @@ import json
 import math
 import os
 import re
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import structlog
+
 from .execution_jobs import (
     CommandJob, WorkerResult, ExecutionStatus,
     _validate_identifier, _validate_text, _validate_nonnegative_finite,
@@ -23,6 +27,9 @@ _CONTROL_OUTPUT_LIMIT = 64 * 1024
 _CONTROL_DEADLINE_SECONDS = 15.0
 _READ_CHUNK_SIZE = 64 * 1024
 _REAP_TIMEOUT_SECONDS = 5.0
+_CONTAINER_LIST_OUTPUT_LIMIT = 8 * 1024 * 1024
+
+log = structlog.get_logger()
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +39,7 @@ class _ContainerState:
     status: str | None
     container_id: str | None = None
     labels: dict[str, str] = field(default_factory=dict)
+    finished_at: datetime | None = None
 
 
 class _OutputLimitExceeded(Exception):
@@ -135,7 +143,8 @@ class DockerLocalWorker:
         try:
             create = await self._create_container(job, workspace, name)
         except asyncio.CancelledError:
-            await asyncio.shield(self._stop_name(name, job.grace_seconds))
+            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
+                await asyncio.shield(self._remove_stopped(name))
             raise
         if not create:
             state = await self._inspect(name)
@@ -161,7 +170,8 @@ class DockerLocalWorker:
                 stderr=asyncio.subprocess.PIPE,
             )
         except asyncio.CancelledError:
-            await asyncio.shield(self._stop_name(name, job.grace_seconds))
+            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
+                await asyncio.shield(self._remove_stopped(name))
             raise
         except (OSError, RuntimeError) as exc:
             state = await self._inspect(name)
@@ -170,6 +180,8 @@ class DockerLocalWorker:
                 if state and state.running
                 else "unconfirmed"
             )
+            if confirmation == "confirmed":
+                await self._remove_stopped(name)
             return WorkerResult(
                 status="worker_lost",
                 exit_code=state.exit_code if state is not None else None,
@@ -245,6 +257,8 @@ class DockerLocalWorker:
 
             state = await self._inspect(name)
             if state is None:
+                if confirmation == "confirmed":
+                    await self._remove_stopped(name)
                 return WorkerResult(
                     status="worker_lost",
                     exit_code=process.returncode,
@@ -257,6 +271,15 @@ class DockerLocalWorker:
                 confirmation = await self._stop_name(name, job.grace_seconds)
                 status = "worker_lost"
                 reason = "docker start ended while container was still running"
+                if confirmation == "confirmed":
+                    state = await self._inspect(name)
+                    if state is None:
+                        await self._remove_stopped(name)
+                        return WorkerResult(
+                            status=status, exit_code=process.returncode,
+                            stdout=bytes(collector.stdout), stderr=bytes(collector.stderr),
+                            stop_confirmation="confirmed", reason=reason,
+                        )
             if (
                 status == "failed"
                 and reason == "command_completed"
@@ -274,7 +297,7 @@ class DockerLocalWorker:
                     reason = "command_completed"
                 else:
                     status = "succeeded"
-            return WorkerResult(
+            result = WorkerResult(
                 status=status,
                 exit_code=state.exit_code if state.exit_code is not None else process.returncode,
                 stdout=bytes(collector.stdout),
@@ -282,6 +305,9 @@ class DockerLocalWorker:
                 stop_confirmation=("confirmed" if _is_stopped_state(state) else "unconfirmed"),
                 reason=reason,
             )
+            if result.stop_confirmation == "confirmed":
+                await self._remove_stopped(name)
+            return result
         except asyncio.CancelledError:
             for task in (process_wait, output_task, cancel_task, timeout_task):
                 if not task.done():
@@ -292,7 +318,8 @@ class DockerLocalWorker:
                     return_exceptions=True,
                 )
             )
-            await asyncio.shield(self._stop_name(name, job.grace_seconds))
+            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
+                await asyncio.shield(self._remove_stopped(name))
             await asyncio.shield(self._reap_process(process))
             raise
         finally:
@@ -309,10 +336,78 @@ class DockerLocalWorker:
         if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
             raise ValueError("generation must be a non-negative integer")
         _validate_nonnegative_finite(grace_seconds, "grace_seconds")
-        return await self._stop_name(
-            f"ahs-{attempt_id}-{generation}",
-            grace_seconds,
-        )
+        name = f"ahs-{attempt_id}-{generation}"
+        confirmation = await self._stop_name(name, grace_seconds)
+        if confirmation == "confirmed":
+            await self._remove_stopped(name)
+        return confirmation
+
+    async def list_stopped_containers(self) -> list[tuple[str, str]]:
+        """AHS label の terminal container だけを列挙する。削除前には再 inspect する。"""
+        try:
+            process = await self._spawn(
+                "ps", "-a", "--no-trunc", "--filter", "label=ahs.attempt_id",
+                "--filter", "status=exited", "--filter", "status=dead",
+                "--format={{.ID}} {{.Names}}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await self._communicate_control(
+                process, output_limit=_CONTAINER_LIST_OUTPUT_LIMIT,
+            )
+            if process.returncode != 0:
+                raise RuntimeError("docker ps failed")
+            rows = []
+            for line in stdout.decode("utf-8").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and _expected_container_identity(parts[1]) is not None:
+                    rows.append((parts[0], parts[1]))
+            return rows
+        except (OSError, RuntimeError, UnicodeDecodeError, asyncio.TimeoutError, _OutputLimitExceeded):
+            log.warning("docker.container_list_failed")
+            return []
+
+    async def inspect_stopped_container(self, name: str, container_id: str) -> _ContainerState | None:
+        """再利用された名前・異なる世代・running state を削除候補から外す。"""
+        identity = _expected_container_identity(name)
+        if identity is None:
+            return None
+        state = await self._inspect(name)
+        if (not _is_stopped_state(state) or state.container_id != container_id
+                or not _matches_container_identity(state, *identity)):
+            return None
+        return state
+
+    async def _remove_stopped(self, name: str, container_id: str | None = None) -> bool:
+        """停止済み実体を ID で削除する。失敗は実行結果に影響させない。"""
+        try:
+            if container_id is None:
+                state = await self._inspect(name)
+                if state is None or state.status == "created":
+                    return False
+                identity = _expected_container_identity(name)
+                if not _is_stopped_state(state) or identity is None or not _matches_container_identity(state, *identity):
+                    log.warning("docker.container_remove_unconfirmed", container_name=name)
+                    return False
+                container_id = state.container_id
+            else:
+                if await self.inspect_stopped_container(name, container_id) is None:
+                    log.warning("docker.container_remove_unconfirmed", container_name=name)
+                    return False
+            process = await self._spawn(
+                "rm", container_id,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            await self._communicate_control(process)
+            if process.returncode == 0:
+                return True
+        except Exception as exc:
+            log.warning(
+                "docker.container_remove_failed", container_name=name,
+                container_id=container_id, error_type=type(exc).__name__,
+            )
+            return False
+        log.warning("docker.container_remove_failed", container_name=name, container_id=container_id)
+        return False
 
     async def probe(self) -> bool:
         """image inspect のみを実行し、image を pull せず存在を確認する。"""
@@ -484,6 +579,15 @@ class DockerLocalWorker:
             status = state_decoded.get("Status")
             if not isinstance(status, str):
                 status = None
+            finished_at = state_decoded.get("FinishedAt")
+            try:
+                finished_at = datetime.fromisoformat(finished_at.replace("Z", "+00:00"))
+                if finished_at.year <= 1 or finished_at.tzinfo is None:
+                    finished_at = None
+                else:
+                    finished_at = finished_at.astimezone(timezone.utc)
+            except (AttributeError, TypeError, ValueError):
+                finished_at = None
             container_id = decoded.get("Id")
             if not isinstance(container_id, str) or not container_id:
                 container_id = None
@@ -500,6 +604,7 @@ class DockerLocalWorker:
                 status=status,
                 container_id=container_id,
                 labels=labels,
+                finished_at=finished_at,
             )
         except (UnicodeDecodeError, IndexError, json.JSONDecodeError):
             return None
@@ -511,12 +616,14 @@ class DockerLocalWorker:
         self,
         process,
         timeout_seconds: float | None = None,
+        *,
+        output_limit: int = _CONTROL_OUTPUT_LIMIT,
     ) -> tuple[bytes, bytes]:
         """制御コマンドを bounded I/O と hard wall deadline 付きで回収する。"""
         timeout_seconds = (
             _CONTROL_DEADLINE_SECONDS if timeout_seconds is None else timeout_seconds
         )
-        collector = _OutputCollector(_CONTROL_OUTPUT_LIMIT)
+        collector = _OutputCollector(output_limit)
         wait_task = asyncio.create_task(process.wait())
         output_task = asyncio.create_task(self._collect_output(process, collector))
         deadline = asyncio.get_running_loop().time() + timeout_seconds

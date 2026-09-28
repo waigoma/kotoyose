@@ -408,6 +408,22 @@ class ExecutionStore:
         )
         return [_decoded(row) for row in rows]
 
+    async def container_attempt_owners(self, ids: list[str]) -> dict[str, tuple[str, bool]]:
+        """container の attempt または sandbox operation の親と終端状態を返す。"""
+        rows = await self.pool.fetch(
+            "SELECT candidate.id,COALESCE(operation.attempt_id,attempt.id) AS owner_id,"
+            "owner.finished_at IS NOT NULL AS finished "
+            "FROM unnest($1::text[]) AS candidate(id) "
+            "LEFT JOIN harness.execution_operations operation ON operation.id=candidate.id "
+            "LEFT JOIN harness.execution_attempts attempt ON attempt.id=candidate.id "
+            "LEFT JOIN harness.execution_attempts owner "
+            "ON owner.id=COALESCE(operation.attempt_id,attempt.id)", ids,
+        )
+        return {
+            row["id"]: (row["owner_id"], row["finished"])
+            for row in rows if row["owner_id"] is not None
+        }
+
     async def mark_running(self, attempt_id: str) -> bool:
         """開始済みを確定する前に cancel と writer 世代を再確認する。"""
         async with self.pool.acquire() as conn, conn.transaction():

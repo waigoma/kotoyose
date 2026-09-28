@@ -32,6 +32,7 @@ from .execution_resources import (
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
+from .local_worker import DockerLocalWorker, _expected_container_identity
 from .process_identity import ProcessIdentity, stop_identified_process
 from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
@@ -144,6 +145,8 @@ class ExecutionService:
         self._input_artifact_gc: asyncio.Task | None = None
         self._output_artifact_gc: asyncio.Task | None = None
         self._workspace_gc: asyncio.Task | None = None
+        self._container_gc: asyncio.Task | None = None
+        self._container_cursor = 0
         self._accepting = False
 
     async def start(self) -> None:
@@ -215,6 +218,10 @@ class ExecutionService:
             workspace_interval = self.config.workspace_limits.gc_interval_seconds
             if workspace_interval is not None:
                 self._workspace_gc = asyncio.create_task(self._workspace_maintenance(workspace_interval))
+            if isinstance(self.worker, DockerLocalWorker):
+                self._container_gc = asyncio.create_task(
+                    self._container_maintenance(self.config.container_cleanup.interval_seconds)
+                )
         except BaseException:
             await self.close()
             raise
@@ -237,6 +244,10 @@ class ExecutionService:
             self._workspace_gc.cancel()
             await asyncio.gather(self._workspace_gc, return_exceptions=True)
             self._workspace_gc = None
+        if self._container_gc is not None and self._container_gc is not asyncio.current_task():
+            self._container_gc.cancel()
+            await asyncio.gather(self._container_gc, return_exceptions=True)
+            self._container_gc = None
         pending = list(self._cancels.items())
         for _, cancel in pending:
             cancel.set()
@@ -325,6 +336,47 @@ class ExecutionService:
             except Exception:
                 log.warning('execution.workspace_maintenance_failed')
             await asyncio.sleep(interval)
+
+    async def _container_maintenance(self, interval: int) -> None:
+        """起動時照合の後、Docker command の停止済み実体を bounded に回収する。"""
+        while True:
+            try:
+                await self._reap_containers_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("execution.container_maintenance_failed")
+            await asyncio.sleep(interval)
+
+    async def _reap_containers_once(self) -> int:
+        """DB の実行所有を照合し、未知の attempt にのみ終了時刻の猶予を課す。"""
+        if not isinstance(self.worker, DockerLocalWorker):
+            return 0
+        candidates = await self.worker.list_stopped_containers()
+        if not candidates:
+            return 0
+        batch = min(self.config.container_cleanup.batch_size, len(candidates))
+        start = self._container_cursor % len(candidates)
+        selected = [candidates[(start + offset) % len(candidates)] for offset in range(batch)]
+        self._container_cursor = (start + batch) % len(candidates)
+        ids = [_expected_container_identity(name)[0] for _, name in selected]
+        owners = await self.store.container_attempt_owners(ids)
+        now = datetime.now(timezone.utc)
+        removed = 0
+        for container_id, name in selected:
+            state = await self.worker.inspect_stopped_container(name, container_id)
+            if state is None:
+                continue
+            attempt_id, _ = _expected_container_identity(name)
+            owner = owners.get(attempt_id)
+            if owner is not None:
+                if not owner[1] or owner[0] in self._tasks:
+                    continue
+            elif (state.finished_at is None or
+                  (now - state.finished_at).total_seconds() < self.config.container_cleanup.unknown_grace_seconds):
+                continue
+            removed += await self.worker._remove_stopped(name, container_id)
+        return removed
 
     async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:
         """入力の trusted 自己申告を、Caller の発行権限で制限する。"""
