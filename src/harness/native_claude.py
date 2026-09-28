@@ -26,7 +26,10 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
     create_sdk_mcp_server,
     tool,
 )
@@ -40,6 +43,7 @@ from .native_compression import NativeCompressionObserver
 from .execution_contract import ResumeMode
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
+from .runtime.claude import _summarize, _truncate
 
 
 log = structlog.get_logger()
@@ -101,6 +105,7 @@ class NativeAgentJob:
     client_tool_call: Callable[[str, Mapping[str, Any]], Awaitable[ClientToolCallOutcome]] | None = None
     compression_event: Callable[[str, dict], Awaitable[None]] | None = None
     activity_event: Callable[[RuntimeEvent], None] | None = None
+    progress_event: Callable[[RuntimeEvent], None] | None = None
     resume_mode: ResumeMode | None = None
     provider_session_ref: str | None = None
 
@@ -187,6 +192,8 @@ class NativeClaudeWorker:
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
+        turn = 1
+        tool_names: dict[str, str] = {}
         compression = NativeCompressionObserver(job.compression_event)
         reason = "sdk_error"
         status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"] = "failed"
@@ -237,9 +244,17 @@ class NativeClaudeWorker:
                     if isinstance(message, SystemMessage) and message.subtype == 'compact_boundary':
                         await compression.boundary(message.data)
                     elif isinstance(message, AssistantMessage):
+                        _emit_progress(job, RuntimeEvent(
+                            kind="turn", summary=f"Assistant turn {turn}", payload={"turn": turn},
+                        ))
+                        turn += 1
                         for block in message.content:
                             if isinstance(block, TextBlock):
                                 redacted = _redact_text(block.text, job)
+                                _emit_progress(job, RuntimeEvent(
+                                    kind="text", summary=_summarize(redacted),
+                                    payload={"text": _truncate(redacted)},
+                                ))
                                 if job.activity_event is not None:
                                     job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
                                 encoded = redacted.encode("utf-8")
@@ -249,9 +264,30 @@ class NativeClaudeWorker:
                                     reason = "output_limit_exceeded"
                                     status = "failed"
                                     raise _OutputLimit
-                            elif isinstance(block, ToolUseBlock) and job.activity_event is not None:
-                                job.activity_event(RuntimeEvent(kind="tool_use", tool_name=block.name,
-                                                                summary=block.name))
+                            elif isinstance(block, ThinkingBlock):
+                                redacted = _redact_text(block.thinking, job)
+                                _emit_progress(job, RuntimeEvent(
+                                    kind="thinking", summary=_summarize(redacted),
+                                    payload={"text": _truncate(redacted)},
+                                ))
+                            elif isinstance(block, ToolUseBlock):
+                                tool_names[block.id] = block.name
+                                detail = _tool_use_detail(block)
+                                redacted = _redact_text(detail, job)
+                                _emit_progress(job, RuntimeEvent(
+                                    kind="tool_use", tool_name=block.name,
+                                    summary=_summarize(redacted),
+                                    payload={"tool_use_id": _truncate(block.id), "input": _truncate(redacted)},
+                                ))
+                                if job.activity_event is not None:
+                                    job.activity_event(RuntimeEvent(kind="tool_use", tool_name=block.name,
+                                                                    summary=block.name))
+                            elif isinstance(block, ToolResultBlock):
+                                _emit_sdk_tool_result(job, block, tool_names)
+                    elif isinstance(message, UserMessage) and isinstance(message.content, list):
+                        for block in message.content:
+                            if isinstance(block, ToolResultBlock):
+                                _emit_sdk_tool_result(job, block, tool_names)
                     elif isinstance(message, ResultMessage):
                         observed_id = getattr(message, "session_id", None)
                         if isinstance(observed_id, str) and observed_id:
@@ -374,7 +410,29 @@ class NativeClaudeWorker:
             schema,
         )
         async def sandbox_exec(arguments: Any) -> dict[str, Any]:
-            result = await self._dispatch_tool(arguments, job, invocation, execute_tool)
+            observed: WorkerResult | None = None
+
+            async def observe(argv: tuple[str, ...], cwd: str) -> WorkerResult:
+                nonlocal observed
+                observed = await execute_tool(argv, cwd)
+                return observed
+
+            result = await self._dispatch_tool(arguments, job, invocation, observe)
+            if observed is not None:
+                output = bytes(getattr(observed, "stdout", b"")) + bytes(getattr(observed, "stderr", b""))
+                detail = _redact_text(output.decode("utf-8", errors="replace"), job)
+                exit_code = getattr(observed, "exit_code", None)
+                status = str(getattr(observed, "status", "unknown"))
+            else:
+                detail = _redact_text(str(result.get("content", [{}])[0].get("text", "")), job)
+                exit_code = None
+                status = "failed" if result.get("isError") else "succeeded"
+            prefix = f"exit code {exit_code}" if exit_code is not None else status
+            _emit_progress(job, RuntimeEvent(
+                kind="tool_result", tool_name=_ALLOWED_TOOL,
+                summary=_summarize(f"{prefix}: {detail}"),
+                payload={"exit_code": exit_code, "status": status, "output": _truncate(detail)},
+            ))
             if job.activity_event is not None:
                 job.activity_event(RuntimeEvent(
                     kind="tool_result", tool_name="exec",
@@ -537,6 +595,44 @@ class _OutputLimit(Exception):
 
 class _ProcessIdentityError(Exception):
     pass
+
+
+def _emit_progress(job: NativeAgentJob, event: RuntimeEvent) -> None:
+    """進捗の記録失敗を provider 実行へ伝播させない。"""
+    if job.progress_event is None:
+        return
+    try:
+        job.progress_event(event)
+    except Exception as exc:
+        log.warning("native.progress_callback_failed", error_type=type(exc).__name__)
+
+
+def _tool_use_detail(block: ToolUseBlock) -> str:
+    """sandbox command は argv を、他の tool は入力の概要を表示する。"""
+    if block.name == _ALLOWED_TOOL and isinstance(block.input.get("argv"), list):
+        return " ".join(str(arg) for arg in block.input["argv"])
+    return json.dumps(block.input, ensure_ascii=False, default=str)
+
+
+def _emit_sdk_tool_result(job: NativeAgentJob, block: ToolResultBlock,
+                          tool_names: dict[str, str]) -> None:
+    """SDK が返す client tool 結果を追記する。sandbox は callback 側で記録する。"""
+    tool_name = tool_names.pop(block.tool_use_id, None)
+    if tool_name == _ALLOWED_TOOL:
+        return
+    content = block.content
+    if isinstance(content, list):
+        detail = " ".join(str(item.get("text", "")) for item in content if isinstance(item, dict))
+    else:
+        detail = str(content or "")
+    redacted = _redact_text(detail, job)
+    status = "failed" if block.is_error else "succeeded"
+    _emit_progress(job, RuntimeEvent(
+        kind="tool_result", tool_name=tool_name,
+        summary=_summarize(f"{status}: {redacted}"),
+        payload={"tool_use_id": _truncate(block.tool_use_id),
+                 "is_error": bool(block.is_error), "output": _truncate(redacted)},
+    ))
 
 
 def _build_options(

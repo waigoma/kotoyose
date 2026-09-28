@@ -9,6 +9,8 @@ import hashlib
 import os
 from pathlib import Path
 
+import structlog
+
 from .execution_images import validate_image_artifact
 from .execution_resources import ExecutionError, NativeExecutionConfig, canonical_json
 from .execution_store import ExecutionStore
@@ -21,6 +23,53 @@ from .runtime.resume import ResumeAdapter
 from .legacy_agent import LegacyAgentJob, LegacyAgentWorker
 from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .agent_interactions import AgentInteraction
+from .runtime.base import RuntimeEvent
+
+
+log = structlog.get_logger()
+_PROGRESS_EVENT_LIMIT = 5_000
+
+
+class _ProgressWriter:
+    """Native progress を上限付き queue から Attempt journal へ順に追記する。"""
+
+    def __init__(self, store: ExecutionStore, attempt_id: str) -> None:
+        self.store = store
+        self.attempt_id = attempt_id
+        self.queue: asyncio.Queue[RuntimeEvent] = asyncio.Queue(maxsize=_PROGRESS_EVENT_LIMIT)
+        self.emitted = 0
+        self.failed = False
+        self.task = asyncio.create_task(self._write())
+
+    def emit(self, event: RuntimeEvent) -> None:
+        if self.failed or self.emitted >= _PROGRESS_EVENT_LIMIT:
+            return
+        self.emitted += 1
+        self.queue.put_nowait(event)
+
+    async def _write(self) -> None:
+        while True:
+            event = await self.queue.get()
+            try:
+                if not self.failed:
+                    await self.store.append_event(self.attempt_id, "provider_progress", asdict(event))
+            except Exception as exc:
+                self.failed = True
+                log.warning("native.progress_event_failed", error_type=type(exc).__name__)
+            finally:
+                self.queue.task_done()
+
+    async def finish(self) -> None:
+        """通常時は書き切り、DB 待機が長引けば試行の終了を優先する。"""
+        try:
+            await asyncio.wait_for(self.queue.join(), timeout=2.0)
+        except TimeoutError:
+            log.warning("native.progress_events_dropped", remaining=self.queue.qsize())
+        finally:
+            self.task.cancel()
+            done, _ = await asyncio.wait({self.task}, timeout=0.5)
+            if not done:
+                log.warning("native.progress_writer_stop_timeout")
 
 
 class AgentExecutor:
@@ -121,6 +170,7 @@ class AgentExecutor:
              'max_payload_bytes': item['tool']['ceiling']['max_argument_bytes'],
              'timeout_seconds': item['tool']['ceiling']['timeout_seconds']} for item in snapshot.get('mcp_tools', [])
         ]
+        progress = _ProgressWriter(self.store, attempt["id"])
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=profile.model, cli_binary=binary,
             credential_name=profile.credential_name, credential_value=credential,
@@ -135,10 +185,14 @@ class AgentExecutor:
             client_tool_call=external_tool_call,
             compression_event=compression_event,
             activity_event=interaction.emit if interaction is not None else None,
+            progress_event=progress.emit,
             resume_mode=snapshot.get("resume_mode"),
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
         )
-        result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
+        try:
+            result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
+        finally:
+            await progress.finish()
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result
 
