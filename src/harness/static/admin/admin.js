@@ -390,20 +390,24 @@ function renderRuntimeProfiles(){
   (runtimeProfilesData.profiles||[]).forEach(function(profile){
     const card=document.createElement('section');card.className='runtime-profile-card';
     const heading=document.createElement('h3');heading.textContent=profile.name;card.appendChild(heading);
-    const info=document.createElement('p');info.textContent=profile.form+' → '+profile.backend+' / '+profile.provider+' / '+(profile.model||'(provider default)')+
+    const info=document.createElement('p');info.textContent=profile.status==='error'?profile.form+' → unresolved':
+      profile.form+' → '+profile.backend+' / '+profile.provider+' / '+(profile.model||'(provider default)')+
       (profile.base_url?' / '+profile.base_url:'')+(profile.resolved_credential_env?' / auth env: '+profile.resolved_credential_env:'');card.appendChild(info);
-    if(profile.form==='alias'){
+    if(profile.status==='error'){
+      const error=document.createElement('p');error.className='runtime-profile-warning';error.textContent='解決エラー: '+profile.error;card.appendChild(error);
+    }
+    if(profile.form==='alias'||profile.form==='legacy'){
       const select=aliasField(profile.alias);card.appendChild(select.wrap);
       const fields=document.createElement('div');fields.className='runtime-profile-fields';card.appendChild(fields);
-      const values=nativeFields(fields,profile);
+      const values=profile.form==='alias'?nativeFields(fields,profile):function(){return {};};
       const alert=document.createElement('div');card.appendChild(alert);
-      function update(){alert.replaceChildren();const text=warning(profile.name,select.input.value);if(text)alert.appendChild(text);fields.classList.toggle('hidden',provider(select.input.value)!=='claude');
+      function update(){alert.replaceChildren();const text=warning(profile.name,select.input.value);if(text)alert.appendChild(text);fields.classList.toggle('hidden',profile.form!=='alias'||provider(select.input.value)!=='claude');
         fields.querySelectorAll('[data-credential-override]').forEach(function(el){el.classList.toggle('hidden',!!aliasAuthEnv(select.input.value));});}
       select.input.addEventListener('change',update);update();
       card.appendChild(button('保存',async function(){try{
         await api('/admin/runtime-profiles/'+encodeURIComponent(profile.name),{method:'PUT',body:JSON.stringify({alias:select.input.value,...values()})});await refresh();
       }catch(e){showErr(e.message);}}));
-      card.appendChild(button('削除',async function(){if(!confirm('Runtime profile '+profile.name+' を削除しますか？'))return;try{
+      card.appendChild(button('削除',async function(){if(!confirm('Runtime profile '+profile.name+' を削除し、Caller policy の参照も外しますか？'))return;try{
         await api('/admin/runtime-profiles/'+encodeURIComponent(profile.name),{method:'DELETE'});await refresh();
       }catch(e){showErr(e.message);}}));
     }
@@ -2071,8 +2075,7 @@ async function handleSave(){
       if(!newKey){showErr('モデルキーを入力してください');return;}
       if(newKey!==sourceId){
         if(cfg.models[newKey]){showErr('キー "'+newKey+'" は既に存在します');return;}
-        await api('/admin/models',{method:'POST',body:JSON.stringify({model_id:newKey,preset:p})});
-        await api('/admin/models/'+encodeURIComponent(sourceId),{method:'DELETE'});
+        await api('/admin/models/'+encodeURIComponent(sourceId)+'/rename',{method:'POST',body:JSON.stringify({new_name:newKey,preset:p})});
         delete cfg.models[sourceId];
         cfg.models[newKey]=p;
         shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:'model',id:newKey};

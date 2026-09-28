@@ -45,6 +45,7 @@ def isolated_config(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
     monkeypatch.setenv("HARNESS_BROWSE_ROOTS", str(tmp_path))
     # HARNESS_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
     monkeypatch.setattr("harness.auth.API_KEY", None)
@@ -146,7 +147,8 @@ def test_runtime_profile_alias_api_validates_and_backs_up(isolated_config, monke
     response = client.put("/admin/runtime-profiles/temporary", json={"alias": "review", "cli_binary": "/bin/sh",
                                                                     "credential_mode": "runtime_managed"})
     assert response.status_code == 200, response.text
-    assert client.delete("/admin/runtime-profiles/review").status_code == 422
+    assert client.delete("/admin/runtime-profiles/review").status_code == 200
+    assert json.loads(path.read_text())["callers"]["caller"]["runtime_profiles"] == []
     assert client.delete("/admin/runtime-profiles/temporary").status_code == 200
 
 
@@ -157,6 +159,76 @@ def test_runtime_profile_ui_route_smoke(isolated_config):
     assert "'/admin/runtime-profiles'" in js
     assert "legacy provider tools can edit the workspace; no sandbox-exec" in js
     assert "サーバーの再起動が必要" in js
+
+
+def test_model_alias_removal_is_guarded_but_in_place_model_edit_is_allowed(isolated_config, monkeypatch):
+    for name, preset in (("review", {"provider": "claude", "model": "claude-sonnet-4-5"}),
+                         ("coding", {"provider": "cursor", "model": "grok-test"})):
+        assert client.post("/admin/models", json={"model_id": name, "preset": preset}).status_code == 200
+    path = isolated_config.parent / "execution.json"
+    path.write_text(json.dumps({
+        "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+        "callers": {"caller": {
+            "token_env": "TEST_TOKEN", "workspace_roots": [str(isolated_config.parent)],
+            "runtime_profiles": ["judge", "coder"], "isolation_modes": ["sandbox", "native"],
+            "max_seconds": 30, "max_memory_bytes": 512 * 1024 * 1024,
+            "max_pids": 64, "max_cpus": 2, "max_concurrent": 1,
+        }},
+        "runtime_profiles": {
+            "judge": {"alias": "review", "cli_binary": "/bin/sh"},
+            "coder": {"backend": "legacy", "legacy_model": "coding"},
+        },
+    }))
+    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(path))
+    for alias, profile in (("review", "judge"), ("coding", "coder")):
+        response = client.delete("/admin/models/" + alias)
+        assert response.status_code == 409 and profile in response.text
+    response = client.post("/admin/models/review/rename", json={
+        "new_name": "review-renamed", "preset": {"provider": "claude", "model": "claude-sonnet-4-5"},
+    })
+    assert response.status_code == 409 and "judge" in response.text
+    assert "review-renamed" not in client.get("/admin/config").json()["models"]
+    assert client.put("/admin/models/review", json={"provider": "claude", "model": "claude-opus-4-1"}).status_code == 200
+    response = client.put("/admin/models/review", json={"provider": "claude", "model": "sonnet"})
+    assert response.status_code == 409 and "judge" in response.text
+    assert client.get("/admin/config").json()["models"]["review"]["model"] == "claude-opus-4-1"
+    response = client.put("/admin/models/coding", json={"provider": "claude", "model": "claude-sonnet-4-5"})
+    assert response.status_code == 409 and "coder" in response.text
+
+
+def test_runtime_profile_admin_repairs_or_deletes_unresolvable_profile(isolated_config, monkeypatch):
+    for name, preset in (("review", {"provider": "claude", "model": "claude-sonnet-4-5"}),
+                         ("coding", {"provider": "cursor", "model": "grok-test"})):
+        assert client.post("/admin/models", json={"model_id": name, "preset": preset}).status_code == 200
+    path = isolated_config.parent / "execution.json"
+    data = {
+        "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+        "callers": {"caller": {
+            "token_env": "TEST_TOKEN", "workspace_roots": [str(isolated_config.parent)],
+            "runtime_profiles": ["broken"], "isolation_modes": ["sandbox", "native"],
+            "max_seconds": 30, "max_memory_bytes": 512 * 1024 * 1024,
+            "max_pids": 64, "max_cpus": 2, "max_concurrent": 1,
+        }},
+        "runtime_profiles": {"broken": {"alias": "missing", "cli_binary": "/bin/sh"}},
+    }
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(path))
+    listing = client.get("/admin/runtime-profiles")
+    assert listing.status_code == 200
+    assert listing.json()["profiles"][0]["status"] == "error"
+    assert "missing" in listing.json()["profiles"][0]["error"]
+    assert client.put("/admin/runtime-profiles/broken", json={"alias": "review"}).status_code == 200
+    assert client.get("/admin/runtime-profiles").json()["profiles"][0]["status"] == "ok"
+    assert json.loads((path.parent / "execution.json.bak").read_text())["runtime_profiles"]["broken"]["alias"] == "missing"
+    data["runtime_profiles"]["broken"] = {"backend": "legacy", "legacy_model": "missing"}
+    path.write_text(json.dumps(data))
+    listing = client.get("/admin/runtime-profiles")
+    assert listing.json()["profiles"][0]["status"] == "error"
+    assert client.delete("/admin/runtime-profiles/broken").status_code == 200
+    saved = json.loads(path.read_text())
+    assert saved["runtime_profiles"] == {}
+    assert saved["callers"]["caller"]["runtime_profiles"] == []
+    assert "native" not in saved["callers"]["caller"]["isolation_modes"]
 
 
 def test_native_alias_admin_save_round_trip(isolated_config):

@@ -36,7 +36,6 @@ from .process_identity import ProcessIdentity, stop_identified_process
 from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
 from .mcp_contract import McpBindingResource
-from .legacy_runtime import resolve_legacy_model
 
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
@@ -75,8 +74,14 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
+        resolved_profiles = []
+        for profile in config.runtime_profiles.values():
+            try:
+                resolved_profiles.append(resolve_runtime_profile(profile))
+            except ValueError:
+                continue
         self.manifest = capability_manifest(legacy_profiles=any(
-            profile.backend == "alias" or resolve_runtime_profile(profile).backend == "legacy"
+            profile.backend in {"alias", "legacy"}
             for profile in config.runtime_profiles.values()
         ))
         for name in _IMPLEMENTED:
@@ -103,7 +108,7 @@ class ExecutionService:
                 status="supported",
                 reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
-        if any(resolve_runtime_profile(profile).backend == "native" for profile in config.runtime_profiles.values()):
+        if any(profile.backend == "native" for profile in resolved_profiles):
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
                 status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
             )
@@ -145,12 +150,19 @@ class ExecutionService:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
         native_profiles = []
-        for profile in self.config.runtime_profiles.values():
-            resolved = resolve_runtime_profile(profile)
+        from .provider_jail import build_jail_command
+        for name, profile in self.config.runtime_profiles.items():
+            try:
+                resolved = resolve_runtime_profile(profile)
+                if resolved.backend == "native":
+                    build_jail_command(resolved.cli_binary, [])
+            except ValueError as exc:
+                if profile.backend == "native":
+                    raise
+                log.error("native.runtime_profile.unresolvable", runtime_profile=name, reason=str(exc))
+                continue
             if resolved.backend == "native":
                 native_profiles.append(resolved)
-            if resolved.backend == "legacy":
-                resolve_legacy_model(resolved.legacy_model)
         if native_profiles:
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
@@ -158,9 +170,6 @@ class ExecutionService:
                 )
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
-            from .provider_jail import build_jail_command
-            for profile in native_profiles:
-                build_jail_command(profile.cli_binary, [])
         local_ready = await asyncio.gather(*(
             worker.probe() for worker_id, worker in self.workers.items()
             if self.config.worker_capabilities.get(worker_id) is not None

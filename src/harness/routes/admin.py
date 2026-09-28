@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, field_validator
 
 from ..auth import require_basic_auth
 from ..config import (
@@ -42,7 +42,7 @@ from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
 from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
-from ..execution_resources import AliasRuntimeProfile, NativeExecutionConfig, resolve_runtime_profile
+from ..execution_resources import AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile, resolve_runtime_profile
 
 log = structlog.get_logger()
 
@@ -55,6 +55,7 @@ router = APIRouter(
 
 def _save_config_or_422(config) -> None:
     """複数階層にまたがる config 不変条件の違反を 422 として返す。"""
+    _guard_profile_resolution_changes(config)
     try:
         save_config(config)
     except ValueError as exc:
@@ -218,21 +219,110 @@ def _execution_config_path() -> Path:
     return Path(path).expanduser()
 
 
-def _read_execution_config() -> tuple[Path, dict, NativeExecutionConfig]:
+def _read_execution_config() -> tuple[Path, dict]:
     path = _execution_config_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        config = NativeExecutionConfig.model_validate(data)
-    except (OSError, ValueError, ValidationError) as exc:
+        if not isinstance(data, dict) or not isinstance(data.get("runtime_profiles", {}), dict):
+            raise ValueError("execution.json requires a runtime_profiles object")
+    except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return path, data, config
+    return path, data
 
 
-def _profile_projection(name: str, profile) -> dict:
-    resolved = resolve_runtime_profile(profile)
+def _optional_execution_data() -> dict | None:
+    """実行設定が読める場合だけ config.yml 側の参照整合性を照合する。"""
+    configured = os.environ.get("HARNESS_EXECUTION_CONFIG")
+    if not configured:
+        return None
+    try:
+        data = json.loads(Path(configured).expanduser().read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not isinstance(data, dict) or not isinstance(data.get("runtime_profiles", {}), dict):
+        raise HTTPException(status_code=422, detail="execution.json requires a runtime_profiles object")
+    return data
+
+
+_PROFILE_ADAPTER = TypeAdapter(RuntimeProfile)
+
+
+def _parse_runtime_profile(raw: object):
+    if not isinstance(raw, dict):
+        raise ValueError("Runtime profile must be an object")
+    value = {"backend": "alias" if "alias" in raw else "native", **raw}
+    return _PROFILE_ADAPTER.validate_python(value)
+
+
+def _profile_alias(profile) -> str | None:
+    if isinstance(profile, AliasRuntimeProfile):
+        return profile.alias
+    if isinstance(profile, LegacyRuntimeProfile):
+        return profile.legacy_model
+    return None
+
+
+def _referencing_profiles(alias: str, data: dict | None = None) -> list[str]:
+    data = _optional_execution_data() if data is None else data
+    if data is None:
+        return []
+    return [name for name, raw in data.get("runtime_profiles", {}).items()
+            if isinstance(raw, dict) and (raw.get("alias") == alias
+                                          or raw.get("backend") == "legacy" and raw.get("legacy_model") == alias)]
+
+
+def _reject_referenced_alias_removal(alias: str) -> None:
+    if names := _referencing_profiles(alias):
+        raise HTTPException(status_code=409, detail=f"Model alias '{alias}' is referenced by runtime profiles: {', '.join(names)}")
+
+
+def _guard_profile_resolution_changes(candidate) -> None:
+    """有効な profile を config.yml 側の編集で新たに無効化しない。"""
+    data = _optional_execution_data()
+    if data is None:
+        return
+    current = get_config()
+    newly_broken = []
+    for name, raw in data.get("runtime_profiles", {}).items():
+        try:
+            profile = _parse_runtime_profile(raw)
+        except ValueError:
+            continue
+        if _profile_alias(profile) is None:
+            continue
+        try:
+            resolve_runtime_profile(profile, config=current)
+        except ValueError:
+            continue
+        try:
+            resolve_runtime_profile(profile, config=candidate)
+        except ValueError as exc:
+            newly_broken.append(f"{name} ({exc})")
+    if newly_broken:
+        raise HTTPException(status_code=409, detail="Runtime profiles would become unresolvable: " + ", ".join(newly_broken))
+
+
+def _profile_projection(name: str, raw: object) -> dict:
+    value = raw if isinstance(raw, dict) else {}
+    form = value.get("backend", "alias" if "alias" in value else "native")
+    result = {
+        "name": name, "form": form, "alias": value.get("alias") if form == "alias" else value.get("legacy_model"),
+        "status": "error", "error": None, "backend": None, "provider": None, "model": None, "base_url": None,
+        "cli_binary": value.get("cli_binary"), "credential_mode": value.get("credential_mode"),
+        "credential_env": value.get("credential_env"), "credential_name": value.get("credential_name"),
+        "resolved_credential_mode": None, "resolved_credential_env": None, "resolved_credential_name": None,
+    }
+    try:
+        profile = _parse_runtime_profile(raw)
+        resolved = resolve_runtime_profile(profile)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
     preset = get_config().preset_for(resolved.legacy_model) if resolved.backend == "legacy" else None
-    return {
-        "name": name, "form": profile.backend, "alias": getattr(profile, "alias", None),
+    result.update({
+        "status": "ok", "error": None,
         "backend": resolved.backend,
         "provider": resolved.provider if resolved.backend == "native" else preset.provider,
         "model": resolved.model if resolved.backend == "native" else preset.model,
@@ -240,19 +330,16 @@ def _profile_projection(name: str, profile) -> dict:
         "resolved_credential_mode": resolved.credential_mode if resolved.backend == "native" else None,
         "resolved_credential_env": resolved.credential_env if resolved.backend == "native" else None,
         "resolved_credential_name": resolved.credential_name if resolved.backend == "native" else None,
-        "cli_binary": str(profile.cli_binary) if getattr(profile, "cli_binary", None) else None,
-        "credential_mode": getattr(profile, "credential_mode", None),
-        "credential_env": getattr(profile, "credential_env", None),
-        "credential_name": getattr(profile, "credential_name", None),
-    }
+    })
+    return result
 
 
 @router.get("/runtime-profiles", summary="Runtime profiles 一覧")
 async def runtime_profiles():
     """execution.json の編集可能な profile と現在の解決結果を返す。"""
-    _, _, config = _read_execution_config()
+    _, data = _read_execution_config()
     return {
-        "profiles": [_profile_projection(name, profile) for name, profile in config.runtime_profiles.items()],
+        "profiles": [_profile_projection(name, raw) for name, raw in data.get("runtime_profiles", {}).items()],
         "aliases": list(get_config().models), "restart_required": True,
     }
 
@@ -278,6 +365,11 @@ def _save_execution_profiles(path: Path, data: dict) -> None:
     """全体検証後に同じ directory 内で backup と設定を原子的に置き換える。"""
     try:
         config = NativeExecutionConfig.model_validate(data)
+        for name, profile in config.runtime_profiles.items():
+            try:
+                resolve_runtime_profile(profile)
+            except ValueError as exc:
+                raise ValueError(f"Runtime profile '{name}' is unresolvable: {exc}") from exc
         for policy in config.callers.values():
             if set(policy.runtime_profiles) - config.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")
@@ -307,8 +399,8 @@ def _save_execution_profiles(path: Path, data: dict) -> None:
 
 @router.post("/runtime-profiles", summary="Alias runtime profile 作成")
 async def create_runtime_profile(body: CreateAliasProfileRequest):
-    path, data, config = _read_execution_config()
-    if body.name in config.runtime_profiles:
+    path, data = _read_execution_config()
+    if body.name in data.get("runtime_profiles", {}):
         raise HTTPException(status_code=409, detail="Runtime profile already exists")
     data.setdefault("runtime_profiles", {})[body.name] = {"backend": "alias", **body.model_dump(mode="json", exclude={"name"})}
     _save_execution_profiles(path, data)
@@ -317,26 +409,38 @@ async def create_runtime_profile(body: CreateAliasProfileRequest):
 
 @router.put("/runtime-profiles/{name}", summary="Alias runtime profile の参照先変更")
 async def update_runtime_profile(name: str, body: UpdateAliasProfileRequest):
-    path, data, config = _read_execution_config()
-    profile = config.runtime_profiles.get(name)
-    if profile is None:
+    path, data = _read_execution_config()
+    raw = data.get("runtime_profiles", {}).get(name)
+    if raw is None:
         raise HTTPException(status_code=404, detail="Unknown runtime profile")
-    if not isinstance(profile, AliasRuntimeProfile):
-        raise HTTPException(status_code=422, detail="Only alias-form runtime profiles can be edited")
-    data["runtime_profiles"][name].update(body.model_dump(mode="json", exclude_unset=True))
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=422, detail="Runtime profile must be an object")
+    form = raw.get("backend", "alias" if "alias" in raw else "native")
+    if form == "alias":
+        raw.update(body.model_dump(mode="json", exclude_unset=True))
+    elif form == "legacy":
+        raw["legacy_model"] = body.alias
+    else:
+        raise HTTPException(status_code=422, detail="Only alias or legacy runtime profiles can be edited")
     _save_execution_profiles(path, data)
     return {"name": name, "restart_required": True}
 
 
 @router.delete("/runtime-profiles/{name}", summary="Alias runtime profile 削除")
 async def delete_runtime_profile(name: str):
-    path, data, config = _read_execution_config()
-    profile = config.runtime_profiles.get(name)
-    if profile is None:
+    path, data = _read_execution_config()
+    raw = data.get("runtime_profiles", {}).get(name)
+    if raw is None:
         raise HTTPException(status_code=404, detail="Unknown runtime profile")
-    if not isinstance(profile, AliasRuntimeProfile):
-        raise HTTPException(status_code=422, detail="Only alias-form runtime profiles can be removed")
+    if not isinstance(raw, dict) or raw.get("backend", "alias" if "alias" in raw else "native") not in {"alias", "legacy"}:
+        raise HTTPException(status_code=422, detail="Only alias or legacy runtime profiles can be removed")
     del data["runtime_profiles"][name]
+    for caller in data.get("callers", {}).values():
+        if isinstance(caller, dict) and isinstance(caller.get("runtime_profiles"), list):
+            caller["runtime_profiles"] = [ref for ref in caller["runtime_profiles"] if ref != name]
+            if not caller["runtime_profiles"] and data.get("native_worker") is None:
+                caller["isolation_modes"] = [mode for mode in caller.get("isolation_modes", ["sandbox"])
+                                             if mode != "native"]
     _save_execution_profiles(path, data)
     return {"name": name, "restart_required": True}
 
@@ -464,6 +568,11 @@ async def provider_models(
 
 class CreateModelRequest(BaseModel):
     model_id: str
+    preset: ModelPreset
+
+
+class RenameModelRequest(BaseModel):
+    new_name: str = Field(min_length=1)
     preset: ModelPreset
 
 
@@ -618,11 +727,29 @@ async def update_model(model_id: str, preset: ModelPreset):
     return {"status": "ok", "model_id": model_id}
 
 
+@router.post("/models/{model_id}/rename", summary="モデル alias の名前変更")
+async def rename_model(model_id: str, body: RenameModelRequest):
+    cfg = get_config()
+    if model_id not in cfg.models:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    if body.new_name != model_id and body.new_name in cfg.models:
+        raise HTTPException(status_code=409, detail=f"Model '{body.new_name}' already exists")
+    if body.new_name != model_id:
+        _reject_referenced_alias_removal(model_id)
+    new_cfg = cfg.model_copy(deep=True)
+    if body.new_name != model_id:
+        del new_cfg.models[model_id]
+    new_cfg.models[body.new_name] = body.preset
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "model_id": body.new_name}
+
+
 @router.delete("/models/{model_id}", summary="モデル削除")
 async def delete_model(model_id: str):
     cfg = get_config()
     if model_id not in cfg.models:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    _reject_referenced_alias_removal(model_id)
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.models[model_id]
     _save_config_or_422(new_cfg)

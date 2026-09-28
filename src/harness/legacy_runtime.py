@@ -8,11 +8,11 @@ from .config import get_config
 from .execution_resources import content_digest
 
 
-def resolve_legacy_model(alias: str):
+def resolve_legacy_model(alias: str, config=None):
     """defaults fallback を許さず、解決後の provider adapter を検証する。"""
     from .session import RUNTIME_PROVIDER_REGISTRY
 
-    config = get_config()
+    config = config if config is not None else get_config()
     if alias not in config.models:
         raise ValueError(f"Unknown legacy models alias: {alias}")
     preset = config.preset_for(alias)

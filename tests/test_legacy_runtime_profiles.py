@@ -119,16 +119,17 @@ def test_profile_union_preserves_claude_and_validates_aliases(legacy_config, mon
     for alias in ("missing", "claude"):
         config_module.get_config().models["claude"] = ModelPreset()
         data["runtime_profiles"]["coding"]["legacy_model"] = alias
-        with pytest.raises(ValidationError):
-            NativeExecutionConfig.model_validate(data)
+        parsed = NativeExecutionConfig.model_validate(data)
+        with pytest.raises(ValueError):
+            resolve_runtime_profile(parsed.runtime_profiles["coding"])
     data["runtime_profiles"]["coding"]["legacy_model"] = "grok"
     cfg = config_module.get_config()
     cfg.runtime_models["runtime"] = RuntimeModelDefinition(provider="cursor", model="grok-resolved")
     cfg.models["grok"] = ModelPreset(runtime_ref="runtime")
     assert NativeExecutionConfig.model_validate(data).runtime_profiles["coding"].legacy_model == "grok"
     monkeypatch.delitem(RUNTIME_PROVIDER_REGISTRY, "cursor")
-    with pytest.raises(ValidationError, match="adapter"):
-        NativeExecutionConfig.model_validate(data)
+    with pytest.raises(ValueError, match="adapter"):
+        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["coding"])
 
 
 def test_alias_profile_resolves_provider_and_rejects_bad_references(legacy_config):
@@ -148,12 +149,12 @@ def test_alias_profile_resolves_provider_and_rejects_bad_references(legacy_confi
     data["runtime_profiles"]["coding"] = {"alias": "grok"}
     assert resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["coding"]).backend == "legacy"
     data["runtime_profiles"]["review"]["alias"] = "missing"
-    with pytest.raises(ValidationError, match="Unknown models alias"):
-        NativeExecutionConfig.model_validate(data)
+    with pytest.raises(ValueError, match="Unknown models alias"):
+        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"])
     data["runtime_profiles"]["review"]["alias"] = "review"
     cfg.models["review"].model = "sonnet"
-    with pytest.raises(ValidationError, match="explicit model identifier"):
-        NativeExecutionConfig.model_validate(data)
+    with pytest.raises(ValueError, match="explicit model identifier"):
+        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"])
 
 
 async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config, tmp_path, monkeypatch):
@@ -332,8 +333,66 @@ async def test_legacy_capabilities_and_startup_need_no_claude_jail(legacy_config
     await service.start()
     await service.close()
     del config_module.get_config().models["grok"]
-    with pytest.raises(ValueError, match="Unknown legacy"):
-        await service.start()
+    await service.start()
+    await service.close()
+
+
+async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(legacy_config, tmp_path, monkeypatch):
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["broken"] = {"alias": "deleted-review", "cli_binary": "/bin/sh"}
+    config = NativeExecutionConfig.model_validate(data)
+    store = MagicMock()
+    store.initialize = AsyncMock()
+    store.active = AsyncMock(return_value=[])
+    lease = SimpleNamespace(fetchval=AsyncMock(return_value=True), execute=AsyncMock())
+    store.pool.acquire = AsyncMock(return_value=lease)
+    store.pool.release = AsyncMock()
+    error_log = MagicMock()
+    monkeypatch.setattr("harness.execution_service.log.error", error_log)
+    service = ExecutionService(config, store, _worker())
+    await service.start()
+    await service.close()
+    assert error_log.call_args.kwargs["runtime_profile"] == "broken"
+    assert "deleted-review" in error_log.call_args.kwargs["reason"]
+    admission_service, request = _case(config, tmp_path / "workspace")
+    request.runtime_profile = "broken"
+    config.callers["caller"].runtime_profiles.append("broken")
+    admission_service.store.resources["grant"].runtime_profiles.append("broken")
+    with pytest.raises(ExecutionError, match="deleted-review") as failure:
+        await admission_service.admission.resolve("caller", config.callers["caller"], request)
+    assert failure.value.code == "unsupported_capability"
+    request.runtime_profile = "coding"
+    assert (await admission_service.admission.resolve("caller", config.callers["caller"], request))["backend"] == "legacy"
+    data["runtime_profiles"]["broken"]["alias"] = 123
+    with pytest.raises(ValidationError):
+        NativeExecutionConfig.model_validate(data)
+
+
+async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legacy_config, tmp_path, monkeypatch):
+    config_module.get_config().models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["broken"] = {"alias": "review", "cli_binary": str(tmp_path / "missing-cli")}
+    config = NativeExecutionConfig.model_validate(data)
+    store = MagicMock()
+    store.initialize = AsyncMock()
+    store.active = AsyncMock(return_value=[])
+    lease = SimpleNamespace(fetchval=AsyncMock(return_value=True), execute=AsyncMock())
+    store.pool.acquire = AsyncMock(return_value=lease)
+    store.pool.release = AsyncMock()
+    error_log = MagicMock()
+    monkeypatch.setattr("harness.execution_service.log.error", error_log)
+    service = ExecutionService(config, store, _worker())
+    await service.start()
+    await service.close()
+    assert error_log.call_args.kwargs["runtime_profile"] == "broken"
+    assert "invalid cli_binary" in error_log.call_args.kwargs["reason"]
+    admission_service, request = _case(config, tmp_path / "workspace")
+    request.runtime_profile = "broken"
+    config.callers["caller"].runtime_profiles.append("broken")
+    admission_service.store.resources["grant"].runtime_profiles.append("broken")
+    with pytest.raises(ExecutionError, match="invalid cli_binary") as failure:
+        await admission_service.admission.resolve("caller", config.callers["caller"], request)
+    assert failure.value.code == "unsupported_capability"
 
 
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
