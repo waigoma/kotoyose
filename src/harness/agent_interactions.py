@@ -20,6 +20,35 @@ _TEXT_LIMIT = 16_384
 _EVENT_LIMIT = 5_000
 
 
+def _input_prompt(snapshot: dict) -> str:
+    """admission が解決して agent に渡す input 本文だけを、順序と上限を保って記録する。"""
+    parts: list[str] = []
+    remaining = _TEXT_LIMIT
+    for item in snapshot.get("inputs", []):
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        if not isinstance(kind, str) or not kind:
+            continue
+        body = item.get("text")
+        if kind != "image" and isinstance(body, str) and body:
+            part = f"[{kind}]\n{body}"
+        else:
+            ref = item.get("content_ref") or item.get("artifact_ref") or item.get("resource_ref")
+            if not isinstance(ref, str) or not ref:
+                continue
+            size = item.get("size")
+            size_label = str(size) if isinstance(size, int) and size >= 0 else "?"
+            part = f"[{kind}: {ref[:128]} ({size_label} bytes)]"
+        prefix = "\n\n" if parts else ""
+        chunk = (prefix + part)[:remaining]
+        parts.append(chunk)
+        remaining -= len(chunk)
+        if remaining == 0:
+            break
+    return "".join(parts) or "[agent attempt]"
+
+
 class AgentInteraction:
     """Attempt の観測情報を bounded queue に載せ、別 task で interaction へ保存する。"""
 
@@ -71,12 +100,7 @@ class AgentInteraction:
 
     async def _write(self) -> None:
         snapshot = self.attempt["snapshot"]
-        prompt = "\n".join(
-            str(item["text"]) for item in snapshot.get("inputs", [])
-            if item.get("kind") == "text" and isinstance(item.get("text"), str)
-        )[:_TEXT_LIMIT]
-        if not prompt:
-            prompt = "[agent attempt]"
+        prompt = _input_prompt(snapshot)
         interaction_id = await record_received(
             request_id=f"native-agent:{self.attempt['id']}:{self.attempt['generation']}",
             conversation_key=f"attempt:{self.attempt['id']}",

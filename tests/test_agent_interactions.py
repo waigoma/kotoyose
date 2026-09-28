@@ -44,7 +44,7 @@ async def test_agent_interaction_terminal_failures_and_bounded_activity(monkeypa
     assert received.await_args.kwargs["conversation_key"] == "attempt:attempt-1"
     assert received.await_args.kwargs["source"] == "native-agent"
     assert received.await_args.kwargs["idempotent"] is True
-    assert received.await_args.kwargs["prompt"] == "Implement task"
+    assert received.await_args.kwargs["prompt"] == "[text]\nImplement task"
     event = queue.get_nowait()
     assert event.kind == "text" and len(event.summary) == 500
     assert queue.get_nowait() is None
@@ -88,3 +88,45 @@ async def test_agent_interaction_db_failure_does_not_interrupt_attempt(monkeypat
     await asyncio.gather(*list(agent_interactions._tasks))
     pool.fetchrow.assert_awaited_once()
     completed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["native", "legacy"])
+async def test_resource_backed_inputs_appear_in_recorded_prompt(monkeypatch, backend):
+    received = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_interactions, "record_received", received)
+    monkeypatch.setattr(db, "_pool", object())
+    attempt = _attempt()
+    attempt["snapshot"]["backend"] = backend
+    attempt["snapshot"]["inputs"] = [
+        {"kind": "instructions", "content_ref": "resource:instructions", "text": "Follow the task brief"},
+        {"kind": "task_request", "content_ref": "resource:task", "text": "Implement feature"},
+        {"kind": "repository_context", "content_ref": "resource:context", "text": "Relevant files"},
+    ]
+
+    agent_interactions.AgentInteraction(attempt)
+    await asyncio.gather(*list(agent_interactions._tasks))
+
+    assert received.await_args.kwargs["prompt"] == (
+        "[instructions]\nFollow the task brief\n\n"
+        "[task_request]\nImplement feature\n\n"
+        "[repository_context]\nRelevant files"
+    )
+
+
+def test_input_prompt_is_truncated_to_text_limit():
+    prompt = agent_interactions._input_prompt({"inputs": [
+        {"kind": "instructions", "text": "x" * (agent_interactions._TEXT_LIMIT * 2)},
+        {"kind": "task_request", "text": "must not appear"},
+    ]})
+
+    assert len(prompt) == agent_interactions._TEXT_LIMIT
+    assert prompt == "[instructions]\n" + "x" * (agent_interactions._TEXT_LIMIT - len("[instructions]\n"))
+
+
+def test_unresolved_input_uses_descriptive_fallback():
+    assert agent_interactions._input_prompt({"inputs": [
+        {"kind": "repository_context", "content_ref": "resource:missing", "size": 2048},
+        {"kind": "image", "artifact_ref": "artifact:image", "size": 64, "text": "not sent to agent"},
+    ]}) == "[repository_context: resource:missing (2048 bytes)]\n\n[image: artifact:image (64 bytes)]"
+    assert agent_interactions._input_prompt({"inputs": []}) == "[agent attempt]"
