@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -12,12 +13,16 @@ from unittest.mock import patch
 
 import anyio
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import (
+    AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock,
+)
 
 from harness.native_claude import (
     NativeAgentJob, NativeClaudeWorker, NativeImageInput, _extract_json_object, _is_json_object,
 )
 from harness.client_tool_bridge import ClientToolCallOutcome
+from harness.execution_agent import _ProgressWriter
+from harness.runtime.base import RuntimeEvent
 
 
 def _job(tmp_path: Path, **overrides: object) -> NativeAgentJob:
@@ -182,6 +187,104 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
         "ANTHROPIC_AUTH_TOKEN": "",
         "AHS_NATIVE_CLAUDE_BINARY": "/usr/local/bin/claude",
     }
+
+
+@pytest.mark.asyncio
+async def test_native_sdk_progress_matches_legacy_event_shape_and_order(tmp_path: Path):
+    events: list[dict] = []
+    captured_tools = {}
+
+    def server(name, *, version, tools):
+        captured_tools[name] = tools[0]
+        return {"type": "sdk", "name": name}
+
+    class ProgressClient(_Client):
+        async def receive_response(self):
+            yield AssistantMessage(content=[
+                TextBlock(text="reading"), ThinkingBlock(thinking="considering", signature="hidden"),
+                ToolUseBlock(id="call-1", name="mcp__sandbox__exec",
+                             input={"argv": ["echo", "hello"], "cwd": "."}),
+            ], model="claude-test")
+            await captured_tools["sandbox"].handler({"argv": ["echo", "hello"], "cwd": "."})
+            yield AssistantMessage(content=[TextBlock(text="done")], model="claude-test")
+            yield _result_message()
+
+    async def execute_tool(_argv, _cwd):
+        return SimpleNamespace(status="succeeded", exit_code=0, stdout=b"hello\n", stderr=b"")
+
+    with patch("harness.native_claude.create_sdk_mcp_server", side_effect=server), \
+            patch("harness.native_claude.ClaudeSDKClient", ProgressClient):
+        result = await NativeClaudeWorker().execute(
+            _job(tmp_path, tool_refs=("builtin:sandbox-exec@1",),
+                 progress_event=lambda event: events.append(asdict(event))),
+            asyncio.Event(), execute_tool, on_process_started=lambda _pid: asyncio.sleep(0),
+        )
+    assert result.status == "succeeded"
+    assert [event["kind"] for event in events] == [
+        "turn", "text", "thinking", "tool_use", "tool_result", "turn", "text",
+    ]
+    assert events[0] == asdict(RuntimeEvent(kind="turn", summary="Assistant turn 1", payload={"turn": 1}))
+    assert events[1] == asdict(RuntimeEvent(kind="text", summary="reading", payload={"text": "reading"}))
+    assert events[2]["payload"] == {"text": "considering"}
+    assert events[3]["tool_name"] == "mcp__sandbox__exec"
+    assert events[3]["summary"] == "echo hello"
+    assert events[4]["tool_name"] == "mcp__sandbox__exec"
+    assert events[4]["summary"] == "exit code 0: hello"
+    assert events[4]["payload"] == {"exit_code": 0, "status": "succeeded", "output": "hello\n"}
+    assert events[5]["payload"] == {"turn": 2}
+
+
+@pytest.mark.asyncio
+async def test_native_progress_truncation_and_attempt_cap(tmp_path: Path):
+    class Store:
+        def __init__(self):
+            self.events = []
+
+        async def append_event(self, attempt_id, kind, payload):
+            self.events.append((attempt_id, kind, payload))
+
+    store = Store()
+    writer = _ProgressWriter(store, "attempt-1")
+    long_text = "x" * 900
+    _Client.messages = [AssistantMessage(content=[TextBlock(text=long_text)], model="claude-test"),
+                        _result_message()]
+    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        result = await NativeClaudeWorker().execute(
+            _job(tmp_path, output_limit_bytes=1000, progress_event=writer.emit),
+            asyncio.Event(), _successful_tool, on_process_started=lambda _pid: asyncio.sleep(0),
+        )
+    assert result.status == "succeeded"
+    for _ in range(5_005):
+        writer.emit(RuntimeEvent(kind="turn", summary="Assistant turn 3", payload={"turn": 3}))
+    await writer.finish()
+    assert len(store.events) == 5_000
+    assert all(kind == "provider_progress" for _, kind, _ in store.events)
+    assert store.events[1][2]["summary"] == long_text[:500]
+    assert store.events[1][2]["payload"]["text"] == long_text[:500]
+
+
+@pytest.mark.asyncio
+async def test_native_progress_append_failure_does_not_fail_attempt(tmp_path: Path):
+    class FailingStore:
+        calls = 0
+
+        async def append_event(self, _attempt_id, _kind, _payload):
+            self.calls += 1
+            raise OSError("journal unavailable")
+
+    store = FailingStore()
+    writer = _ProgressWriter(store, "attempt-1")
+    _Client.messages = [AssistantMessage(content=[TextBlock(text="ok")], model="claude-test"),
+                        _result_message()]
+    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        result = await NativeClaudeWorker().execute(
+            _job(tmp_path, progress_event=writer.emit), asyncio.Event(), _successful_tool,
+            on_process_started=lambda _pid: asyncio.sleep(0),
+        )
+    await writer.finish()
+    assert result.status == "succeeded"
+    assert result.content == b"ok"
+    assert store.calls == 1
 
 
 @pytest.mark.asyncio

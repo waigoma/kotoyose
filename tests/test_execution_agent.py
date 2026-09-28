@@ -36,6 +36,7 @@ from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.local_worker import DockerLocalWorker, WorkerResult
 from harness.native_claude import NativeAgentResult
+from harness.runtime.base import RuntimeEvent
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL")
@@ -122,6 +123,8 @@ class _FakeAgentRuntime:
         self.started_pid = process.pid
         try:
             await on_process_started(process.pid)
+            if job.progress_event is not None:
+                job.progress_event(RuntimeEvent(kind="turn", summary="Assistant turn 1", payload={"turn": 1}))
             if self.marker is not None:
                 result = await execute_tool(("sh", "-c", f"printf tool > {self.marker.name}"), ".")
                 assert result.status == "succeeded"
@@ -333,6 +336,12 @@ async def test_agent_fake_runtime_executes_real_docker_tool_and_persists_identit
         assert set(provider["result"]) == {"pid", "start_ticks", "boot_id", "uid"}
         assert all(operation["state"] == "confirmed" for operation in operations)
         events = await store.events("caller-a", attempt_id, 0, 100)
+        progress = [event for event in events if event["type"] == "provider_progress"]
+        assert len(progress) == 1
+        assert progress[0]["payload"] == {
+            "kind": "turn", "tool_name": None, "summary": "Assistant turn 1", "payload": {"turn": 1},
+        }
+        assert [event["sequence"] for event in events] == sorted(event["sequence"] for event in events)
         assert events[-1]["type"] == "succeeded"
         assert (await store.workspace("caller-a", workspace_ref.rsplit(":", 1)[0] + ":1"))["generation"] == 1
     finally:
@@ -373,3 +382,31 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
         assert not any(event["type"] == "late_event" for event in await store.events("caller-a", attempt_id, 0, 100))
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_writer_finish_stops_writer_before_terminal_event():
+    """取消が遅れて効く DB でも、finish が返る前に writer が止まり、後から書かれない。"""
+    from harness.execution_agent import _ProgressWriter
+    from harness.runtime.base import RuntimeEvent
+
+    order: list[str] = []
+
+    class SlowCancelStore:
+        async def append_event(self, attempt_id, kind, payload):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # driver が実行中の query を止めるまでに時間がかかる状況
+                await asyncio.sleep(1.0)
+                order.append("write")
+
+    writer = _ProgressWriter(SlowCancelStore(), "attempt-1")
+    writer.emit(RuntimeEvent(kind="text", summary="first"))
+    await writer.finish()
+    order.append("finish")
+    writer.emit(RuntimeEvent(kind="text", summary="after finish"))
+    await asyncio.sleep(1.5)
+
+    assert writer.task.done()
+    assert order[-1] == "finish"
