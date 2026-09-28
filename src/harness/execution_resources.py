@@ -574,6 +574,14 @@ def default_worker_capabilities() -> dict[str, WorkerCapabilityConfig]:
     }
 
 
+class ContainerCleanupLimits(ContractModel):
+    """Docker command container の定期回収に使う上限と猶予。"""
+
+    interval_seconds: int = Field(default=300, ge=60, le=86400)
+    unknown_grace_seconds: int = Field(default=3600, ge=60, le=7 * 86400)
+    batch_size: int = Field(default=100, ge=1, le=1000)
+
+
 class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
@@ -587,6 +595,7 @@ class NativeExecutionConfig(ContractModel):
     input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
     output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
     workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
+    container_cleanup: ContainerCleanupLimits = Field(default_factory=ContainerCleanupLimits)
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
     )
