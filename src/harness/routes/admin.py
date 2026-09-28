@@ -231,18 +231,24 @@ def _read_execution_config() -> tuple[Path, dict]:
 
 
 def _optional_execution_data() -> dict | None:
-    """実行設定が読める場合だけ config.yml 側の参照整合性を照合する。"""
+    """実行設定が読める場合だけ config.yml 側の参照整合性を照合する。
+
+    この照合は config.yml への保存すべてに掛かる付随の確認であり、execution.json の
+    正本ではない。読めない・壊れている execution.json で無関係な保存 (MCP や skill 等)
+    を止めないよう、どちらも照合を飛ばして警告だけ残す。execution.json の内容を
+    編集する Runtime profiles の API は _read_execution_config で厳格に扱う。
+    """
     configured = os.environ.get("HARNESS_EXECUTION_CONFIG")
     if not configured:
         return None
     try:
         data = json.loads(Path(configured).expanduser().read_text(encoding="utf-8"))
-    except OSError:
+    except (OSError, ValueError) as exc:
+        log.warning("admin.execution_config.unreadable", path=configured, reason=str(exc))
         return None
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not isinstance(data, dict) or not isinstance(data.get("runtime_profiles", {}), dict):
-        raise HTTPException(status_code=422, detail="execution.json requires a runtime_profiles object")
+        log.warning("admin.execution_config.invalid_shape", path=configured)
+        return None
     return data
 
 

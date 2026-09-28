@@ -196,6 +196,18 @@ def test_model_alias_removal_is_guarded_but_in_place_model_edit_is_allowed(isola
     assert response.status_code == 409 and "coder" in response.text
 
 
+def test_malformed_execution_config_does_not_block_unrelated_admin_saves(isolated_config, monkeypatch):
+    """execution.json の参照照合は付随の確認なので、壊れた JSON で無関係な保存を止めない。"""
+    path = isolated_config.parent / "execution.json"
+    path.write_text('{"runtime_profiles": {"judge": {"alias": "review",}}')
+    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(path))
+    response = client.post("/admin/models", json={
+        "model_id": "unrelated", "preset": {"provider": "cursor", "model": "grok-test"},
+    })
+    assert response.status_code == 200
+    assert client.delete("/admin/models/unrelated").status_code == 200
+
+
 def test_runtime_profile_admin_repairs_or_deletes_unresolvable_profile(isolated_config, monkeypatch):
     for name, preset in (("review", {"provider": "claude", "model": "claude-sonnet-4-5"}),
                          ("coding", {"provider": "cursor", "model": "grok-test"})):
