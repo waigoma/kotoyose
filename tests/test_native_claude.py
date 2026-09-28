@@ -19,7 +19,10 @@ from claude_agent_sdk import (
 
 from harness.native_claude import (
     NativeAgentJob, NativeClaudeWorker, NativeImageInput, _extract_json_object, _is_json_object,
+    _build_options,
 )
+from harness.execution_resources import NativeRuntimeProfile
+from harness.provider_jail import provider_environment
 from harness.client_tool_bridge import ClientToolCallOutcome
 from harness.execution_agent import _ProgressWriter
 from harness.runtime.base import RuntimeEvent
@@ -185,8 +188,20 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
         "CLAUDE_CODE_OAUTH_TOKEN": "",
         "ANTHROPIC_API_KEY": "dummy-secret",
         "ANTHROPIC_AUTH_TOKEN": "",
+        "ANTHROPIC_BASE_URL": "",
         "AHS_NATIVE_CLAUDE_BINARY": "/usr/local/bin/claude",
     }
+
+
+def test_explicit_native_profile_keeps_default_endpoint_unset(tmp_path: Path):
+    profile = NativeRuntimeProfile(
+        provider="claude", model="claude-sonnet-4-5", cli_binary=Path("/usr/bin/sh"),
+        credential_mode="runtime_managed",
+    )
+    options = _build_options(_job(tmp_path), Path("/usr/bin/env"), tmp_path, None)
+    assert profile.base_url is None
+    assert options.env["ANTHROPIC_BASE_URL"] == ""
+    assert "ANTHROPIC_BASE_URL" not in provider_environment(options.env)
 
 
 @pytest.mark.asyncio

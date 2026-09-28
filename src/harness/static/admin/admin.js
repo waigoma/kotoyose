@@ -7,6 +7,7 @@ function esc(s){const d=document.createElement('div');d.textContent=s??'';return
 
 let cfg=null,cur=null,deny=[];
 let nativeOptions={enabled:false,callers:[],runtime_profiles:[]};
+let runtimeProfilesData=null;
 let sessionViewState=null;
 let navigationGeneration=0;
 let browserMode='file',browserCurrent=null;
@@ -136,6 +137,7 @@ async function loadConfig(){
   try{
     const data=await Promise.all([api('/admin/config'),api('/admin/settings'),api('/admin/native/options')]);
     cfg=data[0];cfg.settings=data[1];nativeOptions=data[2];
+    try{runtimeProfilesData=await api('/admin/runtime-profiles');}catch(e){runtimeProfilesData=null;if(e.status!==404)showErr(e.message);}
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
   }catch(e){showErr(e.message);}
@@ -226,6 +228,7 @@ function renderSidebar(){
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
   const settingsEl=document.getElementById('item-settings');
   settingsEl.className='sidebar-item'+(cur&&cur.type==='settings'?' active':'');
+  document.getElementById('item-runtime-profiles').className='sidebar-item'+(cur&&cur.type==='runtime-profiles'?' active':'');
   // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
   // これを忘れると、Sessions タブを開いた後に model を選んでも obs-sessions が active のまま残る。
   ['recent','sessions','stats'].forEach(function(obsId){
@@ -261,7 +264,7 @@ const URL_RESOURCE_VIEWS=['model','runtime_model','skill','agent','mcp','prompt_
 function parseViewState(search){
   const params=new URLSearchParams(search),view=params.get('view')||'defaults';
   if(URL_RESOURCE_VIEWS.includes(view))return {view:view,id:params.get('id')||'',isNew:params.get('new')==='1'};
-  if(['defaults','settings','obs-recent','obs-sessions','obs-stats'].includes(view))return {view:view,detail:view==='obs-recent'?params.get('detail')||'':''};
+  if(['defaults','settings','runtime-profiles','obs-recent','obs-sessions','obs-stats'].includes(view))return {view:view,detail:view==='obs-recent'?params.get('detail')||'':''};
   if(view==='obs-session')return {view:view,id:params.get('id')||'',session:params.get('session')||'',provider:params.get('provider')||''};
   return null;
 }
@@ -297,7 +300,7 @@ function restoreViewState(state,mode){
     if(!state.id||!collection||!Object.prototype.hasOwnProperty.call(collection,state.id)){selectItem('defaults','defaults','replace');return;}
     selectItem(state.view,state.id,mode);return;
   }
-  if(state.view==='defaults'||state.view==='settings'){selectItem(state.view,state.view,mode);return;}
+  if(state.view==='defaults'||state.view==='settings'||state.view==='runtime-profiles'){selectItem(state.view,state.view,mode);return;}
   if(state.view==='obs-session'){
     if(!state.id){selectItem('defaults','defaults','replace');return;}
     openSessionView(state.id,state.session||null,state.provider||null,mode);return;
@@ -320,6 +323,8 @@ function selectItem(type,id,historyMode){
   if(sectionKey)expandSidebarSection(sectionKey);
   if(type==='settings'){
     renderSettingsForm();
+  }else if(type==='runtime-profiles'){
+    renderRuntimeProfiles();
   }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'||type==='runtime_model'){
     const resources=cfg[RESOURCE_CONFIG[type].collection]||{};
     renderResourceForm(type,id,resources[id],false);
@@ -329,6 +334,93 @@ function selectItem(type,id,historyMode){
   }
   renderSidebar();
   writeViewUrl(historyMode||'push');
+}
+
+function renderRuntimeProfiles(){
+  const panel=document.getElementById('panel');panel.replaceChildren();
+  const title=document.createElement('h2');title.textContent='Runtime profiles';panel.appendChild(title);
+  const note=document.createElement('p');note.textContent='execution.json の alias 参照を編集します。保存後、実行サービスへの反映にはサーバーの再起動が必要です。';panel.appendChild(note);
+  if(!runtimeProfilesData){const empty=document.createElement('p');empty.textContent='HARNESS_EXECUTION_CONFIG が設定されていません。';panel.appendChild(empty);return;}
+  const aliases=runtimeProfilesData.aliases||[];
+  function provider(alias){
+    const preset=(cfg.models||{})[alias];
+    if(!preset)return '';
+    const runtime=preset.runtime_ref&&(cfg.runtime_models||{})[preset.runtime_ref];
+    return runtime?runtime.provider:preset.provider;
+  }
+  function aliasAuthEnv(alias){
+    const preset=(cfg.models||{})[alias];
+    if(!preset)return null;
+    const runtime=preset.runtime_ref&&(cfg.runtime_models||{})[preset.runtime_ref];
+    return preset.anthropic_auth_token_env||(runtime&&runtime.anthropic_auth_token_env)||null;
+  }
+  function field(label,value){
+    const wrap=document.createElement('label');wrap.className='runtime-profile-field';
+    const caption=document.createElement('span');caption.textContent=label;wrap.appendChild(caption);
+    const input=document.createElement('input');input.className='field-input';input.value=value||'';wrap.appendChild(input);
+    return {wrap:wrap,input:input};
+  }
+  function aliasField(value){
+    const wrap=document.createElement('label');wrap.className='runtime-profile-field';
+    const caption=document.createElement('span');caption.textContent='Alias';wrap.appendChild(caption);
+    const select=document.createElement('select');select.className='field-input';
+    aliases.forEach(function(name){const option=document.createElement('option');option.value=name;option.textContent=name+' ('+provider(name)+')';select.appendChild(option);});
+    select.value=value||aliases[0]||'';wrap.appendChild(select);
+    return {wrap:wrap,input:select};
+  }
+  function warning(name,alias){
+    if(!/(review|verif|レビュー|検証)/i.test(name)||provider(alias)==='claude')return null;
+    const text=document.createElement('p');text.className='runtime-profile-warning';
+    text.textContent='警告: legacy provider tools can edit the workspace; no sandbox-exec';return text;
+  }
+  function nativeFields(target,profile){
+    const binary=field('Claude CLI binary',profile.cli_binary);target.appendChild(binary.wrap);
+    const mode=document.createElement('label');mode.className='runtime-profile-field';mode.textContent='Credential mode';
+    mode.dataset.credentialOverride='true';
+    const select=document.createElement('select');select.className='field-input';
+    ['runtime_managed','environment'].forEach(function(value){const option=document.createElement('option');option.value=value;option.textContent=value;select.appendChild(option);});
+    select.value=profile.credential_mode||'runtime_managed';mode.appendChild(select);target.appendChild(mode);
+    const env=field('Credential env (environment mode)',profile.credential_env);env.wrap.dataset.credentialOverride='true';target.appendChild(env.wrap);
+    const name=field('Credential name',profile.credential_name||'CLAUDE_CODE_OAUTH_TOKEN');name.wrap.dataset.credentialOverride='true';target.appendChild(name.wrap);
+    return function(){return {cli_binary:binary.input.value||null,credential_mode:select.value,
+      credential_env:env.input.value||null,credential_name:name.input.value};};
+  }
+  function button(label,handler){const el=document.createElement('button');el.type='button';el.className='btn';el.textContent=label;el.addEventListener('click',handler);return el;}
+  async function refresh(){runtimeProfilesData=await api('/admin/runtime-profiles');renderRuntimeProfiles();}
+  (runtimeProfilesData.profiles||[]).forEach(function(profile){
+    const card=document.createElement('section');card.className='runtime-profile-card';
+    const heading=document.createElement('h3');heading.textContent=profile.name;card.appendChild(heading);
+    const info=document.createElement('p');info.textContent=profile.form+' → '+profile.backend+' / '+profile.provider+' / '+(profile.model||'(provider default)')+
+      (profile.base_url?' / '+profile.base_url:'')+(profile.resolved_credential_env?' / auth env: '+profile.resolved_credential_env:'');card.appendChild(info);
+    if(profile.form==='alias'){
+      const select=aliasField(profile.alias);card.appendChild(select.wrap);
+      const fields=document.createElement('div');fields.className='runtime-profile-fields';card.appendChild(fields);
+      const values=nativeFields(fields,profile);
+      const alert=document.createElement('div');card.appendChild(alert);
+      function update(){alert.replaceChildren();const text=warning(profile.name,select.input.value);if(text)alert.appendChild(text);fields.classList.toggle('hidden',provider(select.input.value)!=='claude');
+        fields.querySelectorAll('[data-credential-override]').forEach(function(el){el.classList.toggle('hidden',!!aliasAuthEnv(select.input.value));});}
+      select.input.addEventListener('change',update);update();
+      card.appendChild(button('保存',async function(){try{
+        await api('/admin/runtime-profiles/'+encodeURIComponent(profile.name),{method:'PUT',body:JSON.stringify({alias:select.input.value,...values()})});await refresh();
+      }catch(e){showErr(e.message);}}));
+      card.appendChild(button('削除',async function(){if(!confirm('Runtime profile '+profile.name+' を削除しますか？'))return;try{
+        await api('/admin/runtime-profiles/'+encodeURIComponent(profile.name),{method:'DELETE'});await refresh();
+      }catch(e){showErr(e.message);}}));
+    }
+    panel.appendChild(card);
+  });
+  const create=document.createElement('section');create.className='runtime-profile-card';
+  const heading=document.createElement('h3');heading.textContent='Alias profile を作成';create.appendChild(heading);
+  const name=field('Profile name','');create.appendChild(name.wrap);
+  const alias=aliasField('');create.appendChild(alias.wrap);
+  const fields=document.createElement('div');fields.className='runtime-profile-fields';create.appendChild(fields);
+  const values=nativeFields(fields,{});const alert=document.createElement('div');create.appendChild(alert);
+  function updateCreate(){alert.replaceChildren();const text=warning(name.input.value,alias.input.value);if(text)alert.appendChild(text);fields.classList.toggle('hidden',provider(alias.input.value)!=='claude');
+    fields.querySelectorAll('[data-credential-override]').forEach(function(el){el.classList.toggle('hidden',!!aliasAuthEnv(alias.input.value));});}
+  alias.input.addEventListener('change',updateCreate);name.input.addEventListener('input',updateCreate);updateCreate();
+  create.appendChild(button('作成',async function(){try{
+    await api('/admin/runtime-profiles',{method:'POST',body:JSON.stringify({name:name.input.value,alias:alias.input.value,...values()})});await refresh();
+  }catch(e){showErr(e.message);}}));panel.appendChild(create);
 }
 
 function renderSettingsForm(){
@@ -2153,6 +2245,10 @@ document.getElementById('item-defaults').addEventListener('click',function(){
 document.getElementById('item-settings').addEventListener('click',function(){
   if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('settings','settings');
+});
+document.getElementById('item-runtime-profiles').addEventListener('click',function(){
+  if(!confirmDiscardChanges())return;
+  stopObsPoll();selectItem('runtime-profiles','runtime-profiles');
 });
 // セクションヘッダー: クリック / Enter / Space で開閉トグル。
 // 「＋」は stopPropagation して既存の新規作成ハンドラを呼び、かつ対象セクションを展開する

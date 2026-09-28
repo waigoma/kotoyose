@@ -56,7 +56,8 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
          and snapshot["generation"] == previous["generation"] + 1, "workspace_mismatch"),
         (snapshot["provider"] == old["provider"], "provider_mismatch"),
         (all(snapshot.get(key) == old.get(key) for key in (
-            "runtime_profile", "model", "cli_digest", "sdk_version", "compression_policy",
+            "runtime_profile", "alias", "backend", "model", "base_url", "cli_digest", "sdk_version",
+            "credential_mode", "credential_env", "credential_name", "compression_policy",
             "isolation", "image_id", "worker_id", "worker_capabilities",
         )), "runtime_mismatch"),
     )

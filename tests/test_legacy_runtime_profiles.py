@@ -30,8 +30,9 @@ from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, CommandExecution, ExecutionInput, ExecutionRequirements, ResumeRequest
 from harness.execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
-    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration,
+    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest, resolve_runtime_profile,
 )
+from harness.execution_resume import build_resume_manifest
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.execution_snapshot import resolved_attempt_snapshot
@@ -39,6 +40,8 @@ from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker, stop_recover
 from harness.legacy_agent_runner import _usage
 from harness.legacy_runtime import legacy_runtime_snapshot
 from harness.native_claude import NativeAgentResult
+from harness.native_claude import _build_options
+from harness.provider_jail import provider_environment
 from harness.process_identity import capture_process_identity
 from harness.runtime.cursor import _normalize_usage
 from harness.runtime.resume import ResumeSupport
@@ -126,6 +129,145 @@ def test_profile_union_preserves_claude_and_validates_aliases(legacy_config, mon
     monkeypatch.delitem(RUNTIME_PROVIDER_REGISTRY, "cursor")
     with pytest.raises(ValidationError, match="adapter"):
         NativeExecutionConfig.model_validate(data)
+
+
+def test_alias_profile_resolves_provider_and_rejects_bad_references(legacy_config):
+    cfg = config_module.get_config()
+    cfg.models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["review"] = {
+        "alias": "review", "cli_binary": "/bin/sh", "credential_mode": "environment",
+        "credential_env": "PROFILE_TEST_TOKEN",
+    }
+    profiles = NativeExecutionConfig.model_validate(data).runtime_profiles
+    assert profiles["review"].backend == "alias"
+    assert resolve_runtime_profile(profiles["review"]).model == "claude-sonnet-4-5"
+    data["runtime_profiles"]["review"].pop("credential_mode")
+    data["runtime_profiles"]["review"].pop("credential_env")
+    assert resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"]).credential_mode == "runtime_managed"
+    data["runtime_profiles"]["coding"] = {"alias": "grok"}
+    assert resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["coding"]).backend == "legacy"
+    data["runtime_profiles"]["review"]["alias"] = "missing"
+    with pytest.raises(ValidationError, match="Unknown models alias"):
+        NativeExecutionConfig.model_validate(data)
+    data["runtime_profiles"]["review"]["alias"] = "review"
+    cfg.models["review"].model = "sonnet"
+    with pytest.raises(ValidationError, match="explicit model identifier"):
+        NativeExecutionConfig.model_validate(data)
+
+
+async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config, tmp_path, monkeypatch):
+    cfg = config_module.get_config()
+    cfg.models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    monkeypatch.setenv("PROFILE_TEST_TOKEN", "test-only")
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["other"] = data["runtime_profiles"]["coding"]
+    data["runtime_profiles"]["coding"] = {
+        "alias": "review", "cli_binary": "/bin/sh", "credential_mode": "environment",
+        "credential_env": "PROFILE_TEST_TOKEN",
+    }
+    config = NativeExecutionConfig.model_validate(data)
+    service, request = _case(config, tmp_path / "workspace")
+    request.requirements.isolation = "sandbox"
+    service.store.resources["grant"].isolation = "sandbox"
+    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
+        "review", "native", "claude", "claude-sonnet-4-5",
+    )
+    cfg.models["review"].model = "claude-opus-4-1"
+    changed = await service.admission.resolve("caller", config.callers["caller"], request)
+    assert changed["model"] == "claude-opus-4-1" and changed["model"] != snapshot["model"]
+    changed["generation"] = snapshot["generation"] + 1
+    resume = ResumeRequest(schema_version="1", execution=request,
+                           predecessor_snapshot_digest=content_digest(snapshot))
+    previous = {"id": "attempt", "snapshot": snapshot, "request": {"caller_run_ref": "run"},
+                "workspace_id": snapshot["workspace_id"], "generation": snapshot["generation"]}
+    with pytest.raises(ExecutionError) as mismatch:
+        build_resume_manifest("caller", previous, [], resume, changed,
+                              ResumeSupport(("durable_state",), "test"))
+    assert mismatch.value.reason_code == "runtime_mismatch"
+    service.store.prepare_operation = AsyncMock(return_value="operation")
+    service.store.resolve_operation = AsyncMock()
+    service.agent_executor.runtime.execute = AsyncMock(return_value=SimpleNamespace(stop_confirmation="confirmed"))
+    await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot}, asyncio.Event())
+    job = service.agent_executor.runtime.execute.await_args.args[0]
+    assert job.model == "claude-sonnet-4-5"
+
+
+async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy_config, tmp_path, monkeypatch):
+    cfg = config_module.get_config()
+    cfg.runtime_models["router"] = RuntimeModelDefinition(
+        provider="claude", model="cc/claude-sonnet-5", anthropic_base_url="https://router.example/v1",
+        anthropic_auth_token_env="PROFILE_ROUTER_TOKEN",
+    )
+    cfg.models["review"] = ModelPreset(provider="claude", model="cc/claude-sonnet-5", runtime_ref="router")
+    monkeypatch.setenv("PROFILE_ROUTER_TOKEN", "router-secret")
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["other"] = data["runtime_profiles"]["coding"]
+    data["runtime_profiles"]["coding"] = {"alias": "review", "cli_binary": "/bin/sh"}
+    config = NativeExecutionConfig.model_validate(data)
+    resolved = resolve_runtime_profile(config.runtime_profiles["coding"])
+    assert (resolved.model, resolved.base_url, resolved.credential_mode, resolved.credential_env,
+            resolved.credential_name) == (
+                "cc/claude-sonnet-5", "https://router.example/v1", "environment", "PROFILE_ROUTER_TOKEN",
+                "ANTHROPIC_AUTH_TOKEN",
+            )
+    data["runtime_profiles"]["coding"]["credential_mode"] = "runtime_managed"
+    override = NativeExecutionConfig.model_validate(data)
+    assert resolve_runtime_profile(override.runtime_profiles["coding"]).credential_mode == "environment"
+    service, request = _case(config, tmp_path / "workspace")
+    request.requirements.isolation = "sandbox"
+    service.store.resources["grant"].isolation = "sandbox"
+    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    assert snapshot["base_url"] == "https://router.example/v1"
+    assert snapshot["credential_env"] == "PROFILE_ROUTER_TOKEN"
+    cfg.runtime_models["router"].anthropic_base_url = "https://other-router.example/v1"
+    service.store.prepare_operation = AsyncMock(return_value="operation")
+    service.store.resolve_operation = AsyncMock()
+    service.store.append_event = AsyncMock()
+    service.worker.execute = AsyncMock(return_value=SimpleNamespace(
+        status="succeeded", stop_confirmation="confirmed", exit_code=0,
+    ))
+
+    async def run_provider(job, cancel, execute_tool, **kwargs):
+        await execute_tool(("echo", "hello"), ".")
+        return SimpleNamespace(stop_confirmation="confirmed")
+
+    service.agent_executor.runtime.execute = AsyncMock(side_effect=run_provider)
+    await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot,
+                                          "generation": 0}, asyncio.Event())
+    job = service.agent_executor.runtime.execute.await_args.args[0]
+    assert job.base_url == "https://router.example/v1"
+    options = _build_options(job, Path("/usr/bin/env"), tmp_path, None)
+    provider_env = provider_environment(options.env)
+    assert provider_env["ANTHROPIC_BASE_URL"] == "https://router.example/v1"
+    assert provider_env["ANTHROPIC_AUTH_TOKEN"] == "router-secret"
+    assert "router-secret" not in str(service.worker.execute.await_args.args[0].env)
+    assert service.worker.execute.await_args.args[0].env == {}
+    changed = await service.admission.resolve("caller", config.callers["caller"], request)
+    changed["generation"] = snapshot["generation"] + 1
+    resume = ResumeRequest(schema_version="1", execution=request,
+                           predecessor_snapshot_digest=content_digest(snapshot))
+    previous = {"id": "attempt", "snapshot": snapshot, "request": {"caller_run_ref": "run"},
+                "workspace_id": snapshot["workspace_id"], "generation": snapshot["generation"]}
+    with pytest.raises(ExecutionError) as mismatch:
+        build_resume_manifest("caller", previous, [], resume, changed,
+                              ResumeSupport(("durable_state",), "test"))
+    assert mismatch.value.reason_code == "runtime_mismatch"
+
+
+async def test_alias_legacy_admission_pins_alias_and_model(legacy_config, tmp_path):
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"]["coding"] = {"alias": "grok"}
+    config = NativeExecutionConfig.model_validate(data)
+    service, request = _case(config, tmp_path / "workspace")
+    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
+        "grok", "legacy", "cursor", "grok-test",
+    )
+    config_module.get_config().models["grok"].model = "changed"
+    with pytest.raises(ExecutionError, match="changed after admission"):
+        await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
 
 
 @pytest.mark.parametrize("case", ["allowed", "sandbox", "policy", "client", "mcp", "image", "resume", "compression", "credential", "worker", "grant", "scope", "command"])

@@ -103,19 +103,28 @@ class AgentExecutor:
                                      reason_code="adapter_unsupported")
         command_worker = worker if worker is not None else self.worker
         profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
-        if profile is None or profile.backend != "native" or profile.model != snapshot["model"]:
-            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
-        if profile.compression_mode != 'runtime_managed':
-            raise ExecutionError('unsupported_capability', 'Runtime compression policy changed after admission', 501)
-        binary = profile.cli_binary.resolve(strict=True)
+        if "alias" in snapshot:
+            binary = Path(snapshot["cli_binary"]).resolve(strict=True)
+            credential_mode = snapshot["credential_mode"]
+            credential_env = snapshot.get("credential_env")
+            credential_name = snapshot["credential_name"]
+        else:
+            if profile is None or profile.backend != "native" or profile.model != snapshot["model"]:
+                raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+            if profile.compression_mode != 'runtime_managed':
+                raise ExecutionError('unsupported_capability', 'Runtime compression policy changed after admission', 501)
+            binary = profile.cli_binary.resolve(strict=True)
+            credential_mode = profile.credential_mode
+            credential_env = profile.credential_env
+            credential_name = profile.credential_name
         with binary.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != snapshot["cli_digest"]:
                 raise ExecutionError("request_conflict", "Runtime binary changed after admission", 409)
-        if profile.credential_mode == "runtime_managed":
+        if credential_mode == "runtime_managed":
             from .config import _get_oauth_token
             credential = await asyncio.to_thread(_get_oauth_token)
         else:
-            credential = os.environ.get(profile.credential_env, "")
+            credential = os.environ.get(credential_env, "")
         if not credential:
             raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
@@ -179,8 +188,9 @@ class AgentExecutor:
         ]
         progress = _ProgressWriter(self.store, attempt["id"])
         job = NativeAgentJob(
-            attempt_id=attempt["id"], model=profile.model, cli_binary=binary,
-            credential_name=profile.credential_name, credential_value=credential,
+            attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
+            credential_name=credential_name, credential_value=credential,
+            base_url=snapshot.get("base_url"),
             instructions=instructions,
             prompt=prompt,
             output_contract=definition["output_contract"], max_turns=definition["max_turns"],
@@ -208,12 +218,12 @@ class AgentExecutor:
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
         profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
-        if (profile is None or profile.backend != "legacy"
+        if "alias" not in snapshot and (profile is None or profile.backend != "legacy"
                 or profile.legacy_model != snapshot["legacy_model"]):
             raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
         try:
-            current = legacy_runtime_snapshot(profile.legacy_model)
-            config, _ = resolve_legacy_model(profile.legacy_model)
+            current = legacy_runtime_snapshot(snapshot["legacy_model"])
+            config, _ = resolve_legacy_model(snapshot["legacy_model"])
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Legacy alias changed after admission", 409) from exc
         if any(current[key] != snapshot.get(key) for key in current):
@@ -236,7 +246,7 @@ class AgentExecutor:
 
         result = await self.legacy_runtime.execute(LegacyAgentJob(
             workspace=Path(snapshot["workspace_path"]), config=config.model_dump(mode="json"),
-            legacy_model=profile.legacy_model, instructions=instructions, prompt=prompt,
+            legacy_model=snapshot["legacy_model"], instructions=instructions, prompt=prompt,
             output_contract=snapshot["definition"]["output_contract"], max_turns=snapshot["definition"]["max_turns"],
             timeout_seconds=max(0, min(self._remaining(snapshot), timeout["hard_seconds"])),
             grace_seconds=timeout["grace_seconds"], output_limit_bytes=budget["output_limit_bytes"],

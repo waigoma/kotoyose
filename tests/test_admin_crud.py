@@ -1,5 +1,6 @@
 """CRUD エンドポイントの統合テスト。"""
 import re
+import json
 from types import SimpleNamespace
 import yaml
 import pytest
@@ -106,6 +107,56 @@ def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch
         "runtime_profiles": ["claude-native"],
     }
     assert secret not in response.text
+
+
+def test_runtime_profile_alias_api_validates_and_backs_up(isolated_config, monkeypatch):
+    for name, preset in (("review", {"provider": "claude", "model": "claude-sonnet-4-5"}),
+                         ("coding", {"provider": "cursor", "model": "grok-test"})):
+        assert client.post("/admin/models", json={"model_id": name, "preset": preset}).status_code == 200
+    path = isolated_config.parent / "execution.json"
+    data = {
+        "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+        "callers": {"caller": {
+            "token_env": "TEST_TOKEN", "workspace_roots": [str(isolated_config.parent)],
+            "runtime_profiles": ["review"], "max_seconds": 30,
+            "max_memory_bytes": 512 * 1024 * 1024, "max_pids": 64,
+            "max_cpus": 2, "max_concurrent": 1,
+        }},
+        "runtime_profiles": {"review": {
+            "alias": "review", "cli_binary": "/bin/sh", "credential_mode": "runtime_managed",
+        }},
+    }
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(path))
+    response = client.get("/admin/runtime-profiles")
+    assert response.status_code == 200, response.text
+    assert response.json()["profiles"][0]["backend"] == "native"
+    assert response.json()["restart_required"] is True
+    old = path.read_text()
+    response = client.put("/admin/runtime-profiles/review", json={"alias": "coding"})
+    assert response.status_code == 200, response.text
+    assert json.loads(path.read_text())["runtime_profiles"]["review"]["alias"] == "coding"
+    assert (path.parent / "execution.json.bak").read_text() == old
+    assert client.get("/admin/runtime-profiles").json()["profiles"][0]["backend"] == "legacy"
+    current = path.read_text()
+    response = client.put("/admin/runtime-profiles/review", json={"alias": "missing"})
+    assert response.status_code == 422 and path.read_text() == current
+    response = client.post("/admin/runtime-profiles", json={"name": "temporary", "alias": "coding"})
+    assert response.status_code == 200, response.text
+    response = client.put("/admin/runtime-profiles/temporary", json={"alias": "review", "cli_binary": "/bin/sh",
+                                                                    "credential_mode": "runtime_managed"})
+    assert response.status_code == 200, response.text
+    assert client.delete("/admin/runtime-profiles/review").status_code == 422
+    assert client.delete("/admin/runtime-profiles/temporary").status_code == 200
+
+
+def test_runtime_profile_ui_route_smoke(isolated_config):
+    assert 'id="item-runtime-profiles"' in admin_html().text
+    js = admin_js().text
+    assert "renderRuntimeProfiles()" in js
+    assert "'/admin/runtime-profiles'" in js
+    assert "legacy provider tools can edit the workspace; no sandbox-exec" in js
+    assert "サーバーの再起動が必要" in js
 
 
 def test_native_alias_admin_save_round_trip(isolated_config):
