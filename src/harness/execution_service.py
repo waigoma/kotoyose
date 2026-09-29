@@ -28,7 +28,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
-    resolve_runtime_profile,
+    resolve_runtime_profile, resolve_agent_model, agent_execution_mode,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
@@ -81,9 +81,10 @@ class ExecutionService:
                 resolved_profiles.append(resolve_runtime_profile(profile))
             except ValueError:
                 continue
-        self.manifest = capability_manifest(legacy_profiles=any(
-            profile.backend in {"alias", "legacy"}
-            for profile in config.runtime_profiles.values()
+        from .config import get_config
+        self.manifest = capability_manifest(legacy_profiles=(
+            any(profile.backend in {"alias", "legacy"} for profile in config.runtime_profiles.values())
+            or any(agent_execution_mode(alias, config, config=get_config()) == "host" for alias in get_config().models)
         ))
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
@@ -109,7 +110,10 @@ class ExecutionService:
                 status="supported",
                 reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
-        if any(profile.backend == "native" for profile in resolved_profiles):
+        native_alias_available = any(
+            self._native_alias_available(alias) for alias in get_config().models
+        )
+        if native_alias_available or any(profile.backend == "native" for profile in resolved_profiles):
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
                 status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
             )
@@ -134,7 +138,7 @@ class ExecutionService:
             store, self.manifest, config.image_id, config.runtime_profiles,
             {key: capability for key, capability in config.worker_capabilities.items()
              if key in self.workers or key == "local-legacy-agent" or capability.workspace_locality == "remote"},
-            config.mcp_servers,
+            config.mcp_servers, config,
         )
         self.agent_executor = AgentExecutor(config, store, worker)
         self.resume_support()
@@ -149,9 +153,17 @@ class ExecutionService:
         self._container_cursor = 0
         self._accepting = False
 
+    def _native_alias_available(self, alias: str) -> bool:
+        try:
+            return resolve_agent_model(alias, self.config).backend == "native"
+        except (OSError, ValueError):
+            return False
+
     async def start(self) -> None:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
+        if self.config.runtime_profiles:
+            log.warning("native.runtime_profiles.deprecated", message="Use model aliases and caller agent_models")
         native_profiles = []
         from .provider_jail import build_jail_command
         for name, profile in self.config.runtime_profiles.items():
@@ -163,6 +175,14 @@ class ExecutionService:
                 if profile.backend == "native":
                     raise
                 log.error("native.runtime_profile.unresolvable", runtime_profile=name, reason=str(exc))
+                continue
+            if resolved.backend == "native":
+                native_profiles.append(resolved)
+        from .config import get_config
+        for alias in get_config().models:
+            try:
+                resolved = resolve_agent_model(alias, self.config)
+            except (OSError, ValueError):
                 continue
             if resolved.backend == "native":
                 native_profiles.append(resolved)
@@ -437,6 +457,12 @@ class ExecutionService:
             try:
                 native_available |= resolve_runtime_profile(profile).backend == "native"
             except ValueError:
+                continue
+        from .config import get_config
+        for alias in get_config().models:
+            try:
+                native_available |= resolve_agent_model(alias, self.config).backend == "native"
+            except (OSError, ValueError):
                 continue
         if (native_available and isinstance(runtime, ResumeAdapter)
                 and any(worker.workspace_locality == "local" for worker in self.config.worker_capabilities.values())):

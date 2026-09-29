@@ -100,7 +100,7 @@ def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch
     assert response.json() == {
         "enabled": True,
         "callers": [{
-            "name": "reviewer", "runtime_profiles": ["claude-native"],
+            "name": "reviewer", "runtime_profiles": ["claude-native"], "agent_models": [],
             "workspace_roots": [str(isolated_config.parent / "workspace")],
             "max_seconds": 300, "max_memory_bytes": 512 * 1024 * 1024,
             "max_pids": 128, "max_cpus": 2.0,
@@ -153,12 +153,10 @@ def test_runtime_profile_alias_api_validates_and_backs_up(isolated_config, monke
 
 
 def test_runtime_profile_ui_route_smoke(isolated_config):
-    assert 'id="item-runtime-profiles"' in admin_html().text
+    assert 'id="item-runtime-profiles"' not in admin_html().text
     js = admin_js().text
-    assert "renderRuntimeProfiles()" in js
-    assert "'/admin/runtime-profiles'" in js
-    assert "legacy provider tools can edit the workspace; no sandbox-exec" in js
-    assert "サーバーの再起動が必要" in js
+    assert "'/admin/models'" in js
+    assert "agent-mode-badge" in js
 
 
 def test_model_alias_removal_is_guarded_but_in_place_model_edit_is_allowed(isolated_config, monkeypatch):

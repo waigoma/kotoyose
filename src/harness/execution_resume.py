@@ -77,7 +77,7 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
         predecessor_snapshot_digest=request.predecessor_snapshot_digest,
         provider_session_ref=session_ref,
         provider_session_reason=None if session_ref else support.reason,
-        provider=snapshot["provider"], runtime_profile=execution.runtime_profile, mode=mode,
+        provider=snapshot["provider"], runtime_profile=execution.runtime_profile, model=execution.model, mode=mode,
         workspace_ref=execution.workspace_ref, workspace_generation=snapshot["generation"],
         checkpoint_ref=request.checkpoint_ref, checkpoint_digest=request.checkpoint_digest,
         execution_grant_ref=execution.execution_grant_ref, grant_version=grant["version"],

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 class CompatibilityProfile(ContractModel):
     """公開 model alias と固定 Native profile / workspace / 制限を結び付ける。"""
 
-    runtime_profile: str = Field(min_length=1)
+    runtime_profile: str | None = Field(default=None, min_length=1)
     workspace_path: Path
     caller_workspace_ref: str = Field(min_length=1)
     policy_ref: str = Field(min_length=1)

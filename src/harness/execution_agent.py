@@ -102,7 +102,7 @@ class AgentExecutor:
                 raise ExecutionError("resume_unsafe", "Resume adapter changed after admission", 409,
                                      reason_code="adapter_unsupported")
         command_worker = worker if worker is not None else self.worker
-        profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
+        profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
         if "alias" in snapshot:
             binary = Path(snapshot["cli_binary"]).resolve(strict=True)
             credential_mode = snapshot["credential_mode"]
@@ -217,7 +217,7 @@ class AgentExecutor:
                               interaction: AgentInteraction | None = None):
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
-        profile = self.config.runtime_profiles.get(snapshot["runtime_profile"])
+        profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
         if "alias" not in snapshot and (profile is None or profile.backend != "legacy"
                 or profile.legacy_model != snapshot["legacy_model"]):
             raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)

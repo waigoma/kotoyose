@@ -11,7 +11,7 @@ from .compatibility_store import CompatibilityRequestStore
 from .execution_contract import AgentExecution, ExecutionInput, ExecutionRequirements
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    InputText, WorkspaceRegistration, canonical_json, content_digest,
+    InputText, WorkspaceRegistration, agent_execution_mode, canonical_json, content_digest,
 )
 from .execution_service import ExecutionService
 from .models import ChatCompletionRequest
@@ -30,10 +30,17 @@ class CompatibilityExecution:
     def profile(self, principal: str, policy: CallerPolicy, model: str) -> CompatibilityProfile:
         """管理者設定と認証済み Caller の共通範囲を確認する。"""
         profile = self.config.profile(principal, model)
-        if profile.runtime_profile not in policy.runtime_profiles:
-            raise ExecutionError("permission_denied", "Model is outside Caller runtime profiles", 403)
-        if "sandbox" not in policy.isolation_modes or "trusted" not in policy.provenance:
-            raise ExecutionError("permission_denied", "Caller cannot issue the configured sandbox Definition", 403)
+        if profile.runtime_profile is not None:
+            if profile.runtime_profile not in policy.runtime_profiles:
+                raise ExecutionError("permission_denied", "Model is outside Caller runtime profiles", 403)
+            isolation = "sandbox"
+        else:
+            mode = agent_execution_mode(model, self.service.config)
+            if mode is None or policy.agent_models and model not in policy.agent_models:
+                raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
+            isolation = "sandbox" if mode == "sandbox" else "native"
+        if isolation not in policy.isolation_modes or "trusted" not in policy.provenance:
+            raise ExecutionError("permission_denied", "Caller cannot issue the configured Agent Definition", 403)
         if (
             profile.timeout.hard_seconds > policy.max_seconds
             or profile.memory_bytes > policy.max_memory_bytes
@@ -101,6 +108,8 @@ class CompatibilityExecution:
     ) -> AgentExecution:
         now = datetime.now(timezone.utc)
         deadline = min(profile.expires_at, now + timedelta(seconds=profile.timeout.hard_seconds))
+        isolation = "sandbox" if (profile.runtime_profile is not None
+                                  or agent_execution_mode(request.model, self.service.config) == "sandbox") else "native"
         if deadline <= now:
             raise ExecutionError("permission_denied", "Chat default policy expired", 403)
         images = {position: upload.model_copy(update={"expires_at": deadline}) for position, upload in images.items()}
@@ -146,8 +155,10 @@ class CompatibilityExecution:
             inputs.extend(image_inputs)
         grant_ref = await register(ExecutionGrant(
             schema_version="1", kind="grant", grant_id=run_ref + ":grant:" + str(uuid4()), version=profile.policy_version,
-            caller_run_ref=run_ref, workspace_ref=workspace, isolation="sandbox", network="none",
-            runtime_profiles=[profile.runtime_profile], command_spec_refs=[],
+            caller_run_ref=run_ref, workspace_ref=workspace,
+            isolation=isolation,
+            network="none", runtime_profiles=[profile.runtime_profile] if profile.runtime_profile else [],
+            agent_models=[request.model] if profile.runtime_profile is None else [], command_spec_refs=[],
             resource_refs=[definition_ref, timeout_ref, budget_ref, *profile.tool_refs,
                            *(item.content_ref for item in inputs)],
             policy_ref=profile.policy_ref, not_before=now - timedelta(seconds=1), expires_at=deadline,
@@ -156,8 +167,9 @@ class CompatibilityExecution:
         return AgentExecution(
             schema_version="1", kind="agent", idempotency_key=run_ref,
             caller_run_ref=run_ref, workspace_ref=workspace, execution_grant_ref=grant_ref,
-            budgets_ref=budget_ref, requirements=ExecutionRequirements(isolation="sandbox"),
+            budgets_ref=budget_ref, requirements=ExecutionRequirements(isolation=isolation),
             agent_definition_ref=definition_ref, runtime_profile=profile.runtime_profile,
+            model=request.model if profile.runtime_profile is None else None,
             inputs=inputs, tool_refs=profile.tool_refs,
         )
 

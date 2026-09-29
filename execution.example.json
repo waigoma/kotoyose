@@ -7,7 +7,7 @@
       "workspace_roots": [
         "/absolute/path/to/native-workspaces"
       ],
-      "runtime_profiles": [
+      "agent_models": [
         "taskhub-coding",
         "taskhub-review"
       ],
@@ -32,22 +32,9 @@
       "max_concurrent": 4
     }
   },
-  "runtime_profiles": {
-    "taskhub-coding": {
-      "provider": "claude",
-      "model": "claude-sonnet-4-5",
-      "compression_mode": "runtime_managed",
-      "cli_binary": "/absolute/path/to/claude",
-      "credential_mode": "runtime_managed"
-    },
-    "taskhub-review": {
-      "provider": "claude",
-      "model": "claude-sonnet-4-5",
-      "compression_mode": "runtime_managed",
-      "cli_binary": "/absolute/path/to/claude",
-      "credential_mode": "runtime_managed"
-    }
-  },
+  "agent_cli_binary": "/home/user/.local/bin/claude",
+  "agent_compression_mode": "runtime_managed",
+  "agent_credential_mode": "runtime_managed",
   "worker_capabilities": {
     "local-docker": {
       "worker_id": "local-docker",

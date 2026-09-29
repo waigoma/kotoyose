@@ -87,17 +87,24 @@ class ExecutionBase(ContractModel):
 
 
 class AgentExecution(ExecutionBase):
-    """Agent の開始要求。runtime_profile は adapter が解釈する opaque な値。"""
+    """Agent の開始要求。alias と移行用 profile の一方を指定する。"""
 
     kind: Literal["agent"]
     agent_definition_ref: Ref
-    runtime_profile: Ref
+    model: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
+    runtime_profile: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
     inputs: list[ExecutionInput] = Field(min_length=1)
     tool_refs: list[Ref] = Field(default_factory=list)
     skill_refs: list[Ref] = Field(default_factory=list)
     mcp_refs: list[Ref] = Field(default_factory=list, max_length=32)
     approval_bindings: list[ApprovalBinding] = Field(default_factory=list, max_length=32)
     client_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def one_runtime_name(self) -> "AgentExecution":
+        if (self.model is None) == (self.runtime_profile is None):
+            raise ValueError("Exactly one of model or runtime_profile is required")
+        return self
 
 
 class CommandExecution(ExecutionBase):
@@ -173,7 +180,8 @@ class ResumeManifest(ContractModel):
     provider_session_ref: Ref | None
     provider_session_reason: Ref | None
     provider: Ref
-    runtime_profile: Ref
+    runtime_profile: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
+    model: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: ResumeMode
     workspace_ref: Ref
     workspace_generation: int = Field(ge=0)

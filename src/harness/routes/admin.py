@@ -42,7 +42,10 @@ from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
 from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
-from ..execution_resources import AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile, resolve_runtime_profile
+from ..execution_resources import (
+    AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile,
+    agent_execution_mode, resolve_runtime_profile,
+)
 
 log = structlog.get_logger()
 
@@ -187,6 +190,17 @@ async def show_config():
     return _config_to_dict()
 
 
+@router.get("/models", summary="モデル一覧と Agent 実行 mode")
+async def list_admin_models(request: Request):
+    config = get_config()
+    service = getattr(request.app.state, "execution_service", None)
+    settings = service.config if service is not None else None
+    return {"data": [
+        {"id": alias, "agent_execution": agent_execution_mode(alias, settings, config=config)}
+        for alias in config.models
+    ]}
+
+
 @router.get("/native/options", summary="Native alias の選択肢取得")
 async def native_options(request: Request):
     """編集に必要な公開 policy 上限だけを返し、認証情報は投影しない。"""
@@ -200,6 +214,7 @@ async def native_options(request: Request):
             {
                 "name": name,
                 "runtime_profiles": policy.runtime_profiles,
+                "agent_models": getattr(policy, "agent_models", []),
                 "workspace_roots": [str(root) for root in policy.workspace_roots],
                 "max_seconds": policy.max_seconds,
                 "max_memory_bytes": policy.max_memory_bytes,
@@ -224,7 +239,7 @@ def _read_execution_config() -> tuple[Path, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("runtime_profiles", {}), dict):
-            raise ValueError("execution.json requires a runtime_profiles object")
+            raise ValueError("execution.json runtime_profiles must be an object when present")
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return path, data

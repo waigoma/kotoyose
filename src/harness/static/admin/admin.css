@@ -118,6 +118,7 @@ body{
   border-left-color:var(--blue-hi);
   font-weight:500;
 }
+.agent-mode-badge{margin-left:auto;padding:1px 6px;border:1px solid var(--border);border-radius:9px;color:var(--text-lo);font-size:11px;white-space:nowrap}
 /* ── Discord 風アコーディオンセクション ───────────────── */
 .sidebar-section-header{
   display:flex;
@@ -307,11 +308,6 @@ body{
   transition:border-color .15s;
 }
 .field-input::placeholder{color:var(--text-dim)}
-.runtime-profile-card{border:1px solid var(--border);border-radius:8px;padding:18px;margin:16px 0;display:flex;flex-wrap:wrap;gap:12px;align-items:end}
-.runtime-profile-card h3,.runtime-profile-card p{width:100%;margin:0}
-.runtime-profile-field{display:flex;flex-direction:column;gap:6px;min-width:220px;flex:1;color:var(--text-dim);font-size:12px}
-.runtime-profile-fields{display:flex;flex-wrap:wrap;gap:12px;width:100%}
-.runtime-profile-warning{color:var(--red-hi)}
 .field-input:focus{outline:none;border-color:var(--border-hi);box-shadow:0 0 0 3px rgba(88,166,255,.12)}
 .field-input.error{border-color:var(--red-hi);box-shadow:0 0 0 3px rgba(248,81,73,.12)}
 .hidden{display:none!important}

@@ -159,6 +159,7 @@ class ExecutionGrant(ResourceBase):
     network: Literal["none"]
     command_spec_refs: list[Ref] = Field(default_factory=list)
     runtime_profiles: list[Ref] = Field(default_factory=list)
+    agent_models: list[Ref] = Field(default_factory=list, exclude_if=lambda value: not value)
     resource_refs: list[Ref] = Field(default_factory=list)
     policy_ref: Ref
     not_before: datetime
@@ -331,6 +332,7 @@ class CallerPolicy(ContractModel):
     token_env: str
     workspace_roots: list[Path] = Field(min_length=1)
     runtime_profiles: list[str] = Field(default_factory=list)
+    agent_models: list[str] = Field(default_factory=list)
     mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
     isolation_modes: list[Literal["sandbox", "native"]] = Field(default_factory=lambda: ["sandbox"])
     env_keys: list[str] = Field(default_factory=list)
@@ -435,6 +437,28 @@ def resolve_runtime_profile(
         credential_mode=credential_mode, credential_env=credential_env,
         credential_name=credential_name, compression_mode=profile.compression_mode,
     )
+
+
+def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None):
+    """models alias から Agent backend を決め、CLI 設定を全体既定から取得する。"""
+    profile = AliasRuntimeProfile(
+        alias=alias,
+        cli_binary=settings.agent_cli_binary if settings is not None else Path("/home/user/.local/bin/claude"),
+        credential_mode=settings.agent_credential_mode if settings is not None else "runtime_managed",
+        credential_env=settings.agent_credential_env if settings is not None else None,
+        credential_name=settings.agent_credential_name if settings is not None else "CLAUDE_CODE_OAUTH_TOKEN",
+        compression_mode=settings.agent_compression_mode if settings is not None else "runtime_managed",
+    )
+    return resolve_runtime_profile(profile, config=config)
+
+
+def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None) -> str | None:
+    """alias の Agent 実行 mode。解決できない alias は実行不可として公開する。"""
+    try:
+        resolved = resolve_agent_model(alias, settings, config=config)
+    except (OSError, ValueError):
+        return None
+    return "sandbox" if resolved.backend == "native" else "host"
 
 
 class SharedWorkspaceBinding(ContractModel):
@@ -589,6 +613,11 @@ class NativeExecutionConfig(ContractModel):
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     runtime_profiles: dict[str, RuntimeProfile] = Field(default_factory=dict)
+    agent_cli_binary: Path = Path("/home/user/.local/bin/claude")
+    agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
+    agent_credential_mode: Literal["runtime_managed", "environment"] = "runtime_managed"
+    agent_credential_env: str | None = None
+    agent_credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
@@ -616,10 +645,9 @@ class NativeExecutionConfig(ContractModel):
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
-        if any(profile.backend in {"alias", "legacy"} for profile in self.runtime_profiles.values()):
-            self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
-                worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
-            ))
+        self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
+            worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
+        ))
         return self
 
     def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
@@ -640,11 +668,17 @@ class NativeExecutionConfig(ContractModel):
         if not all(tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
-            if ("native" in policy.isolation_modes and self.native_worker is None
-                    and not any(self.runtime_profiles.get(ref) is not None
-                                and self.runtime_profiles[ref].backend in {"alias", "legacy"}
-                                for ref in policy.runtime_profiles)):
-                raise ValueError("Native caller isolation requires an explicitly configured native worker")
+            if "native" in policy.isolation_modes and self.native_worker is None:
+                from .config import get_config
+                config = get_config()
+                host_alias = any(agent_execution_mode(alias, self, config=config) == "host" for alias in config.models)
+                legacy_profile = any(
+                    self.runtime_profiles.get(ref) is not None
+                    and self.runtime_profiles[ref].backend in {"alias", "legacy"}
+                    for ref in policy.runtime_profiles
+                )
+                if not host_alias and not legacy_profile:
+                    raise ValueError("Native caller isolation requires an explicitly configured native worker")
             if set(policy.runtime_profiles) - self.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")
             if set(policy.mcp_servers) - self.mcp_servers.keys():
