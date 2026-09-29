@@ -191,6 +191,9 @@ class ExecutionService:
                 native_profiles.append(resolved)
         from .config import get_config
         for alias in get_config().models:
+            if not any(agent_model_allowed(alias, policy, self.config.runtime_profiles)
+                       for policy in self.config.callers.values()):
+                continue
             try:
                 resolved = resolve_agent_model(alias, self.config)
             except (OSError, ValueError):

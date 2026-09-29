@@ -35,7 +35,7 @@ from harness.execution_resources import (
     content_digest, resolve_runtime_profile,
 )
 from harness.execution_resume import build_resume_manifest
-from harness.execution_service import ExecutionService
+from harness.execution_service import ExecutionService, NATIVE_CLAUDE_SDK_VERSION
 from harness.execution_store import ExecutionStore
 from harness.execution_snapshot import resolved_attempt_snapshot
 from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker, stop_recovered_group
@@ -545,9 +545,12 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     store.pool.release = AsyncMock()
     error_log = MagicMock()
     monkeypatch.setattr("harness.execution_service.log.error", error_log)
+    bwrap_lookup = MagicMock(return_value=None)
+    monkeypatch.setattr("harness.execution_service.shutil.which", bwrap_lookup)
     service = ExecutionService(config, store, _worker())
     await service.start()
     await service.close()
+    bwrap_lookup.assert_not_called()
     assert error_log.call_args.kwargs["runtime_profile"] == "broken"
     assert "invalid cli_binary" in error_log.call_args.kwargs["reason"]
     admission_service, request = _case(config, tmp_path / "workspace")
@@ -557,6 +560,17 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     with pytest.raises(ExecutionError, match="invalid cli_binary") as failure:
         await admission_service.admission.resolve("caller", config.callers["caller"], request)
     assert failure.value.code == "unsupported_capability"
+    original_policy = config.callers["caller"].model_copy(deep=True)
+    config.callers["caller"].agent_models = ["*"]
+    monkeypatch.setattr("harness.execution_service.version", lambda _: NATIVE_CLAUDE_SDK_VERSION)
+    with pytest.raises(RuntimeError, match="requires bubblewrap"):
+        await service.start()
+    bwrap_lookup.assert_called_once_with("bwrap")
+    bwrap_lookup.reset_mock()
+    config.callers["caller"] = original_policy.model_copy(update={"runtime_profiles": ["broken"]})
+    with pytest.raises(RuntimeError, match="requires bubblewrap"):
+        await service.start()
+    bwrap_lookup.assert_called_once_with("bwrap")
 
 
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
