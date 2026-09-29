@@ -62,8 +62,12 @@ def legacy_config(tmp_path, monkeypatch):
     monkeypatch.setenv("LEGACY_TEST_TOKEN", "test-only")
     cfg = HarnessConfig(models={"grok": ModelPreset(provider="cursor", model="grok-test")})
     monkeypatch.setattr(config_module, "_config", cfg)
+    cli_binary = tmp_path / "claude-test-cli"
+    cli_binary.write_text("#!/bin/sh\nexit 0\n")
+    cli_binary.chmod(0o755)
     return NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+        "agent_cli_binary": str(cli_binary),
         "runtime_profiles": {"coding": {"backend": "legacy", "legacy_model": "grok"}},
         "callers": {"caller": {
             "token_env": "LEGACY_TEST_TOKEN", "workspace_roots": [str(tmp_path)],
@@ -244,6 +248,7 @@ async def test_old_runtime_profile_wire_shape_matches_main(legacy_config, tmp_pa
     stable["grant"]["not_before"] = "<not_before>"
     stable["grant"]["expires_at"] = "<expires_at>"
     stable["sdk_version"] = "<sdk_version>"
+    stable["runtime_config_digest"] = "<runtime_config_digest>"
     golden = ROOT / "tests" / "fixtures"
     assert canonical_json(request.model_dump(mode="json")).encode() == (
         golden / "legacy_runtime_profile_request.json"

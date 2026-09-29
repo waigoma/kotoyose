@@ -212,8 +212,12 @@ def test_runtime_profile_admin_repairs_or_deletes_unresolvable_profile(isolated_
                          ("coding", {"provider": "cursor", "model": "grok-test"})):
         assert client.post("/admin/models", json={"model_id": name, "preset": preset}).status_code == 200
     path = isolated_config.parent / "execution.json"
+    cli_binary = isolated_config.parent / "claude-test-cli"
+    cli_binary.write_text("#!/bin/sh\nexit 0\n")
+    cli_binary.chmod(0o755)
     data = {
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+        "agent_cli_binary": str(cli_binary),
         "callers": {"caller": {
             "token_env": "TEST_TOKEN", "workspace_roots": [str(isolated_config.parent)],
             "runtime_profiles": ["broken"], "isolation_modes": ["sandbox", "native"],
