@@ -16,9 +16,9 @@ from .runtime.resume import ResumeSupport
 from .execution_artifacts import ArtifactCaptureSpec
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
-    ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
+    ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
-    default_worker_capabilities, resolve_runtime_profile,
+    agent_model_allowed, agent_profile_allowed, default_worker_capabilities, resolve_agent_model, resolve_runtime_profile,
     content_digest,
 )
 from .execution_store import ExecutionStore
@@ -63,11 +63,12 @@ class ExecutionAdmission:
     def __init__(self, store: ExecutionStore, manifest: CapabilityManifest, image_id: str,
                  profiles: dict[str, RuntimeProfile] | None = None,
                  worker_capabilities: dict[str, WorkerCapabilityConfig] | None = None,
-                 mcp_servers: dict[str, ExternalMcpServerConfig] | None = None):
+                 mcp_servers: dict[str, ExternalMcpServerConfig] | None = None, settings=None):
         self.store = store
         self.manifest = manifest
         self.image_id = image_id
         self.profiles = profiles or {}
+        self.settings = settings
         self.mcp_resolver = McpResourceResolver(mcp_servers or {})
         self.worker_capabilities = (
             default_worker_capabilities() if worker_capabilities is None else dict(worker_capabilities)
@@ -75,13 +76,20 @@ class ExecutionAdmission:
 
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
-        profile = self.profiles.get(request.runtime_profile) if isinstance(request, AgentExecution) else None
-        profile = self._resolved_profile(profile)
+        request, profile = self._effective_request(request)
+        if isinstance(request, AgentExecution):
+            allowed = (agent_profile_allowed(request.runtime_profile, policy, self.profiles)
+                       if request.model is None else self._model_allowed(request.model, policy))
+            if not allowed:
+                subject = "Runtime profile" if request.model is None else "Agent model"
+                raise ExecutionError("permission_denied", f"{subject} is outside caller or grant scope", 403)
         legacy = profile is not None and profile.backend == "legacy"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
         if legacy:
             validate_legacy_request(request)
-        required = ["native_execution", request.requirements.isolation, *request.requirements.capabilities]
+        required = ["native_execution", *request.requirements.capabilities]
+        if not (legacy and isinstance(request, AgentExecution) and request.model is not None):
+            required.insert(1, request.requirements.isolation)
         if isinstance(request, CommandExecution):
             required.append("command_execution")
             if "client_tools" in request.requirements.capabilities:
@@ -120,7 +128,7 @@ class ExecutionAdmission:
         if isinstance(request, CommandExecution):
             plan, timeout = await self._command(principal, policy, grant, request)
         else:
-            plan, timeout = await self._agent(principal, policy, grant, request)
+            plan, timeout = await self._agent(principal, policy, grant, request, profile)
         if timeout.hard_seconds > min(grant.max_seconds, policy.max_seconds):
             raise ExecutionError("permission_denied", "Timeout exceeds caller or grant ceiling", 403)
         if (budget.memory_bytes > policy.max_memory_bytes or budget.pids_limit > policy.max_pids
@@ -145,12 +153,30 @@ class ExecutionAdmission:
             **({"remote_binding": remote_binding.public_snapshot()} if remote_binding else {}),
         }
 
+    def _effective_request(self, request: ExecutionRequest):
+        """alias の実行 mode を固定し、明示された矛盾する isolation を拒否する。"""
+        if not isinstance(request, AgentExecution):
+            return request, None
+        if request.model is None:
+            return request, self._resolved_profile(self.profiles.get(request.runtime_profile))
+        try:
+            profile = resolve_agent_model(request.model, self.settings)
+        except (OSError, ValueError) as exc:
+            raise ExecutionError("unsupported_capability", f"Agent model '{request.model}' is unavailable: {exc}", 422) from exc
+        isolation = "sandbox" if profile.backend == "native" else "native"
+        if "isolation" in request.requirements.model_fields_set and request.requirements.isolation != isolation:
+            raise ExecutionError("invalid_request", f"Model '{request.model}' requires isolation={isolation}", 422)
+        requirements = request.requirements.model_copy(update={"isolation": isolation})
+        return request.model_copy(update={"requirements": requirements}), profile
+
+    def _model_allowed(self, model: str, authority) -> bool:
+        return agent_model_allowed(model, authority, self.profiles)
+
     async def resolve_resume(self, principal: str, policy: CallerPolicy, previous: dict,
                              request: ResumeRequest, support: ResumeSupport) -> dict:
         """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
-        profile = self.profiles.get(request.execution.runtime_profile) if isinstance(request.execution, AgentExecution) else None
         try:
-            profile = self._resolved_profile(profile)
+            effective, profile = self._effective_request(request.execution)
         except ExecutionError as exc:
             raise unsafe("runtime_mismatch") from exc
         if previous["snapshot"].get("backend") == "legacy":
@@ -174,19 +200,17 @@ class ExecutionAdmission:
         if (not grant.not_before <= now < grant.expires_at
                 or grant.workspace_ref != request.execution.workspace_ref
                 or grant.caller_run_ref != request.execution.caller_run_ref
-                or grant.isolation != request.execution.requirements.isolation):
+                or grant.isolation != effective.requirements.isolation):
             raise unsafe("grant_mismatch")
         if isinstance(request.execution, AgentExecution):
-            profile = self.profiles.get(request.execution.runtime_profile)
             if profile is None:
                 raise unsafe("runtime_mismatch")
-            try:
-                profile = self._resolved_profile(profile)
-            except ExecutionError as exc:
-                raise unsafe("runtime_mismatch") from exc
             if profile.provider != previous["snapshot"].get("provider"):
                 raise unsafe("provider_mismatch")
-            if request.execution.runtime_profile not in grant.runtime_profiles:
+            if request.execution.model is None:
+                if not agent_profile_allowed(request.execution.runtime_profile, grant, self.profiles):
+                    raise unsafe("grant_mismatch")
+            elif not self._model_allowed(request.execution.model, grant):
                 raise unsafe("grant_mismatch")
         if request.checkpoint_ref is not None:
             try:
@@ -321,13 +345,17 @@ class ExecutionAdmission:
             plan["artifact_spec"] = spec.model_dump(mode="json")
         return plan, timeout
 
-    async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution) -> tuple[dict, TimeoutPolicy]:
-        configured_profile = self.profiles.get(request.runtime_profile)
-        profile = self._resolved_profile(configured_profile)
+    async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution,
+                     profile: NativeRuntimeProfile | LegacyRuntimeProfile | None) -> tuple[dict, TimeoutPolicy]:
+        configured_profile = self.profiles.get(request.runtime_profile) if request.model is None else None
         if profile is None:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
-        if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
-            raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
+        if request.model is None:
+            if (not agent_profile_allowed(request.runtime_profile, policy, self.profiles)
+                    or not agent_profile_allowed(request.runtime_profile, grant, self.profiles)):
+                raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
+        elif not self._model_allowed(request.model, policy) or not self._model_allowed(request.model, grant):
+            raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
         if profile.backend == "legacy":
             validate_legacy_request(request)
         elif profile.compression_mode != 'runtime_managed':
@@ -492,8 +520,8 @@ class ExecutionAdmission:
             }
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
-        if configured_profile.backend == "alias":
-            runtime["alias"] = configured_profile.alias
+        if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
+            runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":
                 runtime.update({
                     "credential_mode": profile.credential_mode,
@@ -501,7 +529,8 @@ class ExecutionAdmission:
                     "credential_name": profile.credential_name,
                 })
         plan = {
-            "kind": "agent", "runtime_profile": request.runtime_profile, **runtime,
+            "kind": "agent", **({"runtime_profile": request.runtime_profile} if request.runtime_profile is not None else {}),
+            **runtime,
             "definition": definition.model_dump(mode="json"), "inputs": inputs,
             "memory_snapshots": memory_snapshots,
             "tool_refs": [*request.tool_refs, *(item['tool_ref'] for item in mcp_tools)], "skills": skills,

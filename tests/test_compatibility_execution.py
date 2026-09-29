@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import HarnessConfig
+from harness.config import HarnessConfig, get_config
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -220,10 +220,29 @@ async def test_yaml_native_alias_needs_no_compatibility_file(native_chat, monkey
 
 
 @pytest.mark.asyncio
+async def test_chat_defaults_dispatch_agent_model_without_profile(native_chat):
+    h = native_chat
+    h.adapter.config.callers["caller-a"]["chat-a"].runtime_profile = None
+    h.service.config.callers["caller-a"].agent_models = ["chat-a"]
+    h.service.config.agent_cli_binary = Path("/bin/sh")
+    h.service.config.agent_credential_mode = "environment"
+    h.service.config.agent_credential_env = "AHS_COMPAT_PROVIDER"
+    h.service.config.agent_credential_name = "ANTHROPIC_API_KEY"
+    get_config().models["chat-a"].model = "claude-sonnet-4-5"
+    response = await h.client.post("/v1/chat/completions", json=request_body())
+    assert response.status_code == 200, response.text
+    attempt = await h.service.store.attempt("caller-a", response.json()["ahs"]["attempt_id"])
+    assert attempt["request"]["model"] == "chat-a"
+    assert attempt["snapshot"]["alias"] == "chat-a"
+    assert attempt["snapshot"]["isolation"] == "sandbox"
+
+
+@pytest.mark.asyncio
 async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(native_chat):
     h = native_chat
     assert (await h.client.get("/v1/models")).json()["data"] == [
-        {"id": "chat-a", "object": "model", "owned_by": "local"},
+        {"id": alias, "object": "model", "owned_by": "local", "agent_execution": None}
+        for alias in ("chat-a",)
     ]
     other = {"Authorization": "Bearer compat-caller-b", "X-AHS-Request-Key": "same"}
     denied = await h.client.post("/v1/chat/completions", json=request_body(), headers=other)

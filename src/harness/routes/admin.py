@@ -42,7 +42,10 @@ from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
 from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
-from ..execution_resources import AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile, resolve_runtime_profile
+from ..execution_resources import (
+    AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile,
+    agent_model_allowed, permitted_agent_execution, resolve_runtime_profile,
+)
 
 log = structlog.get_logger()
 
@@ -187,6 +190,22 @@ async def show_config():
     return _config_to_dict()
 
 
+@router.get("/models", summary="モデル一覧と Agent 実行 mode")
+async def list_admin_models(request: Request, caller: str | None = None):
+    config = get_config()
+    service = getattr(request.app.state, "execution_service", None)
+    principal = caller or getattr(request.state, "execution_principal", None)
+    policy = service.config.callers.get(principal) if service is not None and principal is not None else None
+    if caller is not None and service is not None and policy is None:
+        raise HTTPException(status_code=404, detail="Unknown Caller")
+    return {"data": [
+        {"id": alias, "agent_execution": permitted_agent_execution(
+            alias, policy, service.config if service is not None else None, config=config,
+        )}
+        for alias in config.models
+    ]}
+
+
 @router.get("/native/options", summary="Native alias の選択肢取得")
 async def native_options(request: Request):
     """編集に必要な公開 policy 上限だけを返し、認証情報は投影しない。"""
@@ -200,6 +219,9 @@ async def native_options(request: Request):
             {
                 "name": name,
                 "runtime_profiles": policy.runtime_profiles,
+                "agent_models": getattr(policy, "agent_models", []),
+                "allowed_agent_models": [alias for alias in get_config().models
+                                         if agent_model_allowed(alias, policy, config.runtime_profiles)],
                 "workspace_roots": [str(root) for root in policy.workspace_roots],
                 "max_seconds": policy.max_seconds,
                 "max_memory_bytes": policy.max_memory_bytes,
@@ -224,7 +246,7 @@ def _read_execution_config() -> tuple[Path, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("runtime_profiles", {}), dict):
-            raise ValueError("execution.json requires a runtime_profiles object")
+            raise ValueError("execution.json runtime_profiles must be an object when present")
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return path, data

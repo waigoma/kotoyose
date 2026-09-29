@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,7 @@ import yaml
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import HarnessConfig, get_config, reload_config, save_config
+from harness.config import HarnessConfig, ModelPreset, get_config, reload_config, save_config
 from harness.execution_resources import NativeExecutionConfig
 from harness.routes import chat
 
@@ -159,9 +160,50 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
     response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": name, "object": "model", "owned_by": "local"}
+        {"id": name, "object": "model", "owned_by": "local", "agent_execution": None}
         for name in ("legacy-chat", "inactive-native", native_alias)
     ]
+
+
+def test_models_expose_agent_execution_modes(routing):
+    cfg = get_config().model_copy(deep=True)
+    cfg.models["agent-sandbox"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    cfg.models["agent-host"] = ModelPreset(provider="cursor", model="grok-test")
+    save_config(cfg)
+    routing.service.config.agent_cli_binary = Path("/bin/sh")
+    routing.service.config.callers["caller-a"].agent_models = ["agent-sandbox", "agent-host"]
+    routing.service.config.callers["caller-a"].isolation_modes = ["sandbox", "native"]
+    response = routing.client.get("/v1/models")
+    assert response.status_code == 200
+    modes = {item["id"]: item["agent_execution"] for item in response.json()["data"]}
+    assert modes["agent-sandbox"] == "sandbox"
+    assert modes["agent-host"] == "host"
+    assert modes["inactive-native"] is None
+
+
+def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch):
+    cfg = get_config().model_copy(deep=True)
+    cfg.models["agent-sandbox"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    cfg.models["agent-host"] = ModelPreset(provider="cursor", model="grok-test")
+    save_config(cfg)
+    settings = routing.service.config
+    settings.agent_cli_binary = Path("/bin/sh")
+    settings.callers["caller-a"].agent_models = ["agent-sandbox", "agent-host"]
+    settings.callers["caller-b"].agent_models = []
+    response = routing.client.get("/v1/models")
+    modes = {item["id"]: item["agent_execution"] for item in response.json()["data"]}
+    assert modes["agent-sandbox"] == "sandbox"
+    assert modes["agent-host"] is None  # Caller A に native isolation はない。
+    other = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-b"})
+    assert all(item["agent_execution"] is None for item in other.json()["data"])
+    admin = routing.client.get("/admin/models?caller=caller-a")
+    assert {item["id"]: item["agent_execution"] for item in admin.json()["data"]}["agent-sandbox"] == "sandbox"
+    assert all(item["agent_execution"] is None for item in routing.client.get("/admin/models?caller=caller-b").json()["data"])
+    monkeypatch.setattr(routing.client.app.state, "execution_service", None)
+    disabled = routing.client.get("/v1/models")
+    assert disabled.status_code == 200
+    assert all(item["agent_execution"] is None for item in disabled.json()["data"])
+    assert all(item["agent_execution"] is None for item in routing.client.get("/admin/models").json()["data"])
 
 
 def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, monkeypatch):
