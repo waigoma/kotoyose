@@ -8,6 +8,7 @@ function esc(s){const d=document.createElement('div');d.textContent=s??'';return
 let cfg=null,cur=null,deny=[];
 let nativeOptions={enabled:false,callers:[]};
 let agentModelModes={};
+let agentModeCaller=null;
 let sessionViewState=null;
 let navigationGeneration=0;
 let browserMode='file',browserCurrent=null;
@@ -135,9 +136,11 @@ function showErr(msg){
 
 async function loadConfig(){
   try{
-    const data=await Promise.all([api('/admin/config'),api('/admin/settings'),api('/admin/native/options'),api('/admin/models')]);
+    const data=await Promise.all([api('/admin/config'),api('/admin/settings'),api('/admin/native/options')]);
     cfg=data[0];cfg.settings=data[1];nativeOptions=data[2];
-    agentModelModes=Object.fromEntries(data[3].data.map(function(item){return [item.id,item.agent_execution];}));
+    if(!nativeOptions.callers.some(function(c){return c.name===agentModeCaller;}))agentModeCaller=(nativeOptions.callers[0]||{}).name||null;
+    const modes=await api('/admin/models'+(agentModeCaller?'?caller='+encodeURIComponent(agentModeCaller):''));
+    agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,item.agent_execution];}));
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
   }catch(e){showErr(e.message);}
@@ -212,6 +215,22 @@ function updateSidebarCounts(){
 function renderSidebar(){
   const list=document.getElementById('models-list');
   while(list.firstChild)list.removeChild(list.firstChild);
+  if(nativeOptions.callers.length){
+    const caller=document.createElement('select');caller.className='agent-caller-select';caller.setAttribute('aria-label','Agent 実行 mode の Caller');
+    nativeOptions.callers.forEach(function(c){const option=document.createElement('option');option.value=c.name;option.textContent=c.name;caller.appendChild(option);});
+    caller.value=agentModeCaller||'';
+    caller.addEventListener('change',async function(){
+      try{
+        const modes=await api('/admin/models?caller='+encodeURIComponent(caller.value));
+        agentModeCaller=caller.value;
+        agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,item.agent_execution];}));
+        renderSidebar();
+        const badge=document.querySelector('.panel-header .agent-mode-badge');
+        if(badge&&cur&&cur.type==='model')badge.textContent='Agent: '+(agentModelModes[cur.id]||'—');
+      }catch(e){showErr(e.message);}
+    });
+    list.appendChild(caller);
+  }
   Object.keys(cfg.models).forEach(function(id){
     const el=document.createElement('div');
     el.className='sidebar-item'+(cur&&cur.id===id&&cur.type==='model'?' active':'');
@@ -611,7 +630,7 @@ function updateNativeHints(){
     });
     const path=((document.getElementById('native-workspace-path')||{}).value||'').trim().replace(/\/$/,'');
     if(path&&selected.some(function(c){return !c.workspace_roots.some(function(root){root=root.replace(/\/$/,'');return path===root||path.startsWith(root+'/');});}))warnings.push('workspace_path が一部の Caller の workspace_roots 外です');
-    if(cur&&cur.type==='model'&&selected.every(function(c){return c.agent_models.length&&!c.agent_models.includes(cur.id);}))warnings.push('model が選択 Caller に許可されていません');
+    if(cur&&cur.type==='model'&&selected.every(function(c){return !c.allowed_agent_models.includes(cur.id);}))warnings.push('model が選択 Caller に許可されていません');
   }
   if(hint)hint.textContent=warnings.length?'⚠ '+warnings.join(' / '):'';
 }

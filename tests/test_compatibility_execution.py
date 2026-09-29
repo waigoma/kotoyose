@@ -242,7 +242,7 @@ async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(n
     h = native_chat
     assert (await h.client.get("/v1/models")).json()["data"] == [
         {"id": alias, "object": "model", "owned_by": "local", "agent_execution": None}
-        for alias in ("chat-a", "chat-b")
+        for alias in ("chat-a",)
     ]
     other = {"Authorization": "Bearer compat-caller-b", "X-AHS-Request-Key": "same"}
     denied = await h.client.post("/v1/chat/completions", json=request_body(), headers=other)

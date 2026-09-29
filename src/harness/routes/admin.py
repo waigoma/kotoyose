@@ -44,7 +44,7 @@ from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
 from ..execution_resources import (
     AliasRuntimeProfile, LegacyRuntimeProfile, NativeExecutionConfig, RuntimeProfile,
-    agent_execution_mode, resolve_runtime_profile,
+    agent_model_allowed, permitted_agent_execution, resolve_runtime_profile,
 )
 
 log = structlog.get_logger()
@@ -191,12 +191,17 @@ async def show_config():
 
 
 @router.get("/models", summary="モデル一覧と Agent 実行 mode")
-async def list_admin_models(request: Request):
+async def list_admin_models(request: Request, caller: str | None = None):
     config = get_config()
     service = getattr(request.app.state, "execution_service", None)
-    settings = service.config if service is not None else None
+    principal = caller or getattr(request.state, "execution_principal", None)
+    policy = service.config.callers.get(principal) if service is not None and principal is not None else None
+    if caller is not None and service is not None and policy is None:
+        raise HTTPException(status_code=404, detail="Unknown Caller")
     return {"data": [
-        {"id": alias, "agent_execution": agent_execution_mode(alias, settings, config=config)}
+        {"id": alias, "agent_execution": permitted_agent_execution(
+            alias, policy, service.config if service is not None else None, config=config,
+        )}
         for alias in config.models
     ]}
 
@@ -215,6 +220,8 @@ async def native_options(request: Request):
                 "name": name,
                 "runtime_profiles": policy.runtime_profiles,
                 "agent_models": getattr(policy, "agent_models", []),
+                "allowed_agent_models": [alias for alias in get_config().models
+                                         if agent_model_allowed(alias, policy, config.runtime_profiles)],
                 "workspace_roots": [str(root) for root in policy.workspace_roots],
                 "max_seconds": policy.max_seconds,
                 "max_memory_bytes": policy.max_memory_bytes,

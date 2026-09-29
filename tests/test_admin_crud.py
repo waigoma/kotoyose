@@ -101,6 +101,7 @@ def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch
         "enabled": True,
         "callers": [{
             "name": "reviewer", "runtime_profiles": ["claude-native"], "agent_models": [],
+            "allowed_agent_models": [],
             "workspace_roots": [str(isolated_config.parent / "workspace")],
             "max_seconds": 300, "max_memory_bytes": 512 * 1024 * 1024,
             "max_pids": 128, "max_cpus": 2.0,

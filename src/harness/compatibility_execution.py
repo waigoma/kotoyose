@@ -11,7 +11,8 @@ from .compatibility_store import CompatibilityRequestStore
 from .execution_contract import AgentExecution, ExecutionInput, ExecutionRequirements
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    InputText, WorkspaceRegistration, agent_execution_mode, canonical_json, content_digest,
+    InputText, WorkspaceRegistration, agent_execution_mode, agent_model_allowed, agent_profile_allowed,
+    canonical_json, content_digest,
 )
 from .execution_service import ExecutionService
 from .models import ChatCompletionRequest
@@ -31,12 +32,12 @@ class CompatibilityExecution:
         """管理者設定と認証済み Caller の共通範囲を確認する。"""
         profile = self.config.profile(principal, model)
         if profile.runtime_profile is not None:
-            if profile.runtime_profile not in policy.runtime_profiles:
+            if not agent_profile_allowed(profile.runtime_profile, policy, self.service.config.runtime_profiles):
                 raise ExecutionError("permission_denied", "Model is outside Caller runtime profiles", 403)
             isolation = "sandbox"
         else:
             mode = agent_execution_mode(model, self.service.config)
-            if mode is None or policy.agent_models and model not in policy.agent_models:
+            if mode is None or not agent_model_allowed(model, policy, self.service.config.runtime_profiles):
                 raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
             isolation = "sandbox" if mode == "sandbox" else "native"
         if isolation not in policy.isolation_modes or "trusted" not in policy.provenance:
@@ -158,7 +159,7 @@ class CompatibilityExecution:
             caller_run_ref=run_ref, workspace_ref=workspace,
             isolation=isolation,
             network="none", runtime_profiles=[profile.runtime_profile] if profile.runtime_profile else [],
-            agent_models=[request.model] if profile.runtime_profile is None else [], command_spec_refs=[],
+            **({"agent_models": [request.model]} if profile.runtime_profile is None else {}), command_spec_refs=[],
             resource_refs=[definition_ref, timeout_ref, budget_ref, *profile.tool_refs,
                            *(item.content_ref for item in inputs)],
             policy_ref=profile.policy_ref, not_before=now - timedelta(seconds=1), expires_at=deadline,

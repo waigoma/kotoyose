@@ -1,6 +1,7 @@
 """legacy-backed profile の admission、実 process 停止、durable Attempt を検証する。"""
 
 import asyncio
+import copy
 import contextlib
 import ctypes
 from dataclasses import replace
@@ -30,7 +31,8 @@ from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, CommandExecution, ExecutionInput, ExecutionRequirements, ResumeRequest
 from harness.execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
-    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest, resolve_runtime_profile,
+    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, agent_model_allowed, canonical_json,
+    content_digest, resolve_runtime_profile,
 )
 from harness.execution_resume import build_resume_manifest
 from harness.execution_service import ExecutionService
@@ -124,6 +126,7 @@ async def test_agent_model_sandbox_alias_pins_runtime_and_resume_change(legacy_c
     )
     service, request = _model_case(legacy_config, tmp_path / "workspace", "claude-agent")
     service.store.resources["grant"].isolation = "sandbox"
+    service.store.resources["grant"].agent_models = ["claude-agent"]
     policy = legacy_config.callers["caller"].model_copy(update={"agent_models": ["claude-agent"]})
     snapshot = await service.admission.resolve("caller", policy, request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["model"], snapshot["isolation"]) == (
@@ -171,8 +174,97 @@ async def test_agent_model_isolation_and_allowlist_bounds(legacy_config, tmp_pat
         await service.admission.resolve("caller", policy.model_copy(update={"isolation_modes": ["sandbox"]}), request)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve("caller", policy.model_copy(update={"agent_models": ["other"]}), request)
-    unrestricted = policy.model_copy(update={"agent_models": []})
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
+        await service.admission.resolve("caller", policy.model_copy(update={"agent_models": []}), request)
+    unrestricted = policy.model_copy(update={"agent_models": ["*"]})
     assert (await service.admission.resolve("caller", unrestricted, request))["backend"] == "legacy"
+
+
+async def test_agent_access_requires_caller_and_grant_authority(legacy_config, tmp_path, monkeypatch):
+    service, request = _model_case(legacy_config, tmp_path / "workspace", "grok")
+    old_request = request.model_copy(update={"model": None, "runtime_profile": "coding",
+                                     "requirements": ExecutionRequirements(isolation="native")})
+    policy = legacy_config.callers["caller"]
+    no_access = policy.model_copy(update={"runtime_profiles": []})
+    with pytest.raises(ExecutionError, match="outside caller or grant scope") as denied:
+        await service.admission.resolve("caller", no_access, request)
+    assert denied.value.status == 403
+    with pytest.raises(ExecutionError, match="outside caller or grant scope") as denied:
+        await service.admission.resolve("caller", no_access, old_request)
+    assert denied.value.status == 403
+    grant = service.store.resources["grant"]
+    grant.runtime_profiles = []
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
+        await service.admission.resolve("caller", policy, request)
+    grant.agent_models = []
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
+        await service.admission.resolve("caller", policy, request)
+
+    data = legacy_config.model_dump(mode="json")
+    data["callers"]["caller"].pop("runtime_profiles")
+    config = NativeExecutionConfig.model_validate(data)
+    with pytest.raises(ValueError, match="explicitly configured native worker"):
+        config.validate_credentials()
+
+    config_module.get_config().models["claude-agent"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
+    monkeypatch.setattr("harness.execution_resources.shutil.which", lambda _: None)
+    data.pop("agent_cli_binary", None)
+    NativeExecutionConfig.model_validate(data)  # Claude alias にアクセス権がない Caller は CLI を要求しない。
+    data["callers"]["caller"]["agent_models"] = ["claude-agent"]
+    with pytest.raises(ValidationError, match="agent_cli_binary is required"):
+        NativeExecutionConfig.model_validate(data)
+    monkeypatch.setattr("harness.execution_resources.shutil.which", lambda _: "/bin/sh")
+    assert NativeExecutionConfig.model_validate(data).agent_cli_binary == Path("/bin/sh").resolve()
+
+
+async def test_agent_wildcard_still_obeys_isolation_and_grant(legacy_config, tmp_path):
+    service, request = _model_case(legacy_config, tmp_path / "workspace", "grok")
+    policy = legacy_config.callers["caller"].model_copy(update={"agent_models": ["*"]})
+    grant = service.store.resources["grant"]
+    grant.agent_models = ["*"]
+    assert (await service.admission.resolve("caller", policy, request))["backend"] == "legacy"
+    with pytest.raises(ExecutionError, match="Isolation mode is outside caller ceiling"):
+        await service.admission.resolve(
+            "caller", policy.model_copy(update={"isolation_modes": ["sandbox"]}), request,
+        )
+    grant.agent_models = []
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
+        await service.admission.resolve("caller", policy, request)
+
+
+async def test_old_runtime_profile_wire_shape_matches_main(legacy_config, tmp_path):
+    service, request = _case(legacy_config, tmp_path / "workspace")
+    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
+    stable = copy.deepcopy(snapshot)
+    stable["workspace_path"] = "<workspace>"
+    stable["workspace_device"] = 0
+    stable["workspace_inode"] = 0
+    stable["deadline"] = "<deadline>"
+    stable["budget"]["deadline"] = "<deadline>"
+    stable["grant"]["not_before"] = "<not_before>"
+    stable["grant"]["expires_at"] = "<expires_at>"
+    stable["sdk_version"] = "<sdk_version>"
+    golden = ROOT / "tests" / "fixtures"
+    assert canonical_json(request.model_dump(mode="json")).encode() == (
+        golden / "legacy_runtime_profile_request.json"
+    ).read_bytes()
+    assert canonical_json(stable).encode() == (golden / "legacy_runtime_profile_snapshot.json").read_bytes()
+
+
+def test_runtime_profile_fallback_maps_only_declared_aliases(legacy_config, capsys):
+    data = legacy_config.model_dump(mode="json")
+    data["runtime_profiles"].update({
+        "claude-alias": {"alias": "claude-agent", "cli_binary": "/bin/sh"},
+        "orphan": {"provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/bin/sh",
+                   "credential_mode": "runtime_managed"},
+    })
+    data["callers"]["caller"]["runtime_profiles"] = ["coding", "claude-alias", "orphan"]
+    config = NativeExecutionConfig.model_validate(data)
+    policy = config.callers["caller"]
+    assert agent_model_allowed("grok", policy, config.runtime_profiles)
+    assert agent_model_allowed("claude-agent", policy, config.runtime_profiles)
+    assert not agent_model_allowed("orphan", policy, config.runtime_profiles)
+    assert "native.runtime_profile.alias_missing" in capsys.readouterr().out
 
 
 def test_profile_union_preserves_claude_and_validates_aliases(legacy_config, monkeypatch):
@@ -462,7 +554,7 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     assert failure.value.code == "unsupported_capability"
 
 
-@pytest.mark.parametrize("legacy,command,expected", [(False, False, "supported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
+@pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
 def test_native_capability_preserves_existing_command_and_claude(legacy_config, tmp_path, legacy, command, expected):
     data = legacy_config.model_dump(mode="json")
     data["runtime_profiles"] = {

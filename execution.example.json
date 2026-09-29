@@ -32,7 +32,6 @@
       "max_concurrent": 4
     }
   },
-  "agent_cli_binary": "/home/user/.local/bin/claude",
   "agent_compression_mode": "runtime_managed",
   "agent_credential_mode": "runtime_managed",
   "worker_capabilities": {

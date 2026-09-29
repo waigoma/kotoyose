@@ -119,6 +119,7 @@ body{
   font-weight:500;
 }
 .agent-mode-badge{margin-left:auto;padding:1px 6px;border:1px solid var(--border);border-radius:9px;color:var(--text-lo);font-size:11px;white-space:nowrap}
+.agent-caller-select{margin:6px 12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);color:var(--text-md);font-size:11px}
 /* ── Discord 風アコーディオンセクション ───────────────── */
 .sidebar-section-header{
   display:flex;

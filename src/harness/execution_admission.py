@@ -18,7 +18,7 @@ from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
-    default_worker_capabilities, resolve_agent_model, resolve_runtime_profile,
+    agent_model_allowed, agent_profile_allowed, default_worker_capabilities, resolve_agent_model, resolve_runtime_profile,
     content_digest,
 )
 from .execution_store import ExecutionStore
@@ -77,6 +77,12 @@ class ExecutionAdmission:
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
         request, profile = self._effective_request(request)
+        if isinstance(request, AgentExecution):
+            allowed = (agent_profile_allowed(request.runtime_profile, policy, self.profiles)
+                       if request.model is None else self._model_allowed(request.model, policy))
+            if not allowed:
+                subject = "Runtime profile" if request.model is None else "Agent model"
+                raise ExecutionError("permission_denied", f"{subject} is outside caller or grant scope", 403)
         legacy = profile is not None and profile.backend == "legacy"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
         if legacy:
@@ -163,24 +169,8 @@ class ExecutionAdmission:
         requirements = request.requirements.model_copy(update={"isolation": isolation})
         return request.model_copy(update={"requirements": requirements}), profile
 
-    def _allowed_models(self, refs: list[str]) -> set[str]:
-        """旧 profile allowlist を alias 名へ写像する。"""
-        aliases = set()
-        for ref in refs:
-            profile = self.profiles.get(ref)
-            if profile is None:
-                continue
-            aliases.add(getattr(profile, "alias", getattr(profile, "legacy_model", ref)))
-        return aliases
-
     def _model_allowed(self, model: str, authority) -> bool:
-        if isinstance(authority, ExecutionGrant):
-            return not authority.agent_models or model in authority.agent_models
-        if "agent_models" in authority.model_fields_set:
-            return not authority.agent_models or model in authority.agent_models
-        if authority.runtime_profiles:
-            return model in self._allowed_models(authority.runtime_profiles)
-        return True
+        return agent_model_allowed(model, authority, self.profiles)
 
     async def resolve_resume(self, principal: str, policy: CallerPolicy, previous: dict,
                              request: ResumeRequest, support: ResumeSupport) -> dict:
@@ -218,7 +208,7 @@ class ExecutionAdmission:
             if profile.provider != previous["snapshot"].get("provider"):
                 raise unsafe("provider_mismatch")
             if request.execution.model is None:
-                if request.execution.runtime_profile not in grant.runtime_profiles:
+                if not agent_profile_allowed(request.execution.runtime_profile, grant, self.profiles):
                     raise unsafe("grant_mismatch")
             elif not self._model_allowed(request.execution.model, grant):
                 raise unsafe("grant_mismatch")
@@ -361,7 +351,8 @@ class ExecutionAdmission:
         if profile is None:
             raise ExecutionError("unsupported_capability", "Unknown isolated runtime profile", 501)
         if request.model is None:
-            if request.runtime_profile not in policy.runtime_profiles or request.runtime_profile not in grant.runtime_profiles:
+            if (not agent_profile_allowed(request.runtime_profile, policy, self.profiles)
+                    or not agent_profile_allowed(request.runtime_profile, grant, self.profiles)):
                 raise ExecutionError("permission_denied", "Runtime profile is outside caller or grant scope", 403)
         elif not self._model_allowed(request.model, policy) or not self._model_allowed(request.model, grant):
             raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)

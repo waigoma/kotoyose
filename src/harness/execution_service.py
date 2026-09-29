@@ -28,7 +28,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
-    resolve_runtime_profile, resolve_agent_model, agent_execution_mode,
+    agent_model_allowed, agent_profile_allowed, resolve_runtime_profile, resolve_agent_model, agent_execution_mode,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
@@ -82,10 +82,21 @@ class ExecutionService:
             except ValueError:
                 continue
         from .config import get_config
-        self.manifest = capability_manifest(legacy_profiles=(
-            any(profile.backend in {"alias", "legacy"} for profile in config.runtime_profiles.values())
-            or any(agent_execution_mode(alias, config, config=get_config()) == "host" for alias in get_config().models)
-        ))
+        host_access = any(
+            "native" in policy.isolation_modes and (
+                any(
+                    agent_model_allowed(alias, policy, config.runtime_profiles)
+                    and agent_execution_mode(alias, config, config=get_config()) == "host"
+                    for alias in get_config().models
+                ) or any(
+                    agent_profile_allowed(ref, policy, config.runtime_profiles)
+                    and config.runtime_profiles.get(ref) is not None
+                    and config.runtime_profiles[ref].backend in {"alias", "legacy"}
+                    for ref in policy.runtime_profiles
+                )
+            ) for policy in config.callers.values()
+        )
+        self.manifest = capability_manifest(legacy_profiles=host_access)
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
