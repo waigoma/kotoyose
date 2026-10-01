@@ -14,13 +14,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .config import SESSION_TTL_SECONDS
+from .conversation.compose import create_conversations
 from .db import close_db, init_db
 from .execution_bootstrap import start_execution_service
 from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_ui, chat, executions, health, models_api, observability, playground
+from .routes import admin, admin_ui, chat, conversations, executions, health, models_api, observability, playground
 from .session import evict_expired_sessions, session_cache_identities, sessions, session_last_used
 
 log = structlog.get_logger()
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
     configure_logging()
     await init_db()
     try:
+        app.state.conversations = create_conversations()
         app.state.execution_service = await start_execution_service()
     except BaseException:
         await close_db()
@@ -55,6 +57,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if app.state.conversations is not None:
+            await app.state.conversations.close()
         if app.state.execution_service is not None:
             try:
                 await app.state.execution_service.close()
@@ -104,6 +108,7 @@ app.add_middleware(RequestIDMiddleware)
 app.include_router(health.router)
 app.include_router(models_api.router)
 app.include_router(chat.router)
+app.include_router(conversations.router)
 app.include_router(executions.router)
 app.include_router(admin.router)
 app.include_router(admin_ui.router)
