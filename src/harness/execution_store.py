@@ -22,6 +22,7 @@ from .input_artifact_store import InputArtifactRepository
 from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
 from .workspace_retention_store import WorkspaceRetentionRepository
+from .runtime_identity import initialize_runtime_identity
 from .workspace_identity import parse_workspace_ref
 from .workspace_registration import reject_workspace_overlap
 from .execution_operation_guard import authorize_operation
@@ -135,6 +136,7 @@ class ExecutionStore:
 
     def __init__(self, pool: asyncpg.Pool, artifacts: ArtifactBlobRegistry | None = None):
         self.pool = pool
+        self.runtime_store_id: str | None = None
         self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
         self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
         self.client_tools = ClientToolRepository(self.pool, self._event)
@@ -146,6 +148,7 @@ class ExecutionStore:
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
+        self.runtime_store_id = await initialize_runtime_identity(self.pool)
         await self.client_tools.initialize()
         await self.artifact_retention.initialize()
         await self.mcp_calls.initialize()

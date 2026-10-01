@@ -6,6 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .auth import require_api_key
 from .execution_resources import ExecutionError
 from .execution_contract import ResumeRequest
+from .runtime_identity import require_expected_identity
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -18,8 +19,11 @@ def authorize_execution(
     service = getattr(request.app.state, "execution_service", None)
     if service is None:
         require_api_key(credentials)
+        if request.headers.get("x-ahs-runtime-store-id") is not None or request.headers.get("x-ahs-caller-namespace") is not None:
+            raise ExecutionError("unsupported_capability", "Native runtime identity is unavailable", 501)
         return
     principal, policy = service.config.authenticate(request.headers.get("authorization", ""))
+    require_expected_identity(service, principal, request.headers)
     request.state.execution_principal = principal
     request.state.execution_policy = policy
 
