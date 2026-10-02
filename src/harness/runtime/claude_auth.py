@@ -92,6 +92,9 @@ def build_auth_env(
 
     Raises:
         ValueError: Preset 指定の token 環境変数が未定義の場合。
+
+    OAuth は CLAUDE_CODE_OAUTH_TOKEN へ渡す。bare mode の OAuth 非対応を
+    回避するための設定変更や API key への変換は行わない。
     """
     # SDK は options.env にない host env も継承するため、管理対象外 endpoint を除く。
     os.environ.pop("ANTHROPIC_BASE_URL", None)
@@ -116,8 +119,16 @@ def build_auth_env(
         token = (
             config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
             or os.environ.get("ANTHROPIC_API_KEY")
-            or oauth_token_provider()
         )
     if token:
         env["ANTHROPIC_API_KEY"] = token
+        # 明示 API 認証へ host の OAuth が混入するのを防ぐ。
+        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = ""
+    else:
+        oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or oauth_token_provider()
+        if oauth_token:
+            # CLI 2.1.286 以降は API key と OAuth を区別する。bare mode は
+            # OAuth 非対応なので、API key に偽装せず CLI の認証拒否を維持する。
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth_token
     return env

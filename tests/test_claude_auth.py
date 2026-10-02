@@ -3,7 +3,10 @@
 import json
 from unittest.mock import MagicMock
 
-from harness.runtime.claude_auth import get_oauth_token
+import pytest
+
+from harness.config import HarnessConfig, ModelPreset
+from harness.runtime.claude_auth import build_auth_env, get_oauth_token
 
 
 def test_valid_oauth_token_avoids_refresh_request(tmp_path):
@@ -59,3 +62,36 @@ def test_oauth_refresh_failure_is_logged_and_returns_none(tmp_path):
         error="refresh failed",
     )
 
+
+@pytest.mark.parametrize("bare", [True, False])
+def test_oauth_uses_its_own_authentication_channel(monkeypatch, bare):
+    for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    preset = ModelPreset(bare=bare)
+    assert build_auth_env(preset, HarnessConfig(), lambda: "oauth-fixture") == {
+        "CLAUDE_CODE_OAUTH_TOKEN": "oauth-fixture",
+    }
+    # bare の auth 制限を API key への偽装や bare=false への変更で迂回しない。
+    assert preset.bare is bare
+
+
+def test_explicit_api_key_overrides_inherited_oauth(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "api-fixture")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "host-oauth-fixture")
+    fallback = MagicMock()
+    assert build_auth_env(ModelPreset(), HarnessConfig(), fallback) == {
+        "ANTHROPIC_API_KEY": "api-fixture", "CLAUDE_CODE_OAUTH_TOKEN": "",
+    }
+    fallback.assert_not_called()
+
+
+def test_existing_oauth_environment_precedes_file_fallback(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "host-oauth-fixture")
+    fallback = MagicMock()
+    assert build_auth_env(ModelPreset(bare=False), HarnessConfig(), fallback) == {
+        "CLAUDE_CODE_OAUTH_TOKEN": "host-oauth-fixture",
+    }
+    fallback.assert_not_called()

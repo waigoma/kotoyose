@@ -8,7 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "claude-agent-sdk==0.2.160",
+    "claude-agent-sdk==0.2.163",
     "pydantic>=2.0",
     "python-dotenv>=1.0",
     "structlog>=24.0",
@@ -17,11 +17,12 @@ dependencies = [
     "httpx>=0.28.1",
     "jsonschema>=4.26.0",
     "mcp==1.27.0",
-    "cursor-sdk>=1.0.32",
-    "openai-codex==0.157.1",
+    "cursor-sdk==1.0.35",
+    "openai-codex==0.160.0",
 ]
 
 [project.optional-dependencies]
+antigravity = ["google-antigravity==0.1.20"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=1.0",
@@ -54,3 +55,4 @@ target-version = "py313"
 # 種類だけを選ぶ。既存コードは 2026-09-15 時点でこの集合を満たしており、
 # style 系 (E, W) や未使用 import (F401) は 87 件あるため段階的に広げる。
 select = ["E9", "F63", "F7", "F82"]
+

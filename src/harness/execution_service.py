@@ -41,7 +41,7 @@ from .mcp_contract import McpBindingResource
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
 # 上げるときは Native の conformance を取り直してから、三か所を同時に変える。
-NATIVE_CLAUDE_SDK_VERSION = "0.2.160"
+NATIVE_CLAUDE_SDK_VERSION = "0.2.163"
 
 log = structlog.get_logger()
 
@@ -203,7 +203,7 @@ class ExecutionService:
         if native_profiles:
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
-                    f"Native Claude adapter requires the conformance-tested SDK {NATIVE_CLAUDE_SDK_VERSION}"
+                    f"Native Claude adapter requires the pinned SDK {NATIVE_CLAUDE_SDK_VERSION}"
                 )
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
@@ -827,3 +827,4 @@ class ExecutionService:
             binding.remote_workspace_generation, binding.challenge_relative,
         ):
             raise ExecutionError("request_conflict", "Shared workspace binding could not be verified", 409)
+

@@ -2,8 +2,12 @@
 
 from pathlib import Path
 import tomllib
+from types import SimpleNamespace
+from unittest.mock import Mock
 
-from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION
+import pytest
+
+from harness.execution_service import ExecutionService, NATIVE_CLAUDE_SDK_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,3 +19,51 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
     locked = {p["name"]: p["version"] for p in lock["package"]}
     assert locked["claude-agent-sdk"] == NATIVE_CLAUDE_SDK_VERSION
+
+
+@pytest.mark.parametrize("sdk_version", ["0.2.160", "0.2.164", NATIVE_CLAUDE_SDK_VERSION])
+async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
+    """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
+    from harness import config, execution_service, provider_jail
+
+    profile = SimpleNamespace(backend="native", cli_binary=Path("/test/claude"))
+    service = ExecutionService.__new__(ExecutionService)
+    service.config = SimpleNamespace(
+        validate_credentials=Mock(), runtime_profiles={"claude": profile}, callers={},
+    )
+    monkeypatch.setattr(execution_service, "resolve_runtime_profile", lambda value: profile)
+    monkeypatch.setattr(provider_jail, "build_jail_command", lambda *args: [])
+    monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(models={}))
+    monkeypatch.setattr(execution_service, "version", lambda package: sdk_version)
+    monkeypatch.setattr(execution_service.shutil, "which", lambda executable: None)
+
+    # The supported pin reaches the next startup prerequisite; mismatches fail before it.
+    expected = "requires bubblewrap" if sdk_version == NATIVE_CLAUDE_SDK_VERSION else "requires the pinned SDK"
+    with pytest.raises(RuntimeError, match=expected):
+        await service.start()
+
+
+def test_native_resume_rejects_a_snapshot_from_the_previous_sdk():
+    """SDK 更新で旧 Attempt の provider session を暗黙に再利用しない。"""
+    from harness.execution_resources import ExecutionError, content_digest
+    from harness.execution_resume import build_resume_manifest
+    from harness.runtime.resume import ResumeSupport
+
+    old = {"kind": "agent", "provider": "claude", "sdk_version": "0.2.160"}
+    previous = {
+        "snapshot": old, "request": {"caller_run_ref": "run"},
+        "workspace_id": "workspace", "generation": 0,
+    }
+    request = SimpleNamespace(
+        execution=SimpleNamespace(kind="agent", caller_run_ref="run"),
+        predecessor_snapshot_digest=content_digest(old),
+    )
+    snapshot = {
+        **old, "sdk_version": NATIVE_CLAUDE_SDK_VERSION,
+        "workspace_id": "workspace", "generation": 1,
+    }
+    with pytest.raises(ExecutionError) as caught:
+        build_resume_manifest("caller", previous, [], request, snapshot, ResumeSupport(modes=("native",), reason="SDK fixture"))
+    assert caught.value.code == "resume_unsafe"
+    assert caught.value.status == 409
+    assert caught.value.reason_code == "runtime_mismatch"
