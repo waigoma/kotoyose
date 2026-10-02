@@ -4,9 +4,10 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 
 from harness.config import HarnessConfig, ModelPreset
-from harness.runtime.claude_auth import build_auth_env, get_oauth_token
+from harness.runtime.claude_auth import build_auth_env, get_oauth_token, validate_auth_options
 
 
 def test_valid_oauth_token_avoids_refresh_request(tmp_path):
@@ -95,3 +96,23 @@ def test_existing_oauth_environment_precedes_file_fallback(monkeypatch):
         "CLAUDE_CODE_OAUTH_TOKEN": "host-oauth-fixture",
     }
     fallback.assert_not_called()
+
+
+@pytest.mark.parametrize("bare, env, rejected", [
+    (True, {"CLAUDE_CODE_OAUTH_TOKEN": "private-oauth-fixture"}, True),
+    (False, {"CLAUDE_CODE_OAUTH_TOKEN": "private-oauth-fixture"}, False),
+    (True, {"ANTHROPIC_API_KEY": "api-fixture"}, False),
+    (True, {"ANTHROPIC_API_KEY": "api-fixture", "CLAUDE_CODE_OAUTH_TOKEN": ""}, False),
+    (True, {}, False),
+])
+def test_bare_auth_preflight_is_explicit_and_does_not_mutate_options(bare, env, rejected):
+    options = ClaudeAgentOptions(env=env.copy(), extra_args={"bare": None} if bare else {})
+    if rejected:
+        with pytest.raises(ValueError, match="bare=true does not support subscription OAuth") as exc:
+            validate_auth_options(options)
+        assert "private-oauth-fixture" not in str(exc.value)
+        assert "bare=false" in str(exc.value)
+    else:
+        validate_auth_options(options)
+    assert options.env == env
+    assert ("bare" in options.extra_args) is bare

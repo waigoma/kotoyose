@@ -42,8 +42,10 @@ class _RegistryProbeSession:
 
 
 @pytest.fixture(autouse=True)
-def clear_runtime_session_cache():
+def clear_runtime_session_cache(monkeypatch):
     """グローバル session cache が provider routing テストへ漏れないようにする。"""
+    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     sessions.clear()
     session_last_used.clear()
     session_cache_identities.clear()

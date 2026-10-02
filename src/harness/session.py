@@ -27,6 +27,7 @@ from .logging_setup import log
 from .runtime.antigravity import build_antigravity_session
 from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeSession, prompt_text
 from .runtime.claude import ClaudeRuntimeSession
+from .runtime.claude_auth import validate_auth_options
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
 from .runtime.gemini import build_gemini_session
@@ -234,6 +235,10 @@ async def get_or_resume_client(
             request_headers=request_headers,
         ),
     )
+    try:
+        validate_auth_options(options)
+    except ValueError as exc:
+        raise SDKConnectionError(str(exc)) from exc
     if existing_session_id:
         options = dataclasses.replace(options, resume=existing_session_id)
         log.info(
