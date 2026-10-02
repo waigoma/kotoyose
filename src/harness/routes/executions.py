@@ -10,6 +10,7 @@ from ..execution_response import unsupported_response
 from ..execution_snapshot import resolved_attempt_snapshot
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
 from ..input_artifacts import InputArtifactUpload
+from ..runtime_identity import runtime_identity
 from ..artifact_retention import ArtifactRetentionChange
 from ..artifact_blob_store import ArtifactStorageError
 from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultRequest, ClientToolReconciliationRequest
@@ -23,6 +24,12 @@ router.include_router(external_mcp_router)
 router.include_router(checkpoints_router)
 router.include_router(workspace_retention_router)
 router.include_router(resume_router)
+
+
+@router.get("/v1/runtime-identity")
+async def get_runtime_identity(request: Request) -> dict[str, str]:
+    """Identify the durable store and authenticated Caller without revealing credentials."""
+    return runtime_identity(execution_service(request), request.state.execution_principal)
 
 
 @router.get("/v1/capabilities", response_model=CapabilityManifest)

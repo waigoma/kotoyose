@@ -38,10 +38,9 @@ from .remote_worker_client import RemoteWorkerClient
 from .remote_worker_journal import RemoteWorkerJournal
 from .mcp_contract import McpBindingResource
 
-# Native Claude adapter が要求する固定 SDK。pyproject.toml / uv.lock の
+# Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
-# 上げるときは三か所を同時に変え、配備前に Native conformance を取り直す。
-# 0.2.163 の検証範囲・配備前の残項目: docs/features/sdk-update-2026-10-01.md
+# 上げるときは Native の conformance を取り直してから、三か所を同時に変える。
 NATIVE_CLAUDE_SDK_VERSION = "0.2.163"
 
 log = structlog.get_logger()
@@ -828,3 +827,4 @@ class ExecutionService:
             binding.remote_workspace_generation, binding.challenge_relative,
         ):
             raise ExecutionError("request_conflict", "Shared workspace binding could not be verified", 409)
+

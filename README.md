@@ -9,6 +9,10 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 |----------|------|------|------|
 | POST | `/v1/chat/completions` | 要 | チャット補完 (ストリーミング対応) |
 | GET | `/v1/models` | 要 | モデル一覧 |
+| GET | `/v1/conversations/models` | Caller / 共有 token | 明示履歴契約と会話モデル予算 |
+| POST | `/v1/conversations/executions` | Caller / 共有 token | 隔離された明示履歴会話 (SSE) |
+| POST | `/v1/conversations/executions/{id}/tool-results` | 同じ主体 | 現在の tool round へ新しい結果を追加 |
+| POST | `/v1/conversations/executions/{id}/cancel` | 同じ主体 | 会話の local cancel |
 | GET | `/health` | 不要 | ヘルスチェック |
 | GET | `/admin/ui` | Basic | 管理 Web UI (ブラウザに認証ダイアログを表示) |
 | GET | `/admin/config` | Basic | 現在の設定を確認 |
@@ -19,6 +23,13 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 | PUT | `/admin/defaults` | Basic | デフォルト設定を更新 |
 | GET | `/docs` | 不要 | Swagger UI |
 | GET | `/openapi.json` | 不要 | OpenAPI スキーマ |
+
+## 明示履歴の会話 API
+
+`HARNESS_CONVERSATION_CONFIG` を設定すると、履歴全体、要求ごとの instructions / tools、出力予算を受け取る `/v1/conversations` が有効になります。
+既存の Claude alias の Messages API 接続を使い、Caller が tool を実行します。
+SDK session を共有せず、既存 chat / Native Execution API は維持します。
+設定例と認証、tool continuation、cancel の契約は [明示履歴の会話 API](docs/features/conversations.md) を参照してください。
 
 ## Agent Platform v2 Execution API (Phase 1A)
 
@@ -253,6 +264,7 @@ Provider の認証情報は Admin UI の `Settings > Provider Credentials` か�
 | `LOG_LEVEL` | ログレベル | `INFO` |
 | `SESSION_TTL_SECONDS` | セッション TTL (秒) | `1800` |
 | `HARNESS_CONFIG` | config.yml のパス | `config.yml` |
+| `HARNESS_CONVERSATION_CONFIG` | 明示履歴会話の JSON 設定パス (起動時に読み込み) | 未設定 = 無効 |
 
 Postgres の全項目を設定するとセッションが永続化され、再起動後も会話を継続できます。  
 いずれかが未設定の場合はインメモリのみ (再起動で会話がリセット)。
