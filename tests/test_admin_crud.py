@@ -547,6 +547,36 @@ def test_admin_config_includes_advanced_taskhub_preset_fields(isolated_config):
     assert "clonePreset:cloned" in js
 
 
+@pytest.mark.parametrize("target", ["model", "defaults"])
+def test_admin_roundtrip_preserves_claude_isolation_options(isolated_config, target):
+    """管理画面が読む投影から再保存しても tool/isolation の制約を失わない。"""
+    fields = {
+        "tools": ["Bash", "Edit", "Read"],
+        "require_isolation": True,
+        "strict_mcp_config": True,
+        "system_prompt_snapshot": False,
+        "output_schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+    }
+    preset = {"bare": False, "setting_sources": [], "skills": [], **fields}
+    endpoint = "/admin/defaults" if target == "defaults" else "/admin/models/isolated-claude"
+    if target == "defaults":
+        assert client.put(endpoint, json=preset).status_code == 200
+    else:
+        assert client.post("/admin/models", json={"model_id": "isolated-claude", "preset": preset}).status_code == 200
+
+    def projected():
+        config = client.get("/admin/config").json()
+        return config["defaults"] if target == "defaults" else config["models"]["isolated-claude"]
+
+    returned = projected()
+    assert {name: returned.get(name) for name in fields} == fields
+    assert client.put(endpoint, json=returned).status_code == 200
+    assert {name: projected().get(name) for name in fields} == fields
+    saved = yaml.safe_load(isolated_config.read_text())
+    persisted = saved["defaults"] if target == "defaults" else saved["models"]["isolated-claude"]
+    assert {name: persisted.get(name) for name in fields} == fields
+
+
 def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(isolated_config):
     """個別リソースは profile を作らずに保存・Model 選択できる。"""
     mcp = {"description": "memory", "server": {"type": "http", "url": "http://localhost:8101/mcp/"}}
