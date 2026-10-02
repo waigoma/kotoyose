@@ -15,6 +15,7 @@ from claude_agent_sdk import (
     AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ConversationResetMessage,
     ResultError, ResultMessage, TextBlock, ToolUseBlock, UserMessage,
     MirrorErrorMessage, RateLimitEvent, RateLimitInfo, SystemMessage, TaskUpdatedMessage,
+    TaskProgressMessage,
 )
 
 from harness.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
@@ -87,6 +88,24 @@ async def test_rate_limit_advisory_alone_is_not_success_or_foreground_progress()
         await session.ask("fixture")
     assert error.value.terminal_reason == "idle_timeout"
     assert session.invalidated
+
+
+@pytest.mark.asyncio
+async def test_task_progress_keeps_existing_idle_liveness_without_adding_usage():
+    client = MagicMock(query=AsyncMock(), disconnect=AsyncMock())
+
+    async def receive():
+        for _ in range(3):
+            await asyncio.sleep(0.02)
+            yield TaskProgressMessage(
+                "task_progress", {}, "task-1", "SECRET", {"total_tokens": 10000},
+                "uuid", "session-1",
+            )
+        yield result(session_id="session-1")
+
+    client.receive_response = receive
+    answer = await ClaudeRuntimeSession(client, timeout_seconds=0.04).ask("fixture")
+    assert answer.usage == {"input_tokens": 8, "output_tokens": 2, "cost_usd": 0.01}
 
 
 @pytest.mark.asyncio

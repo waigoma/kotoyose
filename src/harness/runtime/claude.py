@@ -21,7 +21,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 from ..logging_setup import log
-from .claude_observations import OBSERVATION_MESSAGES, claude_observation
+from .claude_observations import OBSERVATION_MESSAGES, TASK_MESSAGES, claude_observation
 
 from .base import (
     RuntimeEvent,
@@ -138,11 +138,13 @@ class ClaudeRuntimeSession:
                     if isinstance(message, OBSERVATION_MESSAGES):
                         observation = claude_observation(message, session_id=observation_session_id)
                         if observation is not None:
+                            if enforce_timeout and self.timeout_seconds is not None and isinstance(message, TASK_MESSAGES):
+                                timeout.reschedule(asyncio.get_running_loop().time() + self.timeout_seconds)
                             if observation.kind == "session_store_warning":
                                 log.warning("claude.session_store_mirror_error")
                             yield observation
-                        # Advisory/foreign telemetry is not response progress and
-                        # must not keep an otherwise idle provider turn alive.
+                        # Preserve SDK task progress liveness. Quota/mirror or
+                        # foreign telemetry must not extend the idle timeout.
                         continue
                     # Only provider progress refreshes the non-streaming idle
                     # timeout; waiting on a slow SSE consumer never does.

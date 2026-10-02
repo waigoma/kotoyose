@@ -17,10 +17,10 @@ from claude_agent_sdk import (
 from .base import RuntimeEvent
 
 
-OBSERVATION_MESSAGES = (
-    RateLimitEvent, MirrorErrorMessage, TaskStartedMessage, TaskProgressMessage,
-    TaskNotificationMessage, TaskUpdatedMessage,
+TASK_MESSAGES = (
+    TaskStartedMessage, TaskProgressMessage, TaskNotificationMessage, TaskUpdatedMessage,
 )
+OBSERVATION_MESSAGES = (RateLimitEvent, MirrorErrorMessage, *TASK_MESSAGES)
 _RATE_STATUSES = frozenset({"allowed", "allowed_warning", "rejected"})
 _RATE_TYPES = frozenset({"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "overage"})
 _TASK_STATUSES = frozenset({"pending", "running", "paused", "completed", "failed", "stopped", "killed"})
@@ -52,7 +52,7 @@ def claude_observation(message: object, *, session_id: str | None = None) -> Run
             summary="Claude transcript mirror failed; external resume history may be incomplete",
             payload={"source": "claude_sdk", "reason": "mirror_error"},
         )
-    if isinstance(message, (TaskStartedMessage, TaskProgressMessage, TaskNotificationMessage, TaskUpdatedMessage)):
+    if isinstance(message, TASK_MESSAGES):
         return _task_lifecycle(message)
     return None
 
