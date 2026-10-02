@@ -171,6 +171,26 @@ async def test_sdk_observations_are_passive_in_native_worker(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("callback_name", ["progress_event", "activity_event"])
+async def test_observation_callback_failure_does_not_fail_native_turn(tmp_path, callback_name):
+    _Client.messages = [
+        RateLimitEvent(RateLimitInfo("allowed_warning"), "uuid", "session"),
+        _result_message(),
+    ]
+
+    def unavailable_callback(_event):
+        raise RuntimeError("SECRET callback failure")
+
+    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
+            _job(tmp_path, **{callback_name: unavailable_callback}), asyncio.Event(),
+            _successful_tool, on_process_started=lambda _: asyncio.sleep(0),
+        )
+    assert result.status == "succeeded"
+    assert result.stop_confirmation == "confirmed"
+
+
+@pytest.mark.asyncio
 async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_path: Path):
     _Client.instances.clear()
     _Client.messages = [
