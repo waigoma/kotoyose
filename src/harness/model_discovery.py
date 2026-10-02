@@ -4,6 +4,8 @@ import asyncio
 import contextlib
 import json
 import os
+import tomllib
+import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,20 +13,21 @@ from typing import Any
 
 import structlog
 from cursor_sdk import AsyncClient, AsyncCursor
+from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
-from .config import _build_auth_env, get_config
+from .config import ModelPreset, _build_auth_env, get_config
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
+CODEX_CLEANUP_TIMEOUT_SECONDS = 5.0
 CAPTURE_LIMIT_BYTES = 256 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 ANTHROPIC_API_VERSION = "2023-06-01"
-CODEX_MODELS_CACHE_DISPLAY_PATH = "~/.codex/models_cache.json"
 CLI_COMMANDS = {
     "antigravity": ("agy", "models"),
 }
 BUNDLED_CATALOGS = {
     # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。gemini は
-    # 一覧コマンドが存在しないため常にこの catalog を返す。値は実機で確認済みの ID。
+    # 一覧コマンドが存在しないため常にこの catalog を返す。利用可否は未検証。
     "claude": [
         "claude-fable-5",
         "claude-opus-5",
@@ -33,6 +36,7 @@ BUNDLED_CATALOGS = {
         "claude-haiku-4-5-20251001",
     ],
     "codex": [
+        "gpt-6.1-sol",
         "gpt-5.5",
         "gpt-5.6-sol",
         "gpt-5.6-terra",
@@ -271,11 +275,23 @@ def _models_url_candidates(base_url: str) -> list[str]:
     Returns:
         試行順の候補 URL 一覧。
     """
-    trimmed = base_url.rstrip("/")
-    candidates = [f"{trimmed}/models"]
-    if not trimmed.endswith("/v1"):
-        candidates.append(f"{trimmed}/v1/models")
-    return candidates
+    parsed = urllib.parse.urlsplit(base_url)
+    path = parsed.path.rstrip("/")
+    paths = [f"{path}/models"]
+    if not path.endswith("/v1"):
+        paths.append(f"{path}/v1/models")
+    return [urllib.parse.urlunsplit(parsed._replace(path=value, fragment="")) for value in paths]
+
+
+def _safe_endpoint_source(url: str) -> str:
+    """Preserve ordinary sources while excluding credentials and URL parameters."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        return urllib.parse.urlunsplit(parsed._replace(
+            netloc=parsed.netloc.rsplit("@", 1)[-1], query="", fragment="",
+        ))
+    except ValueError:
+        return "configured_endpoint"
 
 
 async def _discover_endpoint_models(
@@ -299,35 +315,33 @@ async def _discover_endpoint_models(
         # Router 実装差を吸収するため、OpenAI / Anthropic 両互換の認証 header を送る。
         headers.update({"Authorization": f"Bearer {token}", "x-api-key": token})
 
-    last_error: Exception | None = None
     for url in urls:
         try:
             body = await _fetch_url(url, headers)
-        except Exception as exc:
-            last_error = exc
+        except Exception:
+            # Exceptions may repeat Authorization headers or credential-bearing
+            # URLs. No endpoint/error text belongs in logs or discovery responses.
             continue
 
         try:
             payload = json.loads(body.decode(errors="replace"))
-        except json.JSONDecodeError as exc:
+        except json.JSONDecodeError:
             log.warning(
                 "admin.model_discovery.endpoint_parse_failed",
                 provider=provider,
-                error=str(exc),
-                url=url,
+                error_code="invalid_json",
             )
             return _bundled_fallback(provider, "取得結果を解析できなかったため")
 
         models = _model_ids_from_values(_values_from_payload(payload))
         if not models:
             return _bundled_fallback(provider, "取得結果が空だったため")
-        return _response(provider, models, url)
+        return _response(provider, models, _safe_endpoint_source(url))
 
     log.warning(
         "admin.model_discovery.endpoint_fetch_failed",
         provider=provider,
-        error=str(last_error),
-        urls=urls,
+        error_code="fetch_failed",
     )
     return _bundled_fallback(provider, "モデル一覧の取得に失敗したため")
 
@@ -380,11 +394,11 @@ async def _discover_claude_models(
     try:
         body = await _fetch_url(url, headers)
         payload = json.loads(body.decode(errors="replace"))
-    except json.JSONDecodeError as exc:
-        log.warning("admin.model_discovery.claude_parse_failed", error=str(exc), url=url)
+    except json.JSONDecodeError:
+        log.warning("admin.model_discovery.claude_parse_failed", error_code="invalid_json")
         return _bundled_fallback("claude", "取得結果を解析できなかったため")
-    except Exception as exc:
-        log.warning("admin.model_discovery.claude_fetch_failed", error=str(exc), urls=[url])
+    except Exception:
+        log.warning("admin.model_discovery.claude_fetch_failed", error_code="fetch_failed")
         return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
 
     models = _model_ids_from_values(_values_from_payload(payload))
@@ -393,50 +407,208 @@ async def _discover_claude_models(
     return _response("claude", models, url)
 
 
-async def _discover_codex_models() -> dict[str, Any]:
-    """codex provider の model 候補を Codex CLI のローカルキャッシュから読む。
+def _codex_discovery_config(preset: ModelPreset | None) -> CodexConfig:
+    """Use the runtime's exact config/provider serialization, without creating a thread.
 
-    Codex CLI は起動のたびに ~/.codex/models_cache.json を公式モデル一覧で
-    自動更新するため、外部 API へ照会せずに信頼できる情報源として使える。
-    visibility が "list" 以外 (例: "hide") の内部限定モデルは除外する。
-    ファイルがない・パースできない場合は bundled catalog へ fallback する。
-
-    Returns:
-        discovery レスポンス。空リストを返すことはない。
+    Discovery does not need prompt files, skills, MCP connections or agent role files.
+    The caller must resolve runtime_ref before supplying a selected preset.
     """
-    # 表示用定数 (CODEX_MODELS_CACHE_DISPLAY_PATH) を実ファイルパスの導出元も兼ねる
-    # 単一情報源にする。expanduser() は Path.home() ではなく HOME 環境変数を直接
-    # 見るため、テストでの差し替えは HOME env var 経由で行う。
-    cache_path = Path(CODEX_MODELS_CACHE_DISPLAY_PATH).expanduser()
+    if preset is None:
+        return CodexConfig()
+    from .runtime.codex import CodexRuntimeSession, _resolve_codex_bin
+
+    session = CodexRuntimeSession(
+        model=preset.model,
+        cwd=preset.cwd,
+        config=dict(preset.codex),
+    )
+    return CodexConfig(
+        codex_bin=_resolve_codex_bin(session.config),
+        cwd=preset.cwd,
+        config_overrides=session._build_config_overrides(),
+        env={"CODEX_HOME": os.path.expanduser(preset.codex_home)} if preset.codex_home else None,
+    )
+
+
+def _codex_discovery_timeout(preset: ModelPreset | None) -> float:
+    timeout = preset.codex.get("timeout", preset.timeout_seconds) if preset else None
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
+        return min(float(timeout), DISCOVERY_TIMEOUT_SECONDS)
+    return DISCOVERY_TIMEOUT_SECONDS
+
+
+def _codex_model_details(sdk_models: list[Any]) -> list[dict[str, Any]]:
+    """Keep only supported, JSON-safe catalog fields, never arbitrary SDK internals."""
+    details: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for model in sdk_models:
+        if model.hidden:
+            continue
+        # Model.model is the identifier accepted by thread/start; id is a catalog ID.
+        model_id = model.model.strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        payload = model.model_dump(mode="json")
+        details.append({
+            "id": model_id,
+            "catalog_id": model.id,
+            "label": model.display_name,
+            "description": model.description,
+            "is_default": model.is_default,
+            "default_reasoning_effort": payload["default_reasoning_effort"],
+            "supported_reasoning_efforts": payload["supported_reasoning_efforts"],
+            "input_modalities": payload.get("input_modalities"),
+            "service_tiers": payload.get("service_tiers") or [],
+            "default_service_tier": payload.get("default_service_tier"),
+        })
+    return details
+
+
+def _codex_error_code(exc: Exception) -> str:
+    """Categorize errors without exposing URLs, config, credentials or stderr."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, FileNotFoundError):
+        return "command_not_found"
+    if isinstance(exc, JsonRpcError):
+        message = exc.message.lower()
+        if exc.code in (401, 403) or any(
+            marker in message for marker in ("unauthorized", "authentication", "not logged in", "login required")
+        ):
+            return "authentication_failed"
+    if isinstance(exc, (ValueError, TypeError)):
+        return "invalid_config_or_response"
+    return "sdk_error"
+
+
+def _has_codex_catalog_overrides(config: dict[str, Any]) -> bool:
+    # Be conservative: an unscoped disk cache cannot establish which profile/provider
+    # produced it. Never merge bundled/default-account choices into a custom catalog.
+    return any(
+        key.split(".", 1)[0] in {"model_provider", "model_providers", "model_catalog_json", "profile", "profiles"}
+        for key in config
+    )
+
+
+def _read_codex_fallback(preset: ModelPreset | None) -> tuple[list[str], str | None, bool]:
+    """Read a bounded, matching-home cache only when its provider scope is safe.
+
+    Returns models, original cache timestamp, and whether bundled fallback is safe.
+    Cache age/account availability can never be established by its presence alone.
+    """
+    codex = preset.codex if preset else {}
+    if _has_codex_catalog_overrides(codex) or (
+        isinstance(codex.get("config"), dict) and _has_codex_catalog_overrides(codex["config"])
+    ):
+        return [], None, False
+    home = Path(
+        (preset.codex_home if preset else None) or os.environ.get("CODEX_HOME") or "~/.codex"
+    ).expanduser()
+    # Startup also loads workspace/ancestor config. On failure we cannot ask the
+    # SDK for the effective provider, so reject ambiguous fallback conservatively.
+    cwd = Path(preset.cwd if preset else os.getcwd()).expanduser().absolute()
+    config_paths = [home / "config.toml", *(directory / ".codex/config.toml" for directory in [cwd, *cwd.parents])]
+    for config_path in config_paths:
+        try:
+            with config_path.open("rb") as stream:
+                raw_config = stream.read(CAPTURE_LIMIT_BYTES + 1)
+            if len(raw_config) > CAPTURE_LIMIT_BYTES or _has_codex_catalog_overrides(tomllib.loads(raw_config.decode())):
+                return [], None, False
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return [], None, False
     try:
-        raw = await asyncio.to_thread(cache_path.read_text)
-        payload = json.loads(raw)
-    except (OSError, ValueError) as exc:
-        # ValueError は json.JSONDecodeError (パース失敗) と、read_text() が
-        # 非 UTF-8 バイト列を検出した際の UnicodeDecodeError の両方を含む。
-        # 後者を取り逃すと未捕捉の例外として discover_models() の外へ漏れる。
-        log.warning(
-            "admin.model_discovery.codex_cache_failed",
-            error=str(exc),
-            path=str(cache_path),
+        with (home / "models_cache.json").open("rb") as stream:
+            raw = stream.read(CAPTURE_LIMIT_BYTES + 1)
+        if len(raw) > CAPTURE_LIMIT_BYTES:
+            return [], None, True
+        payload = json.loads(raw.decode())
+        if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+            return [], None, True
+        models = list(dict.fromkeys(
+            entry["slug"].strip()
+            for entry in payload["models"]
+            if isinstance(entry, dict) and entry.get("visibility", "list") == "list"
+            and isinstance(entry.get("slug"), str) and entry["slug"].strip()
+        ))
+        fetched_at = None
+        timestamp = payload.get("fetched_at")
+        if isinstance(timestamp, str):
+            try:
+                parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                if parsed.tzinfo is not None and parsed <= datetime.now(UTC):
+                    fetched_at = parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            except ValueError:
+                pass
+        return models, fetched_at, True
+    except (OSError, ValueError):
+        return [], None, True
+
+
+async def _discover_codex_models(preset: ModelPreset | None = None) -> dict[str, Any]:
+    """List the effective SDK catalog, with explicitly unverified failure fallbacks.
+
+    SDK model/list can itself use cached/bundled provider data and does not report
+    refresh age or account entitlement. A successful RPC is not proof of live access.
+    """
+    codex = None
+    error_code = None
+    cleanup_failed = False
+    try:
+        async with asyncio.timeout(_codex_discovery_timeout(preset)):
+            codex = AsyncCodex(_codex_discovery_config(preset))
+            catalog = await codex.models(include_hidden=False)
+            details = _codex_model_details(catalog.data)
+    except Exception as exc:
+        error_code = _codex_error_code(exc)
+        log.warning("admin.model_discovery.codex.failed", error_code=error_code)
+    finally:
+        if codex is not None:
+            try:
+                async with asyncio.timeout(CODEX_CLEANUP_TIMEOUT_SECONDS):
+                    await codex.close()
+            except Exception:
+                cleanup_failed = True
+                log.warning("admin.model_discovery.codex.cleanup_failed")
+
+    if error_code is None:
+        warning = "SDK が返した catalog です。更新時刻と現在の account での利用可否は未検証です。"
+        if catalog.next_cursor:
+            warning += " SDK の一覧に続きがあるため、候補は一部のみです。"
+        if not details:
+            warning += " モデル候補がありません。Model ID を手入力してください。"
+        if cleanup_failed:
+            warning += " SDK の終了処理を確認できませんでした。"
+        result = _response("codex", [model["id"] for model in details], "codex-sdk", warning)
+        result.update(
+            model_details=details, freshness="sdk_reported", is_fallback=False,
+            cache_fetched_at=None, queried_at=result["fetched_at"],
+            complete=not bool(catalog.next_cursor),
         )
-        return _bundled_fallback("codex", "モデル一覧 cache を読めなかったため")
+        return result
 
-    entries = payload.get("models", []) if isinstance(payload, dict) else []
-    models: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        # visibility キーがない古い形式との互換のため、キー欠落時は "list" 扱いにする。
-        if entry.get("visibility", "list") != "list":
-            continue
-        slug = str(entry.get("slug") or "").strip()
-        if slug and slug not in models:
-            models.append(slug)
-
-    if not models:
-        return _bundled_fallback("codex", "取得結果が空だったため")
-    return _response("codex", models, CODEX_MODELS_CACHE_DISPLAY_PATH)
+    models, cache_fetched_at, allow_bundled = await asyncio.to_thread(_read_codex_fallback, preset)
+    if models:
+        source, freshness = "codex-cache", "stale"
+    elif allow_bundled:
+        source, freshness = "bundled_catalog", "unverified"
+        models = list(BUNDLED_CATALOGS["codex"])
+    else:
+        source, freshness = "codex-sdk", "unavailable"
+    result = _response(
+        "codex", models, source,
+        "SDK のモデル一覧を確認できませんでした。cache / bundled catalog は現在の account での利用可否が未検証です。"
+        " Model ID を手入力してください。",
+        error_code,
+    )
+    result.update(
+        model_details=[], freshness=freshness, is_fallback=True,
+        cache_fetched_at=cache_fetched_at, queried_at=result["fetched_at"],
+        fetched_at=cache_fetched_at, complete=False,
+    )
+    return result
 
 
 def _cursor_model_details(sdk_models: list[Any]) -> list[dict[str, Any]]:
@@ -522,8 +694,8 @@ async def _discover_cursor_models() -> dict[str, Any]:
             "モデル一覧の取得が timeout しました。Model ID を手入力してください。",
             "timeout",
         )
-    except Exception as exc:
-        log.warning("admin.model_discovery.cursor.failed", error=str(exc), error_code="spawn_failed")
+    except Exception:
+        log.warning("admin.model_discovery.cursor.failed", error_code="spawn_failed")
         return _response(
             "cursor", [], source,
             "モデル一覧を取得できませんでした。Model ID を手入力してください。",
@@ -545,6 +717,7 @@ async def discover_models(
     provider: str,
     endpoint_base_url: str | None = None,
     endpoint_api_key_env: str | None = None,
+    preset: ModelPreset | None = None,
 ) -> dict[str, Any]:
     """Provider の model 候補を返し、取得障害は警告へ変換する。
 
@@ -552,6 +725,7 @@ async def discover_models(
         provider: 対象 Provider ID。
         endpoint_base_url: Runtime Model に明示された endpoint の base URL。
         endpoint_api_key_env: endpoint の token を読む環境変数名。
+        preset: 選択 alias の runtime_ref を解決した設定。Codex SDK の実効 catalog に使う。
 
     Returns:
         provider、models、source、fetched_at、warning を含む辞書。
@@ -565,6 +739,12 @@ async def discover_models(
     if provider == "claude":
         return await _discover_claude_models(endpoint_base_url, endpoint_api_key_env)
     if provider == "codex":
+        if preset is not None:
+            if endpoint_base_url or endpoint_api_key_env:
+                raise ValueError("Select either a model alias or an explicit endpoint for Codex discovery")
+            if preset.provider != "codex":
+                raise ValueError("Codex discovery requires a codex preset")
+            return await _discover_codex_models(preset)
         if endpoint_base_url:
             token = os.environ.get(endpoint_api_key_env) if endpoint_api_key_env else None
             if endpoint_api_key_env and token is None:

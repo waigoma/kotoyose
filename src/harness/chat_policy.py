@@ -89,16 +89,16 @@ def validate_image_input(provider: str, image_urls: Sequence[str]) -> None:
         image_urls: Request 全体から抽出した画像 URL。
 
     Raises:
-        ChatPolicyViolation: Provider 非対応、または Codex に remote URL がある場合。
+        ChatPolicyViolation: Provider 非対応、または local-only provider に remote URL がある場合。
     """
     if image_urls and provider not in _IMAGE_INPUT_PROVIDERS:
         raise ChatPolicyViolation(
             f"provider '{provider}' does not support image input"
         )
-    if provider == "codex" and any(
+    if provider in {"codex", "cursor"} and any(
         not url.startswith("data:") for url in image_urls
     ):
         raise ChatPolicyViolation(
-            "provider 'codex' requires image_url.url to be a base64 data URL"
+            f"provider '{provider}' requires image_url.url to be a base64 data URL"
         )
 

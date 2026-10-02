@@ -570,6 +570,7 @@ async def provider_models(
     provider: str,
     endpoint_base_url: str | None = None,
     endpoint_api_key_env: str | None = None,
+    model_id: str | None = None,
 ):
     """Provider で利用可能な model ID 候補を取得する。
 
@@ -585,10 +586,22 @@ async def provider_models(
         HTTPException: 未対応 Provider が指定された場合。
     """
     try:
+        kwargs = {}
+        if model_id is not None:
+            if endpoint_base_url is not None or endpoint_api_key_env is not None:
+                raise HTTPException(status_code=400, detail="model_id cannot be combined with endpoint overrides")
+            cfg = get_config()
+            if model_id not in cfg.models:
+                raise ValueError("Unknown model alias")
+            preset = cfg.preset_for(model_id)
+            if preset.provider != provider.lower():
+                raise ValueError("Model alias belongs to another provider")
+            kwargs["preset"] = preset
         return await discover_models(
             provider.lower(),
             endpoint_base_url=endpoint_base_url,
             endpoint_api_key_env=endpoint_api_key_env,
+            **kwargs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

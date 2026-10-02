@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from importlib.metadata import version
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..logging_setup import log
-from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, prompt_text
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import TranslatedRuntimeConfig, translate_runtime_config
 
 
@@ -31,6 +32,18 @@ _TOOL_MAP = {
     "WebSearch": "search_web",
     "WebFetch": "read_url_content",
 }
+
+
+# AHS owns these snapshots. Never call SDK read_only/default/all_tools helpers:
+# new SDK tools must not silently gain authority or outlive an HTTP turn.
+_SDK_VERSION = "0.1.20"
+_READ_ONLY_TOOLS = ("view_file", "read_url_content", "finish")
+_AUTONOMOUS_TOOLS = (
+    "view_file", "create_file", "edit_file", "run_command", "start_subagent",
+    "generate_image", "search_web", "read_url_content", "finish",
+)
+_LIFESPAN_TOOLS = ("schedule", "manage_task")
+_COMMON_MODEL_ALIASES = frozenset({"haiku", "sonnet", "opus", "flash", "pro"})
 
 
 @dataclass(slots=True)
@@ -56,41 +69,56 @@ class AntigravitySdkRuntimeSession:
         self._agent_cm = None
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
-        chunks: list[str] = []
-        usage: dict | None = None
-        runtime_session_id: str | None = None
+        final_result: RuntimeResult | None = None
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
-                usage = item.usage
-                runtime_session_id = item.runtime_session_id
-            elif isinstance(item, str):
-                chunks.append(item)
-        return RuntimeResult(
-            text="".join(chunks),
-            usage=usage,
-            runtime_session_id=runtime_session_id,
-            provider=self.provider,
-        )
+                final_result = item
+        if final_result is not None:
+            return final_result
+        raise RuntimeError("antigravity SDK stream ended without a result")
 
     async def stream(
         self, prompt: RuntimePrompt
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         async with self._turn_lock:
+            iterator = self._stream_turn(prompt)
+            timeout = _sdk_timeout(self.config)
+            remaining = timeout
+            terminal_result = False
+            loop = asyncio.get_running_loop()
             try:
-                async with asyncio.timeout(_sdk_timeout(self.config)):
-                    async for item in self._stream_turn(prompt):
-                        yield item
+                while True:
+                    started = loop.time()
+                    try:
+                        # The budget counts provider advancement, excluding time
+                        # spent in our caller after yield. Never leave a task-
+                        # cancellation timer armed across an outward yield.
+                        async with asyncio.timeout(remaining):
+                            item = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                    finally:
+                        if remaining is not None:
+                            remaining = max(0.0, remaining - (loop.time() - started))
+                    terminal_result = isinstance(item, RuntimeResult)
+                    yield item
+                    if terminal_result:
+                        break
             except TimeoutError:
                 self.invalidated = True
                 await self.disconnect()
-                timeout = _sdk_timeout(self.config)
-                raise RuntimeError(
+                message = (
                     f"antigravity SDK が {timeout:g} 秒以内に応答を完了しませんでした"
-                ) from None
+                    if timeout is not None else "antigravity SDK provider timed out"
+                )
+                raise RuntimeError(message) from None
             except BaseException:
-                self.invalidated = True
-                await self.disconnect()
+                if not terminal_result:
+                    self.invalidated = True
+                    await self.disconnect()
                 raise
+            finally:
+                await iterator.aclose()
 
     async def _stream_turn(
         self, prompt: RuntimePrompt
@@ -123,7 +151,7 @@ class AntigravitySdkRuntimeSession:
                         )
                     )
             except Exception as exc:
-                log.debug("antigravity.sdk.tool_stream_failed", error=str(exc))
+                log.debug("antigravity.sdk.tool_stream_failed", error_type=type(exc).__name__)
             finally:
                 await tool_queue.put(None)
 
@@ -146,25 +174,37 @@ class AntigravitySdkRuntimeSession:
                     yield event
 
             usage = _normalize_usage(getattr(response, "usage_metadata", None))
-            yield RuntimeResult(
+            result = RuntimeResult(
                 text="".join(chunks),
                 usage=usage,
                 runtime_session_id=None,
                 provider=self.provider,
             )
-        except BaseException:
+        except BaseException as exc:
             cancel = getattr(response, "cancel", None)
             if callable(cancel):
                 with contextlib.suppress(Exception):
                     maybe = cancel()
                     if hasattr(maybe, "__await__"):
                         await maybe
+            if isinstance(exc, Exception):
+                raise RuntimeTurnError(
+                    "antigravity SDK did not complete successfully",
+                    partial_result=RuntimeResult(
+                        text="".join(chunks), usage=_normalize_usage(getattr(response, "usage_metadata", None)),
+                        provider=self.provider,
+                    ),
+                    diagnostics={"terminal_reason": "provider_error"},
+                ) from None
             raise
         finally:
             if not tool_task.done():
                 tool_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await tool_task
+        # Final output is outside failure/cancellation handling: closing a
+        # completed stream must not cancel an already successful response.
+        yield result
 
     async def _ensure_agent(self):
         if self._agent is not None:
@@ -232,9 +272,13 @@ def _load_sdk() -> dict[str, Any]:
         from google.antigravity.hooks import policy
     except ImportError as exc:
         raise RuntimeError(
-            "Antigravity SDK backend には google-antigravity>=0.1.15 が必要です。"
-            " `pip install 'google-antigravity>=0.1.15'` を実行してください"
+            "Antigravity SDK backend には google-antigravity==0.1.20 が必要です。"
+            " `pip install 'agent-harness-server[antigravity]'` を実行してください"
         ) from exc
+    installed_version = version("google-antigravity")
+    if installed_version != _SDK_VERSION:
+        raise RuntimeError(f"Antigravity SDK backend requires google-antigravity=={_SDK_VERSION}")
+    log.info("antigravity.sdk.loaded", sdk_version=installed_version)
     return {
         "Agent": Agent,
         "CapabilitiesConfig": CapabilitiesConfig,
@@ -257,21 +301,28 @@ def _build_sdk_config_kwargs(
         "workspaces": [cwd],
         "mcp_servers": _build_sdk_mcp_servers(types, translated.mcp_servers),
         "skills_paths": [str(Path(skill.path).parent) for skill in translated.skills],
-        "subagents": _build_sdk_subagents(types, translated.agents),
+        "subagents": _build_sdk_subagents(types, translated.agents, config.get("subagent_models")),
     }
     if translated.instructions:
         kwargs["system_instructions"] = translated.instructions
     if model:
         kwargs["model"] = model
 
-    if config.get("autonomous_tools") or config.get("allow_all"):
-        kwargs["capabilities"] = sdk["CapabilitiesConfig"]()
-    else:
-        kwargs["capabilities"] = sdk["CapabilitiesConfig"](
-            enabled_tools=types.BuiltinTools.read_only()
-        )
+    autonomous = bool(config.get("autonomous_tools") or config.get("allow_all"))
+    kwargs["capabilities"] = sdk["CapabilitiesConfig"](
+        enabled_tools=[types.BuiltinTools(name) for name in (_AUTONOMOUS_TOOLS if autonomous else _READ_ONLY_TOOLS)],
+        run_command_config=types.RunCommandConfig(enable_daemons=False),
+    )
+    policy = sdk["policy"]
+    # Specific denies outrank the wildcard allow, including in allow_all mode.
+    policies = [policy.deny(name, reason="AHS does not support tasks beyond the request lifespan") for name in _LIFESPAN_TOOLS]
+    policies.append(policy.deny("run_command", when=_requests_daemon, reason="AHS does not permit daemon commands"))
     if config.get("allow_all"):
-        kwargs["policies"] = [sdk["policy"].allow_all()]
+        policies.append(policy.allow_all())
+    else:
+        # Preserve LocalAgentConfig's command-confirmation default explicitly.
+        policies.extend(policy.confirm_run_command())
+    kwargs["policies"] = policies
 
     vertex = bool(config.get("vertex"))
     if vertex:
@@ -280,15 +331,12 @@ def _build_sdk_config_kwargs(
             value = config.get(key)
             if isinstance(value, str) and value:
                 kwargs[key] = value
-    else:
-        api_key_env = config.get("api_key_env")
-        if isinstance(api_key_env, str) and api_key_env:
-            api_key = os.environ.get(api_key_env)
-            if not api_key:
-                raise RuntimeError(
-                    f"Antigravity SDK api_key_env '{api_key_env}' が設定されていません"
-                )
-            kwargs["api_key"] = api_key
+    api_key_env = config.get("api_key_env")
+    if isinstance(api_key_env, str) and api_key_env:
+        api_key = os.environ.get(api_key_env)
+        if not api_key:
+            raise RuntimeError(f"Antigravity SDK api_key_env '{api_key_env}' が設定されていません")
+        kwargs["api_key"] = api_key
 
     extra = config.get("options")
     if isinstance(extra, dict):
@@ -335,7 +383,19 @@ def _build_sdk_mcp_servers(types: Any, servers: dict[str, dict]) -> list[Any]:
     return result
 
 
-def _build_sdk_subagents(types: Any, agents: dict[str, Any]) -> list[Any]:
+def _requests_daemon(arguments: dict[str, Any]) -> bool:
+    # IsDaemon is the SDK's documented flag. Also reject common alternate forms
+    # rather than letting a renamed field silently relax the lifespan boundary.
+    return any(arguments.get(key) not in (None, False, 0, "", "false", "False") for key in (
+        "IsDaemon", "is_daemon", "enable_daemons", "background", "run_in_background",
+    ))
+
+
+def _build_sdk_subagents(types: Any, agents: dict[str, Any], model_overrides: Any = None) -> list[Any]:
+    if model_overrides is None:
+        model_overrides = {}
+    if not isinstance(model_overrides, dict) or set(model_overrides) - set(agents):
+        raise ValueError("antigravity.sdk.subagent_models must map configured agent names to SDK model IDs")
     result: list[Any] = []
     for raw_name, agent in agents.items():
         kwargs: dict[str, Any] = {
@@ -343,26 +403,29 @@ def _build_sdk_subagents(types: Any, agents: dict[str, Any]) -> list[Any]:
             "description": agent.description,
             "system_instructions": agent.prompt,
         }
+        model = model_overrides.get(raw_name, getattr(agent, "model", "inherit"))
+        if raw_name in model_overrides and (not isinstance(model, str) or not model.strip() or model == "inherit"):
+            raise ValueError("antigravity.sdk.subagent_models values must be explicit SDK model IDs")
+        if model in _COMMON_MODEL_ALIASES:
+            raise ValueError(
+                f"Antigravity SDK subagent '{raw_name}' requires an explicit model ID in antigravity.sdk.subagent_models"
+            )
+        if model not in (None, "inherit"):
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError("Antigravity SDK subagent model must be a nonempty SDK model ID")
+            kwargs["model"] = model
+        enabled = [types.BuiltinTools(name) for name in _READ_ONLY_TOOLS]
         if agent.tools is not None:
             enabled = []
             for raw_tool in agent.tools:
                 mapped = _TOOL_MAP.get(raw_tool)
                 if mapped is None:
-                    log.warning(
-                        "antigravity.sdk.subagent_tool_unmapped",
-                        agent=raw_name,
-                        tool=raw_tool,
-                    )
-                    continue
-                try:
-                    enabled.append(types.BuiltinTools(mapped))
-                except (ValueError, TypeError):
-                    log.warning(
-                        "antigravity.sdk.subagent_builtin_unknown",
-                        agent=raw_name,
-                        tool=mapped,
-                    )
-            kwargs["capabilities"] = types.SubagentCapabilities(enabled_tools=enabled)
+                    raise ValueError(f"Antigravity SDK subagent '{raw_name}' has an unsupported tool: {raw_tool}")
+                enabled.append(types.BuiltinTools(mapped))
+        kwargs["capabilities"] = types.SubagentCapabilities(
+            enabled_tools=enabled,
+            run_command_config=types.RunCommandConfig(enable_daemons=False),
+        )
         result.append(types.SubagentConfig(**kwargs))
     return result
 
@@ -392,7 +455,7 @@ def _normalize_usage(usage: Any) -> dict | None:
         "cache_read_tokens": values.get("cached_content_token_count"),
         "total_tokens": values.get("total_token_count"),
     }
-    return {key: value for key, value in mapped.items() if value is not None} or None
+    return {key: value for key, value in mapped.items() if isinstance(value, int) and not isinstance(value, bool) and value >= 0} or None
 
 
 def _sdk_safe_name(value: str) -> str:

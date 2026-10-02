@@ -39,7 +39,6 @@ from harness.runtime.codex import (
     Sandbox,
     _codex_mcp_config_entries,
     _dotted_config_entries,
-    _format_turn_error,
     _map_approval_mode,
     _map_sandbox,
     _model_provider_overrides,
@@ -576,7 +575,7 @@ async def test_stream_yields_turn_and_completed_agent_message_events(patch_async
 
     assert [(event.kind, event.payload) for event in events] == [
         ("turn", {"turn": 1}),
-        ("text", {"text": "回答です\n続きです"}),
+        ("text", {"text": "回答です\n続きです", "item_id": "message-1", "phase": None}),
     ]
     assert events[1].summary == "回答です 続きです"
 
@@ -680,12 +679,12 @@ async def test_stream_raises_on_failed_turn(patch_async_codex):
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
     events = []
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match="codex provider turn failed"):
         async for item in session.stream("hi"):
             if isinstance(item, RuntimeEvent):
                 events.append(item)
 
-    assert [(event.kind, event.payload) for event in events] == [("error", {"error": "boom"})]
+    assert [(event.kind, event.payload) for event in events] == [("error", {"error": "codex provider turn failed (failed)", "retryable": False, "status": "failed"})]
     assert _FakeCodex.last_instance.closed is True
 
 
@@ -700,13 +699,13 @@ async def test_stream_does_not_duplicate_terminal_error_notification(patch_async
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
     events = []
 
-    with pytest.raises(RuntimeError, match="quota exceeded"):
+    with pytest.raises(RuntimeError, match="codex provider turn failed"):
         async for item in session.stream("hi"):
             if isinstance(item, RuntimeEvent):
                 events.append(item)
 
     assert [(event.kind, event.payload) for event in events] == [
-        ("error", {"error": "quota exceeded"})
+        ("error", {"error": "codex provider turn failed", "retryable": False, "will_retry": False})
     ]
 
 
@@ -824,7 +823,7 @@ async def test_stream_raises_last_error_when_will_retry_false_error_ends_stream(
     _FakeCodex.next_handle = _FakeHandle([_error_notification(will_retry=False, message="quota exceeded")])
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
 
-    with pytest.raises(RuntimeError, match="quota exceeded"):
+    with pytest.raises(RuntimeError, match="codex provider turn failed"):
         async for _ in session.stream("hi"):
             pass
 
@@ -951,21 +950,6 @@ def test_resolve_codex_bin_uses_pinned_runtime_unless_explicitly_overridden():
     """明示指定だけを優先し、省略時は SDK が固定した同梱 runtime へ委ねる。"""
     assert _resolve_codex_bin({"codex_bin": "~/.local/bin/codex"}).endswith("/.local/bin/codex")
     assert _resolve_codex_bin({}) is None
-
-
-def test_format_turn_error_explains_unsupported_responses_text_parameter():
-    """Responses API 非互換 proxy の生 JSON を endpoint 側で直せる説明へ変換する。"""
-    raw = "upstream failed: Unknown parameter: 'text'"
-
-    message = _format_turn_error(raw)
-
-    assert "custom Responses API endpoint" in message
-    assert "`text` parameter" in message
-
-
-def test_format_turn_error_preserves_unknown_errors():
-    """既知でない SDK error は情報を失わずそのまま返す。"""
-    assert _format_turn_error("boom") == "boom"
 
 
 def test_map_sandbox_values():
@@ -1180,12 +1164,15 @@ async def test_stream_closes_client_on_generator_aclose(patch_async_codex):
         await asyncio.sleep(10)
         return _delta("never")
 
-    _FakeCodex.next_handle = _FakeHandle([_delta("partial"), never_completes])
+    _FakeCodex.next_handle = _FakeHandle([
+        _item_completed(_agent_message("progress", "Working", "commentary")), never_completes,
+    ])
     session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work")
 
     agen = session.stream("hi")
     first = await agen.__anext__()
-    assert first == "partial"
+    assert isinstance(first, RuntimeEvent)
+    assert first.payload["phase"] == "commentary"
 
     await agen.aclose()
 
@@ -1261,3 +1248,315 @@ def test_map_approval_mode_defaults_to_deny_all():
     assert _map_approval_mode({"approval_mode": "auto_review"}) == ApprovalMode.auto_review
     with pytest.raises(ValueError, match="approval_mode"):
         _map_approval_mode({"approval_mode": "yolo"})
+
+
+# ---------------------------------------------------------------------------
+# Phase-aware SDK 0.160 contract and safe observations
+# ---------------------------------------------------------------------------
+
+
+def _agent_message(item_id, text, phase=None):
+    return {"type": "agentMessage", "id": item_id, "text": text, "phase": phase}
+
+
+def _message_delta(item_id, text):
+    return _notification(AgentMessageDeltaNotification(
+        itemId=item_id, threadId="thread_abc", turnId="turn_1", delta=text,
+    ))
+
+
+@pytest.mark.parametrize("phase", [None, "final_answer"])
+async def test_stream_excludes_commentary_from_final_body(patch_async_codex, phase):
+    commentary = _agent_message("progress", "Checking files…", "commentary")
+    answer = _agent_message("answer", '{"ok":true}', phase)
+    _FakeCodex.next_handle = _FakeHandle([
+        _item_started(commentary), _message_delta("progress", "Checking files…"),
+        _item_completed(commentary), _message_delta("answer", '{"ok":'),
+        _message_delta("answer", 'true}'), _item_completed(answer),
+        _turn_completed(TurnStatus.completed),
+    ])
+    session = CodexRuntimeSession(model="test", cwd="/tmp/work")
+    items = [item async for item in session.stream("hi")]
+    assert "".join(item for item in items if isinstance(item, str)) == '{"ok":true}'
+    assert items[-1].text == '{"ok":true}'
+    progress = next(item for item in items if isinstance(item, RuntimeEvent) and item.payload.get("phase") == "commentary")
+    assert progress.payload["item_id"] == "progress"
+    assert progress.payload["text"] == "Checking files…"
+
+
+@pytest.mark.parametrize("messages, expected", [
+    ([("first", None), ("last", None)], "last"),
+    ([("final", "final_answer"), ("later legacy", None)], "final"),
+    ([("first final", "final_answer"), ("last final", "final_answer")], "last final"),
+    ([("commentary only", "commentary")], ""),
+])
+async def test_stream_selects_same_final_as_sdk(patch_async_codex, messages, expected):
+    from openai_codex._run import _final_assistant_response_from_items
+
+    notifications = [_item_completed(_agent_message(str(i), text, phase)) for i, (text, phase) in enumerate(messages)]
+    assert (_final_assistant_response_from_items([n.payload.item for n in notifications]) or "") == expected
+    _FakeCodex.next_handle = _FakeHandle([*notifications, _turn_completed(TurnStatus.completed)])
+    result = await CodexRuntimeSession(model="test", cwd="/tmp/work").ask("hi")
+    assert result.text == expected
+
+
+async def test_completed_message_replaces_incomplete_deltas(patch_async_codex):
+    _FakeCodex.next_handle = _FakeHandle([
+        _message_delta("answer", "partial"),
+        _item_completed(_agent_message("answer", "authoritative", "final_answer")),
+        _turn_completed(TurnStatus.completed),
+    ])
+    items = [item async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi")]
+    assert [item for item in items if isinstance(item, str)] == ["authoritative"]
+    assert items[-1].text == "authoritative"
+
+
+async def test_failed_turn_never_releases_partial_body(patch_async_codex):
+    _FakeCodex.next_handle = _FakeHandle([
+        _message_delta("answer", "partial"),
+        _turn_completed(TurnStatus.interrupted, TurnError(message="blocked", codexErrorInfo="tooManyDenials")),
+    ])
+    items = []
+    with pytest.raises(RuntimeError, match="tooManyDenials"):
+        async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi"):
+            items.append(item)
+    assert not any(isinstance(item, str) for item in items)
+    assert items[-1].payload == {"error": "codex provider turn failed (interrupted): tooManyDenials", "retryable": False, "code": "tooManyDenials", "status": "interrupted"}
+
+
+async def test_foreign_errors_completion_and_thread_deltas_are_ignored(patch_async_codex):
+    _FakeCodex.next_handle = _FakeHandle([
+        _delta("foreign", thread_id="thread_other"),
+        _error_notification(False, "foreign error", turn_id="turn_other"),
+        _turn_completed(TurnStatus.failed, TurnError(message="foreign"), turn_id="turn_other"),
+        _turn_completed(TurnStatus.completed, thread_id="thread_other"),
+        _delta("mine"), _turn_completed(TurnStatus.completed),
+    ])
+    result = await CodexRuntimeSession(model="test", cwd="/tmp/work").ask("hi")
+    assert result.text == "mine"
+
+
+async def test_output_schema_is_forwarded_and_validated_before_chunks(patch_async_codex):
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
+    _FakeCodex.next_handle = _FakeHandle([
+        _item_completed(_agent_message("answer", '{"ok":true}', "final_answer")),
+        _turn_completed(TurnStatus.completed),
+    ])
+    session = CodexRuntimeSession(model="test", cwd="/tmp/work", output_schema=schema)
+    result = await session.ask("hi")
+    assert result.text == '{"ok":true}'
+    assert _FakeCodex.last_instance.thread.turn_calls[0][1]["output_schema"] == schema
+
+
+@pytest.mark.parametrize("text", ['not JSON', '{"ok":"not boolean"}', '{"secret":"sk-test-secret"}', '{"ok":NaN}'])
+async def test_invalid_structured_output_never_reaches_response(patch_async_codex, text):
+    _FakeCodex.next_handle = _FakeHandle([
+        _message_delta("answer", text),
+        _item_completed(_agent_message("answer", text, "final_answer")),
+        _turn_completed(TurnStatus.completed),
+    ])
+    session = CodexRuntimeSession(model="test", cwd="/tmp/work", output_schema={
+        "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+    })
+    items = []
+    with pytest.raises(RuntimeError, match="failed the configured JSON schema"):
+        async for item in session.stream("hi"):
+            items.append(item)
+    assert not any(isinstance(item, str) for item in items)
+    assert _FakeCodex.last_instance.closed is True
+    assert "sk-test-secret" not in str(items[-1].payload)
+
+
+async def test_invalid_schema_is_rejected_before_sdk_launch(patch_async_codex):
+    session = CodexRuntimeSession(model="test", cwd="/tmp/work", output_schema={"type": "invalid"})
+    with pytest.raises(ValueError, match="output_schema"):
+        await session.ask("hi")
+    assert _FakeCodex.last_instance is None
+
+
+@pytest.mark.parametrize("code,retryable", [("flexUnavailable", True), ("tooManyDenials", False), ("badRequest", False), ("unauthorized", False)])
+async def test_structured_codex_error_classification(patch_async_codex, code, retryable):
+    from harness.runtime.codex import CodexTurnError
+
+    _FakeCodex.next_handle = _FakeHandle([
+        _turn_completed(TurnStatus.failed, TurnError(message="failure Authorization: Bearer sensitive-token", codexErrorInfo=code, additionalDetails="secret details")),
+    ])
+    events = []
+    with pytest.raises(CodexTurnError) as error:
+        async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi"):
+            events.append(item)
+    assert error.value.code == code
+    assert error.value.retryable is retryable
+    assert events[-1].payload["code"] == code
+    assert "sensitive-token" not in str(events)
+    assert "secret details" not in str(events)
+
+
+def test_structured_http_error_keeps_status_without_details():
+    from harness.runtime.codex import CodexTurnError
+
+    error = CodexTurnError.from_turn_error(TurnError.model_validate({
+        "message": "connection failed", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}},
+    }))
+    assert error.http_status_code == 401
+    assert error.code == "httpConnectionFailed"
+    assert error.retryable is False
+
+
+async def test_context_window_is_reported_without_affecting_turn_tokens(patch_async_codex):
+    notification = _usage_notification(input_tokens=10)
+    notification.payload.token_usage.model_context_window = 100000
+    _FakeCodex.next_handle = _FakeHandle([notification, _turn_completed(TurnStatus.completed)])
+    result = await CodexRuntimeSession(model="test", cwd="/tmp/work").ask("hi")
+    assert result.usage["model_context_window"] == 100000
+    assert result.usage["input_tokens"] == 10
+
+
+async def test_file_collab_web_compaction_lifecycle_is_bounded(patch_async_codex):
+    file = {"type": "fileChange", "id": "file-1", "status": "inProgress", "changes": [
+        {"path": "config.json", "kind": {"type": "update", "move_path": None}, "diff": "secret file contents"},
+    ]}
+    collab = {"type": "collabAgentToolCall", "id": "agent-1", "tool": "spawnAgent", "status": "inProgress",
+              "senderThreadId": "thread_abc", "receiverThreadIds": ["child"], "agentsStates": {"child": {"status": "running", "message": "secret result"}}, "prompt": "secret task"}
+    web = {"type": "webSearch", "id": "search-1", "query": "documentation", "results": [{"secret": "ignored"}]}
+    compact = {"type": "contextCompaction", "id": "compact-1"}
+    _FakeCodex.next_handle = _FakeHandle([
+        _item_started(file), _item_completed({**file, "status": "completed"}),
+        _item_started(collab), _item_completed({**collab, "status": "completed"}),
+        _item_started(web), _item_completed(web), _item_started(compact), _item_completed(compact),
+        _turn_completed(TurnStatus.completed),
+    ])
+    events = [item async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi") if isinstance(item, RuntimeEvent)]
+    assert len(events) == 8
+    assert [event.tool_name for event in events[:6]] == ["FileChange", "FileChange", "collab__spawnAgent", "collab__spawnAgent", "WebSearch", "WebSearch"]
+    assert events[0].payload["tool_use_id"] == events[1].payload["tool_use_id"] == "file-1"
+    assert events[-1].kind == "context_compaction"
+    assert "secret" not in str(events)
+
+
+def test_tool_observations_redact_structured_credentials():
+    from harness.runtime.codex import _compact_json
+
+    result = _compact_json({"api_key": "can include spaces", "headers": {"Authorization": "Bearer token"}, "query": "safe"})
+    assert "can include spaces" not in result
+    assert "Bearer token" not in result
+    assert "safe" in result
+
+
+async def test_terminal_completion_preserves_earlier_error_classification_and_usage(patch_async_codex):
+    from harness.runtime.codex import CodexTurnError
+
+    _FakeCodex.next_handle = _FakeHandle([
+        _delta("partial"), _usage_notification(input_tokens=7, output=3),
+        _notification(ErrorNotification(threadId="thread_abc", turnId="turn_1", willRetry=False,
+                                       error=TurnError(message="capacity", codexErrorInfo="flexUnavailable"))),
+        _turn_completed(TurnStatus.failed),
+    ])
+    with pytest.raises(CodexTurnError) as error:
+        await CodexRuntimeSession(model="test", cwd="/tmp/work").ask("hi")
+    assert error.value.code == "flexUnavailable"
+    assert error.value.diagnostics["subtype"] == "flexUnavailable"
+    assert error.value.status == "failed"
+    assert error.value.partial_result.text == "partial"
+    assert error.value.partial_result.usage["input_tokens"] == 7
+    assert error.value.partial_result.runtime_session_id == "thread_abc"
+
+
+async def test_unknown_notification_never_logs_payload(patch_async_codex, monkeypatch):
+    from openai_codex.models import UnknownNotification
+
+    logs = []
+    monkeypatch.setattr("harness.runtime.codex.log.debug", lambda *args, **kwargs: logs.append((args, kwargs)))
+    _FakeCodex.next_handle = _FakeHandle([
+        Notification(method="item/newFeature", payload=UnknownNotification(params={"secret": "private-token"})),
+        _delta("ok"), _turn_completed(TurnStatus.completed),
+    ])
+    result = await CodexRuntimeSession(model="test", cwd="/tmp/work").ask("hi")
+    assert result.text == "ok"
+    assert logs == [(("codex.notification.unknown",), {"method": "item/newFeature"})]
+    assert "private-token" not in str(logs)
+
+
+def test_codex_sdk_signatures_accept_discovery_and_schema_options():
+    import inspect
+    from openai_codex import AsyncCodex, AsyncThread
+
+    receiver = object()
+    inspect.signature(AsyncCodex.models).bind(receiver, include_hidden=False)
+    inspect.signature(AsyncThread.turn).bind(receiver, "prompt", effort="high", output_schema={"type": "object"})
+
+
+def test_builder_forwards_validated_output_schema(tmp_path, monkeypatch):
+    from harness.config import HarnessConfig, ModelPreset
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    preset = ModelPreset(provider="codex", cwd=str(tmp_path), output_schema=schema)
+    assert build_codex_session(preset, None, None).output_schema == schema
+
+
+@pytest.mark.parametrize("status", [TurnStatus.failed, TurnStatus.interrupted])
+async def test_public_codex_error_never_contains_raw_provider_message(patch_async_codex, status):
+    from harness.runtime.codex import CodexTurnError
+
+    private = "Provider says prompt SECRET-PROMPT customer private detail https://private.example/a?token=secret"
+    error = TurnError(message=private, codexErrorInfo="tooManyDenials", additionalDetails=private)
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(status, error=error)])
+    events = []
+    with pytest.raises(CodexTurnError) as raised:
+        async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi"):
+            events.append(item)
+    public = str(raised.value) + str(raised.value.diagnostics) + str(events)
+    for fragment in ("SECRET-PROMPT", "customer private", "private.example", "token=", "Provider says"):
+        assert fragment not in public
+    assert raised.value.code == "tooManyDenials"
+    assert raised.value.status == status.value
+
+
+@pytest.mark.parametrize("will_retry", [False, True])
+async def test_retry_and_terminal_error_notifications_never_expose_provider_text(patch_async_codex, will_retry):
+    from harness.runtime.codex import CodexTurnError
+
+    private = "unrecognized customer content private_url=https://private.example/path?password=hunter2"
+    _FakeCodex.next_handle = _FakeHandle([
+        _notification(ErrorNotification(threadId="thread_abc", turnId="turn_1", willRetry=will_retry,
+                                       error=TurnError(message=private, codexErrorInfo="flexUnavailable"))),
+        _turn_completed(TurnStatus.failed, error=TurnError(message=private)),
+    ])
+    events = []
+    with pytest.raises(CodexTurnError) as raised:
+        async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi"):
+            events.append(item)
+    public = str(raised.value) + str(raised.value.diagnostics) + str(events)
+    assert "unrecognized customer content" not in public
+    assert "private.example" not in public
+    assert "hunter2" not in public
+    assert events[0].payload["code"] == "flexUnavailable"
+
+
+def test_codex_public_error_classification_rejects_untrusted_values():
+    from harness.runtime.codex import CodexTurnError
+
+    error = CodexTurnError(code="SECRET-CODE", status="SECRET-STATUS", http_status_code=999999, will_retry="SECRET")
+    assert str(error) == "codex provider turn failed"
+    assert error.code is None and error.status is None
+    assert error.http_status_code is None and error.will_retry is None
+    assert "SECRET" not in str(error.as_event()) + str(error.diagnostics)
+
+
+async def test_untyped_sdk_launch_exception_is_public_safe(patch_async_codex, monkeypatch):
+    from harness.runtime.codex import CodexTurnError
+
+    async def fail_start(self, **kwargs):
+        raise RuntimeError("SDK echoed SECRET-PROMPT https://private.example/a?token=secret")
+
+    monkeypatch.setattr(_FakeCodex, "thread_start", fail_start)
+    events = []
+    with pytest.raises(CodexTurnError) as raised:
+        async for item in CodexRuntimeSession(model="test", cwd="/tmp/work").stream("hi"):
+            events.append(item)
+    assert str(raised.value) == "codex provider turn failed (failed)"
+    assert "SECRET-PROMPT" not in str(events)
+    assert "private.example" not in str(events)
+    assert raised.value.__suppress_context__ is True
+    assert _FakeCodex.last_instance.closed

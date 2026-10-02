@@ -99,12 +99,14 @@ def test_image_input_rejects_provider_without_image_path(provider):
         validate_image_input(provider, ["data:image/png;base64,AA=="])
 
 
-def test_codex_image_input_requires_data_url():
+@pytest.mark.parametrize("provider", ["codex", "cursor"])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_local_image_input_requires_data_url(provider, scheme):
     """Codex では remote URL を拒否し、data URL だけを受理する。"""
     with pytest.raises(ChatPolicyViolation, match="requires image_url.url"):
-        validate_image_input("codex", ["https://example.com/image.png"])
+        validate_image_input(provider, [f"{scheme}://example.com/image.png"])
 
-    validate_image_input("codex", ["data:image/png;base64,AA=="])
+    validate_image_input(provider, ["data:image/png;base64,AA=="])
 
 
 def test_claude_image_input_accepts_remote_url():

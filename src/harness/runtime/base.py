@@ -87,6 +87,32 @@ class RuntimeResult:
     usage: dict | None = None
     runtime_session_id: str | None = None
     provider: str = "claude"
+    structured_output: object | None = None
+
+
+class RuntimeTurnError(RuntimeError):
+    """Failed turn with recoverable partial output, never a successful result.
+
+    ``message`` and ``diagnostics`` must contain only sanitized, public-safe
+    classification, not a provider's raw error, prompt, or credentials. Partial
+    text/usage stay available to the failure recorder without finalizing success.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_result: RuntimeResult,
+        diagnostics: dict[str, str | int | bool] | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.partial_result = partial_result
+        self.diagnostics = dict(diagnostics or {})
+        self.terminal_reason = self.diagnostics.get("terminal_reason")
+        self.subtype = self.diagnostics.get("subtype")
+        self.api_error_status = self.diagnostics.get("api_error_status")
+        self.retryable = retryable
 
 
 @runtime_checkable

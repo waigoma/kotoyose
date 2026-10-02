@@ -9,14 +9,18 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 
 import harness.session as session_module
 from harness.config import ModelPreset
-from harness.session import _cache_identity, get_or_resume_client
+from harness.session import SDKConnectionError, _cache_identity, get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
-def reset_session_state():
+def reset_session_state(monkeypatch):
+    # Synthetic clients must not inherit the developer's provider credentials.
+    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     session_module.sessions.clear()
     session_module.session_last_used.clear()
     session_module.session_cache_identities.clear()
@@ -24,6 +28,25 @@ def reset_session_state():
     session_module.sessions.clear()
     session_module.session_last_used.clear()
     session_module.session_cache_identities.clear()
+
+
+@pytest.mark.asyncio
+async def test_oauth_bare_failure_precedes_subprocess_and_session_registration():
+    options = ClaudeAgentOptions(
+        env={"CLAUDE_CODE_OAUTH_TOKEN": "private-oauth-fixture"},
+        extra_args={"bare": None},
+    )
+    with (
+        patch("harness.session.lookup_session", new=AsyncMock(return_value="existing-session")),
+        patch("harness.session.build_options", return_value=options),
+        patch("harness.session.ClaudeSDKClient") as constructor,
+    ):
+        with pytest.raises(SDKConnectionError, match="subscription OAuth") as exc:
+            await get_or_resume_client("oauth:bare", "cc/claude-sonnet-5")
+    assert "private-oauth-fixture" not in str(exc.value)
+    constructor.assert_not_called()
+    assert "oauth:bare" not in session_module.sessions
+    assert "oauth:bare" not in session_module.session_cache_identities
 
 
 @pytest.mark.asyncio

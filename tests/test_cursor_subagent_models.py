@@ -109,25 +109,27 @@ def test_builder_reads_cursor_agent_model_mapping(tmp_path, monkeypatch):
     assert session.agents["researcher"].model == "fast-model"
 
 
-def test_subagent_tools_remain_explicitly_unsupported(monkeypatch):
+@pytest.mark.parametrize("tools", [[], ["Read", "Grep"]])
+def test_subagent_tools_fail_closed_including_empty_list(tools):
     """Cursor AgentDefinition has no generic built-in tool allowlist field."""
     from harness.config import AgentPreset
 
-    warnings = []
-    monkeypatch.setattr(
-        "harness.runtime.cursor.log.warning",
-        lambda event, **kwargs: warnings.append((event, kwargs)),
-    )
-    _to_sdk_agents(
-        {
+    with pytest.raises(ValueError, match="tools is unsupported"):
+        _to_sdk_agents({
             "researcher": AgentPreset(
-                description="research",
-                prompt="research carefully",
-                tools=["Read", "Grep"],
-                model="inherit",
+                description="research", prompt="research carefully", tools=tools,
             )
-        },
-        {},
-    )
+        })
 
-    assert any(event == "cursor.agent.tools_unsupported" for event, _ in warnings)
+
+@pytest.mark.parametrize("tools", [[], ["Read"]])
+def test_builder_rejects_unenforceable_subagent_tool_policy(tmp_path, monkeypatch, tools):
+    from harness.config import AgentPreset, HarnessConfig, ModelPreset
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    preset = ModelPreset(
+        provider="cursor", cwd=str(tmp_path),
+        agents={"reviewer": AgentPreset(description="review", prompt="review", tools=tools)},
+    )
+    with pytest.raises(ValueError, match="tools is unsupported"):
+        build_cursor_session(preset, None, None)

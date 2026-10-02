@@ -9,11 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from harness.app import app
-from harness.config import reload_config
+from harness.config import ModelPreset, reload_config
 from harness.model_discovery import (
     BUNDLED_CATALOGS,
     CAPTURE_LIMIT_BYTES,
-    CODEX_MODELS_CACHE_DISPLAY_PATH,
     _read_limited,
     _run_command,
     discover_models,
@@ -41,6 +40,15 @@ def isolated_config(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    # Every SDK path is stubbed by default: cache tests must never start Codex or
+    # consult a developer's account. Individual SDK-contract tests replace this.
+    class UnavailableCodex:
+        def __init__(self, config):
+            raise FileNotFoundError("mocked unavailable Codex")
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", UnavailableCodex)
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
     yield path
@@ -478,8 +486,11 @@ async def test_discover_codex_models_filters_by_visibility(monkeypatch, tmp_path
     result = await discover_models("codex")
 
     assert result["models"] == ["gpt-5.5", "legacy-model"]
-    assert result["source"] == CODEX_MODELS_CACHE_DISPLAY_PATH
-    assert result["warning"] is None
+    assert result["source"] == "codex-cache"
+    assert result["warning"] is not None
+    assert result["freshness"] == "stale"
+    assert result["fetched_at"] is None
+    assert result["error_code"] == "command_not_found"
 
 
 @pytest.mark.asyncio
@@ -558,3 +569,388 @@ async def test_stream_capture_is_bounded_while_input_is_drained():
 
     assert len(captured) == CAPTURE_LIMIT_BYTES
     assert await reader.read() == b""
+
+
+def _codex_catalog(*, models=None, next_cursor=None):
+    """Exercise the installed SDK's real generated response contract, not dict mocks."""
+    from openai_codex.generated.v2_all import ModelListResponse
+
+    if models is None:
+        models = [dict(
+            id="catalog-entry", model="provider-model", displayName="Provider model",
+            description="Configured catalog", hidden=False, isDefault=True,
+            defaultReasoningEffort="high",
+            supportedReasoningEfforts=[{"reasoningEffort": "high", "description": "Thorough"}],
+            inputModalities=["text", "image"],
+            serviceTiers=[{"id": "priority", "name": "Priority", "description": "Faster"}],
+            defaultServiceTier="priority",
+        )]
+    return ModelListResponse.model_validate({"data": models, "nextCursor": next_cursor})
+
+
+def _mock_codex_catalog(monkeypatch, catalog=None, error=None):
+    captured = {"closed": False}
+
+    class FakeCodex:
+        def __init__(self, config):
+            captured["config"] = config
+
+        async def models(self, *, include_hidden):
+            captured["include_hidden"] = include_hidden
+            if error is not None:
+                raise error
+            return catalog if catalog is not None else _codex_catalog()
+
+        async def close(self):
+            captured["closed"] = True
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", FakeCodex)
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_catalog_preserves_metadata_and_filters_hidden(monkeypatch):
+    catalog = _codex_catalog()
+    visible = catalog.data[0]
+    catalog.data.extend([
+        visible.model_copy(update={"hidden": True, "model": "hidden-model"}),
+        visible.model_copy(),
+    ])
+    captured = _mock_codex_catalog(monkeypatch, catalog)
+    result = await discover_models("codex")
+
+    assert captured["include_hidden"] is False
+    assert captured["closed"] is True
+    assert result["models"] == ["provider-model"]
+    assert result["source"] == "codex-sdk"
+    assert result["freshness"] == "sdk_reported"
+    assert result["is_fallback"] is False
+    assert result["cache_fetched_at"] is None
+    assert result["complete"] is True
+    assert result["warning"] is not None  # SDK does not establish live entitlement.
+    assert result["model_details"] == [{
+        "id": "provider-model", "catalog_id": "catalog-entry", "label": "Provider model",
+        "description": "Configured catalog", "is_default": True,
+        "default_reasoning_effort": "high",
+        "supported_reasoning_efforts": [{"reasoning_effort": "high", "description": "Thorough"}],
+        "input_modalities": ["text", "image"],
+        "service_tiers": [{"id": "priority", "name": "Priority", "description": "Faster"}],
+        "default_service_tier": "priority",
+    }]
+    json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_uses_effective_preset_config_command_home_and_provider(monkeypatch, tmp_path):
+    from harness.runtime.codex import CodexRuntimeSession
+
+    captured = _mock_codex_catalog(monkeypatch)
+    monkeypatch.setenv("CODEX_HOME", "/other/home")
+    preset = ModelPreset(
+        provider="codex", model="selected", cwd=str(tmp_path), codex_home="~/separate",
+        codex={
+            "codex_bin": "~/bin/codex", "profile": "custom",
+            "config": {"model_catalog_json": "/catalog.json", "features": {"fast_mode": True}},
+            "model_provider": {
+                "id": "router", "base_url": "https://router.example/v1", "env_key": "ROUTER_KEY",
+            },
+        },
+    )
+    result = await discover_models("codex", preset=preset)
+    sdk_config = captured["config"]
+    assert sdk_config.cwd == str(tmp_path)
+    assert sdk_config.codex_bin == str(tmp_path / "bin/codex")
+    assert sdk_config.env == {"CODEX_HOME": str(tmp_path / "separate")}
+    runtime = CodexRuntimeSession(model=preset.model, cwd=preset.cwd, config=dict(preset.codex))
+    assert sdk_config.config_overrides == runtime._build_config_overrides()
+    assert 'model_provider="router"' in sdk_config.config_overrides
+    assert result["models"] == ["provider-model"]
+    assert not set(BUNDLED_CATALOGS["codex"]) & set(result["models"])
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_authoritative_empty_catalog_does_not_fallback(monkeypatch, tmp_path):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "unrelated"}]}))
+    _mock_codex_catalog(monkeypatch, _codex_catalog(models=[]))
+    result = await discover_models("codex")
+    assert result["models"] == []
+    assert result["is_fallback"] is False
+    assert result["source"] == "codex-sdk"
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_reports_partial_catalog_without_claiming_completeness(monkeypatch):
+    _mock_codex_catalog(monkeypatch, _codex_catalog(next_cursor="next-page"))
+    result = await discover_models("codex")
+    assert result["complete"] is False
+    assert "一部" in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_timeout_closes_client(monkeypatch):
+    closed = False
+
+    class StalledCodex:
+        def __init__(self, config):
+            pass
+
+        async def models(self, *, include_hidden):
+            await asyncio.Event().wait()
+
+        async def close(self):
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledCodex)
+    monkeypatch.setattr("harness.model_discovery.DISCOVERY_TIMEOUT_SECONDS", 0.01)
+    result = await discover_models("codex")
+    assert closed
+    assert result["error_code"] == "timeout"
+    assert result["is_fallback"] is True
+    assert result["fetched_at"] is None
+    assert result["freshness"] == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_cancel_closes_client_and_preserves_cancellation(monkeypatch):
+    started = asyncio.Event()
+    closed = False
+
+    class StalledCodex:
+        def __init__(self, config):
+            pass
+
+        async def models(self, *, include_hidden):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def close(self):
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledCodex)
+    task = asyncio.create_task(discover_models("codex"))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert closed
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_cleanup_failure_is_bounded_and_visible(monkeypatch):
+    class StalledClose:
+        def __init__(self, config):
+            pass
+
+        async def models(self, *, include_hidden):
+            return _codex_catalog()
+
+        async def close(self):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledClose)
+    monkeypatch.setattr("harness.model_discovery.CODEX_CLEANUP_TIMEOUT_SECONDS", 0.01)
+    result = await asyncio.wait_for(discover_models("codex"), timeout=1)
+    assert result["models"] == ["provider-model"]
+    assert "終了処理" in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_codex_sdk_auth_failure_is_redacted_and_cleanup_runs(monkeypatch):
+    from openai_codex import JsonRpcError
+
+    secret = "sensitive-token-not-for-logs"
+    captured = _mock_codex_catalog(
+        monkeypatch, error=JsonRpcError(-32000, f"authentication failed: Authorization Bearer {secret}"),
+    )
+    logs = []
+    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+    result = await discover_models("codex")
+    assert captured["closed"] is True
+    assert result["error_code"] == "authentication_failed"
+    assert result["fetched_at"] is None
+    assert secret not in json.dumps([result, logs])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_preset", [False, True])
+async def test_codex_cache_failure_fallback_uses_matching_home_and_original_age(monkeypatch, tmp_path, use_preset):
+    selected_home = tmp_path / "selected"
+    selected_home.mkdir()
+    timestamp = "2020-01-01T00:00:00Z"
+    (selected_home / "models_cache.json").write_text(json.dumps({
+        "fetched_at": timestamp, "models": [{"slug": "cached-model"}],
+    }))
+    default_home = tmp_path / ".codex"
+    default_home.mkdir()
+    (default_home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "wrong-home-model"}]}))
+    if use_preset:
+        preset = ModelPreset(provider="codex", codex_home=str(selected_home))
+        monkeypatch.setenv("CODEX_HOME", str(default_home))
+    else:
+        preset = None
+        monkeypatch.setenv("CODEX_HOME", str(selected_home))
+    result = await discover_models("codex", preset=preset)
+    assert result["models"] == ["cached-model"]
+    assert result["source"] == "codex-cache"
+    assert result["freshness"] == "stale"
+    assert result["fetched_at"] == timestamp
+    assert result["cache_fetched_at"] == timestamp
+    assert result["queried_at"] != timestamp
+    assert result["is_fallback"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codex", [
+    {"model_provider": "custom"},
+    {"profile": "other"},
+    {"config": {"model_provider": "custom"}},
+    {"config": {"model_catalog_json": "/some/catalog.json"}},
+    {"config": {"model_providers.custom.base_url": "https://example.test"}},
+])
+async def test_codex_custom_catalog_failure_never_advertises_bundled_or_unscoped_cache(monkeypatch, tmp_path, codex):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "wrong-provider"}]}))
+    result = await discover_models("codex", preset=ModelPreset(provider="codex", codex=codex))
+    assert result["models"] == []
+    assert result["freshness"] == "unavailable"
+    assert result["error_code"] == "command_not_found"
+
+
+@pytest.mark.asyncio
+async def test_codex_home_custom_provider_config_excludes_unscoped_fallback(monkeypatch, tmp_path):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "config.toml").write_text('model_provider = "custom"\n')
+    (home / "models_cache.json").write_text(json.dumps({"models": [{"slug": "wrong-provider"}]}))
+    result = await discover_models("codex")
+    assert result["models"] == []
+    assert result["freshness"] == "unavailable"
+
+
+def test_codex_discovery_timeout_respects_shorter_explicit_preset_deadline():
+    from harness.model_discovery import _codex_discovery_timeout
+
+    assert _codex_discovery_timeout(None) == 10.0
+    assert _codex_discovery_timeout(ModelPreset(provider="codex", codex={"timeout": 1})) == 1.0
+    assert _codex_discovery_timeout(ModelPreset(provider="codex", timeout_seconds=2)) == 2.0
+    assert _codex_discovery_timeout(ModelPreset(provider="codex", codex={"timeout": 100})) == 10.0
+
+
+def test_codex_bundled_fallback_includes_sdk_default_model():
+    assert "gpt-6.1-sol" in BUNDLED_CATALOGS["codex"]
+
+
+@pytest.mark.asyncio
+async def test_codex_project_provider_config_excludes_unscoped_fallback(tmp_path):
+    cwd = tmp_path / "project"
+    config_home = cwd / ".codex"
+    config_home.mkdir(parents=True)
+    (config_home / "config.toml").write_text('model_provider = "project-provider"\n')
+    result = await discover_models("codex", preset=ModelPreset(provider="codex", cwd=str(cwd)))
+    assert result["models"] == []
+    assert result["freshness"] == "unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timestamp", ["not-a-date", "2099-01-01T00:00:00Z", "2020-01-01T00:00:00"])
+async def test_codex_cache_invalid_timestamp_never_becomes_fresh(tmp_path, timestamp):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "models_cache.json").write_text(json.dumps({
+        "models": [{"slug": "stale-model"}], "fetched_at": timestamp,
+    }))
+    result = await discover_models("codex")
+    assert result["models"] == ["stale-model"]
+    assert result["freshness"] == "stale"
+    assert result["fetched_at"] is None
+    assert result["cache_fetched_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_codex_oversized_cache_is_not_parsed(tmp_path):
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "models_cache.json").write_text(json.dumps({
+        "models": [{"slug": "cached-model"}], "padding": "x" * CAPTURE_LIMIT_BYTES,
+    }))
+    result = await discover_models("codex")
+    assert result["source"] == "bundled_catalog"
+    assert result["fetched_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_codex_invalid_provider_config_does_not_leak_config_or_read_fallback(monkeypatch):
+    secret = "secret-endpoint-invalid-config"
+    logs = []
+    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+    result = await discover_models("codex", preset=ModelPreset(
+        provider="codex", codex={"model_provider": {"id": secret + "/bad", "base_url": "https://router.test"}},
+    ))
+    assert result["error_code"] == "invalid_config_or_response"
+    assert result["models"] == []
+    assert secret not in json.dumps([result, logs])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("failure", ["fetch", "parse"])
+async def test_endpoint_discovery_never_logs_credential_urls_or_exception_text(monkeypatch, provider, failure):
+    secret = "private-credential-marker"
+    url = f"https://user:{secret}@router.example/v1?api_key={secret}#{secret}"
+    logs = []
+    monkeypatch.setenv("TEST_DISCOVERY_KEY", secret)
+    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+
+    async def fake_fetch(request_url, headers):
+        if failure == "fetch":
+            raise urllib.error.URLError(f"{request_url} Authorization Bearer {secret}")
+        return f"invalid JSON {secret}".encode()
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch)
+    result = await discover_models(provider, endpoint_base_url=url, endpoint_api_key_env="TEST_DISCOVERY_KEY")
+    assert result["source"] == "bundled_catalog"
+    assert logs
+    assert secret not in json.dumps([result, logs])
+    assert "router.example" not in json.dumps(logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+async def test_endpoint_discovery_redacts_source_credentials_and_preserves_request_query(monkeypatch, provider):
+    secret = "private-credential-marker"
+    url = f"https://user:{secret}@router.example:8443/v1?api_key={secret}#{secret}"
+    captured = []
+    monkeypatch.setenv("TEST_DISCOVERY_KEY", secret)
+
+    async def fake_fetch(request_url, headers):
+        captured.append(request_url)
+        return b'{"data":[{"id":"endpoint-model"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch)
+    result = await discover_models(provider, endpoint_base_url=url, endpoint_api_key_env="TEST_DISCOVERY_KEY")
+    assert captured == [f"https://user:{secret}@router.example:8443/v1/models?api_key={secret}"]
+    assert result["source"] == "https://router.example:8443/v1/models"
+    assert secret not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint_args", [
+    {"endpoint_base_url": "https://different-provider.example/v1"},
+    {"endpoint_api_key_env": "DIFFERENT_PROVIDER_KEY"},
+])
+async def test_codex_discovery_rejects_ambiguous_preset_and_endpoint(monkeypatch, endpoint_args):
+    def unexpected_sdk(*args, **kwargs):
+        pytest.fail("Ambiguous discovery must not start an SDK process")
+
+    async def unexpected_fetch(*args, **kwargs):
+        pytest.fail("Ambiguous discovery must not call an endpoint")
+
+    monkeypatch.setattr("harness.model_discovery.AsyncCodex", unexpected_sdk)
+    monkeypatch.setattr("harness.model_discovery._fetch_url", unexpected_fetch)
+    with pytest.raises(ValueError, match="either a model alias or an explicit endpoint"):
+        await discover_models("codex", preset=ModelPreset(provider="codex"), **endpoint_args)

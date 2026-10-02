@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from claude_agent_sdk import ClaudeAgentOptions
+
     from ..config import HarnessConfig, ModelPreset
 
 
@@ -132,3 +134,27 @@ def build_auth_env(
             # OAuth 非対応なので、API key に偽装せず CLI の認証拒否を維持する。
             env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth_token
     return env
+
+
+def validate_auth_options(options: ClaudeAgentOptions) -> None:
+    """Reject resolved OAuth-only bare mode before starting a Claude subprocess.
+
+    Args:
+        options: Resolved options, including the authentication environment.
+
+    Raises:
+        ValueError: Bare mode is selected with OAuth and without an API key.
+
+    No authentication or isolation setting is changed by this check.
+    """
+    if (
+        "bare" in options.extra_args
+        and options.env.get("CLAUDE_CODE_OAUTH_TOKEN")
+        and not options.env.get("ANTHROPIC_API_KEY")
+    ):
+        raise ValueError(
+            "Claude bare=true does not support subscription OAuth. "
+            "An administrator must explicitly select bare=false with reviewed "
+            "isolation/resource settings, or configure an existing API key for bare mode. "
+            "See docs/features/claude-terminal-contracts.md."
+        )

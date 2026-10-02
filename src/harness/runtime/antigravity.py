@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 from collections import deque
@@ -26,7 +27,7 @@ from .antigravity_probe import (
     probe_antigravity_cli,
 )
 from .antigravity_workspace import AntigravityWorkspaceOverlay
-from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, prompt_text
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0
@@ -89,24 +90,14 @@ class AntigravityRuntimeSession:
             self.overlay.cleanup()
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
-        """Antigravity CLI を非対話実行し、最終応答を返す。"""
-        chunks: list[str] = []
-        final_session_id: str | None = self.session_id
-        final_usage: dict | None = None
+        """Return the terminal result and preserve all normalized metadata."""
+        final_result: RuntimeResult | None = None
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
-                final_session_id = item.runtime_session_id
-                final_usage = item.usage
-                continue
-            if isinstance(item, RuntimeEvent):
-                continue
-            chunks.append(item)
-        return RuntimeResult(
-            text="".join(chunks),
-            usage=final_usage,
-            runtime_session_id=final_session_id,
-            provider=self.provider,
-        )
+                final_result = item
+        if final_result is not None:
+            return final_result
+        raise RuntimeError("agy stream ended without a result")
 
     async def stream(
         self, prompt: RuntimePrompt
@@ -134,6 +125,7 @@ class AntigravityRuntimeSession:
                 if proc.stdin is None or proc.stdout is None:
                     raise RuntimeError("agy stream pipes are unavailable")
 
+                self._stderr_tail.clear()
                 prompt = self._with_preamble(prompt)
                 message = {
                     "event": "user",
@@ -179,25 +171,41 @@ class AntigravityRuntimeSession:
         )
         assert proc.stdout is not None
         assert proc.stderr is not None
-        stderr_task = asyncio.create_task(proc.stderr.read())
+        stderr_task = asyncio.create_task(_read_stderr_tail(proc.stderr))
         final_result: RuntimeResult | None = None
+        turn_error: RuntimeTurnError | None = None
         try:
-            async for item in self._read_turn(proc.stdout, cumulative_usage=False):
-                # Text / activity は streaming を保ち、完了通知だけは正常終了確認後に渡す。
-                if isinstance(item, RuntimeResult):
-                    final_result = item
-                else:
-                    yield item
+            try:
+                async for item in self._read_turn(proc.stdout, cumulative_usage=False):
+                    # Completion is withheld until a clean process exit.
+                    if isinstance(item, RuntimeResult):
+                        final_result = item
+                    else:
+                        yield item
+            except RuntimeTurnError as exc:
+                if exc.terminal_reason == "idle_timeout":
+                    raise
+                turn_error = exc
+            partial = (turn_error.partial_result if turn_error else final_result) or RuntimeResult(
+                text="", provider=self.provider, runtime_session_id=self.session_id,
+            )
             try:
                 async with asyncio.timeout(_PROCESS_EXIT_TIMEOUT_SECONDS):
-                    stderr = (await stderr_task).decode(
-                        "utf-8", errors="replace"
-                    ).strip()
+                    stderr = await stderr_task
                     code = await proc.wait()
             except TimeoutError:
-                raise RuntimeError("agy が result 後に終了しませんでした") from None
-            if code != 0:
-                raise RuntimeError(stderr or f"agy failed with exit code {code}")
+                self.invalidated = True
+                raise _turn_error(
+                    partial, reason="process_exit_timeout",
+                    message="agy が result 後に終了しませんでした",
+                ) from None
+            if code != 0 or turn_error:
+                self.invalidated = True
+                raise _turn_error(
+                    partial, reason=str(turn_error.terminal_reason) if turn_error else "process_exit_error",
+                    stderr=stderr, exit_code=code,
+                    previous=turn_error,
+                ) from None
             if final_result is not None:
                 yield final_result
         finally:
@@ -291,20 +299,26 @@ class AntigravityRuntimeSession:
                     raw = await reader.readline()
             except TimeoutError:
                 self.invalidated = True
-                raise RuntimeError(
-                    f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
+                raise _turn_error(
+                    RuntimeResult(text="".join(chunks), provider=self.provider, runtime_session_id=self.session_id),
+                    reason="idle_timeout",
+                    message=f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)",
                 ) from None
 
             if not raw:
                 self.invalidated = True
-                raise RuntimeError(self._process_error("agy stream closed unexpectedly"))
+                raise _turn_error(
+                    RuntimeResult(text="".join(chunks), provider=self.provider, runtime_session_id=self.session_id),
+                    reason="missing_terminal_result", stderr="\n".join(self._stderr_tail),
+                    message="agy stream closed unexpectedly",
+                )
 
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
             event = _parse_json_text(line)
             if event is None:
-                log.debug("antigravity.stream_json_parse_skipped", line=line[:200])
+                log.debug("antigravity.stream_json_parse_skipped")
                 continue
 
             event_name = str(event.get("event") or "").lower()
@@ -340,27 +354,26 @@ class AntigravityRuntimeSession:
                 if session_id:
                     self.session_id = session_id
 
-                status = str(payload.get("status") or "").upper()
-                if status and status != "SUCCESS":
-                    self.invalidated = True
-                    error = payload.get("error")
-                    raise RuntimeError(
-                        str(error)
-                        if error
-                        else self._process_error(f"agy finished with status {status}")
-                    )
-
                 response = payload.get("response")
+                raw_usage = _extract_usage(payload)
+                final_usage = self._usage_delta(raw_usage) if cumulative_usage else raw_usage
+                status = str(payload.get("status") or "").upper()
+                if status != "SUCCESS" or payload.get("error"):
+                    self.invalidated = True
+                    raise _turn_error(
+                        RuntimeResult(
+                            text=response if isinstance(response, str) and response else "".join(chunks),
+                            usage=final_usage, runtime_session_id=self.session_id, provider=self.provider,
+                        ),
+                        reason="provider_error" if status in _TERMINAL_FAILURE_STATUSES else "invalid_terminal_result",
+                        payload=payload, stderr="\n".join(self._stderr_tail),
+                    )
                 if isinstance(response, str) and response and not chunks:
                     chunks.append(response)
                     yield response
 
-                raw_usage = _extract_usage(payload)
-                final_usage = (
-                    self._usage_delta(raw_usage) if cumulative_usage else raw_usage
-                )
                 yield RuntimeResult(
-                    text=response if isinstance(response, str) else "".join(chunks),
+                    text=response if isinstance(response, str) and response else "".join(chunks),
                     usage=final_usage,
                     runtime_session_id=self.session_id,
                     provider=self.provider,
@@ -461,8 +474,8 @@ class AntigravityRuntimeSession:
         return cmd
 
     def _process_error(self, fallback: str) -> str:
-        tail = "\n".join(self._stderr_tail).strip()
-        return tail or fallback
+        # Stderr can contain command output, prompts, and authentication data.
+        return fallback
 
     def _version_command(self, executable: str) -> list[str]:
         command = _command_parts(self.config.get("command") or "agy")
@@ -571,7 +584,7 @@ def _command_parts(command: object) -> list[str]:
 
 def _resolve_timeout(config: dict[str, Any]) -> float:
     timeout = config.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > 0:
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
         return float(timeout)
     if isinstance(timeout, str) and timeout:
         log.warning(
@@ -629,7 +642,11 @@ def _extract_text_delta(event: dict[str, Any]) -> str:
 def _extract_usage(event: dict[str, Any]) -> dict | None:
     usage = event.get("usage") or event.get("stats")
     if isinstance(usage, dict):
-        return usage
+        return {
+            key: value for key, value in usage.items()
+            if key in {"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"}
+            and isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        } or None
     result = event.get("result")
     if isinstance(result, dict):
         return _extract_usage(result)
@@ -678,4 +695,71 @@ def _runtime_event_from_step(step: dict[str, Any]) -> RuntimeEvent | None:
         tool_name=tool_name,
         summary=" ".join(summary_parts) or None,
         payload=payload or None,
+    )
+
+
+_TERMINAL_FAILURE_STATUSES = frozenset({"ERROR", "FAILED", "CANCELLED", "CANCELED", "TIMEOUT", "MAX_TURNS"})
+_CANONICAL_STATUSES = _TERMINAL_FAILURE_STATUSES | frozenset({
+    "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED",
+    "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED",
+    "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED", "UNKNOWN", "RATE_LIMITED",
+})
+
+
+async def _read_stderr_tail(reader: asyncio.StreamReader) -> str:
+    """Bound retained diagnostics even when the child emits large stderr output."""
+    tail = bytearray()
+    while chunk := await reader.read(65536):
+        tail.extend(chunk)
+        if len(tail) > 32768:
+            del tail[:-32768]
+    return tail.decode("utf-8", errors="replace")
+
+
+def _structured_error_fields(payload: dict[str, Any]) -> dict[str, str | int | bool]:
+    """Allow typed classification fields, never error messages or arbitrary data."""
+    result: dict[str, str | int | bool] = {}
+    status = payload.get("status") or payload.get("canonical_status") or payload.get("canonicalStatus")
+    if isinstance(status, str) and status.upper() in _CANONICAL_STATUSES:
+        result["status"] = status.upper()
+    code = payload.get("code")
+    if isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 599:
+        result["api_error_status"] = code
+    retryable = payload.get("retryable")
+    if isinstance(retryable, bool):
+        result["retryable"] = retryable
+    error_id = payload.get("error_id") or payload.get("errorId")
+    if isinstance(error_id, str) and re.fullmatch(r"[0-9a-fA-F-]{8,64}", error_id):
+        result["error_id"] = error_id
+    return result
+
+
+def _parse_agy_error(stderr: str) -> dict[str, str | int | bool]:
+    for line in reversed(stderr.splitlines()):
+        if line.startswith("AGY_ERROR:"):
+            value = _parse_json_text(line.removeprefix("AGY_ERROR:").strip())
+            if value is not None:
+                return _structured_error_fields(value)
+    return {}
+
+
+def _turn_error(
+    partial_result: RuntimeResult, *, reason: str,
+    payload: dict[str, Any] | None = None, stderr: str = "",
+    exit_code: int | None = None, previous: RuntimeTurnError | None = None,
+    message: str = "agy did not complete successfully",
+) -> RuntimeTurnError:
+    diagnostics = dict(previous.diagnostics) if previous else {}
+    diagnostics["terminal_reason"] = reason
+    if payload:
+        diagnostics.update(_structured_error_fields(payload))
+        if isinstance(payload.get("error"), dict):
+            diagnostics.update(_structured_error_fields(payload["error"]))
+    diagnostics.update(_parse_agy_error(stderr))
+    if exit_code is not None:
+        diagnostics["exit_code"] = exit_code
+    retryable = diagnostics.get("retryable")
+    return RuntimeTurnError(
+        message, partial_result=partial_result, diagnostics=diagnostics,
+        retryable=retryable if isinstance(retryable, bool) else None,
     )

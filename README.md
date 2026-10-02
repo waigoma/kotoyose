@@ -69,7 +69,7 @@ config と鍵・証明書は group/world-readable にせず、`workspace_root` �
 - `claude` CLI が同じマシンに入っていて、Max サブスクにログイン済みであること  
   (SDK は CLI の認証情報をそのまま使うので API キーは不要)
 - `provider: codex` を使う場合は ChatGPT 認証済みであること。既定では Python SDK 同梱の互換 Codex CLI を使う
-- `provider: cursor` を使う場合は `cursor-agent` CLI が PATH 上にあり、Cursor 認証済みであること
+- `provider: cursor` を使う場合は Cursor SDK の local agent 用 API key を設定すること。bridge は SDK に同梱され、旧 `cursor-agent` CLI / PATH login は不要
 - `provider: gemini` を使う場合は `gemini` CLI が PATH 上にあり、Google / Gemini CLI 認証済みであること
 - `provider: antigravity` を使う場合は `agy` CLI が PATH 上にあり、Antigravity 認証済みであること
 
@@ -314,7 +314,7 @@ Settings → Connections → OpenAI API:
 
 保存するとモデル選択に `config.yml` で定義したモデルが表示されます。  
 Open WebUI はストリーミングに対応しており、タイピング表示でリアルタイムに応答が流れます。
-画像添付も `image_url` content part として受け取れます。画像入力に対応する provider は Claude / Codex / Cursor です。Codex は base64 data URL のみ対応します。
+画像添付も `image_url` content part として受け取れます。画像入力に対応する provider は Claude / Codex / Cursor です。Codex / Cursor は base64 data URL のみ対応します。
 
 ## 管理 Web UI
 
@@ -346,3 +346,4 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 
 - セッションはインメモリ → Postgres 未設定の場合、再起動すると全部消える
 - 認証はトークン固定 → Tailscale など外部到達不可な内側で動かす前提
+

@@ -6,22 +6,24 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    ResultMessage,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
 )
 
-from harness.runtime.base import RuntimeEvent, RuntimeSession
+from harness.runtime.base import RuntimeEvent, RuntimeSession, RuntimeTurnError
 from harness.runtime.claude import ClaudeRuntimeSession
 from harness.session import ask_claude, stream_claude
 
 
-class _FakeResultMessage:
-    """ResultMessage の最小モック (usage 属性のみ持つ)。"""
-    def __init__(self, usage, total_cost_usd=None):
-        self.usage = usage
-        self.total_cost_usd = total_cost_usd
+def _result(usage=None, total_cost_usd=None, session_id=""):
+    """Construct the actual installed SDK terminal contract, without a provider."""
+    return ResultMessage(
+        subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+        num_turns=1, session_id=session_id, usage=usage, total_cost_usd=total_cost_usd,
+    )
 
 
 @pytest.mark.asyncio
@@ -33,7 +35,7 @@ async def test_ask_claude_returns_text_usage_and_session_id():
             model="haiku",
             session_id="sess_abc123",
         )
-        yield _FakeResultMessage({"input_tokens": 10, "output_tokens": 3})
+        yield _result({"input_tokens": 10, "output_tokens": 3})
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -48,8 +50,8 @@ async def test_ask_claude_returns_text_usage_and_session_id():
 
 
 @pytest.mark.asyncio
-async def test_ask_claude_returns_none_usage_and_none_session_id_when_missing():
-    """ResultMessage / session_id がない場合、(text, None, None) を返す。"""
+async def test_ask_claude_rejects_missing_terminal_result():
+    """A truncated SDK stream is failure, even when it emitted partial text."""
     async def fake_receive():
         yield AssistantMessage(content=[TextBlock(text="hi")], model="haiku")
 
@@ -58,18 +60,21 @@ async def test_ask_claude_returns_none_usage_and_none_session_id_when_missing():
     fake_client.receive_response = fake_receive
     runtime = ClaudeRuntimeSession(client=fake_client)
 
-    text, usage, session_id = await ask_claude(runtime, "hi")
-    assert text == "hi"
-    assert usage is None
-    assert session_id is None
+    with pytest.raises(RuntimeTurnError) as error:
+        await ask_claude(runtime, "hi")
+    assert error.value.partial_result.text == "hi"
+    assert error.value.partial_result.usage is None
+    assert error.value.partial_result.runtime_session_id is None
+    assert runtime.invalidated
 
 
 @pytest.mark.asyncio
-async def test_ask_claude_captures_first_session_id_only():
-    """複数 AssistantMessage が来ても session_id は最初の値だけ採用する。"""
+async def test_ask_claude_uses_authoritative_result_session_id():
+    """The terminal result supersedes any provisional assistant identity."""
     async def fake_receive():
         yield AssistantMessage(content=[TextBlock(text="A")], model="haiku", session_id="sess_first")
         yield AssistantMessage(content=[TextBlock(text="B")], model="haiku", session_id="sess_second")
+        yield _result(session_id="sess_terminal")
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -77,7 +82,7 @@ async def test_ask_claude_captures_first_session_id_only():
     runtime = ClaudeRuntimeSession(client=fake_client)
 
     _, _, session_id = await ask_claude(runtime, "hi")
-    assert session_id == "sess_first"
+    assert session_id == "sess_terminal"
 
 
 @pytest.mark.asyncio
@@ -86,7 +91,7 @@ async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
     async def fake_receive():
         yield AssistantMessage(content=[TextBlock(text="お")], model="haiku", session_id="sess_xyz")
         yield AssistantMessage(content=[TextBlock(text="答え")], model="haiku", session_id="sess_xyz")
-        yield _FakeResultMessage({"input_tokens": 5, "output_tokens": 2})
+        yield _result({"input_tokens": 5, "output_tokens": 2})
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -112,7 +117,7 @@ async def test_stream_claude_yields_chunks_then_returns_usage_and_session_id():
 async def test_ask_claude_includes_sdk_total_cost_in_usage():
     """Claude SDK の total_cost_usd を OpenAI 互換 response 用に渡す。"""
     async def fake_receive():
-        yield _FakeResultMessage({"input_tokens": 5, "output_tokens": 2}, total_cost_usd=0.0123)
+        yield _result({"input_tokens": 5, "output_tokens": 2}, total_cost_usd=0.0123)
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -130,6 +135,7 @@ async def test_claude_idle_timeout_is_extended_by_each_message():
         for text in ("A", "B", "C"):
             await asyncio.sleep(0.01)
             yield AssistantMessage(content=[TextBlock(text=text)], model="haiku")
+        yield _result()
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -167,6 +173,7 @@ async def test_claude_stream_does_not_timeout_while_sse_client_is_slow():
     async def fake_receive():
         yield AssistantMessage(content=[TextBlock(text="A")], model="haiku")
         yield AssistantMessage(content=[TextBlock(text="B")], model="haiku")
+        yield _result()
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -206,6 +213,7 @@ async def test_claude_runtime_emits_structured_activity_events():
                 )
             ]
         )
+        yield _result()
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()
@@ -231,6 +239,7 @@ async def test_runtime_event_summaries_are_single_line_and_truncated():
             content=[ToolUseBlock(id="tool-1", name="Write", input={"content": "a\n" * 400})],
             model="sonnet",
         )
+        yield _result()
 
     fake_client = MagicMock()
     fake_client.query = AsyncMock()

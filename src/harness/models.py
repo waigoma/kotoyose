@@ -176,6 +176,10 @@ class ChatCompletionChoice(BaseModel):
     finish_reason: str = "stop"
 
 
+class CompletionTokenDetails(BaseModel):
+    reasoning_tokens: int = 0
+
+
 class ChatCompletionUsage(BaseModel):
     """OpenAI 互換応答へ返す token 使用量。未取得の料金は null とする。"""
 
@@ -184,6 +188,7 @@ class ChatCompletionUsage(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     cost_usd: float | None = None
+    completion_tokens_details: CompletionTokenDetails | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ChatCompletionResponse(BaseModel):

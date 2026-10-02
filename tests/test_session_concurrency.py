@@ -22,7 +22,9 @@ from harness.session import get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
-def reset_session_state():
+def reset_session_state(monkeypatch):
+    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     session_module.sessions.clear()
     session_module.session_last_used.clear()
     yield

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -10,13 +11,13 @@ from dataclasses import dataclass
 
 import structlog
 
-from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn
+from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn, record_turn_failure
 from .models import (
     ChatCompletionChunk,
     ChatCompletionChunkChoice,
     ChatCompletionChunkDelta,
 )
-from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeSession
+from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeSession, RuntimeTurnError
 
 
 log = structlog.get_logger()
@@ -127,8 +128,9 @@ def stream_chat_response(
         usage: dict | None = None
         runtime_session_id: str | None = None
         runtime_error_emitted = False
+        runtime_iterator = ports.stream_runtime(context.turn.client, context.prompt)
         try:
-            async for item in ports.stream_runtime(context.turn.client, context.prompt):
+            async for item in runtime_iterator:
                 if isinstance(item, tuple):
                     _, usage, runtime_session_id = item
                     continue
@@ -156,13 +158,24 @@ def stream_chat_response(
                 event_queue.put_nowait(
                     RuntimeEvent(kind="error", summary=str(exc)[:500])
                 )
-            await ports.record_failed(context.turn.interaction_id, str(exc))
+            await record_turn_failure(ports.record_failed, context.turn.interaction_id, exc)
             state.terminal = True
-            for piece in _interrupted_tail(chunk_id, created, context.turn.model):
-                yield piece
+            if isinstance(exc, RuntimeTurnError):
+                # Typed failure is an error envelope, never assistant JSON or a normal stop.
+                error = {"error": {"message": str(exc), "type": "provider_error", "code": exc.terminal_reason or "provider_failed"}}
+                yield f"data: {json.dumps(error)}\n\n"
+                yield "data: [DONE]\n\n"
+            else:
+                for piece in _interrupted_tail(chunk_id, created, context.turn.model):
+                    yield piece
             return
         finally:
-            event_queue.put_nowait(None)
+            try:
+                close = getattr(runtime_iterator, "aclose", None)
+                if close is not None:
+                    await close()
+            finally:
+                event_queue.put_nowait(None)
 
         final = ChatCompletionChunk(
             id=chunk_id,
@@ -195,8 +208,9 @@ def stream_chat_response(
         state = _StreamState(
             session_registered=context.turn.lookup_key is not None
         )
+        iterator = body(state)
         try:
-            async for piece in body(state):
+            async for piece in iterator:
                 yield piece
         except GeneratorExit:
             # Client が去った後は wire へ追加 yield できない。
@@ -207,6 +221,7 @@ def stream_chat_response(
                 yield piece
             raise
         finally:
+            await iterator.aclose()
             if not state.terminal:
                 _record_failed_detached(
                     ports,

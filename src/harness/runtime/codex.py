@@ -2,8 +2,8 @@
 
 公式 Python SDK `openai-codex` (app-server JSON-RPC) をクライアントとして使う。
 `codex exec --json` の subprocess spawn + JSONL 手動パースだった旧実装と異なり、
-型付き notification (pydantic model) をそのまま扱えるため、イベント形式の
-バージョン差異を気にする必要がない。
+型付き notification (pydantic model) を扱う。未対応 notification は本文を
+記録せず診断し、SDK / runtime の契約差異は回帰テストで検証する。
 """
 
 from __future__ import annotations
@@ -30,10 +30,16 @@ from openai_codex import (
 )
 from openai_codex.generated.v2_all import (
     AgentMessageThreadItem,
+    CodexErrorInfoValue,
+    CollabAgentToolCallThreadItem,
     CommandExecutionThreadItem,
+    ContextCompactionThreadItem,
+    FileChangeThreadItem,
+    MessagePhase,
     DynamicToolCallThreadItem,
     McpToolCallThreadItem,
     TurnStatus,
+    WebSearchThreadItem,
 )
 from openai_codex.models import (
     AgentMessageDeltaNotification,
@@ -43,10 +49,11 @@ from openai_codex.models import (
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
     TurnStartedNotification,
+    UnknownNotification,
 )
 
 from ..logging_setup import log
-from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (turn がハングした場合の上限)
@@ -73,6 +80,154 @@ def _codex_turn_input(prompt: RuntimePrompt, skills: tuple[RuntimeSkill, ...] = 
 
 
 @dataclass(slots=True)
+class _AssistantResponse:
+    """Track message identity; mirror the SDK's last-final/last-unphased selection."""
+
+    deltas: dict[str, list[str]] = field(default_factory=dict)
+    phases: dict[str, Any] = field(default_factory=dict)
+    messages: dict[str, AgentMessageThreadItem] = field(default_factory=dict)
+
+    def add_delta(self, item_id: str, delta: str) -> None:
+        self.deltas.setdefault(item_id, []).append(delta)
+
+    def add_item(self, item: Any, *, completed: bool) -> None:
+        if not isinstance(item, AgentMessageThreadItem):
+            return
+        self.phases[item.id] = item.phase
+        if completed:
+            self.messages.pop(item.id, None)
+            self.messages[item.id] = item
+
+    def final_response(self) -> tuple[str, list[str]]:
+        fallback: AgentMessageThreadItem | None = None
+        for item in reversed(list(self.messages.values())):
+            if item.phase == MessagePhase.final_answer:
+                return self._message_chunks(item)
+            if item.phase is None and fallback is None:
+                fallback = item
+        if fallback is not None:
+            return self._message_chunks(fallback)
+        if self.messages:
+            return "", []  # A commentary-only turn has no final assistant response.
+        # Compatibility with older delta-only streams. Select one message rather
+        # than concatenating unrelated items, and never promote known commentary.
+        for item_id in reversed(self.deltas):
+            if self.phases.get(item_id) != MessagePhase.commentary:
+                chunks = self.deltas[item_id]
+                return "".join(chunks), chunks
+        return "", []
+
+    def _message_chunks(self, item: AgentMessageThreadItem) -> tuple[str, list[str]]:
+        chunks = self.deltas.get(item.id, [])
+        return item.text, chunks if "".join(chunks) == item.text else [item.text]
+
+
+def _matches_turn(payload: Any, thread_id: str, turn_id: str) -> bool:
+    """Check both identities for every supported notification, including errors."""
+    if getattr(payload, "thread_id", thread_id) != thread_id:
+        return False
+    if isinstance(payload, (TurnStartedNotification, TurnCompletedNotification)):
+        return payload.turn.id == turn_id
+    return getattr(payload, "turn_id", turn_id) == turn_id
+
+
+def _validate_output_schema(schema: dict[str, Any] | None) -> None:
+    if schema is not None:
+        from ..structured_output import validate_output_schema
+
+        validate_output_schema(schema)
+
+
+def _validate_output(schema: dict[str, Any] | None, text: str) -> RuntimeResult | None:
+    if schema is None:
+        return None
+    from ..structured_output import validate_structured_result
+
+    return validate_structured_result(RuntimeResult(text=text, provider="codex"), schema)
+
+
+_RETRYABLE_CODEX_ERRORS = frozenset({
+    "rateLimitExceeded", "flexUnavailable", "serverOverloaded", "internalServerError",
+    "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+})
+
+
+_CODEX_ERROR_CODES = frozenset(item.value for item in CodexErrorInfoValue) | frozenset({
+    "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+    "responseTooManyFailedAttempts", "activeTurnNotSteerable",
+})
+_CODEX_ERROR_STATUSES = frozenset({"completed", "failed", "interrupted", "missing_completion", "cleanup_failed"})
+
+
+class CodexTurnError(RuntimeTurnError):
+    """Safe structured terminal error; retryability is advisory, never a replay."""
+
+    def __init__(
+        self, *, code: str | None = None, status: str | None = None,
+        http_status_code: int | None = None, will_retry: bool | None = None,
+    ) -> None:
+        # Provider messages can repeat arbitrary prompts, URLs and credentials.
+        # Regex redaction is not sufficient: public errors contain only typed,
+        # allowlisted classification, never message/additionalDetails contents.
+        code = code if code in _CODEX_ERROR_CODES else None
+        status = status if status in _CODEX_ERROR_STATUSES else None
+        http_status_code = http_status_code if type(http_status_code) is int and 100 <= http_status_code <= 599 else None
+        will_retry = will_retry if type(will_retry) is bool else None
+        message = "codex turn が完了通知なしに終了しました" if status == "missing_completion" else "codex provider turn failed"
+        if status is not None and status != "missing_completion":
+            message += f" ({status})"
+        if code is not None:
+            message += f": {code}"
+        super().__init__(
+            message,
+            partial_result=RuntimeResult(text="", provider="codex"),
+            diagnostics={"terminal_reason": "provider_error", **({"provider_code": code} if code else {}), **({"status": status} if status else {})},
+        )
+        self.code = code
+        self.status = status
+        self.http_status_code = http_status_code
+        self.will_retry = will_retry
+        self.retryable = code in _RETRYABLE_CODEX_ERRORS
+        if http_status_code is not None and 400 <= http_status_code < 500 and http_status_code not in {408, 429}:
+            self.retryable = False
+        self.diagnostics["retryable"] = self.retryable
+        if code is not None:
+            self.diagnostics["subtype"] = code
+            self.subtype = code
+        if http_status_code is not None:
+            self.diagnostics["api_error_status"] = http_status_code
+            self.api_error_status = http_status_code
+        if will_retry is not None:
+            self.diagnostics["will_retry"] = will_retry
+
+    @classmethod
+    def from_turn_error(cls, error: Any, *, status: str | None = None, will_retry: bool | None = None) -> CodexTurnError:
+        info = getattr(error, "codex_error_info", None)
+        info = info.model_dump(mode="json", by_alias=True) if info is not None else None
+        code: str | None = None
+        http_status_code: int | None = None
+        if isinstance(info, str):
+            code = info
+        elif isinstance(info, dict) and len(info) == 1:
+            code, details = next(iter(info.items()))
+            if isinstance(details, dict) and type(details.get("httpStatusCode")) is int:
+                http_status_code = details["httpStatusCode"]
+        return cls(
+            code=code, status=status, http_status_code=http_status_code, will_retry=will_retry,
+        )
+
+    def as_event(self, *, kind: str = "error") -> RuntimeEvent:
+        payload: dict[str, Any] = {"error": _truncate(str(self)), "retryable": self.retryable}
+        for key, value in (
+            ("code", self.code), ("status", self.status),
+            ("http_status_code", self.http_status_code), ("will_retry", self.will_retry),
+        ):
+            if value is not None:
+                payload[key] = value
+        return RuntimeEvent(kind=kind, summary=_summarize(str(self)), payload=payload)
+
+
+@dataclass(slots=True)
 class CodexRuntimeSession:
     """codex app-server の 1 thread を harness の RuntimeSession として扱う。"""
 
@@ -89,6 +244,7 @@ class CodexRuntimeSession:
     mcp_servers: dict[str, dict] = field(default_factory=dict)
     skills: tuple[RuntimeSkill, ...] = ()
     effort: str | None = None
+    output_schema: dict[str, Any] | None = None
     agents: dict[str, Any] = field(default_factory=dict)
     agent_models: dict[str, str] = field(default_factory=dict)
     # preset.codex_home を展開したもの。指定時は CODEX_HOME としてのみ渡す。
@@ -102,6 +258,8 @@ class CodexRuntimeSession:
         try:
             if self._codex is not None:
                 await self._codex.close()
+        except Exception:
+            raise CodexTurnError(status="cleanup_failed") from None
         finally:
             self._codex = None
             self._thread = None
@@ -111,125 +269,135 @@ class CodexRuntimeSession:
 
     async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
         """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
-        chunks: list[str] = []
         result: RuntimeResult | None = None
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
                 result = item
-            elif isinstance(item, str):
-                chunks.append(item)
         assert result is not None
-        return RuntimeResult("".join(chunks), result.usage, result.runtime_session_id, self.provider)
+        return result
 
     async def stream(
         self, prompt: RuntimePrompt
     ) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
-        """codex app-server の型付き notification を OpenAI SSE 用のテキスト chunk に変換する。"""
+        """Progress events are live; final body is released only after phase selection.
+
+        Deltas carry item IDs but no phase. Even a phase-less completed message can
+        be superseded by a later final_answer. Buffering avoids leaking commentary
+        or invalid structured output into the OpenAI-compatible response body.
+        """
         timeout = _resolve_timeout(self.config)
-        full_text: list[str] = []
-        # usage は thread 累積 (resume を跨いでも増え続けることを実測済み) のため、
-        # turn 内の最初と最新の snapshot を控えて当 turn 分だけを差分で切り出す。
+        response = _AssistantResponse()
         first_usage: Any = None
         latest_usage: Any = None
         turn_completed = False
-        last_error: str | None = None
+        last_error: CodexTurnError | None = None
         runtime_error_emitted = False
         completed = False
+        final_text = ""
+        structured_output: object | None = None
+        _validate_output_schema(self.output_schema)
         try:
             async with asyncio.timeout(timeout) as timeout_cm:
-                # thread の確立 (resume/start) と turn 開始も idle timeout の対象にする。
-                # app-server がここでハングした場合も無期限待ちにしないため
-                # (旧 CLI 実装では subprocess 生成自体も timeout 内だった)。
                 thread = await self._ensure_thread()
+                turn_options: dict[str, Any] = {"effort": self.effort}
+                if self.output_schema is not None:
+                    turn_options["output_schema"] = self.output_schema
                 handle = await thread.turn(
-                    _codex_turn_input(prompt, self.skills),
-                    effort=self.effort,
+                    _codex_turn_input(prompt, self.skills), **turn_options,
                 )
                 async for notification in handle.stream():
-                    # notification を受信するたびに idle timeout の期限を延長する。
-                    # 壁時計のハードキャップだと健全な長時間ストリームまで殺して
-                    # しまうため、「最後の出力から timeout 秒」の意味論にしている。
-                    timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     payload = notification.payload
+                    # Ignore foreign traffic before refreshing the idle deadline.
+                    if not _matches_turn(payload, thread.id, handle.id):
+                        continue
+                    if isinstance(payload, UnknownNotification):
+                        # Unknown payloads may contain credentials or tool arguments;
+                        # they do not prove this turn is making progress.
+                        log.debug("codex.notification.unknown", method=_truncate(notification.method))
+                        continue
+                    timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
                     if isinstance(payload, TurnStartedNotification):
-                        if payload.turn.id != handle.id:
-                            continue
-                        yield RuntimeEvent(
-                            kind="turn",
-                            summary="Assistant turn 1",
-                            payload={"turn": 1},
-                        )
+                        yield RuntimeEvent(kind="turn", summary="Assistant turn 1", payload={"turn": 1})
                     elif isinstance(payload, AgentMessageDeltaNotification):
-                        if payload.turn_id != handle.id:
-                            continue  # 別 turn の delta (resume 直後の残留通知等) は無視する
-                        full_text.append(payload.delta)
-                        yield payload.delta
+                        response.add_delta(payload.item_id, payload.delta)
                     elif isinstance(payload, (ItemStartedNotification, ItemCompletedNotification)):
-                        if payload.turn_id != handle.id:
-                            continue
+                        response.add_item(payload.item.root, completed=isinstance(payload, ItemCompletedNotification))
                         event = _runtime_event_from_item_notification(payload)
                         if event is not None:
                             yield event
                     elif isinstance(payload, ThreadTokenUsageUpdatedNotification):
-                        if payload.turn_id == handle.id:
-                            if first_usage is None:
-                                first_usage = payload.token_usage
-                            latest_usage = payload.token_usage
+                        if first_usage is None:
+                            first_usage = payload.token_usage
+                        latest_usage = payload.token_usage
                     elif isinstance(payload, ErrorNotification):
+                        error = CodexTurnError.from_turn_error(payload.error, will_retry=payload.will_retry)
                         if payload.will_retry:
-                            log.warning("codex.turn.retry", error=payload.error.message)
+                            # The SDK owns retries. Never initiate/replay a turn here.
+                            log.warning("codex.turn.retry", code=error.code)
+                            yield error.as_event(kind="retry")
                             continue
-                        # will_retry=False の場合は後続で turn.failed の
-                        # TurnCompletedNotification が届く想定 (実測) だが、それが
-                        # 届かず stream が切れるケースに備えてメッセージを控えておく。
-                        last_error = payload.error.message
+                        last_error = error
                         runtime_error_emitted = True
-                        yield _error_event(last_error)
+                        yield error.as_event()
                     elif isinstance(payload, TurnCompletedNotification):
                         turn = payload.turn
                         if turn.status != TurnStatus.completed:
-                            # failed だけでなく interrupted 等も沈黙成功させない。
-                            # 途中までの text を正常応答として返すと、クライアントは
-                            # 切り詰めに気付けないため (SDK の TurnResult.status 相当)。
-                            error = turn.error
-                            detail = (
-                                _format_turn_error(error.message) if error and error.message
-                                else f"codex turn が {turn.status.value} で終了しました"
-                            )
+                            error = CodexTurnError.from_turn_error(turn.error, status=turn.status.value)
+                            if last_error is not None and error.code is None:
+                                error = CodexTurnError(
+                                    code=last_error.code, status=turn.status.value,
+                                    http_status_code=last_error.http_status_code, will_retry=False,
+                                )
                             if not runtime_error_emitted:
                                 runtime_error_emitted = True
-                                yield _error_event(detail)
-                            raise RuntimeError(detail)
+                                yield error.as_event()
+                            raise error
+                        if last_error is not None:
+                            # A terminal error cannot be laundered by a later success.
+                            raise last_error
                         turn_completed = True
                         break
                 if not turn_completed:
-                    # SDK 自身の collector (_run.py) も同じ状況を例外にしている
-                    # ("turn completed event not received")。TurnCompleted 無しで
-                    # stream が尽きるケースを沈黙成功させない。
-                    raise RuntimeError(last_error or "codex turn が完了通知なしに終了しました")
+                    raise last_error or CodexTurnError(status="missing_completion")
+                final_text, final_chunks = response.final_response()
+                validated = _validate_output(self.output_schema, final_text)
+                if validated is not None:
+                    final_text = validated.text
+                    final_chunks = [final_text]
+                    structured_output = validated.structured_output
+            # Final body cannot include commentary, superseded text, or failed output.
+            for chunk in final_chunks:
+                yield chunk
             completed = True
         except TimeoutError:
             detail = f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
             if not runtime_error_emitted:
                 yield _error_event(detail)
-            raise RuntimeError(detail) from None
+            raise RuntimeTurnError(
+                detail,
+                partial_result=RuntimeResult(response.final_response()[0], _per_turn_usage(first_usage, latest_usage), self.session_id, self.provider),
+                diagnostics={"terminal_reason": "idle_timeout"}, retryable=False,
+            ) from None
         except Exception as exc:
+            error = exc if isinstance(exc, RuntimeTurnError) else CodexTurnError(status="failed")
+            error.partial_result.usage = _per_turn_usage(first_usage, latest_usage)
+            error.partial_result.runtime_session_id = self.session_id
+            if isinstance(error, CodexTurnError):
+                error.partial_result.text = response.final_response()[0]
             if not runtime_error_emitted:
-                yield _error_event(str(exc))
-            raise
+                yield error.as_event() if isinstance(error, CodexTurnError) else _error_event(str(error))
+            raise error from None
         finally:
-            # timeout / 例外 / generator 中断 (GeneratorExit) のどの経路でも
-            # app-server subprocess を孤児化させない。正常終了時のみ client を
-            # 維持して次 turn (同一 thread) で再利用する。
             if not completed:
                 await self.disconnect()
 
         self.session_id = self._thread.id
         yield RuntimeResult(
-            text="".join(full_text),
+            text=final_text,
             usage=_per_turn_usage(first_usage, latest_usage),
             runtime_session_id=self.session_id,
             provider=self.provider,
+            structured_output=structured_output,
         )
 
     async def _ensure_thread(self) -> Any:
@@ -384,6 +552,7 @@ def build_codex_session(
         mcp_servers=mcp_servers,
         skills=translated.skills,
         effort=translated.effort,
+        output_schema=preset.output_schema,
         agents=translated.agents,
         agent_models=_resolve_codex_agent_models(cfg, translated.agents),
         codex_home=(
@@ -398,16 +567,6 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
     if isinstance(timeout, (int, float)) and timeout > 0:
         return float(timeout)
     return _DEFAULT_TIMEOUT_SECONDS
-
-
-def _format_turn_error(message: str) -> str:
-    """custom endpoint の既知の protocol 不整合を実行可能な説明へ変換する。"""
-    if "Unknown parameter: 'text'" in message:
-        return (
-            "codex custom Responses API endpoint が `text` parameter に未対応です。"
-            " endpoint 側で current Responses API の `text` field を受理または除去してください"
-        )
-    return message
 
 
 def _resolve_codex_bin(config: dict[str, Any]) -> str | None:
@@ -485,10 +644,13 @@ def _per_turn_usage(first: Any, latest: Any) -> dict[str, int] | None:
     """
     if latest is None or first is None:
         return None
-    return {
+    usage = {
         key: getattr(latest.total, key) - getattr(first.total, key) + getattr(first.last, key)
         for key in _USAGE_KEYS
     }
+    if latest.model_context_window is not None:
+        usage["model_context_window"] = latest.model_context_window
+    return usage
 
 
 def _tomlish_value(value: Any) -> str:
@@ -591,7 +753,10 @@ def _runtime_event_from_item_notification(
         return RuntimeEvent(
             kind="text",
             summary=_summarize(item.text),
-            payload={"text": _truncate(item.text)},
+            payload={
+                "text": _truncate(item.text), "item_id": item.id,
+                "phase": item.phase.value if item.phase is not None else None,
+            },
         )
 
     kind = "tool_use" if isinstance(notification, ItemStartedNotification) else "tool_result"
@@ -628,6 +793,37 @@ def _runtime_event_from_item_notification(
             is_error=_item_is_error(item),
             summary=_compact_json(item.arguments),
         )
+    if isinstance(item, FileChangeThreadItem):
+        # Diffs may include secrets and are not needed for lifecycle observability.
+        changes = [{"path": change.path, "kind": change.kind.model_dump(mode="json")} for change in item.changes]
+        return _tool_event(
+            kind, tool_name="FileChange", tool_use_id=item.id,
+            input_value={"changes": changes},
+            output_value={"status": item.status.value, "change_count": len(item.changes)},
+            is_error=_item_is_error(item), summary=f"{len(item.changes)} file changes",
+        )
+    if isinstance(item, CollabAgentToolCallThreadItem):
+        # Keep identities/statuses; never duplicate prompts or subagent messages.
+        return _tool_event(
+            kind, tool_name=f"collab__{item.tool.value}", tool_use_id=item.id,
+            input_value={"sender_thread_id": item.sender_thread_id, "receiver_thread_ids": item.receiver_thread_ids},
+            output_value={"status": item.status.value, "agents": {
+                thread_id: state.status.value for thread_id, state in item.agents_states.items()
+            }},
+            is_error=_item_is_error(item), summary=f"{item.tool.value}: {item.status.value}",
+        )
+    if isinstance(item, WebSearchThreadItem):
+        return _tool_event(
+            kind, tool_name="WebSearch", tool_use_id=item.id,
+            input_value={"query": item.query},
+            output_value={"result_count": len(item.results or [])},
+            is_error=False, summary=item.query,
+        )
+    if isinstance(item, ContextCompactionThreadItem):
+        return RuntimeEvent(
+            kind="context_compaction", summary="Context compaction",
+            payload={"item_id": item.id, "status": "started" if kind == "tool_use" else "completed"},
+        )
     return None
 
 
@@ -635,12 +831,35 @@ def _compact_json(value: Any) -> str:
     """tool 引数を timeline 向けの短い 1 行 JSON にする。"""
     if hasattr(value, "model_dump"):
         value = value.model_dump(by_alias=True, exclude_none=True, warnings=False)
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)[:500]
+    return _truncate(json.dumps(_redact_json(value), ensure_ascii=False, separators=(",", ":"), default=str))
+
+
+def _redact_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: "[REDACTED]" if re.search(r"(?i)(authorization|api[-_]?key|token|password|secret)", str(key)) else _redact_json(child)
+            for key, child in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_json(child) for child in value]
+    return _redact(value) if isinstance(value, str) else value
 
 
 def _truncate(value: str) -> str:
     """イベントへ保存する文字列を上限内へ切り詰める。"""
-    return value[:500]
+    return _redact(value)[:500]
+
+
+_SECRET_KEY_PATTERN = re.compile(r"(?i)(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|password|client[-_]?secret)([\"'\s:=]+)([^\s,;\"'}]+)")
+
+
+def _redact(value: str) -> str:
+    """Best-effort redaction for bounded diagnostics, never a credential store."""
+    value = re.sub(r"(?i)\bBearer\s+[^\s\"',;}]+", "Bearer [REDACTED]", value)
+    value = re.sub(r"\bsk-[A-Za-z0-9_-]+", "[REDACTED]", value)
+    value = _SECRET_KEY_PATTERN.sub(r"\1\2[REDACTED]", value)
+    value = re.sub(r"(https?://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
+    return value
 
 
 def _summarize(value: str) -> str:

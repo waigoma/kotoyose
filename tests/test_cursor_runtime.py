@@ -25,10 +25,23 @@ class FakeRun:
     def __init__(self, events, usage=None):
         self._events = events
         self.usage = usage
+        self.id = "run-test"
+        self.status = "running"
+        self.cancel_count = 0
 
     async def events(self):
         for event in self._events:
+            if event.result is not None:
+                self.status = event.result.get("status", self.status)
             yield event
+        self.status = "finished"
+
+    async def wait(self):
+        return SimpleNamespace(id=self.id, status=self.status, result="", usage=self.usage)
+
+    async def cancel(self):
+        self.cancel_count += 1
+        self.status = "cancelled"
 
 
 class FakeAgent:
@@ -148,7 +161,7 @@ async def test_resume_passes_settings_cursor_key_in_agent_options(sdk, monkeypat
 
 def test_normalizes_sdk_usage():
     usage = SimpleNamespace(input_tokens=2, output_tokens=3, cache_read_tokens=5, cache_write_tokens=7, total_tokens=10)
-    assert _normalize_usage(usage) == {"input_tokens": 2, "output_tokens": 3, "cache_read_tokens": 5, "cache_write_tokens": 7, "total_tokens": 10}
+    assert _normalize_usage(usage) == {"input_tokens": 2, "output_tokens": 3, "cache_read_tokens": 5, "cache_write_tokens": 7, "total_tokens": 10, "reasoning_tokens": None}
 
 
 async def test_error_event_becomes_runtime_error(sdk):
@@ -156,7 +169,7 @@ async def test_error_event_becomes_runtime_error(sdk):
     calls["agent"] = FakeAgent(
         run=FakeRun([SimpleNamespace(sdk_message=None, result={"status": "error", "message": "boom"})])
     )
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match="status error"):
         async for _ in CursorRuntimeSession(None, "/tmp").stream("x"):
             pass
 
@@ -171,8 +184,9 @@ async def test_stream_normalizes_usage_into_runtime_result(sdk):
 
 async def test_idle_timeout_becomes_runtime_error(sdk):
     _, calls = sdk
-    class SlowRun:
-        usage = None
+    class SlowRun(FakeRun):
+        def __init__(self):
+            super().__init__([])
         async def events(self):
             await asyncio.sleep(.05)
             yield assistant("late")
