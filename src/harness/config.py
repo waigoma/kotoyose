@@ -177,6 +177,12 @@ class ModelPreset(BaseModel):
     #     []                  — 設定ファイルを一切読まない (隔離モード)
     setting_sources: list[Literal["user", "project", "local"]] | None = None
 
+    # True は preset が明示した MCP だけを使い、user/project の自動 MCP 読込を拒否する。
+    strict_mcp_config: bool = False
+
+    # None は SDK の既定値を維持。False は resume 後も prompt を毎回再構成する。
+    system_prompt_snapshot: bool | None = None
+
     # require_isolation=True の preset は「設定ソースを一切読まない」ことを不変条件として要求する。
     # 未信頼 cwd で Agent tool を露出する (bare:false) Task Hub 実行系のような preset に付与し、
     # setting_sources:null/省略への手戻りを ModelPreset レベルで拒否する。ModelPreset バリデータ
