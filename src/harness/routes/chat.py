@@ -20,6 +20,7 @@ from ..compatibility_http import native_chat_response, uses_native_execution
 from ..execution_resources import ExecutionError
 from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
+    record_turn_failure,
     CompletionPorts,
     TurnContext,
     finalize_chat_turn,
@@ -126,7 +127,7 @@ async def stream_conversation_events(conversation_key: str, request: Request, af
         '`"stream": true` で SSE レスポンスを返します。\n\n'
         "**画像入力:**\n"
         "OpenAI 互換の `content` parts (`text` / `image_url`) を受理します。"
-        "Claude / Codex / Cursor provider で利用でき、Codex は base64 data URL "
+        "Claude / Codex / Cursor provider で利用でき、Codex / Cursor は base64 data URL "
         "のみ対応します。runtime へ送るのは最新の user message です。\n\n"
         "**応答ヘッダ:**\n"
         "`X-Session-Event` にセッションの解決結果 "
@@ -310,14 +311,14 @@ async def chat_completions(
         answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
-        await record_failed(interaction_id, str(e))
+        await record_turn_failure(record_failed, interaction_id, e)
         if lookup_key is None:
             await _safe_disconnect_client(client)
         return JSONResponse(
             status_code=500,
             content=ErrorResponse(
                 error=ErrorDetail(
-                    message=f"Claude SDK error: {e}",
+                    message=f"Provider runtime error: {e}",
                     type="internal_error",
                     request_id=request_id,
                 )

@@ -205,6 +205,18 @@ class ModelPreset(BaseModel):
     # agent_refs との合成は HarnessConfig.resolve_agents が担い、同名は inline を優先する。
     agents: dict[str, AgentPreset] = Field(default_factory=dict)
 
+    # Opt-in, locally validated final JSON. Unsupported execution paths fail closed.
+    output_schema: dict[str, object] | None = None
+
+    @model_validator(mode="after")
+    def _validate_output_schema(self) -> "ModelPreset":
+        if self.output_schema is not None:
+            if self.execution == "native" or self.provider not in {"claude", "codex"}:
+                raise ValueError("output_schema is supported only by legacy Claude/Codex presets")
+            from .structured_output import validate_output_schema
+            validate_output_schema(self.output_schema)
+        return self
+
     # provider 固有設定。codex / cursor / gemini / antigravity の CLI adapter が参照する。
     codex: dict[str, object] = Field(default_factory=dict)
     cursor: dict[str, object] = Field(default_factory=dict)
@@ -597,7 +609,7 @@ class HarnessConfig(BaseModel):
         codex = dict(preset.codex)
         if definition.model_provider is not None and "model_provider" not in codex:
             codex["model_provider"] = definition.model_provider
-        return preset.model_copy(
+        resolved = preset.model_copy(
             update={
                 "provider": definition.provider,
                 "model": definition.model,
@@ -614,6 +626,8 @@ class HarnessConfig(BaseModel):
                 ),
             }
         )
+        resolved._validate_output_schema()
+        return resolved
 
     def resolve_resources(
         self, preset: ModelPreset

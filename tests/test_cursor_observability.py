@@ -10,10 +10,23 @@ class FakeRun:
     def __init__(self, events, usage=None):
         self._events = events
         self.usage = usage
+        self.id = "run-test"
+        self.status = "running"
+        self.cancel_count = 0
 
     async def events(self):
         for event in self._events:
+            if event.result is not None:
+                self.status = event.result.get("status", self.status)
             yield event
+        self.status = "finished"
+
+    async def wait(self):
+        return SimpleNamespace(id=self.id, status=self.status, result="", usage=self.usage)
+
+    async def cancel(self):
+        self.cancel_count += 1
+        self.status = "cancelled"
 
 
 class FakeAgent:
@@ -157,9 +170,9 @@ async def test_terminal_cursor_error_is_exposed_as_activity_before_raise():
         async for item in session.stream("x"):
             seen.append(item)
     except RuntimeError as exc:
-        assert "boom" in str(exc)
+        assert "status error" in str(exc)
     else:
         raise AssertionError("RuntimeError was not raised")
 
     assert seen[-1].kind == "error"
-    assert seen[-1].summary == "boom"
+    assert seen[-1].summary == "Cursor run ended with status error"

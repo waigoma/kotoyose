@@ -148,7 +148,8 @@ async def get_or_resume_client(
     preset = get_config().preset_for(model)
     provider = preset.provider
     requested_identity = _cache_identity(
-        provider, model, preset.model, preset.required_request_headers, request_headers
+        provider, model, preset.model, preset.required_request_headers, request_headers,
+        output_schema=preset.output_schema,
     )
     identity_mismatch = False
 
@@ -249,6 +250,9 @@ async def get_or_resume_client(
     except Exception as e:
         raise SDKConnectionError(str(e)) from e
     runtime_client = ClaudeRuntimeSession(client=client, timeout_seconds=preset.timeout_seconds)
+    if preset.output_schema is not None:
+        from .structured_output import StructuredOutputSession
+        runtime_client = StructuredOutputSession(runtime_client, preset.output_schema)
 
     if lookup_key:
         sessions[lookup_key] = runtime_client
@@ -265,6 +269,7 @@ def _cache_identity(
     runtime_model: str | None,
     required_headers: list[str],
     request_headers: dict[str, str] | None,
+    *, output_schema: dict | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -273,6 +278,7 @@ def _cache_identity(
             "provider": provider,
             "preset_key": preset_key,
             "runtime_model": runtime_model or "",
+            **({"output_schema": output_schema} if output_schema is not None else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)
@@ -306,6 +312,9 @@ async def _build_registered_runtime_session(
             session_identity=session_identity,
         )
     client = spec.builder(preset, cwd_override, existing_session_id, request_headers)
+    if preset.output_schema is not None:
+        from .structured_output import StructuredOutputSession
+        client = StructuredOutputSession(client, preset.output_schema)
     if lookup_key:
         sessions[lookup_key] = client
         _touch(lookup_key)
@@ -335,13 +344,17 @@ async def stream_claude(client: RuntimeSession, prompt: RuntimePrompt):
     """
     _ensure_runtime_session(client)
     log.debug("runtime.query.start", provider=client.provider, prompt_length=len(prompt_text(prompt)))
-    async for item in client.stream(prompt):
-        if isinstance(item, RuntimeResult):
-            yield (None, item.usage, item.runtime_session_id)
-        elif isinstance(item, RuntimeEvent):
-            yield item
-        else:
-            yield item
+    iterator = client.stream(prompt)
+    try:
+        async for item in iterator:
+            if isinstance(item, RuntimeResult):
+                yield (None, item.usage, item.runtime_session_id)
+            else:
+                yield item
+    finally:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _ensure_runtime_session(client: object) -> None:

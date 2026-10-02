@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from ..logging_setup import log
-from .base import RuntimeResult
+from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import apply_common_timeout, translate_runtime_config
 
+_PROCESS_EXIT_TIMEOUT_SECONDS = 2.0
+_STREAM_READER_LIMIT_BYTES = 4 * 1024 * 1024
 _DEFAULT_TIMEOUT_SECONDS = 600.0  # timeout 未指定時のデフォルト (CLI が認証待ち等でハングした場合の上限)
 
 
@@ -39,102 +41,149 @@ class GeminiRuntimeSession:
         """CLI は呼び出しごとに終了するため、切断処理は不要。"""
         return None
 
-    async def ask(self, prompt: str) -> RuntimeResult:
-        """Gemini CLI を非対話実行し、最終応答を返す。"""
-        chunks: list[str] = []
-        final_session_id: str | None = self.session_id
-        final_usage: dict | None = None
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
+        """Return only the authoritative terminal result, never activity text."""
+        final_result: RuntimeResult | None = None
         async for item in self.stream(prompt):
             if isinstance(item, RuntimeResult):
-                final_session_id = item.runtime_session_id
-                final_usage = item.usage
-                continue
-            chunks.append(item)
-        return RuntimeResult(
-            text="".join(chunks),
-            usage=final_usage,
-            runtime_session_id=final_session_id,
-            provider=self.provider,
-        )
+                final_result = item
+        if final_result is not None:
+            return final_result
+        raise RuntimeError("gemini stream ended without a result")
 
-    async def stream(self, prompt: str) -> AsyncIterator[str | RuntimeResult]:
-        """Gemini CLI の JSON / JSONL / text 出力を OpenAI SSE chunk に変換する。"""
+    async def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        """Decode the CLI's explicit format; only assistant messages are answer text."""
+        text = prompt_text(prompt)
         if self.system_preamble and self.session_id is None and not self.config.get("session_id"):
-            prompt = f"{self.system_preamble}\n\n{prompt}"
-        cmd = self._build_command(prompt)
+            text = f"{self.system_preamble}\n\n{text}"
+        cmd = self._build_command(text)
         executable = shutil.which(cmd[0])
         if executable is None:
             raise RuntimeError("gemini CLI が見つかりません。PATH に gemini を追加してください")
         cmd[0] = executable
+        output_format = self.config.get("output_format") or "stream-json"
+        if output_format not in {"stream-json", "json", "text"}:
+            raise ValueError("gemini.output_format must be stream-json, json, or text")
 
         timeout = _resolve_timeout(self.config)
-        # proc / stderr_task は timeout 到達前に生成されないケースもあるため、
-        # finally での後始末に備えて try の外側で None 初期化しておく。
         proc: asyncio.subprocess.Process | None = None
-        stderr_task: asyncio.Task[bytes] | None = None
+        stderr_task: asyncio.Task[None] | None = None
+        full_text: list[str] = []
+        session_id = self.session_id
+        usage: dict | None = None
+        terminal_seen = False
+        failure: str | None = None
+        json_lines: list[str] = []
+        # Drain without exposing stderr (which can contain credentials or tool output).
+        async def drain_stderr(reader: asyncio.StreamReader) -> None:
+            while await reader.read(65536):
+                pass
+
+        def partial_result() -> RuntimeResult:
+            return RuntimeResult(
+                text="".join(full_text), usage=usage,
+                runtime_session_id=session_id, provider=self.provider,
+            )
+
         try:
-            async with asyncio.timeout(timeout) as _timeout_cm:
+            async with asyncio.timeout(timeout):
                 proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=self.cwd,
+                    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    cwd=self.cwd, limit=_STREAM_READER_LIMIT_BYTES,
                 )
-                assert proc.stdout is not None
-                assert proc.stderr is not None
-                # stdout を読み切ってから stderr を読むと、CLI が stderr を
-                # 大量出力した際にパイプが埋まって子プロセスがブロックする
-                # (デッドロック)。そのため stdout ループと並行して排水する。
-                stderr_task = asyncio.create_task(proc.stderr.read())
+            assert proc.stdout is not None and proc.stderr is not None
+            stderr_task = asyncio.create_task(drain_stderr(proc.stderr))
+            while True:
+                # Scope cancellation to provider I/O. A deadline across yield
+                # would cancel the caller while it handles SSE backpressure.
+                async with asyncio.timeout(timeout):
+                    raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace")
+                if output_format == "text":
+                    full_text.append(line)
+                    yield line
+                    continue
+                if output_format == "json":
+                    json_lines.append(line)
+                    continue
+                if not line.strip():
+                    continue
+                event = _parse_json_line(line)
+                if event is None:
+                    # Diagnostics and malformed JSON must not become assistant text.
+                    continue
+                event_type = event.get("type")
+                if event_type == "init":
+                    session_id = _extract_session_id(event) or session_id
+                if event_type == "result":
+                    terminal_seen = True
+                    usage = _extract_usage(event)
+                    if event.get("status") != "success" or event.get("error"):
+                        failure = "provider_error" if event.get("status") == "error" else "invalid_terminal_result"
+                elif _is_error_event(event):
+                    failure = "provider_error"
+                activity = _runtime_event_from_event(event)
+                if activity is not None:
+                    yield activity
+                delta = _extract_text_delta(event) if event_type is not None else ""
+                if delta:
+                    full_text.append(delta)
+                    yield delta
+                if terminal_seen:
+                    break
 
-                full_text: list[str] = []
-                session_id = self.session_id
-                usage: dict | None = None
-                async for raw in proc.stdout:
-                    # 出力を受信するたびに idle timeout の期限を延長する。
-                    # 壁時計のハードキャップだと 10 分を超える健全な長時間
-                    # ストリームまで殺してしまうため、「最後の出力から
-                    # timeout 秒」の意味論にしている。
-                    _timeout_cm.reschedule(asyncio.get_running_loop().time() + timeout)
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
+            # A terminal stream record is not proof of successful process exit.
+            # Also bound shutdown after EOF, rather than another full idle timeout.
+            try:
+                async with asyncio.timeout(_PROCESS_EXIT_TIMEOUT_SECONDS):
+                    await stderr_task
+                    code = await proc.wait()
+            except TimeoutError:
+                raise RuntimeTurnError(
+                    "gemini did not exit after output completion",
+                    partial_result=partial_result(), diagnostics={"terminal_reason": "process_exit_timeout"},
+                ) from None
 
-                    event = _parse_json_line(line)
-                    if event is None:
-                        delta = line
-                    else:
-                        if _is_error_event(event):
-                            raise RuntimeError(str(event.get("error") or event))
-                        session_id = _extract_session_id(event) or session_id
-                        usage = _extract_usage(event) or usage
-                        delta = _extract_text_delta(event)
-
+            if output_format == "json":
+                event = _parse_json_line("".join(json_lines))
+                if event is None or "type" in event:
+                    failure = "invalid_terminal_result"
+                else:
+                    terminal_seen = True
+                    session_id = _extract_session_id(event) or session_id
+                    usage = _extract_usage(event)
+                    if event.get("error"):
+                        failure = "provider_error"
+                    delta = _extract_text_delta(event)
                     if delta:
                         full_text.append(delta)
                         yield delta
-
-                stderr = (await stderr_task).decode("utf-8", errors="replace").strip()
-                code = await proc.wait()
-                if code != 0:
-                    raise RuntimeError(stderr or f"gemini failed with exit code {code}")
-
-                self.session_id = session_id
-                if not full_text:
-                    log.warning("gemini.no_text_events", session_id=session_id)
-                yield RuntimeResult(
-                    text="".join(full_text),
-                    usage=usage,
-                    runtime_session_id=session_id,
-                    provider=self.provider,
+            if code != 0:
+                raise RuntimeTurnError(
+                    f"gemini failed with exit code {code}",
+                    partial_result=partial_result(), diagnostics={"terminal_reason": "process_exit_error"},
                 )
+            if failure:
+                raise RuntimeTurnError(
+                    "gemini did not complete successfully",
+                    partial_result=partial_result(), diagnostics={"terminal_reason": failure},
+                )
+            if output_format == "stream-json" and not terminal_seen:
+                raise RuntimeTurnError(
+                    "gemini stream ended without a terminal result",
+                    partial_result=partial_result(), diagnostics={"terminal_reason": "missing_terminal_result"},
+                )
+            self.session_id = session_id
+            yield partial_result()
         except TimeoutError:
-            raise RuntimeError(
-                f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)"
+            raise RuntimeTurnError(
+                f"{self.provider} が {timeout:g} 秒間出力を返しませんでした (idle timeout)",
+                partial_result=partial_result(), diagnostics={"terminal_reason": "idle_timeout"},
             ) from None
         finally:
-            # generator の中断 (GeneratorExit) / キャンセル / 例外のどの経路でも
-            # 子プロセスを孤児化させない。
+            # Cancellation and generator close must kill AND reap the child.
             if proc is not None and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
@@ -142,6 +191,12 @@ class GeminiRuntimeSession:
                 stderr_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await stderr_task
+            if proc is not None and proc.returncode is None:
+                try:
+                    async with asyncio.timeout(_PROCESS_EXIT_TIMEOUT_SECONDS):
+                        await asyncio.shield(proc.wait())
+                except (TimeoutError, ProcessLookupError):
+                    log.warning("gemini.process_reap_timeout")
 
     def _build_command(self, prompt: str) -> list[str]:
         command = self.config.get("command") or "gemini"
@@ -234,7 +289,7 @@ def _command_parts(command: object) -> list[str]:
 def _resolve_timeout(config: dict[str, Any]) -> float:
     """config の timeout (秒) を取得する。未指定/不正な型は default にフォールバックする。"""
     timeout = config.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > 0:
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0:
         return float(timeout)
     return _DEFAULT_TIMEOUT_SECONDS
 
@@ -243,14 +298,42 @@ def _parse_json_line(line: str) -> dict[str, Any] | None:
     try:
         data = json.loads(line)
     except json.JSONDecodeError:
-        log.debug("gemini.json_parse.skipped", line=line[:200])
+        log.debug("gemini.json_parse.skipped")
         return None
     return data if isinstance(data, dict) else None
 
 
 def _is_error_event(event: dict[str, Any]) -> bool:
-    typ = str(event.get("type") or event.get("status") or "").lower()
-    return typ in {"error", "failed", "turn.failed"} or bool(event.get("error") and typ != "warning")
+    typ = event.get("type")
+    if not isinstance(typ, str):
+        return False
+    if typ == "error":
+        return event.get("severity") != "warning"
+    if typ == "result":
+        return event.get("status") != "success" or bool(event.get("error"))
+    # Failed tool calls can be recovered by the agent and are not turn failures.
+    return typ in {"failed", "turn.failed"}
+
+
+def _runtime_event_from_event(event: dict[str, Any]) -> RuntimeEvent | None:
+    typ = event.get("type")
+    if not isinstance(typ, str):
+        return None
+    if typ in {"tool_use", "tool_result"}:
+        payload = {"phase": "started" if typ == "tool_use" else "completed"}
+        tool_id = event.get("tool_id")
+        if isinstance(tool_id, str):
+            payload["call_id"] = tool_id[:200]
+        if isinstance(event.get("status"), str) and event["status"] in {"success", "error"}:
+            payload["status"] = event["status"]
+        name = event.get("tool_name")
+        return RuntimeEvent(
+            kind="tool", tool_name=name[:200] if isinstance(name, str) else None,
+            summary="tool call" if typ == "tool_use" else "tool result", payload=payload,
+        )
+    if typ == "error" and event.get("severity") == "warning":
+        return RuntimeEvent(kind="warning", summary="gemini warning", payload={"severity": "warning"})
+    return None
 
 
 def _extract_session_id(event: dict[str, Any]) -> str | None:
@@ -266,58 +349,14 @@ def _extract_session_id(event: dict[str, Any]) -> str | None:
 
 
 def _extract_text_delta(event: dict[str, Any]) -> str:
-    for key in ("delta", "text", "result", "response", "output"):
-        value = event.get(key)
-        if isinstance(value, str):
-            return value
-
-    message = event.get("message")
-    if isinstance(message, str):
-        return message
-    if isinstance(message, dict):
-        nested = _extract_text_delta(message)
-        if nested:
-            return nested
-
-    content = event.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            item.get("text", "")
-            for item in content
-            if isinstance(item, dict) and isinstance(item.get("text"), str)
-        )
-
-    parts = event.get("parts")
-    if isinstance(parts, list):
-        return "".join(
-            item.get("text", "")
-            for item in parts
-            if isinstance(item, dict) and isinstance(item.get("text"), str)
-        )
-
-    candidates = event.get("candidates")
-    if isinstance(candidates, list):
-        parts: list[str] = []
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
-                continue
-            content = candidate.get("content")
-            if isinstance(content, dict):
-                candidate_text = _extract_text_delta(content)
-                if candidate_text:
-                    parts.append(candidate_text)
-            elif isinstance(candidate.get("text"), str):
-                parts.append(candidate["text"])
-        return "".join(parts)
-
-    item = event.get("item")
-    if isinstance(item, dict):
-        nested = _extract_text_delta(item)
-        if nested:
-            return nested
-
+    """Allow known assistant shapes only, never generic message/output fields."""
+    typ = event.get("type")
+    if typ == "message":
+        content = event.get("content")
+        return content if event.get("role") == "assistant" and isinstance(content, str) else ""
+    # The non-streaming --output-format json envelope has no event type.
+    if typ is None and isinstance(event.get("response"), str):
+        return event["response"]
     return ""
 
 

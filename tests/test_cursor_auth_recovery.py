@@ -20,13 +20,26 @@ class FakeClient:
 
 
 class FakeRun:
-    def __init__(self, events):
+    def __init__(self, events, usage=None):
         self._events = events
-        self.usage = None
+        self.usage = usage
+        self.id = "run-test"
+        self.status = "running"
+        self.cancel_count = 0
 
     async def events(self):
         for event in self._events:
+            if event.result is not None:
+                self.status = event.result.get("status", self.status)
             yield event
+        self.status = "finished"
+
+    async def wait(self):
+        return SimpleNamespace(id=self.id, status=self.status, result="", usage=self.usage)
+
+    async def cancel(self):
+        self.cancel_count += 1
+        self.status = "cancelled"
 
 
 class FakeAgent:
@@ -70,7 +83,7 @@ def test_recoverable_auth_error_is_narrowly_matched():
     assert not _is_recoverable_auth_error("Authentication error: invalid API key")
 
 
-async def test_auth_error_recycles_bridge_and_resumes_once(monkeypatch):
+async def test_pre_send_auth_error_recycles_bridge_and_retries_once(monkeypatch):
     stale = FakeAgent("agent-stale", send_error=RuntimeError(_AUTH_ERROR))
     fresh = FakeAgent("agent-stale", run=FakeRun([assistant("ok")]))
     agents = [stale, fresh]
@@ -85,6 +98,9 @@ async def test_auth_error_recycles_bridge_and_resumes_once(monkeypatch):
     async def create(options, *, client, api_key=None):
         calls["create"] += 1
         assert api_key == "test-key"
+        if calls["create"] == 1:
+            agents.pop(0)
+            raise RuntimeError(_AUTH_ERROR)
         return agents.pop(0)
 
     async def resume(agent_id, options, *, client):
@@ -105,11 +121,11 @@ async def test_auth_error_recycles_bridge_and_resumes_once(monkeypatch):
     values = [item async for item in session.stream("hello")]
 
     assert values == ["ok", RuntimeResult("ok", None, "agent-stale", "cursor")]
-    assert calls == {"create": 1, "resume": 1}
+    assert calls == {"create": 2, "resume": 0}
     assert len(clients) == 2
     assert clients[0].closed is True
-    assert stale.closed is True
-    assert stale.prompts == ["hello"]
+    assert stale.closed is False
+    assert stale.prompts == []
     assert fresh.prompts == ["hello"]
 
 
@@ -137,10 +153,22 @@ async def test_auth_error_after_visible_output_is_not_retried(monkeypatch):
 
     session = CursorRuntimeSession(None, "/tmp/work")
     seen = []
-    with pytest.raises(RuntimeError, match="Authentication error"):
+    with pytest.raises(RuntimeError, match="status error"):
         async for item in session.stream("hello"):
             seen.append(item)
 
     assert seen[0] == "partial"
     assert launches == 1
-    assert agent.closed is False
+    assert agent.closed is True
+
+
+async def test_auth_error_during_send_is_ambiguous_and_never_retried():
+    agent = FakeAgent("agent-stale", send_error=RuntimeError(_AUTH_ERROR))
+    session = CursorRuntimeSession(None, "/tmp/work")
+    session._agent = agent
+    with pytest.raises(RuntimeError, match="Cursor SDK request failed"):
+        await session.ask("hello")
+    assert agent.prompts == ["hello"]
+    assert agent.closed
+    assert session.last_outcome.status == "unknown"
+    assert not session.last_outcome.stop_confirmed

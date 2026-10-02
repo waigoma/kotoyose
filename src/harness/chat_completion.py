@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .models import ChatMessage
-from .runtime.base import RuntimeSession
+from .runtime.base import RuntimeSession, RuntimeTurnError
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,3 +120,21 @@ async def finalize_chat_turn(
         session_registered=session_registered,
     )
 
+
+
+async def record_turn_failure(record_failed, interaction_id, error: Exception) -> None:
+    """Keep SDK usage on failed turns without completing or registering a session."""
+    if not isinstance(error, RuntimeTurnError):
+        await record_failed(interaction_id, str(error))
+        return
+    usage = error.partial_result.usage or {}
+    def token(name):
+        value = usage.get(name)
+        return max(0, int(value)) if isinstance(value, int) and not isinstance(value, bool) else None
+    await record_failed(
+        interaction_id, str(error), tokens_in=token("input_tokens"),
+        tokens_out=token("output_tokens"),
+        tokens_source="sdk" if any(key in usage for key in ("input_tokens", "output_tokens")) else None,
+        metadata={"provider_failure": error.diagnostics,
+                  "partial_response_chars": len(error.partial_result.text)},
+    )

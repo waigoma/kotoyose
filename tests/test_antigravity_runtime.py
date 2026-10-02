@@ -606,3 +606,87 @@ def test_build_antigravity_session_resolves_mcp_without_unsupported_warning(tmp_
     ]
     assert unsupported == []
     session.overlay.cleanup()
+
+
+@pytest.mark.parametrize("status", ["ERROR", "CANCELLED", "TIMEOUT", "MAX_TURNS", "", "FUTURE_STATUS"])
+async def test_partial_failure_retains_usage_and_never_returns_success(status):
+    from harness.runtime.base import RuntimeTurnError
+    reader = _reader([
+        {"event": "init", "init": {"conversation_id": "turn-session"}},
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "partial"}},
+        {"event": "result", "result": {"status": status, "response": "", "error": "SECRET error", "usage": {"input_tokens": 9}}},
+    ], eof=True)
+    session = AntigravityRuntimeSession(model=None, cwd="/tmp")
+    items = []
+    with pytest.raises(RuntimeTurnError) as error:
+        async for item in session._read_turn(reader, cumulative_usage=False):
+            items.append(item)
+    assert items == ["partial"]
+    assert error.value.partial_result.text == "partial"
+    assert error.value.partial_result.runtime_session_id == "turn-session"
+    assert error.value.partial_result.usage == {"input_tokens": 9}
+    assert session.invalidated
+    assert "SECRET" not in str(error.value)
+    assert "SECRET" not in repr(error.value.diagnostics)
+
+
+@pytest.mark.parametrize("result_status", ["SUCCESS", "ERROR", None])
+async def test_one_shot_exit3_uses_only_typed_agy_error_metadata(monkeypatch, patch_which, result_status):
+    from harness.runtime.base import RuntimeTurnError
+    stdout = _reader([
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "partial"}},
+        *([{"event": "result", "result": {"status": result_status, "usage": {"output_tokens": 2}}}] if result_status else []),
+    ], eof=True)
+    stderr = _reader(eof=False)
+    stderr.feed_data(b'SECRET raw diagnostic\nAGY_ERROR: {"status":"RESOURCE_EXHAUSTED","code":429,"retryable":false,"error_id":"deadbeef-1234","message":"SECRET credential"}\n')
+    stderr.feed_eof()
+    proc = _FakeProcess(stdout, stderr)
+    proc.returncode = 3
+    async def create(*args, **kwargs):
+        return proc
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    session = AntigravityRuntimeSession(model=None, cwd="/tmp", config={"persistent": False})
+    items = []
+    with pytest.raises(RuntimeTurnError) as error:
+        async for item in session.stream("hi"):
+            items.append(item)
+    assert not any(isinstance(item, RuntimeResult) for item in items)
+    assert error.value.partial_result.text == "partial"
+    assert error.value.api_error_status == 429
+    assert error.value.retryable is False
+    assert error.value.diagnostics["status"] == "RESOURCE_EXHAUSTED"
+    assert error.value.diagnostics["exit_code"] == 3
+    assert error.value.diagnostics["error_id"] == "deadbeef-1234"
+    assert "SECRET" not in str(error.value)
+    assert "SECRET" not in repr(error.value.diagnostics)
+
+
+def test_agy_error_parser_ignores_untyped_or_sensitive_fields():
+    from harness.runtime.antigravity import _parse_agy_error
+    assert _parse_agy_error('AGY_ERROR: {"status":"SECRET","code":"429","retryable":"false","error_id":"token-secret"}') == {}
+    assert _parse_agy_error("AGY_ERROR: invalid") == {}
+    assert _parse_agy_error('prefix AGY_ERROR: {"code":429}') == {}
+    assert _parse_agy_error('AGY_ERROR: {"status":"UNAVAILABLE","code":503,"retryable":true}') == {
+        "status": "UNAVAILABLE", "api_error_status": 503, "retryable": True,
+    }
+
+
+def test_usage_projects_only_nonnegative_integer_counters():
+    assert _extract_usage({"usage": {"input_tokens": 4, "output_tokens": -1, "thinking_tokens": True, "total_tokens": "4", "credential": "SECRET"}}) == {"input_tokens": 4}
+
+
+async def test_ask_consumes_terminal_before_reusing_persistent_process(monkeypatch, patch_which):
+    stdout = _reader([
+        {"event": "result", "result": {"status": "SUCCESS", "response": "one"}},
+        {"event": "result", "result": {"status": "SUCCESS", "response": "two"}},
+    ])
+    proc = _FakeProcess(stdout, _reader())
+    async def create(*args, **kwargs):
+        return proc
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    session = AntigravityRuntimeSession(model=None, cwd="/tmp")
+    assert (await session.ask("one")).text == "one"
+    assert not proc.kill_called
+    assert (await session.ask("two")).text == "two"
+    assert not session.invalidated
+    await session.disconnect()

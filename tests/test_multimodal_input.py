@@ -217,6 +217,7 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
+        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -229,6 +230,7 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
                 },
             )
 
+    dispatch.assert_not_awaited()
     assert response.status_code == 400
     assert response.json()["error"]["type"] == "invalid_request_error"
     assert "does not support image input" in response.json()["error"]["message"]
@@ -247,6 +249,7 @@ async def test_chat_route_rejects_historical_image_for_unsupported_provider():
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
+        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -263,15 +266,18 @@ async def test_chat_route_rejects_historical_image_for_unsupported_provider():
                 },
             )
 
+    dispatch.assert_not_awaited()
     assert response.status_code == 400
     assert "does not support image input" in response.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
-async def test_chat_route_rejects_remote_image_url_for_codex():
+@pytest.mark.parametrize("provider", ["codex", "cursor"])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+async def test_chat_route_rejects_remote_image_url_for_local_provider(provider, scheme):
     """Codex が未対応の remote URL を SDK の不透明な 500 にせず 400 にする。"""
     preset = SimpleNamespace(
-        provider="codex",
+        provider=provider,
         required_request_headers=[],
         allow_cwd_override=False,
         fixed_conversation_key=None,
@@ -280,6 +286,7 @@ async def test_chat_route_rejects_remote_image_url_for_codex():
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
+        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -287,14 +294,14 @@ async def test_chat_route_rejects_remote_image_url_for_codex():
             response = await client.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "codex-model",
+                    "model": f"{provider}-model",
                     "messages": [
                         {
                             "role": "user",
                             "content": [
                                 {
                                     "type": "image_url",
-                                    "image_url": {"url": "https://example.com/image.png"},
+                                    "image_url": {"url": f"{scheme}://example.com/image.png"},
                                 }
                             ],
                         }
@@ -302,5 +309,6 @@ async def test_chat_route_rejects_remote_image_url_for_codex():
                 },
             )
 
+    dispatch.assert_not_awaited()
     assert response.status_code == 400
     assert "base64 data URL" in response.json()["error"]["message"]

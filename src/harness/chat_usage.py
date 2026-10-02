@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .models import ChatCompletionUsage
+from .models import ChatCompletionUsage, CompletionTokenDetails
 
 
 def extract_tokens(
@@ -68,8 +68,10 @@ def build_response_usage(
     return ChatCompletionUsage(
         prompt_tokens=tokens_in if prompt_tokens is None else prompt_tokens,
         completion_tokens=tokens_out if completion_tokens is None else completion_tokens,
-        cache_read_tokens=integer("cache_read_tokens", "cache_read_input_tokens") or 0,
+        cache_read_tokens=integer("cache_read_tokens", "cache_read_input_tokens", "cached_input_tokens") or 0,
         cache_write_tokens=integer("cache_write_tokens", "cache_creation_input_tokens") or 0,
         cost_usd=cost_usd,
+        completion_tokens_details=(CompletionTokenDetails(reasoning_tokens=integer("reasoning_tokens", "reasoning_output_tokens") or 0)
+                                   if integer("reasoning_tokens", "reasoning_output_tokens") is not None else None),
     )
 

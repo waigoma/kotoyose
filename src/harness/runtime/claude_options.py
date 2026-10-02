@@ -134,4 +134,8 @@ def build_claude_options(
         thinking=_thinking(preset),
         effort=preset.effort,
         session_store=session_store,
+        output_format=(
+            {"type": "json_schema", "schema": preset.output_schema}
+            if preset.output_schema is not None else None
+        ),
     )

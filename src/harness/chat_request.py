@@ -81,6 +81,7 @@ def prepare_chat_request(
         preset.model,
         preset.required_request_headers,
         dict(headers),
+        **({"output_schema": preset.output_schema} if preset.output_schema is not None else {}),
     )
     return PreparedChatRequest(
         prompt=prompt,
