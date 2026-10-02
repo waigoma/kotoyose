@@ -14,6 +14,7 @@ import pytest
 from claude_agent_sdk import (
     AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ConversationResetMessage,
     ResultError, ResultMessage, TextBlock, ToolUseBlock, UserMessage,
+    MirrorErrorMessage, RateLimitEvent, RateLimitInfo, SystemMessage, TaskUpdatedMessage,
 )
 
 from harness.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
@@ -45,6 +46,47 @@ def runtime(*batches, error=None) -> ClaudeRuntimeSession:
     client.disconnect = AsyncMock()
     client.receive_response = receive
     return ClaudeRuntimeSession(client)
+
+
+@pytest.mark.asyncio
+async def test_observations_never_change_foreground_response_usage_or_resume_identity():
+    session = runtime([
+        SystemMessage("init", {"session_id": "session-1"}),
+        RateLimitEvent(RateLimitInfo("allowed_warning"), "uuid-1", "session-1"),
+        RateLimitEvent(RateLimitInfo("rejected"), "uuid-2", "foreign-session"),
+        MirrorErrorMessage("mirror_error", {}, error="SECRET backend error"),
+        TaskUpdatedMessage("task_updated", {"SECRET": "raw"}, "task-1", {"status": "killed"}),
+        AssistantMessage([TextBlock("foreground")], "fixture", session_id="session-1"),
+        result(session_id="session-1"),
+    ])
+    items = [item async for item in session.stream("fixture")]
+    observations = [i for i in items if isinstance(i, RuntimeEvent) and i.kind in {
+        "rate_limit", "session_store_warning", "task_updated",
+    }]
+    assert [i.kind for i in observations] == ["rate_limit", "session_store_warning", "task_updated"]
+    assert "SECRET" not in repr(observations)
+    answer = next(i for i in items if isinstance(i, RuntimeResult))
+    assert answer.text == "foreground"
+    assert answer.runtime_session_id == "session-1"
+    assert answer.usage == {"input_tokens": 8, "output_tokens": 2, "cost_usd": 0.01}
+    assert not session.invalidated
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_advisory_alone_is_not_success_or_foreground_progress():
+    client = MagicMock(query=AsyncMock(), disconnect=AsyncMock())
+
+    async def receive():
+        while True:
+            await asyncio.sleep(0.002)
+            yield RateLimitEvent(RateLimitInfo("allowed"), "uuid", "session-1")
+
+    client.receive_response = receive
+    session = ClaudeRuntimeSession(client, timeout_seconds=0.02)
+    with pytest.raises(RuntimeTurnError) as error:
+        await session.ask("fixture")
+    assert error.value.terminal_reason == "idle_timeout"
+    assert session.invalidated
 
 
 @pytest.mark.asyncio

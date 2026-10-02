@@ -14,11 +14,14 @@ from claude_agent_sdk import (
     ConversationResetMessage,
     ResultError,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
 )
+from ..logging_setup import log
+from .claude_observations import OBSERVATION_MESSAGES, claude_observation
 
 from .base import (
     RuntimeEvent,
@@ -102,6 +105,7 @@ class ClaudeRuntimeSession:
         cleanup_attempted = False
         structured_output: object | None = None
         assistant_error: str | None = None
+        observation_session_id: str | None = None
 
         def partial_result() -> RuntimeResult:
             return RuntimeResult(
@@ -127,6 +131,19 @@ class ClaudeRuntimeSession:
             async with timeout_context as timeout, contextlib.aclosing(self.receive_response()) as response:
                 await self.query(prompt)
                 async for message in response:
+                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                        initialized_id = message.data.get("session_id")
+                        if isinstance(initialized_id, str) and initialized_id:
+                            observation_session_id = initialized_id
+                    if isinstance(message, OBSERVATION_MESSAGES):
+                        observation = claude_observation(message, session_id=observation_session_id)
+                        if observation is not None:
+                            if observation.kind == "session_store_warning":
+                                log.warning("claude.session_store_mirror_error")
+                            yield observation
+                        # Advisory/foreign telemetry is not response progress and
+                        # must not keep an otherwise idle provider turn alive.
+                        continue
                     # Only provider progress refreshes the non-streaming idle
                     # timeout; waiting on a slow SSE consumer never does.
                     if enforce_timeout and self.timeout_seconds is not None:
@@ -138,6 +155,7 @@ class ClaudeRuntimeSession:
                         session_id = None
                         usage = None
                         structured_output = None
+                        observation_session_id = None
                         tool_names.clear()
                         yield RuntimeEvent(kind="session_reset", summary="Claude conversation reset")
                         continue
@@ -158,6 +176,8 @@ class ClaudeRuntimeSession:
                         turn += 1
                         if foreground and session_id is None:
                             session_id = message.session_id or None
+                        if message.session_id:
+                            observation_session_id = message.session_id
                         if message.error is not None:
                             error_kind = (
                                 message.error if message.error in _SAFE_ASSISTANT_ERRORS else "unknown"

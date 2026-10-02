@@ -15,6 +15,7 @@ import anyio
 import pytest
 from claude_agent_sdk import (
     AssistantMessage, ResultMessage, TextBlock, ThinkingBlock, ToolUseBlock,
+    MirrorErrorMessage, RateLimitEvent, RateLimitInfo, SystemMessage, TaskUpdatedMessage,
 )
 
 from harness.native_claude import (
@@ -139,6 +140,34 @@ def _result_message(*, error: bool = False, usage: dict | None = None) -> Result
         total_cost_usd=0.25 if usage else None,
         usage=usage,
     )
+
+
+@pytest.mark.asyncio
+async def test_sdk_observations_are_passive_in_native_worker(tmp_path):
+    _Client.messages = [
+        SystemMessage("init", {"session_id": "session"}),
+        RateLimitEvent(RateLimitInfo("allowed_warning"), "uuid", "session"),
+        RateLimitEvent(RateLimitInfo("rejected"), "uuid", "foreign-session"),
+        MirrorErrorMessage("mirror_error", {}, error="SECRET storage error"),
+        TaskUpdatedMessage("task_updated", {}, "task-1", {"status": "killed", "error": "SECRET"}),
+        AssistantMessage([TextBlock("hello")], "fixture", session_id="session"),
+        _result_message(usage={"input_tokens": 3, "output_tokens": 4}),
+    ]
+    progress, activity = [], []
+    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
+            _job(tmp_path, progress_event=progress.append, activity_event=activity.append),
+            asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0),
+        )
+    assert result.status == "succeeded"
+    assert result.content == b"hello"
+    assert result.usage["input_tokens"] == 3
+    assert result.stop_confirmation == "confirmed"
+    assert [event.kind for event in activity] == [
+        "rate_limit", "session_store_warning", "task_updated", "text",
+    ]
+    assert "SECRET" not in repr(progress + activity)
+    assert [event.payload["status"] for event in progress if event.kind == "rate_limit"] == ["allowed_warning"]
 
 
 @pytest.mark.asyncio

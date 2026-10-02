@@ -44,6 +44,7 @@ from .execution_contract import ResumeMode
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
 from .runtime.claude import _summarize, _truncate
+from .runtime.claude_observations import OBSERVATION_MESSAGES, claude_observation
 
 
 log = structlog.get_logger()
@@ -193,6 +194,7 @@ class NativeClaudeWorker:
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
+        observation_session_id = None
         turn = 1
         tool_names: dict[str, str] = {}
         compression = NativeCompressionObserver(job.compression_event)
@@ -242,9 +244,27 @@ class NativeClaudeWorker:
                     raise asyncio.CancelledError
                 await client.query(_query_input(job) if job.image_inputs else job.prompt)
                 async for message in client.receive_response():
+                    if isinstance(message, SystemMessage) and message.subtype == "init":
+                        initialized_id = message.data.get("session_id")
+                        if isinstance(initialized_id, str) and initialized_id:
+                            observation_session_id = initialized_id
+                    if isinstance(message, OBSERVATION_MESSAGES):
+                        observation = claude_observation(message, session_id=observation_session_id)
+                        if observation is not None:
+                            if observation.kind == "session_store_warning":
+                                log.warning("claude.session_store_mirror_error")
+                            _emit_progress(job, observation)
+                            if job.activity_event is not None:
+                                try:
+                                    job.activity_event(observation)
+                                except Exception as exc:
+                                    log.warning("native.activity_callback_failed", error_type=type(exc).__name__)
+                        continue
                     if isinstance(message, SystemMessage) and message.subtype == 'compact_boundary':
                         await compression.boundary(message.data)
                     elif isinstance(message, AssistantMessage):
+                        if message.session_id:
+                            observation_session_id = message.session_id
                         _emit_progress(job, RuntimeEvent(
                             kind="turn", summary=f"Assistant turn {turn}", payload={"turn": turn},
                         ))
