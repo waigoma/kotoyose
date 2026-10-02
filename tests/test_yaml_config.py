@@ -204,7 +204,7 @@ def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
     with patch("harness.config._config", env_config), patch(
         "harness.config._get_oauth_token", return_value="oauth-token"
     ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
-        assert build_options("any-model").env["ANTHROPIC_API_KEY"] == "oauth-token"
+        assert build_options("any-model").env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth-token"
 
 
 def test_model_preset_override(tmp_path):
@@ -385,7 +385,7 @@ def test_auth_token_from_oauth_credentials(tmp_path):
          patch("harness.config._get_oauth_token", return_value="oauth-access-token"), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("any-model")
-    assert opts.env.get("ANTHROPIC_API_KEY") == "oauth-access-token"
+    assert opts.env.get("CLAUDE_CODE_OAUTH_TOKEN") == "oauth-access-token"
 
 
 def test_auth_env_injected_even_when_bare_false(tmp_path):
