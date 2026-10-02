@@ -17,9 +17,11 @@ if TYPE_CHECKING:
     from ..config import AgentPreset, HarnessConfig, ModelPreset
 
 
-def _system_prompt(prompt_texts: list[str]) -> SystemPromptPreset:
+def _system_prompt(prompt_texts: list[str], *, snapshot: bool | None = None) -> SystemPromptPreset:
     """解決済み prompt 本文を Claude Code preset へ追記する。"""
     prompt: SystemPromptPreset = {"type": "preset", "preset": "claude_code"}
+    if snapshot is not None:
+        prompt["snapshot"] = snapshot
     if prompt_texts:
         prompt["append"] = "\n".join(prompt_texts)
     return prompt
@@ -123,11 +125,13 @@ def build_claude_options(
         permission_mode=preset.permission_mode,
         disallowed_tools=preset.deny,
         system_prompt=_system_prompt(
-            resolve_prompt_texts(config.resolve_prompt_files(preset))
+            resolve_prompt_texts(config.resolve_prompt_files(preset)),
+            snapshot=preset.system_prompt_snapshot,
         ),
         extra_args=extra,
         env=env,
         mcp_servers=resolved_mcp_servers,
+        strict_mcp_config=preset.strict_mcp_config,
         plugins=[{"type": "local", "path": path} for path in plugins],
         skills=skills,
         agents=_agents(config.resolve_agents(preset)),

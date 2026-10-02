@@ -83,3 +83,37 @@ def test_claude_output_schema_is_passed_to_installed_sdk():
         cwd_override=None, request_headers=None, env={}, session_store=None,
     )
     assert options.output_format == {"type": "json_schema", "schema": schema}
+
+
+@pytest.mark.parametrize("snapshot", [None, False, True])
+def test_explicit_oauth_migration_keeps_mcp_allowlist_and_prompt_policy(snapshot):
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+
+    preset = ModelPreset(
+        bare=False, setting_sources=[], require_isolation=True,
+        strict_mcp_config=True, system_prompt_snapshot=snapshot,
+        skills=[], tools=[], deny=["Bash(*)"],
+        mcp_servers={"approved": {"type": "http", "url": "http://127.0.0.1:9/mcp"}},
+    )
+    config = HarnessConfig(models={"isolated": preset})
+    options = build_claude_options(
+        config, preset, model_name="isolated", cwd_override=None,
+        request_headers=None, env={"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}, session_store=None,
+    )
+    options.cli_path = "/synthetic/unused-cli"
+    command = SubprocessCLITransport(prompt="fixture", options=options)._build_command()
+    assert "--strict-mcp-config" in command
+    assert "--setting-sources=" in command
+    assert "--bare" not in command
+    assert options.mcp_servers == preset.mcp_servers
+    assert options.skills == options.tools == []
+    assert options.disallowed_tools == ["Bash(*)"]
+    assert options.plugins == []
+    if snapshot is None:
+        assert "snapshot" not in options.system_prompt
+    else:
+        assert options.system_prompt["snapshot"] is snapshot
+    serialized = config.model_dump()
+    restored = HarnessConfig.model_validate(serialized).models["isolated"]
+    assert restored.strict_mcp_config
+    assert restored.system_prompt_snapshot is snapshot
