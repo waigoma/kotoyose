@@ -892,6 +892,50 @@ async def delete_agent(name: str):
     return {"status": "ok", "name": name}
 
 
+async def _mcp_probe_disconnected(request: Request) -> bool:
+    """Wait for disconnect after body parsing; immediate polling misses BaseHTTPMiddleware checkpoints."""
+    while True:
+        if (await request.receive())["type"] == "http.disconnect":
+            return True
+
+
+@router.post("/mcp-probe", summary="未保存 MCP の疎通確認")
+async def probe_mcp_draft(request: Request):
+    """設定を保存せず、明示された一件の initialize / tools/list だけを確認する。"""
+    from ..mcp_probe import MAX_CONFIG_BYTES, probe_error, run_mcp_probe
+    import asyncio
+
+    try:
+        # Require JSON (as the CRUD endpoints do); simple cross-origin form posts must
+        # not trigger configured commands using the browser's cached Basic credentials.
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise ValueError()
+        body = bytearray()
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > MAX_CONFIG_BYTES:
+                    raise ValueError()
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or set(payload) != {"server"}:
+            raise ValueError()
+    except (ValueError, UnicodeError, TimeoutError, RecursionError):
+        return {**probe_error("validation", "invalid_config", "server を含むサイズ上限以内の JSON を指定してください"), "elapsed_ms": 0}
+    return await run_mcp_probe(payload["server"], disconnected=lambda: _mcp_probe_disconnected(request))
+
+
+@router.post("/mcps/{name}/probe", summary="保存済み MCP の疎通確認")
+async def probe_saved_mcp(name: str, request: Request):
+    from ..mcp_probe import run_mcp_probe
+
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(status_code=415, detail="application/json is required")
+    definition = get_config().mcps.get(name)
+    if definition is None:
+        raise HTTPException(status_code=404, detail="MCP not found")
+    return await run_mcp_probe(definition.server, disconnected=lambda: _mcp_probe_disconnected(request))
+
+
 @router.post("/mcps/{name}", summary="個別 MCP 追加")
 async def create_mcp(name: str, definition: McpDefinition):
     return await _save_resource("mcps", name, definition, False)
