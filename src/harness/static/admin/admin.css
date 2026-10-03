@@ -512,6 +512,14 @@ body{
 /* ── Textarea ────────────────────────────────────────── */
 textarea.field-input{resize:vertical;min-height:100px;line-height:1.6;overflow:hidden}
 textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}
+.mcp-probe-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.mcp-probe-actions .btn:disabled{opacity:.6;cursor:wait}
+.mcp-probe-result{margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;color:var(--text-md);overflow-wrap:anywhere}
+.mcp-probe-result.is-success{border-color:var(--green);color:var(--green-hi)}
+.mcp-probe-result.is-notice{border-color:var(--amber)}
+.mcp-probe-result.is-error{border-color:var(--red);color:var(--red-hi)}
+.mcp-probe-meta{margin-top:5px;color:var(--text-lo);font-size:12px;white-space:pre-wrap}
+.mcp-probe-tools{max-height:240px;overflow-y:auto;margin-top:8px;padding-left:24px;font-family:'Fira Code',monospace;color:var(--text-md);font-size:12px}
 
 /* ── Status bar ──────────────────────────────────────── */
 .statusbar{

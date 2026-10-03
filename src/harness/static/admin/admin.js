@@ -11,6 +11,7 @@ let agentModelModes={};
 let agentModeCaller=null;
 let sessionViewState=null;
 let navigationGeneration=0;
+let mcpProbeState=null;
 let browserMode='file',browserCurrent=null;
 let modelDiscoveryGeneration=0;
 let antigravityDiagnosticsGeneration=0;
@@ -334,6 +335,7 @@ function restoreViewState(state,mode){
 }
 
 function selectItem(type,id,historyMode){
+  invalidateMcpProbe(true);
   navigationGeneration++;
   stopObsPoll();
   closeDrawer(false);sessionViewState=null;
@@ -355,6 +357,7 @@ function selectItem(type,id,historyMode){
 }
 
 function renderSettingsForm(){
+  invalidateMcpProbe(true);
   const panel=document.getElementById('panel');
   const header=document.createElement('div');header.className='panel-header';
   const title=document.createElement('div');title.className='panel-title';title.textContent='Settings';header.appendChild(title);
@@ -442,6 +445,7 @@ function handleResourceClone(type){
 }
 
 function renderResourceForm(type,id,resource,isNew){
+  invalidateMcpProbe(true);
   promptContentRequestToken+=1;
   promptContentSaveRequestToken+=1;
   promptContentStale=type==='prompt_file'&&!isNew;
@@ -484,7 +488,7 @@ function renderResourceForm(type,id,resource,isNew){
     const tb=mkBlock(false);tb.appendChild(mkLabel('TOOLS (JSON)'));const tools=document.createElement('textarea');tools.className='field-input';tools.id='resource-agent-tools';tools.value=JSON.stringify(data.tools===undefined?null:data.tools,null,2);tools.addEventListener('input',function(){autoResizeTextarea(tools);markDirty();});tb.appendChild(tools);tb.appendChild(mkHelp('null なら親の tool 構成を継承します。["Read","Grep"] のように列挙すると絞り込めます。'));grid.appendChild(tb);
     const mb=mkBlock(false);mb.appendChild(mkLabel('MODEL'));const model=document.createElement('select');model.className='field-input';model.id='resource-agent-model';[['inherit','inherit (親と同じ)'],['haiku','haiku'],['sonnet','sonnet'],['opus','opus']].forEach(function(option){const el=document.createElement('option');el.value=option[0];el.textContent=option[1];model.appendChild(el);});model.value=data.model||'inherit';model.addEventListener('change',markDirty);mb.appendChild(model);grid.appendChild(mb);
   }else if(type==='mcp'){
-    const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);grid.appendChild(b);
+    const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){invalidateMcpProbe(false);resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);b.appendChild(mkMcpProbeControls(editor));grid.appendChild(b);
   }else if(type==='runtime_model'){
     runtimeModelTargets={listId:'runtime-model-options',statusId:'runtime-model-source',providerId:'resource-runtime-provider',inputId:'resource-runtime-model',pickId:'runtime-model-mode-pick',manualId:'runtime-model-mode-manual',codexBaseUrlId:'resource-runtime-mp-base-url',codexApiKeyEnvId:'resource-runtime-mp-env-key',claudeBaseUrlId:'resource-runtime-anthropic-base-url',claudeApiKeyEnvId:'resource-runtime-auth-token-env'};
     grid.appendChild(mkSection('Provider & Model'));
@@ -712,6 +716,7 @@ function collectNativeSettings(){
 }
 
 function renderForm(type,id,p,isNew){
+  invalidateMcpProbe(true);
   deny=(p.deny||[]).slice();
   cursorModelParamsState={};
   Object.entries(((p.cursor||{}).model_params)||{}).forEach(function(entry){cursorModelParamsState[entry[0]]=String(entry[1]);});
@@ -1348,6 +1353,101 @@ function resizeMcpServerEditor(el){
   const contentHeight=el.scrollHeight+2;
   el.style.height=Math.max(minHeight,Math.min(contentHeight,maxHeight))+'px';
   el.style.overflowY=contentHeight>maxHeight?'auto':'hidden';
+}
+
+// Probe は表示中の draft 専用。編集・再描画・移動後の遅延応答は反映しない。
+function invalidateMcpProbe(dispose){
+  const state=mcpProbeState;
+  if(!state)return;
+  state.requestToken+=1;
+  clearTimeout(state.timer);state.timer=null;
+  if(state.controller)state.controller.abort();
+  state.controller=null;state.pending=false;
+  state.probe.disabled=false;state.probe.textContent='疎通確認';
+  state.cancel.classList.add('hidden');
+  state.result.textContent='';state.result.className='mcp-probe-result hidden';
+  state.result.setAttribute('aria-busy','false');
+  if(dispose)mcpProbeState=null;
+}
+
+function mkMcpProbeControls(editor){
+  const block=document.createElement('div');block.className='mcp-probe';
+  const help=mkHelp('現在の JSON（未保存の変更を含む）で stdio / SSE / HTTP の initialize と tools/list のみを確認します。設定の保存・LLM 呼び出し・ツール実行は行いません。stdio は「疎通確認」を押すと設定したコマンドを AHS ホスト上で起動します。');
+  help.id='mcp-probe-help';block.appendChild(help);
+  const actions=document.createElement('div');actions.className='mcp-probe-actions';
+  const probe=document.createElement('button');probe.type='button';probe.id='mcp-probe-btn';probe.className='btn btn-cancel';probe.textContent='疎通確認';probe.setAttribute('aria-describedby',help.id);probe.addEventListener('click',handleMcpProbe);actions.appendChild(probe);
+  const cancel=document.createElement('button');cancel.type='button';cancel.id='mcp-probe-cancel';cancel.className='btn btn-cancel hidden';cancel.textContent='疎通確認を中止';cancel.addEventListener('click',cancelMcpProbe);actions.appendChild(cancel);block.appendChild(actions);
+  const result=document.createElement('div');result.id='mcp-probe-result';result.className='mcp-probe-result hidden';result.setAttribute('role','status');result.setAttribute('aria-live','polite');result.setAttribute('aria-atomic','true');block.appendChild(result);
+  mcpProbeState={editor:editor,probe:probe,cancel:cancel,result:result,requestToken:0,pending:false,controller:null,timer:null};
+  return block;
+}
+
+function showMcpProbeMessage(state,message,status){
+  state.result.className='mcp-probe-result'+(status?' is-'+status:'');
+  state.result.textContent=message;
+}
+
+function cancelMcpProbe(){
+  const state=mcpProbeState;
+  if(!state||!state.pending)return;
+  invalidateMcpProbe(false);
+  showMcpProbeMessage(state,'疎通確認を中止しました。入力内容は保持されています。サーバー側の終了処理には少し時間がかかる場合があります。');
+}
+
+function renderMcpProbeResult(state,result){
+  const labels={ok:'接続成功',no_tools:'接続成功：公開ツールは 0 件です',tools_unsupported:'接続成功：tools capability は未対応です',error:'疎通確認に失敗しました'};
+  if(!result||!Object.prototype.hasOwnProperty.call(labels,result.status)){
+    showMcpProbeMessage(state,'疎通確認の応答を確認できませんでした。再度お試しください。','error');return;
+  }
+  showMcpProbeMessage(state,labels[result.status],result.status==='error'?'error':result.status==='ok'?'success':'notice');
+  const stages={validation:'設定の検証',connect:'接続',initialize:'initialize',tools_list:'tools/list',cleanup:'終了処理'};
+  const details=[];
+  if(stages[result.stage])details.push('段階: '+stages[result.stage]);
+  if(Number.isFinite(result.elapsed_ms)&&result.elapsed_ms>=0)details.push('所要時間: '+(result.elapsed_ms/1000).toFixed(2)+' 秒');
+  if(result.status==='tools_unsupported')details.push('ツール数: 未対応');
+  else if(Number.isInteger(result.tool_count)&&result.tool_count>=0)details.push('ツール数: '+result.tool_count);
+  if(details.length){const meta=document.createElement('div');meta.className='mcp-probe-meta';meta.textContent=details.join(' / ');state.result.appendChild(meta);}
+  if(typeof result.message==='string'&&result.message){const message=document.createElement('div');message.className='mcp-probe-meta';message.textContent=result.message;state.result.appendChild(message);}
+  if(Array.isArray(result.tools)&&result.tools.length){
+    const list=document.createElement('ul');list.className='mcp-probe-tools';
+    result.tools.forEach(function(tool){if(tool&&typeof tool.name==='string'){const item=document.createElement('li');item.textContent=tool.name;list.appendChild(item);}});
+    state.result.appendChild(list);
+  }
+}
+
+async function handleMcpProbe(){
+  const state=mcpProbeState;
+  if(!state||state.pending||!cur||cur.type!=='mcp'||document.getElementById('resource-server')!==state.editor)return;
+  invalidateMcpProbe(false);
+  const draft=state.editor.value;
+  let server;
+  try{
+    server=JSON.parse(draft);
+    if(!server||typeof server!=='object'||Array.isArray(server))throw new Error('object required');
+  }catch(e){showMcpProbeMessage(state,'MCP SERVER は有効な JSON object で入力してください。','error');return;}
+  const requestToken=state.requestToken,navigation=navigationGeneration;
+  const isCurrent=function(){return mcpProbeState===state&&requestToken===state.requestToken&&navigation===navigationGeneration&&document.getElementById('resource-server')===state.editor&&state.editor.value===draft;};
+  state.pending=true;state.controller=new AbortController();
+  state.probe.disabled=true;state.probe.textContent='疎通確認中…';state.cancel.classList.remove('hidden');
+  showMcpProbeMessage(state,'接続・initialize・tools/list を確認しています（最大 20 秒）…');state.result.setAttribute('aria-busy','true');
+  state.timer=setTimeout(function(){
+    if(!isCurrent())return;
+    invalidateMcpProbe(false);
+    showMcpProbeMessage(state,'疎通確認は 20 秒でタイムアウトしました。接続先と設定を確認してください。','error');
+  },20000);
+  try{
+    const result=await api('/admin/mcp-probe',{method:'POST',body:JSON.stringify({server:server}),signal:state.controller.signal});
+    if(isCurrent())renderMcpProbeResult(state,result);
+  }catch(e){
+    if(!isCurrent())return;
+    // validation / transport errors may include sensitive input; do not echo them.
+    showMcpProbeMessage(state,e.status===400||e.status===422?'MCP 設定を検証できませんでした。JSON の接続設定を確認してください。':e.status===401||e.status===403?'疎通確認の認証に失敗しました。管理画面の認証を確認してください。':'疎通確認に失敗しました。接続先・設定・管理サーバーの状態を確認してください。','error');
+  }finally{
+    if(isCurrent()){
+      clearTimeout(state.timer);state.timer=null;state.controller=null;state.pending=false;
+      state.probe.disabled=false;state.probe.textContent='疎通確認';state.cancel.classList.add('hidden');state.result.setAttribute('aria-busy','false');
+    }
+  }
 }
 
 // thinking=enabled のときのみ THINKING BUDGET TOKENS ブロックを表示する
@@ -2158,6 +2258,7 @@ function handleCancel(){
 
 async function handleReload(){
   if(!confirmDiscardChanges())return;
+  invalidateMcpProbe(false);
   try{
     await api('/admin/reload',{method:'POST'});
     document.getElementById('last-reload').textContent='\u25CF 最終 reload: '+new Date().toLocaleString('ja-JP');
@@ -2662,6 +2763,7 @@ async function handleDeleteSession(key,sessionId,provider){
 }
 
 async function openSessionView(key,sessionId,provider,historyMode){
+  invalidateMcpProbe(true);
   const generation=++navigationGeneration;
   stopObsPoll();
   try{
@@ -2721,6 +2823,7 @@ async function openSessionView(key,sessionId,provider,historyMode){
 }
 
 function showObs(view,historyMode){
+  invalidateMcpProbe(true);
   navigationGeneration++;
   stopObsPoll();
   closeDrawer(false);sessionViewState=null;
@@ -2810,8 +2913,10 @@ window.addEventListener('beforeunload',function(e){
 });
 
 window.addEventListener('popstate',function(){
+  invalidateMcpProbe(false);
   if(!confirmDiscardChanges()){writeViewUrl('push');return;}
   restoreViewState(parseViewState(location.search),'none');
 });
+window.addEventListener('pagehide',function(){invalidateMcpProbe(false);});
 loadConfig().then(function(){if(cfg)restoreViewState(parseViewState(location.search),'replace');});
 })();

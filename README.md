@@ -327,6 +327,7 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 機能:
 - モデル一覧の確認・追加・編集・削除
 - デフォルト設定の変更
+- [MCP の疎通確認](docs/features/admin-mcp-connection-probe.md)（未保存の JSON に対して接続・初期化・ツール一覧を確認）
 - config.yml の即時リロード
 - Settings 画面からの Cursor SDK / Claude provider credentials 管理
 
