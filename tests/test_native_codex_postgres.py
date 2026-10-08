@@ -19,6 +19,8 @@ from harness.local_worker import DockerLocalWorker
 from harness.native_codex import NativeCodexWorker
 from tests.test_execution_agent import _resources
 from tests.test_native_codex import provider
+from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
+from tests.codex_fake_api import fake_api
 
 
 DATABASE_URL = os.environ.get("HARNESS_NATIVE_CODEX_TEST_DATABASE_URL")
@@ -40,7 +42,8 @@ async def codex_service(tmp_path, monkeypatch, provider):
             "max_seconds": 30, "max_memory_bytes": 128*1024*1024, "max_pids": 32, "max_cpus": 1, "max_concurrent": 2}},
         runtime_profiles={"profile-agent": NativeRuntimeProfile(provider="codex", model="gpt-6-luna",
             cli_binary=provider.launcher_path, credential_mode="environment", credential_env="FIXTURE_CODEX_TOKEN",
-            credential_name="OPENAI_API_KEY")}, agent_sandbox_profiles={"automatic": "profile-agent"})
+            credential_name="OPENAI_API_KEY", codex_rootfs=provider.fixture_rootfs[0],
+            codex_rootfs_digest=provider.fixture_rootfs[1])}, agent_sandbox_profiles={"automatic": "profile-agent"})
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=8, command_timeout=10)
     assert (await pool.fetchval("SELECT current_database()")).startswith("ahs_execution_test_codex_")
     await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
@@ -97,6 +100,24 @@ async def test_concurrent_submission_admits_once_and_executes_real_sandbox_tool(
     assert "fake-provider-secret" not in str(attempt)
 
 
+@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+async def test_actual_cli_fake_api_executes_journaled_real_docker_tool(codex_service, monkeypatch):
+    service, policy, request, workspace = codex_service
+    monkeypatch.setattr(service.config.runtime_profiles["profile-agent"], "cli_binary",
+                        Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+    async with fake_api(monkeypatch, tool=True) as calls:
+        attempt_id = await service.dispatch("caller-a", policy, request)
+        attempt = await terminal(service, attempt_id)
+    assert (attempt["status"], attempt["stop_confirmation"]) == ("succeeded", "confirmed"), attempt
+    assert (workspace / "marker").read_text() == "ok"
+    assert len(calls) == 2
+    assert all([tool["name"] for tool in body["tools"]] == ["sandbox_exec"] for _, body in calls)
+    operations = await service.store.operations(attempt_id)
+    assert sum(item["kind"] == "sandbox_command" for item in operations) == 1
+    assert all(item["state"] == "confirmed" for item in operations)
+    assert "fake-provider-secret" not in str(attempt) and "fake-provider-secret" not in str(operations)
+
+
 async def test_profile_drift_and_host_requirement_fail_without_fallback(codex_service, monkeypatch):
     service, policy, request, workspace = codex_service
     bad = request.model_copy(update={"requirements": request.requirements.model_copy(update={"isolation": "native"})})
@@ -129,6 +150,25 @@ async def test_removed_codex_alias_mapping_fences_an_already_resolved_snapshot(c
     snapshot = await service.admission.resolve("caller-a", policy, request)
     monkeypatch.setattr(service.config, "agent_sandbox_profiles", {})
     with pytest.raises(ExecutionError, match="alias changed"):
+        await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
+    assert not (workspace / "marker").exists()
+
+
+async def test_codex_binary_content_change_fences_a_resolved_snapshot(codex_service):
+    service, policy, request, workspace = codex_service
+    snapshot = await service.admission.resolve("caller-a", policy, request)
+    binary = service.config.runtime_profiles["profile-agent"].cli_binary
+    binary.write_text(binary.read_text() + "\n# changed fixture CLI after admission\n")
+    with pytest.raises(ExecutionError, match="binary changed"):
+        await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
+    assert not (workspace / "marker").exists()
+
+
+async def test_codex_rootfs_pin_change_fences_a_resolved_snapshot(codex_service, monkeypatch):
+    service, policy, request, workspace = codex_service
+    snapshot = await service.admission.resolve("caller-a", policy, request)
+    monkeypatch.setattr(service.config.runtime_profiles["profile-agent"], "codex_rootfs_digest", "0" * 64)
+    with pytest.raises(ExecutionError, match="rootfs changed"):
         await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
     assert not (workspace / "marker").exists()
 

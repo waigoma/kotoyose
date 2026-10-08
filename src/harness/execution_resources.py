@@ -370,6 +370,8 @@ class NativeRuntimeProfile(ContractModel):
 
     backend: Literal["native"] = "native"
     provider: Literal["claude", "codex"]
+    codex_rootfs: Path | None = None
+    codex_rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path

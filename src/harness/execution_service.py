@@ -181,7 +181,13 @@ class ExecutionService:
             try:
                 resolved = resolve_runtime_profile(profile)
                 if resolved.backend == "native":
-                    build_jail_command(resolved.cli_binary, [], **({"provider": "codex"} if getattr(resolved, "provider", "claude") == "codex" else {}))
+                    if getattr(resolved, "provider", "claude") == "codex":
+                        from .provider_jail import _trusted_binary
+                        from .codex_rootfs import validate_rootfs
+                        _trusted_binary(str(resolved.cli_binary))
+                        validate_rootfs(resolved.codex_rootfs, resolved.codex_rootfs_digest)
+                    else:
+                        build_jail_command(resolved.cli_binary, [])
             except ValueError as exc:
                 if profile.backend == "native":
                     raise

@@ -13,6 +13,9 @@ import sys
 from .native_claude import NativeAgentJob, NativeAgentResult, _extract_json_object, _valid_argv, _valid_cwd
 from .process_identity import capture_process_identity, stop_identified_process
 from .provider_jail import provider_environment
+from .codex_egress import CodexEgress
+from .codex_rootfs import validate_rootfs
+from .codex_model_policy import model_catalog
 from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
@@ -27,10 +30,19 @@ _EXEC_SCHEMA = {
     "properties": {"argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                    "cwd": {"type": "string"}},
 }
-# Provider の built-in tools は repo や credential を扱わない。実操作は AHS tool のみ。
+# tool set は固定 catalog・環境なし・egress schema で検査し、実操作を AHS に限定する。
 _CONFIG = {
-    "features.shell_tool": False, "features.apply_patch_freeform": False,
+    "features.shell_tool": False,
+    "features.code_mode_host": False, "features.goals": False, "features.sleep_tool": False,
+    "features.view_image": False, "features.unified_exec": False,
     "features.multi_agent": False, "features.apps": False, "web_search": "disabled",
+    "tools.update_plan.enabled": False, "tools.experimental_request_user_input.enabled": False,
+    "model_provider": "ahs_native",
+    "model_providers.ahs_native": {
+        "name": "AHS restricted OpenAI", "base_url": "http://127.0.0.1:18080/v1",
+        "env_key": "OPENAI_API_KEY", "wire_api": "responses", "requires_openai_auth": False,
+        "supports_websockets": False, "supports_standalone_web_search": False,
+    },
 }
 
 
@@ -109,6 +121,7 @@ class NativeCodexWorker:
         content = b""
         messages = {}
         process = identity = stderr = operation = cancellation = None
+        egress = None
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         try:
@@ -127,12 +140,27 @@ class NativeCodexWorker:
                     or job.timeout_seconds <= 0):
                 raise ValueError("invalid_job")
             environment = provider_environment({"OPENAI_API_KEY": job.credential_value}, provider="codex")
+            rootfs = validate_rootfs(job.codex_rootfs, job.codex_rootfs_digest)
+            egress = CodexEgress(job.timeout_seconds, max(1048576, job.output_limit_bytes * 8),
+                                 job.model, job.credential_value,
+                                 _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None)
+            socket_path = await egress.start()
+            catalog = Path(egress.directory.name) / "models.json"
+            catalog.write_text(json.dumps(model_catalog(job.model)))
+            catalog.chmod(0o600)
             environment["AHS_NATIVE_CODEX_BINARY"] = str(job.cli_binary)
+            environment["AHS_NATIVE_CODEX_ROOTFS"] = str(rootfs)
+            environment["AHS_NATIVE_CODEX_ROOTFS_DIGEST"] = job.codex_rootfs_digest
+            environment["AHS_NATIVE_CODEX_EGRESS_SOCKET"] = str(socket_path)
+            environment["AHS_NATIVE_CODEX_MODEL_CATALOG"] = str(catalog)
             # launcher の execve で HOME/CODEX_HOME と loader を含む全 host 環境を破棄する。
             if cancel.is_set():
                 return NativeAgentResult("cancelled", "cancelled", b"", "confirmed", usage)
             process = await asyncio.create_subprocess_exec(
                 str(self.launcher_path), "app-server", "--listen", "stdio://",
+                "--config", 'model_catalog_json="/runtime/models.json"',
+                *(argument for key, value in _CONFIG.items() if isinstance(value, bool)
+                  for argument in ("--config", f"{key}={json.dumps(value)}")),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env=environment, limit=job.output_limit_bytes + _PROTOCOL_OVERHEAD,
             )
@@ -188,6 +216,8 @@ class NativeCodexWorker:
                     confirmation = "unconfirmed"
             if pending:
                 confirmation = "unconfirmed"
+            if egress is not None and await egress.close(job.grace_seconds) != "confirmed":
+                confirmation = "unconfirmed"
         if not content and messages:
             content = "\n".join(messages.values()).replace(job.credential_value, "[redacted]").encode()[:job.output_limit_bytes]
         if cancel.is_set() and status == "succeeded":
@@ -202,18 +232,22 @@ class NativeCodexWorker:
         await rpc.send({"method": "initialized"})
         thread = await rpc.request("thread/start", {
             "model": job.model, "cwd": "/tmp", "ephemeral": True, "sandbox": "read-only",
+            "modelProvider": "ahs_native", "environments": [],
             "approvalPolicy": "never", "developerInstructions": job.instructions,
             "config": _CONFIG, "dynamicTools": ([{
                 "type": "function", "name": "sandbox_exec", "description": "Execute in the admitted AHS workspace.",
                 "inputSchema": _EXEC_SCHEMA,
             }] if _TOOL_REF in job.tool_refs else []),
         })
+        if thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native":
+            raise ValueError("provider_error")
         thread_id = thread["thread"]["id"]
         turn = await rpc.request("turn/start", {"threadId": thread_id,
                                               "input": [{"type": "text", "text": job.prompt}]})
         turn_id = turn["turn"]["id"]
         assistant_items = set()
         tool_calls = {}
+        semantic_calls = {}
         response_body = _AssistantResponse()
         tool_bytes = 0
         while True:
@@ -223,6 +257,11 @@ class NativeCodexWorker:
                 call_id = message["id"]
                 if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
                     raise ValueError("invalid_protocol")
+                if (isinstance(params.get("threadId"), str) and params.get("threadId") != thread_id
+                        or isinstance(params.get("turnId"), str) and params.get("turnId") != turn_id):
+                    await rpc.send({"id": call_id, "result": {
+                        "contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}})
+                    continue
                 fingerprint = json.dumps({"method": method, "params": params}, sort_keys=True, separators=(",", ":"))
                 if call_id in tool_calls:
                     previous, cached = tool_calls[call_id]
@@ -231,13 +270,26 @@ class NativeCodexWorker:
                     await rpc.send({"id": call_id, "result": cached})
                     continue
                 response = {"contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}
+                admitted = False
+                in_scope = params.get("threadId") == thread_id and params.get("turnId") == turn_id
+                call = params.get("callId")
+                semantic_key = (thread_id, turn_id, call) if isinstance(call, str) and call else None
+                if in_scope and semantic_key in semantic_calls:
+                    previous, cached = semantic_calls[semantic_key]
+                    if previous != fingerprint:
+                        raise ValueError("invalid_protocol")
+                    tool_calls[call_id] = (fingerprint, cached)
+                    await rpc.send({"id": call_id, "result": cached})
+                    continue
                 if (method == "item/tool/call" and params.get("threadId") == thread_id
                         and params.get("turnId") == turn_id and params.get("tool") == "sandbox_exec"
+                        and params.get("namespace") is None and semantic_key is not None
                         and _TOOL_REF in job.tool_refs and not cancel.is_set()):
                     arguments = params.get("arguments")
                     if (isinstance(arguments, dict) and set(arguments) == {"argv", "cwd"}
                             and _valid_argv(arguments["argv"]) and _valid_cwd(arguments["cwd"])):
-                        if len(assistant_items) + len(tool_calls) >= job.max_turns:
+                        admitted = True
+                        if len(assistant_items) + len(semantic_calls) >= job.max_turns:
                             raise ValueError("turn_limit_exceeded")
                         result = await execute_tool(tuple(arguments["argv"]), arguments["cwd"])
                         if result.stop_confirmation != "confirmed":
@@ -257,7 +309,11 @@ class NativeCodexWorker:
                     await rpc.send({"id": message["id"], "error": {"code": -32601, "message": "tool_denied"}})
                     raise ValueError("tool_denied")
                 tool_calls[call_id] = (fingerprint, response)
+                if in_scope and semantic_key is not None:
+                    semantic_calls[semantic_key] = (fingerprint, response)
                 await rpc.send({"id": call_id, "result": response})
+                if not admitted:
+                    raise ValueError("tool_denied")
                 continue
             if (params.get("threadId") != thread_id
                     or params.get("turnId", params.get("turn", {}).get("id")) != turn_id):
@@ -266,7 +322,7 @@ class NativeCodexWorker:
                 item = params.get("item", {})
                 if item.get("type") == "agentMessage":
                     assistant_items.add(item["id"])
-                    if len(assistant_items) + len(tool_calls) > job.max_turns:
+                    if len(assistant_items) + len(semantic_calls) > job.max_turns:
                         raise ValueError("turn_limit_exceeded")
                     if method == "item/completed":
                         value = item.get("text", "")

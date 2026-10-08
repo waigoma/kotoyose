@@ -6,6 +6,8 @@ import json
 import shutil
 from pathlib import Path
 import subprocess
+import os
+import select
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -16,18 +18,29 @@ from harness.execution_resources import NativeRuntimeProfile, NativeExecutionCon
 from harness.native_codex import NativeCodexWorker
 from harness.provider_jail import provider_environment, build_jail_command
 from tests.test_native_claude import _job
+from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
+
+_fixture_rootfs = None
 
 
 @pytest.fixture
-def provider(tmp_path):
+def provider(tmp_path, codex_rootfs):
+    global _fixture_rootfs
+    _fixture_rootfs = codex_rootfs
     # 真の process / pipe を使い、固定 protocol transcript を provider として再生する。
     launcher = tmp_path / "fake-provider"
     launcher.write_text('''#!/usr/bin/python3
 import json,sys,time
 def emit(value):
+ if value.get('method')=='item/tool/call':value['params'].setdefault('callId',str(value['id']))
+ if value.get('method')=='item/tool/call' and mode=='missing-callid':value['params'].pop('callId')
+ if value.get('method')=='item/tool/call' and mode=='namespace':value['params']['namespace']='unadmitted'
+ if value.get('method')=='item/tool/call' and mode=='unknown-tool':value['params']['tool']='view_image'
  print(json.dumps(value),flush=True)
 def notify(method,params):
  emit({'method':method,'params':params})
+if '--version' in sys.argv:
+ print('codex-cli 0.160.0');sys.exit(0)
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{'userAgent':'fake'}})
@@ -35,7 +48,8 @@ for line in sys.stdin:
   mode=p['developerInstructions']
   assert p['sandbox']=='read-only' and p['ephemeral'] and p['approvalPolicy']=='never'
   assert p['config']['features.shell_tool'] is False
-  emit({'id':m['id'],'result':{'thread':{'id':'thread'}}})
+  assert p['environments']==[] and p['modelProvider']=='ahs_native'
+  emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native'}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   if mode=='hang':time.sleep(60)
@@ -46,11 +60,15 @@ for line in sys.stdin:
    emit({'id':'call','method':'item/tool/call','params':p})
    if mode=='tool-mutated':p['arguments']['argv']=['false']
    emit({'id':'call','method':'item/commandExecution/requestApproval' if mode=='tool-method' else 'item/tool/call','params':p})
-  elif mode in ['tool-loop','tool-replay']:
-   for n in range(3):emit({'id':'call' if mode=='tool-replay' else str(n),'method':'item/tool/call','params':{'threadId':'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['true'],'cwd':'.'}}})
+  elif mode in ['tool-loop','tool-replay','semantic-replay','semantic-rpc-mutated']:
+   for n in range(3):
+    rpc='call' if mode=='tool-replay' else (str(min(n,1)) if mode=='semantic-rpc-mutated' else str(n))
+    p={'threadId':'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['true'],'cwd':'.'}}
+    if mode.startswith('semantic'):p['callId']='same' if n<2 or mode=='semantic-replay' else 'changed'
+    emit({'id':rpc,'method':'item/tool/call','params':p})
    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
    notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
-  elif mode in ['tool','foreign','bad-cwd','tool-unconfirmed']:
+  elif mode in ['tool','foreign','bad-cwd','tool-unconfirmed','namespace','unknown-tool','missing-callid']:
    emit({'id':'call','method':'item/tool/call','params':{'threadId':'foreign' if mode=='foreign' else 'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['sh','-c','test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /home/user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'],'cwd':'../outside' if mode=='bad-cwd' else '.'}}})
   else:
    count=4 if mode=='turns' else 1
@@ -63,15 +81,22 @@ for line in sys.stdin:
   notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
 ''')
     launcher.chmod(0o700)
-    return NativeCodexWorker(launcher)
+    worker = NativeCodexWorker(launcher)
+    worker.fixture_rootfs = codex_rootfs
+    return worker
 
 
 def job(tmp_path, mode="answer", **values):
+    if _fixture_rootfs is not None:
+        values.setdefault("codex_rootfs", _fixture_rootfs[0])
+        values.setdefault("codex_rootfs_digest", _fixture_rootfs[1])
     return _job(tmp_path, **{"model": "gpt-6-luna", "credential_name": "OPENAI_API_KEY", "instructions": mode,
                             "cli_binary": Path("/usr/bin/sh"), **values})
 
 
 async def run(provider, tmp_path, mode="answer", **values):
+    values.setdefault("codex_rootfs", provider.fixture_rootfs[0])
+    values.setdefault("codex_rootfs_digest", provider.fixture_rootfs[1])
     callback = AsyncMock(return_value=WorkerResult("succeeded", 0, b"ok", b"", "confirmed", "done"))
     result = await provider.execute(job(tmp_path, mode, **values), asyncio.Event(), callback,
                                     on_process_started=AsyncMock())
@@ -102,9 +127,63 @@ async def test_real_codex_launcher_protocol_roundtrip(provider, tmp_path):
     callback.assert_awaited_once()
 
 
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
+async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path):
+    from harness.process_identity import _pidfd_backend
+    open_pidfd, _ = _pidfd_backend()
+    assert callable(open_pidfd)
+    text = provider.launcher_path.read_text().replace("import json,sys,time", "import json,sys,time,os")
+    text = text.replace("if mode=='hang':time.sleep(60)", """if mode=='hang':
+   if os.fork()==0:time.sleep(60);sys.exit(0)
+   emit({'id':'call','method':'item/tool/call','params':{'threadId':'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['true'],'cwd':'.'}}})
+   time.sleep(60)""")
+    provider.launcher_path.write_text(text)
+    compile(text, str(provider.launcher_path), "exec")
+    cancel = asyncio.Event()
+    descriptors = []
+    outer = None
+
+    async def started(pid):
+        nonlocal outer
+        outer = pid
+
+    def descendants(pid):
+        descriptors.append(open_pidfd(pid, 0))
+        for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+            descendants(int(child))
+
+    async def tool(argv, cwd):
+        descendants(outer)
+        cancel.set()
+        return WorkerResult("cancelled", None, b"", b"", "confirmed", "cancelled")
+
+    try:
+        result = await NativeCodexWorker().execute(job(tmp_path, "hang", cli_binary=provider.launcher_path,
+            tool_refs=("builtin:sandbox-exec@1",)), cancel, tool, on_process_started=started)
+        assert (result.status, result.stop_confirmation) == ("cancelled", "confirmed"), result
+        assert len(descriptors) >= 4
+        assert set(select.select(descriptors, [], [], 1)[0]) == set(descriptors)
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
 async def test_failed_output_is_retained_as_evidence(provider, tmp_path):
     result, _ = await run(provider, tmp_path, "failed")
     assert result.status == "failed" and result.content == b"answer"
+
+
+@pytest.mark.parametrize("mode", ["answer", "failed"])
+async def test_provider_secret_is_redacted_from_success_and_failure_evidence(provider, tmp_path, mode):
+    text = provider.launcher_path.read_text().replace("import json,sys,time", "import json,sys,time,os")
+    text = text.replace("else 'answer'", "else os.environ['OPENAI_API_KEY']")
+    text = text.replace("for line in sys.stdin:", "print(os.environ['OPENAI_API_KEY'],file=sys.stderr,flush=True)\nfor line in sys.stdin:")
+    provider.launcher_path.write_text(text)
+    activity, progress = Mock(), Mock()
+    result, _ = await run(provider, tmp_path, mode, activity_event=activity, progress_event=progress)
+    assert result.content == b"[redacted]"
+    assert "dummy-secret" not in str(result) and "dummy-secret" not in str(activity.mock_calls)
+    assert "dummy-secret" not in str(progress.mock_calls)
 
 
 async def test_commentary_only_is_evidence_and_cannot_succeed(provider, tmp_path):
@@ -124,6 +203,25 @@ async def test_duplicate_tool_rpc_does_not_repeat_an_effect(provider, tmp_path):
     assert callback.await_count == 1
 
 
+async def test_semantic_call_replay_with_another_rpc_id_does_not_repeat_effect(provider, tmp_path):
+    result, callback = await run(provider, tmp_path, "semantic-replay", tool_refs=("builtin:sandbox-exec@1",))
+    assert result.status == "succeeded"
+    assert callback.await_count == 1
+
+
+async def test_cached_semantic_retry_also_pins_its_rpc_id(provider, tmp_path):
+    result, callback = await run(provider, tmp_path, "semantic-rpc-mutated", tool_refs=("builtin:sandbox-exec@1",))
+    assert (result.status, result.reason) == ("failed", "invalid_protocol")
+    assert callback.await_count == 1
+
+
+@pytest.mark.parametrize("mode", ["wrong-model", "wrong-provider"])
+async def test_resolved_model_and_provider_must_match_before_turn(provider, tmp_path, mode):
+    result, callback = await run(provider, tmp_path, mode)
+    assert (result.status, result.reason) == ("failed", "provider_error")
+    callback.assert_not_awaited()
+
+
 @pytest.mark.parametrize("mode", ["tool-method", "tool-mutated"])
 async def test_changed_rpc_method_or_arguments_cannot_reuse_cached_success(provider, tmp_path, mode):
     result, callback = await run(provider, tmp_path, mode, tool_refs=("builtin:sandbox-exec@1",))
@@ -131,12 +229,13 @@ async def test_changed_rpc_method_or_arguments_cannot_reuse_cached_success(provi
     assert callback.await_count == 1
 
 
-@pytest.mark.parametrize("mode", ["foreign", "bad-cwd", "tool"])
+@pytest.mark.parametrize("mode", ["foreign", "bad-cwd", "tool", "namespace", "unknown-tool", "missing-callid"])
 async def test_unscoped_tool_is_denied_before_any_operation(provider, tmp_path, mode):
     result, callback = await run(provider, tmp_path, mode,
                                  tool_refs=("builtin:sandbox-exec@1",) if mode != "tool" else ())
     assert result.stop_confirmation == "confirmed"
     callback.assert_not_awaited()
+    assert result.status == ("succeeded" if mode == "foreign" else "failed")
 
 
 @pytest.mark.parametrize("mode,reason", [
@@ -191,20 +290,77 @@ def test_codex_environment_is_exact_and_cannot_inherit_host_state():
     environment = provider_environment({"OPENAI_API_KEY": "fake", "HOME": "/host", "CODEX_HOME": "/host-config",
                                         "OPENAI_BASE_URL": "https://host.invalid", "LD_PRELOAD": "/host.so",
                                         "CLAUDE_CODE_OAUTH_TOKEN": "other-provider", "GH_TOKEN": "host"}, provider="codex")
-    assert set(environment) == {"OPENAI_API_KEY", "PATH", "HOME", "LANG", "CODEX_HOME"}
+    assert set(environment) == {"OPENAI_API_KEY", "PATH", "HOME", "LANG", "CODEX_HOME", "OPENAI_BASE_URL"}
     assert environment["HOME"] == "/home/ahs" and environment["CODEX_HOME"] == "/home/ahs/.codex"
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
-def test_real_provider_jail_hides_host_config_and_workspace(tmp_path):
-    command = build_jail_command(Path("/usr/bin/sh"), ["-c", '''
-test "$OPENAI_API_KEY" = fake && test "$CODEX_HOME" = /home/ahs/.codex &&
-test ! -e /home/user && test ! -e /workspace && test ! -e /etc/codex &&
-test -z "${GH_TOKEN+x}" && test -z "${ANTHROPIC_API_KEY+x}"
-'''], provider="codex")
-    result = subprocess.run(command, env=provider_environment({"OPENAI_API_KEY": "fake"}, provider="codex"),
-                            capture_output=True, timeout=10)
-    assert result.returncode == 0, result.stderr
+async def test_real_provider_jail_hides_host_config_and_workspace(provider, tmp_path):
+    # sentinel を含む host filesystem を追加 bind せず、artifact と tmpfs だけを使う。
+    text = provider.launcher_path.read_text().replace("import json,sys,time", """import json,sys,time,os,socket
+assert not os.path.exists('/home/user') and not os.path.exists('/etc/ssl/private')
+assert not os.path.exists('/usr/local') and not os.path.exists('/workspace')
+assert not os.environ.get('GH_TOKEN') and not os.environ.get('ANTHROPIC_API_KEY')
+assert os.path.isdir('/home/ahs/.codex')
+s=socket.socket();s.settimeout(.2)
+try:s.connect(('169.254.169.254',80));raise AssertionError('network escaped')
+except OSError:pass
+finally:s.close()
+""")
+    provider.launcher_path.write_text(text)
+    result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=provider.launcher_path),
+        asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
+    assert (result.status, result.stop_confirmation) == ("succeeded", "confirmed")
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
+async def test_real_network_namespace_has_no_host_loopback_lan_metadata_or_public_route(provider, tmp_path):
+    seen = []
+
+    async def host_fixture(reader, writer):
+        seen.append(True)
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(host_fixture, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    checks = f"""import json,sys,time,socket
+assert not any(line.split()[0] != 'Iface' for line in open('/proc/net/route'))
+for destination in [('127.0.0.1',{port}),('10.0.0.1',{port}),('192.168.0.1',{port}),('169.254.169.254',80),('8.8.8.8',443)]:
+ s=socket.socket();s.settimeout(.2)
+ try:s.connect(destination);raise AssertionError('network escaped')
+ except OSError:pass
+ finally:s.close()
+"""
+    provider.launcher_path.write_text(provider.launcher_path.read_text().replace("import json,sys,time", checks))
+    try:
+        result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=provider.launcher_path),
+            asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert (result.status, result.stop_confirmation) == ("succeeded", "confirmed")
+    assert seen == []
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
+async def test_changed_cli_version_is_rejected_before_protocol_or_model(provider, tmp_path):
+    provider.launcher_path.write_text(provider.launcher_path.read_text().replace("codex-cli 0.160.0", "codex-cli 0.159.0"))
+    callback = AsyncMock()
+    result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=provider.launcher_path),
+        asyncio.Event(), callback, on_process_started=AsyncMock())
+    assert (result.status, result.stop_confirmation) == ("failed", "confirmed")
+    callback.assert_not_awaited()
+
+
+async def test_wrong_rootfs_digest_is_rejected_before_launch(provider, tmp_path):
+    callback = AsyncMock()
+    started = AsyncMock()
+    result = await provider.execute(job(tmp_path, codex_rootfs_digest="0" * 64),
+        asyncio.Event(), callback, on_process_started=started)
+    assert (result.status, result.stop_confirmation) == ("failed", "confirmed")
+    callback.assert_not_awaited()
+    started.assert_not_awaited()
 
 
 def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):

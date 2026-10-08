@@ -143,6 +143,13 @@ class AgentExecutor:
         with binary.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != snapshot["cli_digest"]:
                 raise ExecutionError("request_conflict", "Runtime binary changed after admission", 409)
+        if snapshot.get("provider") == "codex":
+            from .codex_rootfs import validate_rootfs
+            selected = current_profile if "alias" in snapshot else profile
+            if (str(selected.codex_rootfs) != snapshot.get("codex_rootfs")
+                    or selected.codex_rootfs_digest != snapshot.get("codex_rootfs_digest")):
+                raise ExecutionError("request_conflict", "Runtime rootfs changed after admission", 409)
+            validate_rootfs(selected.codex_rootfs, selected.codex_rootfs_digest)
         if credential_mode == "runtime_managed":
             from .config import _get_oauth_token
             credential = await asyncio.to_thread(_get_oauth_token)
@@ -228,6 +235,8 @@ class AgentExecutor:
             progress_event=progress.emit,
             resume_mode=snapshot.get("resume_mode"),
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
+            codex_rootfs=Path(snapshot["codex_rootfs"]) if snapshot.get("codex_rootfs") else None,
+            codex_rootfs_digest=snapshot.get("codex_rootfs_digest"),
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)

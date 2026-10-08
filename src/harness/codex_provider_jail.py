@@ -3,6 +3,11 @@
 import os
 import shutil
 import sys
+import json
+from pathlib import Path
+
+from .codex_rootfs import validate_rootfs
+from .codex_model_policy import model_catalog
 
 from .provider_jail import _trusted_binary, build_jail_command, provider_environment
 
@@ -10,10 +15,24 @@ from .provider_jail import _trusted_binary, build_jail_command, provider_environ
 def main() -> None:
     """host 設定や環境を継承せず exec する。bwrap 不在では起動しない。"""
     binary = _trusted_binary(os.environ.get("AHS_NATIVE_CODEX_BINARY", ""))
-    command = build_jail_command(binary, sys.argv[1:], provider="codex")
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bubblewrap (bwrap) is required")
+    rootfs_value = os.environ.get("AHS_NATIVE_CODEX_ROOTFS")
+    rootfs = validate_rootfs(Path(rootfs_value) if rootfs_value else None,
+                            os.environ.get("AHS_NATIVE_CODEX_ROOTFS_DIGEST"))
+    socket_value = os.environ.get("AHS_NATIVE_CODEX_EGRESS_SOCKET")
+    if not socket_value:
+        raise RuntimeError("restricted egress broker is required")
+    catalog_path = Path(os.environ.get("AHS_NATIVE_CODEX_MODEL_CATALOG", ""))
+    if (not catalog_path.is_absolute() or catalog_path.resolve(strict=True) != catalog_path
+            or not catalog_path.is_file() or catalog_path.stat().st_size > 8192):
+        raise ValueError("invalid_codex_model_catalog")
+    value = json.loads(catalog_path.read_text())
+    if value != model_catalog(value["models"][0]["slug"]):
+        raise ValueError("invalid_codex_model_catalog")
+    command = build_jail_command(binary, sys.argv[1:], provider="codex", rootfs=rootfs,
+                                 egress_socket=Path(socket_value), model_catalog=catalog_path)
     os.execve(bwrap, command, provider_environment(os.environ, provider="codex"))
 
 

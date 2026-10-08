@@ -526,8 +526,14 @@ class ExecutionAdmission:
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
         if profile.backend == "native" and profile.provider == "codex":
+            from .codex_rootfs import validate_rootfs
+            try:
+                rootfs = validate_rootfs(profile.codex_rootfs, profile.codex_rootfs_digest)
+            except (ValueError, OSError) as exc:
+                raise ExecutionError("unsupported_capability", "Reviewed Codex rootfs is unavailable", 501) from exc
             runtime.update({"credential_mode": profile.credential_mode, "credential_env": profile.credential_env,
-                            "credential_name": profile.credential_name})
+                            "credential_name": profile.credential_name,
+                            "codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
         if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
             runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":

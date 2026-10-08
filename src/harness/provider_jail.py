@@ -41,7 +41,9 @@ def _ro_bind_if_exists(command: list[str], source: str, destination: str) -> Non
         command.extend(("--ro-bind", source, destination))
 
 
-def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "claude") -> list[str]:
+def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "claude",
+                       rootfs: Path | None = None, egress_socket: Path | None = None,
+                       model_catalog: Path | None = None) -> list[str]:
     """bubblewrap の固定 mount / namespace と provider argv を組み立てる。
 
     ``binary`` は absolute な regular executable でなければならず、``args`` は
@@ -58,7 +60,6 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
     command = [
         "bwrap",
         "--unshare-all",
-        "--share-net",
         "--die-with-parent",
         "--new-session",
         "--cap-drop",
@@ -67,6 +68,21 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
         "--tmpfs",
         "/",
     ]
+    if provider == "claude":
+        command.insert(2, "--share-net")
+    else:
+        if rootfs is None or egress_socket is None or not egress_socket.is_socket() or model_catalog is None:
+            raise ValueError("Codex requires a reviewed rootfs and restricted egress broker")
+        bridge = Path(__file__).with_name("codex_egress_bridge.py").resolve(strict=True)
+        command.extend(("--ro-bind", str(rootfs), "/", "--tmpfs", "/tmp", "--tmpfs", "/home",
+                        "--dir", "/home/ahs", "--dir", "/home/ahs/.codex", "--tmpfs", "/runtime",
+                        "--ro-bind", str(resolved), runtime_binary,
+                        "--ro-bind", str(bridge), "/runtime/egress_bridge.py",
+                        "--ro-bind", str(egress_socket), "/runtime/egress.sock",
+                        "--ro-bind", str(model_catalog), "/runtime/models.json",
+                        "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp", "--",
+                        "/usr/bin/python3", "/runtime/egress_bridge.py", *forwarded))
+        return command
     for path in ("/usr", "/bin", "/lib", "/lib64"):
         _ro_bind_if_exists(command, path, path)
     command.extend(("--tmpfs", "/etc", "--dir", "/etc"))
@@ -115,6 +131,7 @@ def provider_environment(source: Mapping[str, str], *, provider: str = "claude")
     }
     if provider == "codex":
         environment["CODEX_HOME"] = "/home/ahs/.codex"
+        environment["OPENAI_BASE_URL"] = "http://127.0.0.1:18080/v1"
         return environment
     environment["CLAUDE_CODE_ENTRYPOINT"] = "sdk-py"
     base_url = source.get("ANTHROPIC_BASE_URL")
