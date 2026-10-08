@@ -369,14 +369,16 @@ class NativeRuntimeProfile(ContractModel):
     """隔離 adapter が解釈する固定 profile。Caller domain は内容を解釈しない。"""
 
     backend: Literal["native"] = "native"
-    provider: Literal["claude"]
+    provider: Literal["claude", "codex"]
+    codex_rootfs: Path | None = None
+    codex_rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
     base_url: str | None = None
     credential_mode: Literal["runtime_managed", "environment"]
     credential_env: str | None = None
-    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
+    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"] = "CLAUDE_CODE_OAUTH_TOKEN"
 
     @model_validator(mode="after")
     def fixed_configuration(self) -> NativeRuntimeProfile:
@@ -391,6 +393,13 @@ class NativeRuntimeProfile(ContractModel):
             raise ValueError("environment mode requires a credential environment name")
         if self.credential_mode == "runtime_managed" and self.credential_env is not None:
             raise ValueError("runtime_managed mode cannot override credential environment")
+        if self.provider == "codex":
+            if self.credential_mode != "environment" or self.credential_name != "OPENAI_API_KEY":
+                raise ValueError("Codex sandbox requires an explicit environment credential")
+            if self.base_url is not None:
+                raise ValueError("Codex sandbox does not inherit endpoint overrides")
+        elif self.credential_name == "OPENAI_API_KEY":
+            raise ValueError("Claude profile cannot use a Codex credential")
         return self
 
 
@@ -462,6 +471,19 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
     """models alias から Agent backend を決め、CLI 設定を全体既定から取得する。"""
     if settings is None:
         raise ValueError("Native execution configuration is unavailable")
+    if alias in settings.agent_sandbox_profiles:
+        from .config import get_config
+        selected_config = config if config is not None else get_config()
+        profile = settings.runtime_profiles.get(settings.agent_sandbox_profiles[alias])
+        if not isinstance(profile, NativeRuntimeProfile) or profile.provider != "codex":
+            raise ValueError("Sandbox alias must reference a native Codex profile")
+        if alias not in selected_config.models:
+            raise ValueError("Sandbox alias is unavailable")
+        preset = selected_config.preset_for(alias)
+        if preset.provider != "codex" or preset.model != profile.model:
+            raise ValueError("Sandbox alias provider/model differs from the reviewed profile")
+        # Alias の host 設定・cwd・MCP・credential は隔離 profile へ移さない。
+        return profile
     profile = AliasRuntimeProfile(
         alias=alias,
         cli_binary=settings.agent_cli_binary,
@@ -668,6 +690,8 @@ class NativeExecutionConfig(ContractModel):
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     runtime_profiles: dict[str, RuntimeProfile] = Field(default_factory=dict)
+    # 管理者設定の明示写像だけが Codex alias を sandbox にする。空なら従来経路。
+    agent_sandbox_profiles: dict[str, str] = Field(default_factory=dict)
     agent_cli_binary: Path | None = None
     agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
     agent_credential_mode: Literal["runtime_managed", "environment"] = "runtime_managed"
@@ -700,6 +724,10 @@ class NativeExecutionConfig(ContractModel):
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
+        for ref in self.agent_sandbox_profiles.values():
+            profile = self.runtime_profiles.get(ref)
+            if not isinstance(profile, NativeRuntimeProfile) or profile.provider != "codex":
+                raise ValueError("agent_sandbox_profiles requires native Codex profiles")
         self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
             worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
         ))

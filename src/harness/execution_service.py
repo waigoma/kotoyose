@@ -181,7 +181,13 @@ class ExecutionService:
             try:
                 resolved = resolve_runtime_profile(profile)
                 if resolved.backend == "native":
-                    build_jail_command(resolved.cli_binary, [])
+                    if getattr(resolved, "provider", "claude") == "codex":
+                        from .provider_jail import _trusted_binary
+                        from .codex_rootfs import validate_rootfs
+                        _trusted_binary(str(resolved.cli_binary))
+                        validate_rootfs(resolved.codex_rootfs, resolved.codex_rootfs_digest)
+                    else:
+                        build_jail_command(resolved.cli_binary, [])
             except ValueError as exc:
                 if profile.backend == "native":
                     raise
@@ -200,13 +206,18 @@ class ExecutionService:
                 continue
             if resolved.backend == "native":
                 native_profiles.append(resolved)
-        if native_profiles:
+        if any(getattr(profile, "provider", "claude") == "claude" for profile in native_profiles):
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
                     f"Native Claude adapter requires the pinned SDK {NATIVE_CLAUDE_SDK_VERSION}"
                 )
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
+        if any(getattr(profile, "provider", "claude") == "codex" for profile in native_profiles):
+            if version("openai-codex") != "0.160.0":
+                raise RuntimeError("Native Codex adapter requires the pinned SDK 0.160.0")
+            if not shutil.which("bwrap") or not os.access(self.agent_executor.codex_runtime.launcher_path, os.X_OK):
+                raise RuntimeError("Native Codex requires bubblewrap and the executable provider launcher")
         local_ready = await asyncio.gather(*(
             worker.probe() for worker_id, worker in self.workers.items()
             if self.config.worker_capabilities.get(worker_id) is not None

@@ -1,4 +1,4 @@
-"""Claude CLI の provider process を host の設定・filesystem から隔離する。"""
+"""Provider CLI を host の設定・filesystem から隔離する。"""
 
 from __future__ import annotations
 
@@ -41,12 +41,17 @@ def _ro_bind_if_exists(command: list[str], source: str, destination: str) -> Non
         command.extend(("--ro-bind", source, destination))
 
 
-def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
+def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "claude",
+                       rootfs: Path | None = None, egress_socket: Path | None = None,
+                       model_catalog: Path | None = None) -> list[str]:
     """bubblewrap の固定 mount / namespace と provider argv を組み立てる。
 
     ``binary`` は absolute な regular executable でなければならず、``args`` は
-    shell 解釈なしで `/runtime/claude` へそのまま渡される。secret は引数へ入らない。
+    shell 解釈なしで選択した `/runtime/{provider}` へ渡す。secret は引数へ入らない。
     """
+    if provider not in {"claude", "codex"}:
+        raise ValueError("unsupported provider jail")
+    runtime_binary = f"/runtime/{provider}"
     resolved = _trusted_binary(str(binary))
     forwarded = list(args)
     if any(not isinstance(value, str) or "\x00" in value for value in forwarded):
@@ -55,7 +60,6 @@ def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
     command = [
         "bwrap",
         "--unshare-all",
-        "--share-net",
         "--die-with-parent",
         "--new-session",
         "--cap-drop",
@@ -64,6 +68,21 @@ def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
         "--tmpfs",
         "/",
     ]
+    if provider == "claude":
+        command.insert(2, "--share-net")
+    else:
+        if rootfs is None or egress_socket is None or not egress_socket.is_socket() or model_catalog is None:
+            raise ValueError("Codex requires a reviewed rootfs and restricted egress broker")
+        bridge = Path(__file__).with_name("codex_egress_bridge.py").resolve(strict=True)
+        command.extend(("--ro-bind", str(rootfs), "/", "--tmpfs", "/tmp", "--tmpfs", "/home",
+                        "--dir", "/home/ahs", "--dir", "/home/ahs/.codex", "--tmpfs", "/runtime",
+                        "--ro-bind", str(resolved), runtime_binary,
+                        "--ro-bind", str(bridge), "/runtime/egress_bridge.py",
+                        "--ro-bind", str(egress_socket), "/runtime/egress.sock",
+                        "--ro-bind", str(model_catalog), "/runtime/models.json",
+                        "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp", "--",
+                        "/usr/bin/python3", "/runtime/egress_bridge.py", *forwarded))
+        return command
     for path in ("/usr", "/bin", "/lib", "/lib64"):
         _ro_bind_if_exists(command, path, path)
     command.extend(("--tmpfs", "/etc", "--dir", "/etc"))
@@ -78,23 +97,26 @@ def build_jail_command(binary: Path, args: Sequence[str]) -> list[str]:
             "--tmpfs", "/home",
             "--dir", "/home/ahs",
             "--dir", "/runtime",
-            "--ro-bind", str(resolved), "/runtime/claude",
+            "--ro-bind", str(resolved), runtime_binary,
             "--chdir", "/tmp",
             "--",
-            "/runtime/claude",
+            runtime_binary,
             *forwarded,
         )
     )
     return command
 
 
-def provider_environment(source: Mapping[str, str]) -> dict[str, str]:
+def provider_environment(source: Mapping[str, str], *, provider: str = "claude") -> dict[str, str]:
     """provider process 用の固定環境を作り、credential と明示 endpoint だけを引き継ぐ。
 
     ``source`` は通常 ``os.environ`` だが、返却値には allowlist の値だけを含める。
     空文字は SDK による host credential の解除として扱い、非空の値が一つだけ必要。
     """
-    present = [key for key in _CREDENTIAL_KEYS if source.get(key)]
+    if provider not in {"claude", "codex"}:
+        raise ValueError("unsupported provider environment")
+    credential_keys = _CREDENTIAL_KEYS if provider == "claude" else ("OPENAI_API_KEY",)
+    present = [key for key in credential_keys if source.get(key)]
     if len(present) != 1:
         raise ValueError("exactly one provider credential must be configured")
     credential_key = present[0]
@@ -105,9 +127,13 @@ def provider_environment(source: Mapping[str, str]) -> dict[str, str]:
         "PATH": _FIXED_PATH,
         "HOME": "/home/ahs",
         "LANG": "C.UTF-8",
-        "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
         credential_key: credential,
     }
+    if provider == "codex":
+        environment["CODEX_HOME"] = "/home/ahs/.codex"
+        environment["OPENAI_BASE_URL"] = "http://127.0.0.1:18080/v1"
+        return environment
+    environment["CLAUDE_CODE_ENTRYPOINT"] = "sdk-py"
     base_url = source.get("ANTHROPIC_BASE_URL")
     if base_url:
         if "\x00" in base_url:

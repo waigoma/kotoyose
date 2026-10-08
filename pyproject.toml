@@ -34,6 +34,7 @@ s3 = [
 
 [project.scripts]
 harness-native-claude = "harness.provider_jail:main"
+harness-native-codex = "harness.codex_provider_jail:main"
 harness-remote-worker = "harness.remote_worker_cli:main"
 
 [build-system]

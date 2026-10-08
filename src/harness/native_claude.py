@@ -110,6 +110,8 @@ class NativeAgentJob:
     progress_event: Callable[[RuntimeEvent], None] | None = None
     resume_mode: ResumeMode | None = None
     provider_session_ref: str | None = None
+    codex_rootfs: Path | None = None
+    codex_rootfs_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
