@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import shutil
 from uuid import uuid4
 
 import asyncpg
@@ -11,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 from harness.config import HarnessConfig, ModelPreset
+from harness.codex_rootfs import rootfs_digest
 from harness.execution_contract import ResumeRequest
 from harness.execution_resources import AgentDefinition, CallerPolicy, ExecutionError, ExecutionGrant, NativeExecutionConfig, NativeRuntimeProfile, content_digest
 from harness.execution_service import ExecutionService
@@ -195,6 +197,47 @@ async def test_durable_resume_requires_new_generation_grant_and_rejects_replay(c
     stale = resume.model_copy(update={"execution": continuation.model_copy(update={"idempotency_key": str(uuid4())})})
     with pytest.raises(ExecutionError):
         await service.resume("caller-a", policy, old_id, stale)
+
+
+@pytest.mark.parametrize("change", ["path", "digest", "path_and_digest"])
+async def test_durable_resume_rejects_other_valid_reviewed_rootfs(codex_service, tmp_path, monkeypatch, change):
+    service, policy, request, workspace = codex_service
+    old_id = await service.dispatch("caller-a", policy, request)
+    old = await terminal(service, old_id)
+    assert old["status"] == "succeeded", old
+    description = await service.describe("caller-a", old_id)
+    grant = await service.store.resource("caller-a", request.execution_grant_ref)
+    fresh_ref = await service.store.put_resource("caller-a", grant.model_copy(update={
+        "version": grant.version + 1, "workspace_ref": description["workspace_ref"],
+    }))
+    continuation = request.model_copy(update={"idempotency_key": str(uuid4()),
+        "workspace_ref": description["workspace_ref"], "execution_grant_ref": fresh_ref})
+    resume = ResumeRequest(schema_version="1", predecessor_snapshot_digest=content_digest(old["snapshot"]),
+                           execution=continuation)
+    profile = service.config.runtime_profiles["profile-agent"]
+    root = profile.codex_rootfs
+    if change in {"path", "path_and_digest"}:
+        root = tmp_path / "other-reviewed-runtime"
+        shutil.copytree(profile.codex_rootfs, root)
+    changed_file = root / "usr/lib/reviewed-fixture.txt"
+    if change in {"digest", "path_and_digest"}:
+        changed_file.write_text("another reviewed fixture artifact")
+        changed_file.chmod(0o644)
+    monkeypatch.setattr(profile, "codex_rootfs", root)
+    operations_before = await service.store.operations(old_id)
+    try:
+        monkeypatch.setattr(profile, "codex_rootfs_digest", rootfs_digest(root))
+        with pytest.raises(ExecutionError) as caught:
+            await service.resume("caller-a", policy, old_id, resume)
+        assert (caught.value.code, caught.value.reason_code) == ("resume_unsafe", "runtime_mismatch")
+        assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+        assert await service.store.operations(old_id) == operations_before
+        assert (await service.store.attempt("caller-a", old_id))["resumed_by"] is None
+        assert (workspace / "marker").read_text() == "ok"
+    finally:
+        # The session-scoped artifact is shared with the next test.
+        if change == "digest":
+            changed_file.unlink()
 
 
 async def test_cancelled_codex_process_resumes_only_after_confirmed_stop(codex_service):

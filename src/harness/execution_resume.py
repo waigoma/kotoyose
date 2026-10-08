@@ -59,6 +59,7 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
             "runtime_profile", "alias", "backend", "model", "base_url", "cli_digest", "sdk_version",
             "credential_mode", "credential_env", "credential_name", "compression_policy",
             "isolation", "image_id", "worker_id", "worker_capabilities",
+            "codex_rootfs", "codex_rootfs_digest",
         )), "runtime_mismatch"),
     )
     for valid, reason in conditions:
