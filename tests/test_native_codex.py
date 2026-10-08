@@ -3,9 +3,10 @@
 import asyncio
 from dataclasses import replace
 import json
+import shutil
 from pathlib import Path
 import subprocess
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -90,6 +91,7 @@ async def test_workspace_tool_uses_the_admitted_callback(provider, tmp_path):
     callback.assert_awaited_once_with(("sh", "-c", 'test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /home/user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'), ".")
 
 
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
 async def test_real_codex_launcher_protocol_roundtrip(provider, tmp_path):
     callback = AsyncMock(return_value=WorkerResult("succeeded", 0, b"ok", b"", "confirmed", "done"))
     result = await NativeCodexWorker().execute(
@@ -193,6 +195,7 @@ def test_codex_environment_is_exact_and_cannot_inherit_host_state():
     assert environment["HOME"] == "/home/ahs" and environment["CODEX_HOME"] == "/home/ahs/.codex"
 
 
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
 def test_real_provider_jail_hides_host_config_and_workspace(tmp_path):
     command = build_jail_command(Path("/usr/bin/sh"), ["-c", '''
 test "$OPENAI_API_KEY" = fake && test "$CODEX_HOME" = /home/ahs/.codex &&
@@ -202,6 +205,18 @@ test -z "${GH_TOKEN+x}" && test -z "${ANTHROPIC_API_KEY+x}"
     result = subprocess.run(command, env=provider_environment({"OPENAI_API_KEY": "fake"}, provider="codex"),
                             capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
+
+
+def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
+    from harness import codex_provider_jail
+    monkeypatch.setenv("AHS_NATIVE_CODEX_BINARY", "/usr/bin/sh")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    monkeypatch.setattr(codex_provider_jail.shutil, "which", lambda name: None)
+    execve = Mock(side_effect=RuntimeError("host_exec_called"))
+    monkeypatch.setattr(codex_provider_jail.os, "execve", execve)
+    with pytest.raises(RuntimeError, match="bubblewrap"):
+        codex_provider_jail.main()
+    execve.assert_not_called()
 
 
 def test_only_explicit_sandbox_mapping_changes_codex_alias_execution(tmp_path):
