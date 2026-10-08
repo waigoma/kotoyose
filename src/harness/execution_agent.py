@@ -18,6 +18,7 @@ from .execution_store import ExecutionStore
 from .command_worker import CommandWorker
 from .execution_jobs import CommandJob, WorkerResult
 from .native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput
+from .native_codex import NativeCodexWorker
 from .process_identity import capture_process_identity
 from .mcp_broker import ExternalMcpBroker
 from .runtime.resume import ResumeAdapter
@@ -87,6 +88,7 @@ class AgentExecutor:
         self.store = store
         self.worker = worker
         self.runtime = NativeClaudeWorker()
+        self.codex_runtime = NativeCodexWorker()
         self.legacy_runtime = LegacyAgentWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
 
@@ -96,9 +98,10 @@ class AgentExecutor:
         snapshot = attempt["snapshot"]
         if snapshot.get("backend") == "legacy":
             return await self._execute_legacy(attempt, cancel, interaction=interaction)
+        runtime = self.codex_runtime if snapshot.get("provider") == "codex" else self.runtime
         if snapshot.get("resume_mode") is not None:
-            if (not isinstance(self.runtime, ResumeAdapter)
-                    or snapshot["resume_mode"] not in self.runtime.resume_support().modes):
+            if (not isinstance(runtime, ResumeAdapter)
+                    or snapshot["resume_mode"] not in runtime.resume_support().modes):
                 raise ExecutionError("resume_unsafe", "Resume adapter changed after admission", 409,
                                      reason_code="adapter_unsupported")
         command_worker = worker if worker is not None else self.worker
@@ -113,10 +116,30 @@ class AgentExecutor:
                 raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
             if profile.compression_mode != 'runtime_managed':
                 raise ExecutionError('unsupported_capability', 'Runtime compression policy changed after admission', 501)
+            if profile.provider != snapshot["provider"]:
+                raise ExecutionError("request_conflict", "Runtime provider changed after admission", 409)
             binary = profile.cli_binary.resolve(strict=True)
             credential_mode = profile.credential_mode
             credential_env = profile.credential_env
             credential_name = profile.credential_name
+        if snapshot.get("provider") == "codex" and "alias" not in snapshot:
+            if (profile.credential_mode != snapshot.get("credential_mode")
+                    or profile.credential_env != snapshot.get("credential_env")
+                    or profile.credential_name != snapshot.get("credential_name")
+                    or str(binary) != snapshot.get("cli_binary")
+                    or profile.base_url != snapshot.get("base_url")):
+                raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        from .execution_resources import resolve_agent_model
+        if "alias" in snapshot and snapshot.get("provider") == "codex":
+            try:
+                current_profile = resolve_agent_model(snapshot["alias"], self.config)
+            except (OSError, ValueError) as exc:
+                raise ExecutionError("request_conflict", "Runtime alias changed after admission", 409) from exc
+            if (current_profile.backend != "native" or current_profile.provider != snapshot["provider"]
+                    or current_profile.model != snapshot["model"] or current_profile.cli_binary.resolve(strict=True) != binary
+                    or current_profile.credential_mode != credential_mode or current_profile.credential_env != credential_env
+                    or current_profile.credential_name != credential_name or current_profile.base_url != snapshot.get("base_url")):
+                raise ExecutionError("request_conflict", "Runtime alias changed after admission", 409)
         with binary.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != snapshot["cli_digest"]:
                 raise ExecutionError("request_conflict", "Runtime binary changed after admission", 409)
@@ -207,7 +230,7 @@ class AgentExecutor:
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
         )
         try:
-            result = await self.runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
+            result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         finally:
             await progress.finish()
         await self.store.resolve_operation(operation_id, result.stop_confirmation)

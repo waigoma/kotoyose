@@ -360,6 +360,11 @@ class ExecutionAdmission:
             validate_legacy_request(request)
         elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
+        if profile.backend == "native" and profile.provider == "codex":
+            if (request.requirements.isolation != "sandbox" or request.mcp_refs or request.approval_bindings
+                    or any(item.kind == "image" for item in request.inputs)
+                    or set(request.tool_refs) - {"builtin:sandbox-exec@1"}):
+                raise ExecutionError("unsupported_capability", "Codex sandbox supports only the admitted workspace tool", 501)
         self._scope(grant, request.mcp_refs)
         if request.mcp_refs and not self.mcp_resolver.servers:
             raise ExecutionError('unsupported_capability', 'External MCP transport is not configured', 501)
@@ -515,11 +520,14 @@ class ExecutionAdmission:
             runtime = {
                 "backend": "native", "provider": profile.provider, "model": profile.model,
                 "cli_binary": str(binary), "cli_digest": binary_digest,
-                "sdk_version": version("claude-agent-sdk"),
+                "sdk_version": version("openai-codex" if profile.provider == "codex" else "claude-agent-sdk"),
                 "compression_policy": CompressionPolicy().model_dump(mode="json"),
             }
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
+        if profile.backend == "native" and profile.provider == "codex":
+            runtime.update({"credential_mode": profile.credential_mode, "credential_env": profile.credential_env,
+                            "credential_name": profile.credential_name})
         if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
             runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":
