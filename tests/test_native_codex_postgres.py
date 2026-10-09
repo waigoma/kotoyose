@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 from uuid import uuid4
+import time
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
@@ -253,6 +255,61 @@ async def test_provider_rechecks_binding_after_tls_before_any_model_request(code
         assert attempt["status"] == "failed" and calls == []
         assert attempt["reason"] == "authentication_binding_mismatch"
     assert not (workspace / "marker").exists()
+
+
+@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+@pytest.mark.parametrize("stage", ["process_start", "tool_followup"])
+@pytest.mark.parametrize("change", ["expired", "deleted", "account"])
+async def test_production_authorize_preserves_auth_failure_before_start_or_followup(codex_service, monkeypatch, caplog,
+                                                                                   stage, change):
+    from harness import codex_egress
+    service, policy, request, workspace = codex_service
+    profile = service.config.runtime_profiles["profile-agent"]
+    path, token = subscription_auth(workspace.parent)
+    service.config.runtime_profiles["profile-agent"] = NativeRuntimeProfile(**{**profile.model_dump(),
+        "credential_mode": "chatgpt_subscription", "credential_env": None,
+        "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path,
+        "cli_binary": Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])})
+    binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+        "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
+
+    def invalidate_login():
+        if change == "deleted":
+            path.unlink()
+        else:
+            subscription_auth(workspace.parent, expiry=time.time() - 1 if change == "expired" else None,
+                              account="another-account" if change == "account" else "fixture-account")
+
+    if stage == "process_start":
+        record_process = service.store.record_process
+
+        async def record_then_invalidate(operation_id, identity):
+            await record_process(operation_id, identity)
+            invalidate_login()
+
+        monkeypatch.setattr(service.store, "record_process", record_then_invalidate)
+    else:
+        execute = service.worker.execute
+
+        async def tool_then_invalidate(job, cancel):
+            result = await execute(job, cancel)
+            invalidate_login()
+            return result
+
+        monkeypatch.setattr(service.worker, "execute", tool_then_invalidate)
+    paid = AsyncMock(side_effect=AssertionError("paid fallback"))
+    async with fake_api(monkeypatch, tool=True) as calls:
+        monkeypatch.setattr(codex_egress, "connect_endpoint", paid)
+        attempt_id = await service.dispatch("caller-a", policy, request)
+        attempt = await terminal(service, attempt_id)
+    assert attempt["status"] == "failed"
+    assert attempt["reason"] == ("authentication_binding_mismatch" if change == "account" else "authentication_failed")
+    assert len(calls) == (1 if stage == "tool_followup" else 0)
+    assert (workspace / "marker").exists() == (stage == "tool_followup")
+    public = await service.describe("caller-a", attempt_id)
+    assert token not in str(public) + caplog.text + str(attempt["artifacts"])
+    paid.assert_not_awaited()
 
 
 async def test_codex_root_gone_does_not_release_writer_on_reconcile_or_restart(codex_service, monkeypatch):

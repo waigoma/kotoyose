@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 
 from .codex_request_policy import parse_json, validate_input
 from .codex_subscription import read_subscription
+from .execution_resources import codex_execution_failure
 
 
 _HOST = "api.openai.com"
@@ -244,6 +245,8 @@ class CodexEgress:
                 # DNS/TLS の await 中の失効・profile 切替も、認証 header/body を送る前に拒む。
                 if self.authorize is not None:
                     await self.authorize()
+                if self.closed or self.failure_reason is not None:
+                    raise ValueError("egress_denied")
                 if self.auth_file is not None:
                     request = self.subscription_request(request)
                 upstream.write(request + body)
@@ -257,11 +260,9 @@ class CodexEgress:
                     await writer.drain()
         except Exception as exc:
             if self.auth_file is not None:
-                failure = str(exc) if isinstance(exc, ValueError) and str(exc) in {
+                failure = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                     "authentication_failed", "subscription_denied", "subscription_limit_reached",
-                } else "provider_error"
-                if getattr(exc, "reason_code", None) == "authentication_binding_mismatch":
-                    failure = "authentication_binding_mismatch"
+                } else "provider_error")
                 self.failure_reason = self.failure_reason or failure
             # 例外、headers、TLS 本文、credential はログに残さない。
             with contextlib.suppress(Exception):

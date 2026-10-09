@@ -11,7 +11,7 @@ import pytest
 from harness import codex_egress
 from harness.codex_egress import CodexEgress, parse_request
 from harness.codex_subscription import read_subscription
-from harness.execution_resources import NativeRuntimeProfile
+from harness.execution_resources import ExecutionError, NativeRuntimeProfile
 from harness.native_codex import NativeCodexWorker
 from harness.provider_jail import provider_environment
 from tests.codex_fake_api import fake_api
@@ -229,6 +229,79 @@ async def test_each_request_is_authorized_before_any_upstream(tmp_path, monkeypa
     assert await broker.close(1) == "confirmed"
     authorize.assert_awaited_once()
     connect.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code,reason_code,expected", [
+    ("authentication_failed", None, "authentication_failed"),
+    ("permission_denied", None, "permission_denied"),
+    ("request_conflict", None, "request_conflict"),
+    ("request_conflict", "authentication_binding_mismatch", "authentication_binding_mismatch"),
+    ("private-unexpected-code", "private-unexpected-reason", "provider_error"),
+])
+async def test_authorization_errors_are_allowlisted_without_exposing_message(tmp_path, monkeypatch, caplog,
+                                                                           code, reason_code, expected):
+    values = subscription_job(tmp_path)
+    broker = CodexEgress(2, 65536, "fixed", "capability", None, auth_file=values["codex_auth_file"],
+        auth_identity=values["codex_auth_identity"],
+        authorize=AsyncMock(side_effect=ExecutionError(code, "false-private-error-value", reason_code=reason_code)))
+    connect = AsyncMock(side_effect=AssertionError("no provider request"))
+    monkeypatch.setattr(codex_egress, "connect_subscription_endpoint", connect)
+    path = await broker.start()
+    reader, writer = await asyncio.open_unix_connection(path)
+    body = b'{"model":"fixed","stream":true,"store":false}'
+    writer.write(header(length=len(body), fields={"Authorization": "Bearer capability"}) + body)
+    await writer.drain()
+    response = await reader.read()
+    assert b"502" in response and broker.failure_reason == expected
+    assert b"false-private-error-value" not in response and "false-private-error-value" not in caplog.text
+    writer.close()
+    await writer.wait_closed()
+    assert await broker.close(1) == "confirmed"
+    connect.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status,reason", [(401, "authentication_failed"), (403, "subscription_denied"),
+                                          (429, "subscription_limit_reached")])
+async def test_first_auth_failure_fences_another_request_waiting_for_tls(tmp_path, monkeypatch, status, reason):
+    values = subscription_job(tmp_path)
+    broker = CodexEgress(3, 65536, "fixed", "capability", None,
+                        auth_file=values["codex_auth_file"], auth_identity=values["codex_auth_identity"])
+    blocked, release = asyncio.Event(), asyncio.Event()
+    connects = 0
+    paid = AsyncMock(side_effect=AssertionError("paid fallback"))
+    async with fake_api(monkeypatch, tool=False, status=status) as calls:
+        connect = codex_egress.connect_subscription_endpoint
+
+        async def connect_with_first_request_waiting():
+            nonlocal connects
+            connects += 1
+            connection = await connect()
+            if connects == 1:
+                blocked.set()
+                await release.wait()
+            return connection
+
+        monkeypatch.setattr(codex_egress, "connect_subscription_endpoint", connect_with_first_request_waiting)
+        monkeypatch.setattr(codex_egress, "connect_endpoint", paid)
+        path = await broker.start()
+        body = b'{"model":"fixed","stream":true,"store":false}'
+        waiting_reader, waiting_writer = await asyncio.open_unix_connection(path)
+        waiting_writer.write(header(length=len(body), fields={"Authorization": "Bearer capability"}) + body)
+        await waiting_writer.drain()
+        await asyncio.wait_for(blocked.wait(), 1)
+        failing_reader, failing_writer = await asyncio.open_unix_connection(path)
+        failing_writer.write(header(length=len(body), fields={"Authorization": "Bearer capability"}) + body)
+        await failing_writer.drain()
+        assert b"502" in await failing_reader.read()
+        assert broker.failure_reason == reason and len(calls) == 1
+        release.set()
+        assert b"502" in await waiting_reader.read()
+        assert broker.failure_reason == reason and len(calls) == 1
+        for writer in (waiting_writer, failing_writer):
+            writer.close()
+            await writer.wait_closed()
+        assert await broker.close(1) == "confirmed"
+    paid.assert_not_awaited()
 
 
 async def test_chunked_response_redacts_secret_across_arbitrary_chunks(tmp_path):

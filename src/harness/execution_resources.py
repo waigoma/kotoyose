@@ -45,6 +45,16 @@ class ExecutionError(Exception):
         self.reason_code = reason_code
 
 
+def codex_execution_failure(exc: BaseException) -> str | None:
+    """認可境界の既知停止理由だけを公開し、例外本文や未知の code は保存しない。"""
+    if isinstance(exc, ExecutionError):
+        if exc.reason_code == "authentication_binding_mismatch":
+            return exc.reason_code
+        if exc.code in {"authentication_failed", "permission_denied", "request_conflict"}:
+            return exc.code
+    return None
+
+
 def canonical_json(value: object) -> str:
     """順序に依存しない request/resource の同一性を得る。"""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)

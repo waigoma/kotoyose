@@ -19,6 +19,7 @@ from .codex_egress import CodexEgress
 from .codex_rootfs import validate_rootfs
 from .codex_model_policy import model_catalog
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
+from .execution_resources import codex_execution_failure
 from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
@@ -204,10 +205,10 @@ class NativeCodexWorker:
             status, reason = "cancelled", "cancelled"
         except Exception as exc:
             # provider の例外本文には secret や project text が入り得るため保存しない。
-            reason = str(exc) if isinstance(exc, ValueError) and str(exc) in {
+            reason = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                 "invalid_job", "invalid_protocol", "provider_error", "missing_completion",
                 "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
-            } else "provider_error"
+            } else "provider_error")
         finally:
             tasks = [task for task in (operation, cancellation, stderr) if task is not None]
             for task in tasks:
