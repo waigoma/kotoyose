@@ -22,13 +22,14 @@ from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_
 from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
 from .agent_interactions import AgentInteraction
-from .execution_contract import ExecutionRequest, ResumeRequest
+from .execution_contract import ExecutionRequest, ResumeRequest, RuntimeAuthenticationResolution
 from .execution_resume import resume_request_digest, unsafe
 from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
     agent_model_allowed, agent_profile_allowed, resolve_runtime_profile, resolve_agent_model, agent_execution_mode,
+    codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
 from .execution_jobs import CommandJob
@@ -473,6 +474,26 @@ class ExecutionService:
             self._schedule(attempt)
         return attempt["id"]
 
+    def resolve_runtime_authentication(self, policy: CallerPolicy, request: RuntimeAuthenticationResolution) -> dict:
+        """Caller 許可内の登録 profile の hash だけを返し、推論も認証更新も行わない。"""
+        allowed = (agent_model_allowed(request.model, policy, self.config.runtime_profiles)
+                   if request.model is not None else
+                   agent_profile_allowed(request.runtime_profile, policy, self.config.runtime_profiles))
+        if not allowed:
+            raise ExecutionError("permission_denied", "Runtime is outside caller scope", 403)
+        try:
+            profile = (resolve_agent_model(request.model, self.config) if request.model is not None
+                       else resolve_runtime_profile(self.config.runtime_profiles[request.runtime_profile]))
+        except (KeyError, OSError, ValueError):
+            raise ExecutionError("unsupported_capability", "Runtime authentication is unavailable", 501) from None
+        if profile.backend != "native" or profile.provider != "codex":
+            raise ExecutionError("unsupported_capability", "Runtime authentication binding requires native Codex", 501)
+        try:
+            authentication = codex_authentication_binding(codex_profile_authentication(profile))
+        except ValueError:
+            raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from None
+        return {"schema_version": "1", "runtime_authentication": authentication}
+
     def resume_support(self) -> ResumeSupport:
         """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
         runtime = self.agent_executor.runtime
@@ -599,8 +620,13 @@ class ExecutionService:
         compression = {}
         if row['snapshot'].get('compression_policy') is not None:
             compression = {'compression': {'policy': row['snapshot']['compression_policy'], **(await self.store.context_observation(attempt_id))}}
+        authentication = {}
+        if row["snapshot"].get("backend") == "native" and row["snapshot"].get("provider") == "codex":
+            from .execution_resources import codex_authentication_binding
+            authentication = {"runtime_authentication": codex_authentication_binding(row["snapshot"])}
         return {
             **compression,
+            **authentication,
             **({"resume_manifest": row["snapshot"]["resume_manifest"],
                 "resume_manifest_digest": row["snapshot"]["resume_manifest_digest"],
                 "resume_mode": row["snapshot"]["resume_mode"]} if "resume_manifest" in row["snapshot"] else {}),
@@ -773,6 +799,9 @@ class ExecutionService:
                 if attempt["snapshot"].get("backend") == "legacy":
                     from .legacy_agent import stop_recovered_group
                     stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
+                elif attempt["snapshot"].get("provider") == "codex":
+                    from .codex_process_stop import stop_codex_process
+                    stop = await stop_codex_process(ProcessIdentity(**operation["result"]), 5)
                 else:
                     stop = await stop_identified_process(ProcessIdentity(**operation["result"]), 5)
             else:

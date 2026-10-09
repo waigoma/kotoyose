@@ -14,6 +14,8 @@ from harness.runtime.resume import ResumeSupport
     {"codex_rootfs_digest": "b" * 64},
     {"codex_rootfs": "/reviewed/runtime-b", "codex_rootfs_digest": "b" * 64},
     {"codex_rootfs": None, "codex_rootfs_digest": None},
+    {"codex_auth_file": "/host/different-auth.json"},
+    {"codex_auth_identity": "b" * 64},
 ])
 def test_durable_resume_rejects_changed_codex_artifact_identity(changed):
     old = {"kind": "agent", "provider": "codex", "codex_rootfs": "/reviewed/runtime-a",

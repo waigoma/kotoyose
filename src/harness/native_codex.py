@@ -7,15 +7,18 @@ from collections import deque
 import contextlib
 import json
 import math
+import secrets
 from pathlib import Path
 import sys
 
 from .native_claude import NativeAgentJob, NativeAgentResult, _extract_json_object, _valid_argv, _valid_cwd
-from .process_identity import capture_process_identity, stop_identified_process
+from .process_identity import capture_process_identity
+from .codex_process_stop import stop_codex_process
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
 from .codex_rootfs import validate_rootfs
 from .codex_model_policy import model_catalog
+from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
@@ -106,6 +109,7 @@ class NativeCodexWorker:
         repository = Path(__file__).resolve().parents[2] / "scripts" / "native-codex"
         installed = Path(sys.executable).parent / "harness-native-codex"
         self.launcher_path = launcher_path or (repository if repository.is_file() else installed)
+        self._namespace_policy = "fixture_process" if launcher_path is not None else "private_pid"
 
     def resume_support(self) -> ResumeSupport:
         """tmpfs の会話を保持しないため native 再開は公開しない。"""
@@ -125,7 +129,10 @@ class NativeCodexWorker:
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         try:
-            if (job.credential_name != "OPENAI_API_KEY" or not job.credential_value
+            subscription = job.credential_name == AUTH_NAME
+            if ((subscription and (job.credential_value or job.codex_auth_file is None or not job.codex_auth_identity))
+                    or (not subscription and (job.credential_name != "OPENAI_API_KEY" or not job.credential_value
+                                             or job.codex_auth_file is not None or job.codex_auth_identity is not None))
                     or job.base_url is not None or job.image_inputs or job.client_tool_specs
                     or job.approval_bindings or set(job.tool_refs) - {_TOOL_REF}
                     or job.resume_mode == "native" or job.provider_session_ref is not None
@@ -139,11 +146,21 @@ class NativeCodexWorker:
                                for value in (job.timeout_seconds, job.grace_seconds))
                     or job.timeout_seconds <= 0):
                 raise ValueError("invalid_job")
-            environment = provider_environment({"OPENAI_API_KEY": job.credential_value}, provider="codex")
+            # 実 OAuth は broker が所有する。CLI は実行限定 capability だけを受け取る。
+            credential = secrets.token_urlsafe(32) if subscription else job.credential_value
+            environment = provider_environment({CAPABILITY_ENV if subscription else "OPENAI_API_KEY": credential}, provider="codex")
+            config = dict(_CONFIG)
+            if subscription:
+                config["model_providers.ahs_native"] = {
+                    **_CONFIG["model_providers.ahs_native"], "env_key": CAPABILITY_ENV,
+                    "name": "AHS ChatGPT subscription broker", "request_max_retries": 0, "stream_max_retries": 0,
+                }
             rootfs = validate_rootfs(job.codex_rootfs, job.codex_rootfs_digest)
             egress = CodexEgress(job.timeout_seconds, max(1048576, job.output_limit_bytes * 8),
-                                 job.model, job.credential_value,
-                                 _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None)
+                                 job.model, credential,
+                                 _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None,
+                                 auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
+                                 authorize=job.provider_authorize)
             socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
             catalog.write_text(json.dumps(model_catalog(job.model)))
@@ -170,7 +187,7 @@ class NativeCodexWorker:
                 await on_process_started(process.pid)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD)
                 stderr = asyncio.create_task(rpc.drain_stderr())
-                operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages))
+                operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
                 done, _ = await asyncio.wait({operation, cancellation, stderr}, return_when=asyncio.FIRST_COMPLETED)
                 if cancellation in done and cancel.is_set():
@@ -206,7 +223,7 @@ class NativeCodexWorker:
                 pending = set()
             if process is not None:
                 if identity is not None:
-                    confirmation = await stop_identified_process(identity, job.grace_seconds)
+                    confirmation = await stop_codex_process(identity, job.grace_seconds, self._namespace_policy)
                 if process.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
                         process.kill()
@@ -219,14 +236,23 @@ class NativeCodexWorker:
             if egress is not None and await egress.close(job.grace_seconds) != "confirmed":
                 confirmation = "unconfirmed"
         if not content and messages:
-            content = "\n".join(messages.values()).replace(job.credential_value, "[redacted]").encode()[:job.output_limit_bytes]
+            content = "\n".join(messages.values()).encode()[:job.output_limit_bytes]
+        if egress is not None:
+            content = egress.redact(content)
+            if len(content) > job.output_limit_bytes:
+                content = content[:job.output_limit_bytes]
+                status, reason = "failed", "output_limit_exceeded"
+            if egress.failure_reason is not None:
+                status, reason = "failed", egress.failure_reason
+        elif job.credential_value:
+            content = content.replace(job.credential_value.encode(), b"[redacted]")
         if cancel.is_set() and status == "succeeded":
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and confirmation != "confirmed":
             status, reason = "worker_lost", "worker_lost"
         return NativeAgentResult(status, reason, content, confirmation, usage)
 
-    async def _run(self, rpc, job, cancel, execute_tool, usage, messages) -> bytes:
+    async def _run(self, rpc, job, cancel, execute_tool, usage, messages, config) -> bytes:
         await rpc.request("initialize", {"clientInfo": {"name": "ahs-native-codex", "version": "1"},
                                         "capabilities": {"experimentalApi": True}})
         await rpc.send({"method": "initialized"})
@@ -234,7 +260,7 @@ class NativeCodexWorker:
             "model": job.model, "cwd": "/tmp", "ephemeral": True, "sandbox": "read-only",
             "modelProvider": "ahs_native", "environments": [],
             "approvalPolicy": "never", "developerInstructions": job.instructions,
-            "config": _CONFIG, "dynamicTools": ([{
+            "config": config, "dynamicTools": ([{
                 "type": "function", "name": "sandbox_exec", "description": "Execute in the admitted AHS workspace.",
                 "inputSchema": _EXEC_SCHEMA,
             }] if _TOOL_REF in job.tool_refs else []),
@@ -347,7 +373,7 @@ class NativeCodexWorker:
                 final, _ = response_body.final_response()
                 if not final:
                     raise ValueError("missing_completion")
-                text = final.replace(job.credential_value, "[redacted]").encode()
+                text = (final.replace(job.credential_value, "[redacted]") if job.credential_value else final).encode()
                 if len(text) + tool_bytes > job.output_limit_bytes:
                     raise ValueError("output_limit_exceeded")
                 if job.output_contract == "json":

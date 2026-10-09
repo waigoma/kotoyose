@@ -376,9 +376,10 @@ class NativeRuntimeProfile(ContractModel):
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
     base_url: str | None = None
-    credential_mode: Literal["runtime_managed", "environment"]
+    credential_mode: Literal["runtime_managed", "environment", "chatgpt_subscription"]
     credential_env: str | None = None
-    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"] = "CLAUDE_CODE_OAUTH_TOKEN"
+    credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"] = "CLAUDE_CODE_OAUTH_TOKEN"
+    codex_auth_file: Path | None = None
 
     @model_validator(mode="after")
     def fixed_configuration(self) -> NativeRuntimeProfile:
@@ -394,13 +395,48 @@ class NativeRuntimeProfile(ContractModel):
         if self.credential_mode == "runtime_managed" and self.credential_env is not None:
             raise ValueError("runtime_managed mode cannot override credential environment")
         if self.provider == "codex":
-            if self.credential_mode != "environment" or self.credential_name != "OPENAI_API_KEY":
+            if self.credential_mode == "chatgpt_subscription":
+                if (self.credential_name != "CODEX_CHATGPT_AUTH" or self.credential_env is not None
+                        or self.codex_auth_file is None or not self.codex_auth_file.is_absolute()):
+                    raise ValueError("Codex subscription requires an explicit host auth file and no API credential")
+            elif self.credential_mode != "environment" or self.credential_name != "OPENAI_API_KEY":
                 raise ValueError("Codex sandbox requires an explicit environment credential")
+            elif self.codex_auth_file is not None:
+                raise ValueError("Codex API profile cannot use subscription authentication")
             if self.base_url is not None:
                 raise ValueError("Codex sandbox does not inherit endpoint overrides")
-        elif self.credential_name == "OPENAI_API_KEY":
+        elif self.credential_name in {"OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"} or self.credential_mode == "chatgpt_subscription" or self.codex_auth_file is not None:
             raise ValueError("Claude profile cannot use a Codex credential")
         return self
+
+
+def codex_authentication_binding(snapshot: dict) -> dict:
+    """Codex の明示認証方式と source/account の digest だけを Caller に公開する。
+
+    token は snapshot に含めない。host path/env 名は digest 入力に限定するため、
+    binding の変更を検出でき、公開応答には内部配置を出さない。
+    """
+    modes = {("chatgpt_subscription", "CODEX_CHATGPT_AUTH"): "chatgpt_subscription",
+             ("environment", "OPENAI_API_KEY"): "api_key"}
+    mode = modes.get((snapshot.get("credential_mode"), snapshot.get("credential_name")))
+    if mode is None:
+        raise ValueError("invalid_codex_authentication")
+    binding = {key: snapshot.get(key) for key in (
+        "credential_mode", "credential_name", "credential_env", "codex_auth_file", "codex_auth_identity")}
+    return {"mode": mode, "binding_digest": content_digest(binding)}
+
+
+def codex_profile_authentication(profile: NativeRuntimeProfile) -> dict:
+    """固定 profile の source と現在 account を token を保持せず snapshot 化する。"""
+    if profile.backend != "native" or profile.provider != "codex":
+        raise ValueError("invalid_codex_authentication")
+    binding = {"credential_mode": profile.credential_mode, "credential_env": profile.credential_env,
+               "credential_name": profile.credential_name}
+    if profile.credential_mode == "chatgpt_subscription":
+        from .codex_subscription import read_subscription
+        binding.update({"codex_auth_file": str(profile.codex_auth_file),
+                        "codex_auth_identity": read_subscription(profile.codex_auth_file).identity})
+    return binding
 
 
 class LegacyRuntimeProfile(ContractModel):

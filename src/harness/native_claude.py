@@ -112,6 +112,9 @@ class NativeAgentJob:
     provider_session_ref: str | None = None
     codex_rootfs: Path | None = None
     codex_rootfs_digest: str | None = None
+    codex_auth_file: Path | None = None
+    codex_auth_identity: str | None = None
+    provider_authorize: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

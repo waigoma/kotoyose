@@ -13,7 +13,7 @@ import pytest_asyncio
 
 from harness.config import HarnessConfig, ModelPreset
 from harness.codex_rootfs import rootfs_digest
-from harness.execution_contract import ResumeRequest
+from harness.execution_contract import ResumeRequest, RuntimeAuthenticationResolution
 from harness.execution_resources import AgentDefinition, CallerPolicy, ExecutionError, ExecutionGrant, NativeExecutionConfig, NativeRuntimeProfile, content_digest
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -23,6 +23,8 @@ from tests.test_execution_agent import _resources
 from tests.test_native_codex import provider
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_fake_api import fake_api
+from tests.codex_subscription_fixture import subscription_auth
+from harness.codex_subscription import read_subscription
 
 
 DATABASE_URL = os.environ.get("HARNESS_NATIVE_CODEX_TEST_DATABASE_URL")
@@ -103,10 +105,21 @@ async def test_concurrent_submission_admits_once_and_executes_real_sandbox_tool(
 
 
 @pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
-async def test_actual_cli_fake_api_executes_journaled_real_docker_tool(codex_service, monkeypatch):
+@pytest.mark.parametrize("authentication", ["subscription", "api"])
+async def test_actual_cli_fake_api_executes_journaled_real_docker_tool(codex_service, monkeypatch, authentication):
     service, policy, request, workspace = codex_service
     monkeypatch.setattr(service.config.runtime_profiles["profile-agent"], "cli_binary",
                         Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+    token = None
+    if authentication == "subscription":
+        profile = service.config.runtime_profiles["profile-agent"]
+        path, token = subscription_auth(workspace.parent)
+        service.config.runtime_profiles["profile-agent"] = NativeRuntimeProfile(**{
+            **profile.model_dump(), "credential_mode": "chatgpt_subscription", "credential_env": None,
+            "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path})
+        binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+        request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+            "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
     async with fake_api(monkeypatch, tool=True) as calls:
         attempt_id = await service.dispatch("caller-a", policy, request)
         attempt = await terminal(service, attempt_id)
@@ -118,6 +131,157 @@ async def test_actual_cli_fake_api_executes_journaled_real_docker_tool(codex_ser
     assert sum(item["kind"] == "sandbox_command" for item in operations) == 1
     assert all(item["state"] == "confirmed" for item in operations)
     assert "fake-provider-secret" not in str(attempt) and "fake-provider-secret" not in str(operations)
+    if token is not None:
+        assert token not in str(attempt) + str(operations)
+        assert not (workspace / "auth.json").exists()
+        assert all(b"host: chatgpt.com" in header for header, _ in calls)
+        assert attempt["snapshot"]["credential_mode"] == "chatgpt_subscription"
+        public = await service.describe("caller-a", attempt_id)
+        assert public["runtime_authentication"]["mode"] == "chatgpt_subscription"
+        assert len(public["runtime_authentication"]["binding_digest"]) == 64
+        assert token not in str(public) and str(path) not in str(public)
+
+
+async def test_subscription_required_request_rejects_paid_api_profile_before_dispatch(codex_service):
+    service, policy, request, workspace = codex_service
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+                                        "expected_authentication_binding_digest": "0" * 64})
+    with pytest.raises(ExecutionError, match="authentication mode"):
+        await service.dispatch("caller-a", policy, request)
+    assert not (workspace / "marker").exists()
+
+
+async def test_subscription_auth_source_and_account_drift_fence_snapshot(codex_service, monkeypatch):
+    service, policy, request, workspace = codex_service
+    profile = service.config.runtime_profiles["profile-agent"]
+    path, token = subscription_auth(workspace.parent)
+    profile = NativeRuntimeProfile(**{**profile.model_dump(), "credential_mode": "chatgpt_subscription",
+        "credential_env": None, "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path})
+    service.config.runtime_profiles["profile-agent"] = profile
+    binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+        "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
+    snapshot = await service.admission.resolve("caller-a", policy, request)
+    assert snapshot["codex_auth_identity"] == read_subscription(path).identity
+    assert token not in str(snapshot) and "false-refresh-secret" not in str(snapshot)
+    subscription_auth(workspace.parent, account="changed-account")
+    with pytest.raises(ExecutionError, match="binding changed"):
+        await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
+    subscription_auth(workspace.parent)
+    monkeypatch.setattr(profile, "codex_auth_file", path.parent / "different.json")
+    with pytest.raises(ExecutionError, match="authentication source changed"):
+        await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
+
+
+@pytest.mark.parametrize("change", ["account", "source", "mode"])
+async def test_hub_pinned_authentication_rejects_drift_before_admission(codex_service, monkeypatch, change):
+    service, policy, request, workspace = codex_service
+    profile = service.config.runtime_profiles["profile-agent"]
+    path, _ = subscription_auth(workspace.parent)
+    subscription = NativeRuntimeProfile(**{**profile.model_dump(), "credential_mode": "chatgpt_subscription",
+        "credential_env": None, "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path})
+    service.config.runtime_profiles["profile-agent"] = subscription
+    binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+        "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
+    if change == "account":
+        subscription_auth(workspace.parent, account="another-account")
+    elif change == "source":
+        replacement = workspace.parent / "replacement"
+        replacement.mkdir()
+        new_path, _ = subscription_auth(replacement)
+        monkeypatch.setattr(subscription, "codex_auth_file", new_path)
+    else:
+        service.config.runtime_profiles["profile-agent"] = profile
+    async with fake_api(monkeypatch, tool=False) as calls:
+        with pytest.raises(ExecutionError) as error:
+            await service.dispatch("caller-a", policy, request)
+    assert error.value.reason_code == ("authentication_mode_mismatch" if change == "mode" else "authentication_binding_mismatch")
+    assert calls == [] and not (workspace / "marker").exists()
+    assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+
+
+@pytest.mark.parametrize("missing", ["required_authentication_mode", "expected_authentication_binding_digest"])
+async def test_subscription_pin_is_required_before_admission(codex_service, missing):
+    service, policy, request, workspace = codex_service
+    profile = service.config.runtime_profiles["profile-agent"]
+    path, _ = subscription_auth(workspace.parent)
+    service.config.runtime_profiles["profile-agent"] = NativeRuntimeProfile(**{**profile.model_dump(),
+        "credential_mode": "chatgpt_subscription", "credential_env": None,
+        "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path})
+    binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+        "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"], missing: None})
+    with pytest.raises(ExecutionError) as error:
+        await service.dispatch("caller-a", policy, request)
+    assert error.value.reason_code == "authentication_binding_required"
+    assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+
+
+@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+@pytest.mark.parametrize("change", ["account", "source", "token"])
+async def test_provider_rechecks_binding_after_tls_before_any_model_request(codex_service, monkeypatch, change):
+    from harness import codex_egress
+    service, policy, request, workspace = codex_service
+    profile = service.config.runtime_profiles["profile-agent"]
+    path, _ = subscription_auth(workspace.parent)
+    subscription = NativeRuntimeProfile(**{**profile.model_dump(), "credential_mode": "chatgpt_subscription",
+        "credential_env": None, "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": path,
+        "cli_binary": Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])})
+    service.config.runtime_profiles["profile-agent"] = subscription
+    binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+        "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
+    async with fake_api(monkeypatch, tool=False) as calls:
+        connect = codex_egress.connect_subscription_endpoint
+
+        async def change_during_connect():
+            connection = await connect()
+            if change == "source":
+                monkeypatch.setattr(subscription, "codex_auth_file", workspace.parent / "different-auth.json")
+            subscription_auth(workspace.parent, account="another-account" if change == "account" else "fixture-account",
+                              token_label="renewed")
+            return connection
+
+        monkeypatch.setattr(codex_egress, "connect_subscription_endpoint", change_during_connect)
+        attempt_id = await service.dispatch("caller-a", policy, request)
+        attempt = await terminal(service, attempt_id)
+    if change == "token":
+        assert attempt["status"] == "succeeded" and len(calls) == 1
+        assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic")) == binding
+    else:
+        assert attempt["status"] == "failed" and calls == []
+        assert attempt["reason"] == "authentication_binding_mismatch"
+    assert not (workspace / "marker").exists()
+
+
+async def test_codex_root_gone_does_not_release_writer_on_reconcile_or_restart(codex_service, monkeypatch):
+    from harness.native_claude import NativeAgentResult
+    service, policy, request, workspace = codex_service
+
+    async def root_exits(job, cancel, tool, *, on_process_started):
+        process = await asyncio.create_subprocess_exec("/usr/bin/python3", "-c", "import time;time.sleep(.1)")
+        await on_process_started(process.pid)
+        await process.wait()
+        return NativeAgentResult("failed", "missing_completion", b"", "unconfirmed",
+            {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None})
+
+    monkeypatch.setattr(service.agent_executor.codex_runtime, "execute", root_exits)
+    attempt_id = await service.dispatch("caller-a", policy, request)
+    attempt = await terminal(service, attempt_id)
+    async with asyncio.timeout(5):
+        while attempt_id in service._tasks:
+            await asyncio.sleep(.01)
+    for restart in (False, True):
+        if restart:
+            await service.close()
+            await service.start()
+        result = await service.reconcile("caller-a", attempt_id)
+        assert result["stop_confirmation"] == "unconfirmed"
+        operations = await service.store.operations(attempt_id)
+        assert any(item["state"] == "unknown" for item in operations)
+        row = await service.store.pool.fetchrow("SELECT writer_attempt,generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+        assert row["writer_attempt"] == attempt_id and row["generation"] == attempt["generation"]
 
 
 async def test_profile_drift_and_host_requirement_fail_without_fallback(codex_service, monkeypatch):
@@ -253,6 +417,19 @@ async def test_cancelled_codex_process_resumes_only_after_confirmed_stop(codex_s
         while not any(item["kind"] == "provider_process" and item["result"]
                       for item in await service.store.operations(old_id)):
             await asyncio.sleep(0.02)
+        # 外側 launcher の記録と private PID namespace の成立には時間差がある。
+        # confirmed stop/resume を試すため、namespace init の実在を先に観測する。
+        from harness.codex_process_stop import _children, _private_init
+        from harness.process_identity import ProcessIdentity
+        while True:
+            operation = next(item for item in await service.store.operations(old_id)
+                             if item["kind"] == "provider_process" and item["result"])
+            try:
+                if _private_init(_children(ProcessIdentity(**operation["result"]))) is not None:
+                    break
+            except (OSError, ValueError, RuntimeError):
+                pass
+            await asyncio.sleep(.02)
     await service.cancel("caller-a", old_id)
     old = await terminal(service, old_id)
     assert (old["status"], old["stop_confirmation"]) == ("cancelled", "confirmed"), {

@@ -34,7 +34,7 @@ def response(index, tool):
 
 
 @asynccontextmanager
-async def fake_api(monkeypatch, *, tool):
+async def fake_api(monkeypatch, *, tool, status=200, reflected_secret=None):
     calls, tasks, writers = [], set(), set()
 
     async def serve(reader, writer):
@@ -48,9 +48,14 @@ async def fake_api(monkeypatch, *, tool):
                 body = json.loads(await reader.readexactly(int(fields[b"content-length"])))
                 calls.append((header, body))
                 data = response(len(calls), tool)
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
+                if reflected_secret:
+                    data = data.replace(b"fixture answer", reflected_secret.encode())
+                writer.write(f"HTTP/1.1 {status} Fixture\r\n".encode() + b"Content-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
                              + str(len(data)).encode() + b"\r\n\r\n" + data)
                 await writer.drain()
+        except asyncio.IncompleteReadError:
+            # broker が接続後の binding gate で拒否した場合、要求は届かない。
+            pass
         finally:
             writer.close()
             await writer.wait_closed()
@@ -61,6 +66,7 @@ async def fake_api(monkeypatch, *, tool):
     port = server.sockets[0].getsockname()[1]
     # Production の固定 TLS endpoint 接続だけを置換する。broker/policy/jail は実装を通す。
     monkeypatch.setattr(codex_egress, "connect_endpoint", lambda: asyncio.open_connection("127.0.0.1", port))
+    monkeypatch.setattr(codex_egress, "connect_subscription_endpoint", lambda: asyncio.open_connection("127.0.0.1", port))
     try:
         yield calls
     finally:

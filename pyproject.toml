@@ -15,6 +15,7 @@ dependencies = [
     "asyncpg>=0.29",
     "pyyaml>=6.0",
     "httpx>=0.28.1",
+    "h11>=0.16",
     "jsonschema>=4.26.0",
     "mcp==1.27.0",
     "cursor-sdk==1.0.35",

@@ -93,6 +93,10 @@ class AgentExecution(ExecutionBase):
     agent_definition_ref: Ref
     model: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
     runtime_profile: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
+    required_authentication_mode: Literal["chatgpt_subscription", "api_key"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    expected_authentication_binding_digest: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None)
     inputs: list[ExecutionInput] = Field(min_length=1)
     tool_refs: list[Ref] = Field(default_factory=list)
     skill_refs: list[Ref] = Field(default_factory=list)
@@ -102,6 +106,20 @@ class AgentExecution(ExecutionBase):
 
     @model_validator(mode="after")
     def one_runtime_name(self) -> "AgentExecution":
+        if (self.model is None) == (self.runtime_profile is None):
+            raise ValueError("Exactly one of model or runtime_profile is required")
+        return self
+
+
+class RuntimeAuthenticationResolution(ContractModel):
+    """許可された alias/profile の認証 binding を process 起動なしで取得する。"""
+
+    schema_version: Literal["1"]
+    model: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
+    runtime_profile: Ref | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def one_runtime_name(self) -> "RuntimeAuthenticationResolution":
         if (self.model is None) == (self.runtime_profile is None):
             raise ValueError("Exactly one of model or runtime_profile is required")
         return self
