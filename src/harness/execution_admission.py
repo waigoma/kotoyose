@@ -19,7 +19,7 @@ from .execution_resources import (
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     agent_model_allowed, agent_profile_allowed, default_worker_capabilities, resolve_agent_model, resolve_runtime_profile,
-    content_digest,
+    content_digest, codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
 from .execution_images import (
@@ -531,9 +531,11 @@ class ExecutionAdmission:
                 rootfs = validate_rootfs(profile.codex_rootfs, profile.codex_rootfs_digest)
             except (ValueError, OSError) as exc:
                 raise ExecutionError("unsupported_capability", "Reviewed Codex rootfs is unavailable", 501) from exc
-            runtime.update({"credential_mode": profile.credential_mode, "credential_env": profile.credential_env,
-                            "credential_name": profile.credential_name,
-                            "codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
+            runtime.update({"codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
+            try:
+                runtime.update(codex_profile_authentication(profile))
+            except ValueError as exc:
+                raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from exc
         if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
             runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":
@@ -553,6 +555,25 @@ class ExecutionAdmission:
             "approval_bindings": [item.model_dump(mode="json") for item in request.approval_bindings],
             "client_key": request.client_key,
         }
+        subscription = runtime.get("credential_mode") == "chatgpt_subscription"
+        if ((subscription or request.required_authentication_mode == "chatgpt_subscription")
+                and (request.required_authentication_mode is None or request.expected_authentication_binding_digest is None)):
+            raise ExecutionError("invalid_request", "Subscription execution requires authentication mode and binding digest", 422,
+                                 reason_code="authentication_binding_required")
+        if request.expected_authentication_binding_digest is not None and request.required_authentication_mode is None:
+            raise ExecutionError("invalid_request", "Authentication binding requires an explicit mode", 422,
+                                 reason_code="authentication_binding_required")
+        if request.required_authentication_mode is not None:
+            if (runtime.get("backend") != "native" or runtime.get("provider") != "codex"
+                    or codex_authentication_binding(runtime)["mode"] != request.required_authentication_mode):
+                raise ExecutionError("permission_denied", "Runtime authentication mode does not meet request", 403,
+                                     reason_code="authentication_mode_mismatch")
+            if (request.expected_authentication_binding_digest is not None
+                    and codex_authentication_binding(runtime)["binding_digest"] != request.expected_authentication_binding_digest):
+                raise ExecutionError("request_conflict", "Runtime authentication binding does not meet request", 409,
+                                     reason_code="authentication_binding_mismatch")
+        if request.expected_authentication_binding_digest is not None:
+            plan["expected_authentication_binding_digest"] = request.expected_authentication_binding_digest
         if request.artifact_spec_ref is not None:
             spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
             plan["artifact_spec"] = spec.model_dump(mode="json")

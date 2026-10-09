@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ..execution_http import authorize_execution as authorize, execution_service, resume_router
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
-from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope
+from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope, RuntimeAuthenticationResolution
 from ..execution_response import unsupported_response
 from ..execution_snapshot import resolved_attempt_snapshot
 from ..execution_resources import ExecutionError, ResourceEnvelope, WorkspaceRegistration
@@ -54,6 +54,13 @@ async def create_execution(body: ExecutionEnvelope, request: Request) -> JSONRes
         "command_execution" if body.execution.kind == "command" else "native_execution"
     )
     return unsupported_response([capability], getattr(request.state, "request_id", "unknown"))
+
+
+@router.post("/v1/runtime-authentication/resolve")
+async def resolve_runtime_authentication(body: RuntimeAuthenticationResolution, request: Request) -> JSONResponse:
+    """登録済み runtime の認証 hash だけを、process/外部通信なしで読み取る。"""
+    result = execution_service(request).resolve_runtime_authentication(request.state.execution_policy, body)
+    return JSONResponse(content=result, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/v1/resources", status_code=201)

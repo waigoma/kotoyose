@@ -9,8 +9,12 @@ from pathlib import Path
 import socket
 import ssl
 import tempfile
+import h11
+from collections.abc import Awaitable, Callable
 
 from .codex_request_policy import parse_json, validate_input
+from .codex_subscription import read_subscription
+from .execution_resources import codex_execution_failure
 
 
 _HOST = "api.openai.com"
@@ -61,14 +65,23 @@ def parse_request(header: bytes) -> tuple[bytes, int]:
 
 async def connect_endpoint():
     """全 DNS 回答を検査し public IP に直接接続する。環境 proxy は解釈しない。"""
-    records = await asyncio.get_running_loop().getaddrinfo(_HOST, 443, type=socket.SOCK_STREAM)
+    return await _connect_fixed_endpoint(_HOST)
+
+
+async def connect_subscription_endpoint():
+    """サブスク要求を固定 ChatGPT host へ接続する。API endpoint に切り替えない。"""
+    return await _connect_fixed_endpoint("chatgpt.com")
+
+
+async def _connect_fixed_endpoint(host):
+    records = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     addresses = list(dict.fromkeys(item[4][0] for item in records))
     if not addresses or any(not public_address(value) for value in addresses):
         raise ValueError("egress_denied")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(cafile="/etc/ssl/certs/ca-certificates.crt")
     # IP を固定して DNS の再解決を避け、certificate/SNI は固定 endpoint を使う。
-    return await asyncio.open_connection(addresses[0], 443, ssl=context, server_hostname=_HOST,
+    return await asyncio.open_connection(addresses[0], 443, ssl=context, server_hostname=host,
                                          ssl_handshake_timeout=5)
 
 
@@ -82,7 +95,11 @@ def public_address(value):
 class CodexEgress:
     """専用 UNIX socket だけを公開する。停止時は全 upstream connection の収束を確認する。"""
 
-    def __init__(self, timeout: float, byte_limit: int, model: str, credential: str, tool_schema: dict | None):
+    def __init__(self, timeout: float, byte_limit: int, model: str, credential: str, tool_schema: dict | None,
+                 *, auth_file: Path | None = None, auth_identity: str | None = None,
+                 authorize: Callable[[], Awaitable[None]] | None = None):
+        if (auth_file is None) != (auth_identity is None):
+            raise ValueError("authentication_failed")
         self.timeout = timeout
         self.byte_limit = byte_limit
         self.model = model
@@ -96,6 +113,69 @@ class CodexEgress:
         self.path = Path(self.directory.name) / "egress.sock"
         self.server = None
         self.closed = False
+        self.auth_file = auth_file
+        self.auth_identity = auth_identity
+        self.failure_reason = None
+        self.secrets = {credential.encode()}
+        self.authorize = authorize
+
+    def redact(self, content: bytes) -> bytes:
+        """provider の成功・部分出力と upstream response から broker 内の秘密を除去する。"""
+        for secret in sorted(self.secrets, key=len, reverse=True):
+            if secret:
+                content = content.replace(secret, b"[redacted]")
+        return content
+
+    def subscription_request(self, request: bytes) -> bytes:
+        """毎回 host 認証を再読取し、同一 account の更新だけを固定 endpoint へ送る。"""
+        auth = read_subscription(self.auth_file)
+        self.secrets.update({auth.access_token.encode(), auth.account_id.encode()})
+        if auth.identity != self.auth_identity:
+            raise ValueError("authentication_failed")
+        lines = request.split(b"\r\n")
+        lines[0] = b"POST /backend-api/codex/responses HTTP/1.1"
+        for index, line in enumerate(lines):
+            if line.startswith(b"host:"):
+                lines[index] = b"host: chatgpt.com"
+            elif line.startswith(b"authorization:"):
+                lines[index] = b"authorization: Bearer " + auth.access_token.encode()
+        lines.insert(-2, b"chatgpt-account-id: " + auth.account_id.encode())
+        return b"\r\n".join(lines)
+
+    async def subscription_response(self, remote, writer):
+        """bounded HTTP body を解釈し、失効・枠切れと secret の反射を越境させない。
+
+        SSE は一要求分を検証後に渡す。chunked framing を解釈してから redact するため、
+        chunk 境界による credential 漏洩も length 不一致も起こさない。
+        """
+        parser = h11.Connection(h11.CLIENT, max_incomplete_event_size=_MAX_HEADER)
+        parser.send(h11.Request(method="POST", target="/", headers=[("host", "chatgpt.com")]))
+        parser.send(h11.EndOfMessage())
+        content = bytearray()
+        status = None
+        while True:
+            event = parser.next_event()
+            if event is h11.NEED_DATA:
+                data = await remote.read(16384)
+                self.consume(len(data))
+                parser.receive_data(data)
+            elif isinstance(event, h11.Response):
+                status = event.status_code
+                if status != 200:
+                    raise ValueError({401: "authentication_failed", 403: "subscription_denied",
+                                      429: "subscription_limit_reached"}.get(status, "provider_error"))
+            elif isinstance(event, h11.Data):
+                content.extend(event.data)
+            elif isinstance(event, h11.EndOfMessage):
+                if status != 200:
+                    raise ValueError("provider_error")
+                body = self.redact(bytes(content))
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
+                             + str(len(body)).encode() + b"\r\n\r\n" + body)
+                await writer.drain()
+                return
+            elif isinstance(event, h11.ConnectionClosed) or event is h11.PAUSED:
+                raise ValueError("provider_error")
 
     async def start(self):
         self.server = await asyncio.start_unix_server(self.handle, path=str(self.path), limit=_MAX_HEADER)
@@ -150,18 +230,40 @@ class CodexEgress:
                 request, length = parse_request(raw)
                 self.consume(len(raw) + length)
                 body = await reader.readexactly(length)
+                if self.failure_reason is not None:
+                    raise ValueError("egress_denied")
                 body = self.validate_request(request, body)
+                if self.authorize is not None:
+                    await self.authorize()
                 request = b"\r\n".join(b"content-length: " + str(len(body)).encode()
                     if line.startswith(b"content-length:") else line for line in request.split(b"\r\n"))
-                remote, upstream = await connect_endpoint()
+                if self.auth_file is not None:
+                    remote, upstream = await connect_subscription_endpoint()
+                else:
+                    remote, upstream = await connect_endpoint()
                 self.writers.add(upstream)
+                # DNS/TLS の await 中の失効・profile 切替も、認証 header/body を送る前に拒む。
+                if self.authorize is not None:
+                    await self.authorize()
+                if self.closed or self.failure_reason is not None:
+                    raise ValueError("egress_denied")
+                if self.auth_file is not None:
+                    request = self.subscription_request(request)
                 upstream.write(request + body)
                 await upstream.drain()
+                if self.auth_file is not None:
+                    await self.subscription_response(remote, writer)
+                    return
                 while chunk := await remote.read(16384):
                     self.consume(len(chunk))
                     writer.write(chunk)
                     await writer.drain()
-        except Exception:
+        except Exception as exc:
+            if self.auth_file is not None:
+                failure = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
+                    "authentication_failed", "subscription_denied", "subscription_limit_reached",
+                } else "provider_error")
+                self.failure_reason = self.failure_reason or failure
             # 例外、headers、TLS 本文、credential はログに残さない。
             with contextlib.suppress(Exception):
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")

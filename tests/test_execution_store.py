@@ -110,6 +110,28 @@ async def _admit_ready(store: ExecutionStore, tmp_path: Path, *, principal="call
     return registered, refs, request, snapshot
 
 
+@pytest.mark.parametrize("drift", ["generation", "writer", "revoked", "expired", "unknown", "principal"])
+async def test_provider_request_guard_rechecks_workspace_and_current_grant(store, tmp_path, drift):
+    registered, refs, request, snapshot = await _admit_ready(store, tmp_path)
+    attempt, _ = await store.admit("caller-a", request, snapshot, 1)
+    attempt_id = attempt["id"]
+    await store.pool.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt_id)
+    await store.authorize_provider_request(attempt_id, "caller-a")
+    if drift == "generation":
+        await store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", registered["id"])
+    elif drift == "writer":
+        await store.pool.execute("UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1", registered["id"])
+    elif drift == "revoked":
+        await store.revoke_grant("caller-a", refs["grant"])
+    elif drift == "expired":
+        await store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs["grant"])
+    elif drift == "unknown":
+        operation = await store.prepare_operation(attempt_id, "provider_process")
+        await store.resolve_operation(operation, "unconfirmed")
+    with pytest.raises(ExecutionError):
+        await store.authorize_provider_request(attempt_id, "different-caller" if drift == "principal" else "caller-a")
+
+
 @pytest.mark.asyncio
 async def test_dispatch_cancellation_closes_admission_across_restart(store, tmp_path):
     """取消が先着した key は、再接続や遅延した POST でも Attempt を作らない。"""

@@ -13,7 +13,8 @@ from pathlib import Path
 import structlog
 
 from .execution_images import validate_image_artifact
-from .execution_resources import ExecutionError, NativeExecutionConfig, canonical_json
+from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
+                                  codex_authentication_binding, codex_profile_authentication)
 from .execution_store import ExecutionStore
 from .command_worker import CommandWorker
 from .execution_jobs import CommandJob, WorkerResult
@@ -150,12 +151,26 @@ class AgentExecutor:
                     or selected.codex_rootfs_digest != snapshot.get("codex_rootfs_digest")):
                 raise ExecutionError("request_conflict", "Runtime rootfs changed after admission", 409)
             validate_rootfs(selected.codex_rootfs, selected.codex_rootfs_digest)
-        if credential_mode == "runtime_managed":
+            if str(selected.codex_auth_file) != str(snapshot.get("codex_auth_file")):
+                raise ExecutionError("request_conflict", "Runtime authentication source changed after admission", 409)
+        if credential_mode == "chatgpt_subscription":
+            from .codex_subscription import read_subscription
+            try:
+                identity = read_subscription(Path(snapshot["codex_auth_file"])).identity
+                if identity != snapshot.get("codex_auth_identity"):
+                    if snapshot.get("expected_authentication_binding_digest") is not None:
+                        raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
+                                             reason_code="authentication_binding_mismatch")
+                    raise ValueError("authentication_failed")
+            except ValueError as exc:
+                raise ExecutionError("authentication_failed", "Codex ChatGPT login changed or requires renewal", 401) from exc
+            credential = ""
+        elif credential_mode == "runtime_managed":
             from .config import _get_oauth_token
             credential = await asyncio.to_thread(_get_oauth_token)
         else:
             credential = os.environ.get(credential_env, "")
-        if not credential:
+        if not credential and credential_mode != "chatgpt_subscription":
             raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
         timeout, budget = snapshot["timeout"], snapshot["budget"]
@@ -166,10 +181,40 @@ class AgentExecutor:
 
         async def on_process_started(pid: int) -> None:
             await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
-            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
-            current = await self.store.attempt(attempt["principal"], attempt["id"])
-            if current["status"] != "running":
+            if snapshot.get("provider") == "codex":
+                await authorize_provider()
+            else:
+                await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+                current = await self.store.attempt(attempt["principal"], attempt["id"])
+                if current["status"] != "running":
+                    raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
+
+        async def authorize_provider() -> None:
+            # subscription の各要求でも Grant/世代/期限を照合し、失効後の推論を止める。
+            await self.store.authorize_provider_request(attempt["id"], attempt["principal"])
+            if self._remaining(snapshot) <= 0:
                 raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
+            pinned = codex_authentication_binding(snapshot)
+            expected = snapshot.get("expected_authentication_binding_digest", pinned["binding_digest"])
+            try:
+                current = (resolve_agent_model(snapshot["alias"], self.config) if "alias" in snapshot
+                           else self.config.runtime_profiles[snapshot["runtime_profile"]])
+                if current.backend != "native" or current.provider != "codex":
+                    raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
+                                         reason_code="authentication_binding_mismatch")
+                source = {"credential_mode": current.credential_mode, "credential_name": current.credential_name,
+                          "credential_env": current.credential_env,
+                          "codex_auth_file": str(current.codex_auth_file) if current.codex_auth_file is not None else None,
+                          "codex_auth_identity": snapshot.get("codex_auth_identity")}
+                if codex_authentication_binding(source)["binding_digest"] != expected:
+                    raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
+                                         reason_code="authentication_binding_mismatch")
+                binding = codex_authentication_binding(codex_profile_authentication(current))
+            except (KeyError, OSError, ValueError):
+                raise ExecutionError("authentication_failed", "Runtime authentication is unavailable", 401) from None
+            if binding["mode"] != pinned["mode"] or binding["binding_digest"] != expected:
+                raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
+                                     reason_code="authentication_binding_mismatch")
 
         async def execute_tool(argv: tuple[str, ...], cwd: str) -> WorkerResult:
             if cancel.is_set():
@@ -237,6 +282,9 @@ class AgentExecutor:
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
             codex_rootfs=Path(snapshot["codex_rootfs"]) if snapshot.get("codex_rootfs") else None,
             codex_rootfs_digest=snapshot.get("codex_rootfs_digest"),
+            codex_auth_file=Path(snapshot["codex_auth_file"]) if snapshot.get("codex_auth_file") else None,
+            codex_auth_identity=snapshot.get("codex_auth_identity"),
+            provider_authorize=authorize_provider if snapshot.get("provider") == "codex" else None,
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)

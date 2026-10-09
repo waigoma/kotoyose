@@ -481,6 +481,11 @@ class ExecutionStore:
             await self._event(conn, attempt_id, "operation_prepared", {"operation_id": operation_id, "kind": kind})
             return operation_id
 
+    async def authorize_provider_request(self, attempt_id: str, principal: str) -> None:
+        """推論要求直前にも共通 Grant・workspace 世代/writer・未解決操作を照合する。"""
+        async with self.pool.acquire() as conn, conn.transaction():
+            await authorize_operation(conn, attempt_id, principal)
+
     async def record_process(self, operation_id: str, identity: dict) -> None:
         """Provider に task を送る前に、停止照合できる process identity を記録する。"""
         await self.pool.execute(

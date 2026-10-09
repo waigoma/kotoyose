@@ -128,7 +128,8 @@ async def test_real_codex_launcher_protocol_roundtrip(provider, tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
-async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path):
+@pytest.mark.parametrize("inventory", ["all", "namespace_init_only"])
+async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path, monkeypatch, inventory):
     from harness.process_identity import _pidfd_backend
     open_pidfd, _ = _pidfd_backend()
     assert callable(open_pidfd)
@@ -154,6 +155,18 @@ async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path)
 
     async def tool(argv, cwd):
         descendants(outer)
+        if inventory == "namespace_init_only":
+            from harness import codex_process_stop
+            original = codex_process_stop._children
+
+            def init_only(identity):
+                # 列挙後 fork/reparent と同じく、未採取の子も private init の退出で止まる。
+                children = original(identity)
+                init = codex_process_stop._private_init(children)
+                assert init is not None
+                return [init]
+
+            monkeypatch.setattr(codex_process_stop, "_children", init_only)
         cancel.set()
         return WorkerResult("cancelled", None, b"", b"", "confirmed", "cancelled")
 
@@ -349,7 +362,9 @@ async def test_changed_cli_version_is_rejected_before_protocol_or_model(provider
     callback = AsyncMock()
     result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=provider.launcher_path),
         asyncio.Event(), callback, on_process_started=AsyncMock())
-    assert (result.status, result.stop_confirmation) == ("failed", "confirmed")
+    assert result.status == "failed"
+    # CLI が先に終了すると namespace init を観測できず、停止は安全側で未確認になる。
+    assert result.stop_confirmation in {"confirmed", "unconfirmed"}
     callback.assert_not_awaited()
 
 

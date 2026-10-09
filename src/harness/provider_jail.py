@@ -115,7 +115,7 @@ def provider_environment(source: Mapping[str, str], *, provider: str = "claude")
     """
     if provider not in {"claude", "codex"}:
         raise ValueError("unsupported provider environment")
-    credential_keys = _CREDENTIAL_KEYS if provider == "claude" else ("OPENAI_API_KEY",)
+    credential_keys = _CREDENTIAL_KEYS if provider == "claude" else ("OPENAI_API_KEY", "AHS_CODEX_BROKER_CAPABILITY")
     present = [key for key in credential_keys if source.get(key)]
     if len(present) != 1:
         raise ValueError("exactly one provider credential must be configured")
