@@ -10,7 +10,7 @@ from harness import codex_egress
 COMMAND = ['sh', '-c', 'test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /home/user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker']
 
 
-def response(index, tool):
+def response(index, tool, *, answer="fixture answer"):
     identifier = f"resp_fixture_{index}"
     start = {"type": "response.created", "response": {"id": identifier, "status": "in_progress", "output": []}}
     if tool and index == 1:
@@ -24,17 +24,17 @@ def response(index, tool):
         events = [start, {"type": "response.output_item.added", "output_index": 0, "item": {
             "id": "message", "type": "message", "role": "assistant", "status": "in_progress", "content": []}},
             {"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
-             "item_id": "message", "delta": "fixture answer"},
+             "item_id": "message", "delta": answer},
             {"type": "response.output_item.done", "output_index": 0, "item": {
                 "id": "message", "type": "message", "role": "assistant", "phase": "final_answer", "status": "completed",
-                "content": [{"type": "output_text", "text": "fixture answer", "annotations": []}]}}]
+                "content": [{"type": "output_text", "text": answer, "annotations": []}]}}]
     events.append({"type": "response.completed", "response": {"id": identifier, "status": "completed",
         "output": [], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
     return "".join("event: " + item["type"] + "\ndata: " + json.dumps(item) + "\n\n" for item in events).encode()
 
 
 @asynccontextmanager
-async def fake_api(monkeypatch, *, tool, status=200, reflected_secret=None):
+async def fake_api(monkeypatch, *, tool, status=200, reflected_secret=None, answer="fixture answer"):
     calls, tasks, writers = [], set(), set()
 
     async def serve(reader, writer):
@@ -47,7 +47,7 @@ async def fake_api(monkeypatch, *, tool, status=200, reflected_secret=None):
                 fields = dict(line.split(b": ", 1) for line in header.split(b"\r\n")[1:] if line)
                 body = json.loads(await reader.readexactly(int(fields[b"content-length"])))
                 calls.append((header, body))
-                data = response(len(calls), tool)
+                data = response(len(calls), tool, answer=answer)
                 if reflected_secret:
                     data = data.replace(b"fixture answer", reflected_secret.encode())
                 writer.write(f"HTTP/1.1 {status} Fixture\r\n".encode() + b"Content-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "

@@ -1,4 +1,4 @@
-"""標準 Responses の text/history だけを受け入れ、別経路の tool/reference を拒否する。"""
+"""標準 Responses の history と job 固定画像だけを受け入れる。"""
 
 import json
 
@@ -30,10 +30,11 @@ def _text_content(content, types):
             raise ValueError("egress_denied")
 
 
-def validate_input(items, has_tool):
+def validate_input(items, has_tool, image_uris: tuple[str, ...] = ()):
     """remote media/files、AdditionalTools、未知の API input を推論前に拒否する。"""
     if not isinstance(items, list):
         raise ValueError("egress_denied")
+    observed = []
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("egress_denied")
@@ -42,7 +43,18 @@ def validate_input(items, has_tool):
             if (set(item) - {"type", "id", "role", "content", "phase", "status"}
                     or item.get("role") not in {"system", "developer", "user", "assistant"}):
                 raise ValueError("egress_denied")
-            _text_content(item.get("content"), {"input_text", "output_text"})
+            content = item.get("content")
+            if not isinstance(content, list):
+                raise ValueError("egress_denied")
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "input_image":
+                    if (item["role"] != "user" or set(part) - {"type", "image_url", "detail"}
+                            or not isinstance(part.get("image_url"), str)
+                            or part.get("detail") != "high"):
+                        raise ValueError("egress_denied")
+                    observed.append(part["image_url"])
+                else:
+                    _text_content([part], {"input_text", "output_text"})
         elif kind == "function_call":
             if (not has_tool or item.get("name") != "sandbox_exec"
                     or not isinstance(item.get("arguments"), str)
@@ -63,3 +75,5 @@ def validate_input(items, has_tool):
                 raise ValueError("egress_denied")
         else:
             raise ValueError("egress_denied")
+    if tuple(observed) != image_uris:
+        raise ValueError("egress_denied")

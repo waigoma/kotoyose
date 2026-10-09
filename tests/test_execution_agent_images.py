@@ -25,6 +25,9 @@ from harness.execution_store import ExecutionStore
 from harness.execution_artifacts import CapturedArtifact
 from harness.native_claude import NativeAgentResult
 from harness.runtime.base import RuntimeEvent
+from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
+from tests.codex_fake_api import fake_api
+from tests.test_codex_images import png
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL")
@@ -52,11 +55,12 @@ async def store() -> ExecutionStore:
         await pool.close()
 
 
-def _config(root: Path) -> NativeExecutionConfig:
+def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr/bin/sh")) -> NativeExecutionConfig:
     profile = NativeRuntimeProfile(
-        provider="claude", model="claude-sonnet-4-5", cli_binary=Path("/usr/bin/sh"),
+        provider=provider, model="gpt-6-luna" if provider == "codex" else "claude-sonnet-4-5", cli_binary=cli_binary,
         credential_mode="environment", credential_env="AHS_IMAGE_PROVIDER_TOKEN",
-        credential_name="ANTHROPIC_API_KEY",
+        credential_name="OPENAI_API_KEY" if provider == "codex" else "ANTHROPIC_API_KEY",
+        codex_rootfs=rootfs[0] if rootfs else None, codex_rootfs_digest=rootfs[1] if rootfs else None,
     )
     policy = CallerPolicy(
         token_env="AHS_IMAGE_CALLER_TOKEN", workspace_roots=[root], runtime_profiles=["profile"],
@@ -77,7 +81,7 @@ def _manifest():
     return manifest
 
 
-async def _case(store: ExecutionStore, root: Path):
+async def _case(store: ExecutionStore, root: Path, *, content=None):
     now = datetime.now(timezone.utc)
     source = root / "source"
     target = root / "target"
@@ -99,7 +103,7 @@ async def _case(store: ExecutionStore, root: Path):
         {"workspace_id": source_registration["id"], "generation": 0, "workspace_path": str(source)},
         2,
     )
-    image_content = b"\x89PNG\r\n\x1a\nimage"
+    image_content = content if content is not None else b"\x89PNG\r\n\x1a\nimage"
     await store.finish(
         source_attempt["id"], "completed", "ok", "confirmed", 0,
         {"image": CapturedArtifact(image_content, "image/png")},
@@ -164,9 +168,10 @@ class _CapturingRuntime:
 
 
 @pytest.mark.asyncio
-async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(store, tmp_path, monkeypatch, codex_rootfs, provider):
     monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
-    config = _config(tmp_path)
+    config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
     admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
@@ -180,7 +185,8 @@ async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(s
     await store.mark_running(attempt["id"])
     runtime = _CapturingRuntime()
     executor = AgentExecutor(config, store, object())
-    executor.runtime = runtime
+    if provider == "codex": executor.codex_runtime = runtime
+    else: executor.runtime = runtime
     result = await executor.execute(attempt, asyncio.Event())
     assert result.status == "succeeded"
     assert runtime.calls == 1
@@ -208,22 +214,56 @@ async def test_native_executor_forwards_fake_worker_activity(store, tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("change", ["digest", "mime", "magic", "size", "count", "total"])
+async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_path, monkeypatch, codex_rootfs, provider, change):
     monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
-    config = _config(tmp_path)
+    config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
     admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
     attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
     await store.mark_running(attempt["id"])
-    digest = hashlib.sha256(b"\x89PNG\r\n\x1a\nchanged").hexdigest()
-    await store.pool.execute(
-        "UPDATE harness.execution_artifacts SET content=$2,digest=$3 WHERE ref=$1",
-        image_ref, b"\x89PNG\r\n\x1a\nchanged", digest,
-    )
+    if change in {"digest", "magic"}:
+        content = b"\x89PNG\r\n\x1a\nchanged" if change == "digest" else b"changed"
+        digest = hashlib.sha256(content).hexdigest()
+        await store.pool.execute("UPDATE harness.execution_artifacts SET content=$2,digest=$3 WHERE ref=$1", image_ref, content, digest)
+    elif change == "mime":
+        await store.pool.execute("UPDATE harness.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
+    elif change == "size": attempt["snapshot"]["inputs"][0]["size"] += 1
+    elif change == "count": attempt["snapshot"]["inputs"] *= 6
+    elif change == "total":
+        from harness import execution_agent
+        monkeypatch.setattr(execution_agent, "MAX_IMAGE_TOTAL_BYTES", 1)
     runtime = _CapturingRuntime()
     executor = AgentExecutor(config, store, object())
-    executor.runtime = runtime
-    with pytest.raises(ExecutionError, match="digest"):
+    if provider == "codex": executor.codex_runtime = runtime
+    else: executor.runtime = runtime
+    with pytest.raises(ExecutionError):
         await executor.execute(attempt, asyncio.Event())
     assert runtime.calls == 0
+
+
+@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI with fake API required")
+@pytest.mark.parametrize("large", [False, True])
+async def test_codex_artifact_bytes_reach_actual_cli_fake_api_without_snapshot_or_events(store, tmp_path, monkeypatch, codex_rootfs, large):
+    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "fake-image-provider-secret")
+    config = _config(tmp_path, provider="codex", rootfs=codex_rootfs,
+        cli_binary=Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+    _, image_ref, request, _, _ = await _case(store, tmp_path, content=png(large=large))
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
+    assert "base64" not in str(snapshot) and "data:image" not in str(snapshot)
+    attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
+    await store.mark_running(attempt["id"])
+    async with fake_api(monkeypatch, tool=False) as calls:
+        result = await AgentExecutor(config, store, object()).execute(attempt, asyncio.Event())
+    assert (result.status, result.content, result.stop_confirmation) == ("succeeded", b"fixture answer", "confirmed"), result
+    assert len(calls) == 1
+    image_parts = [part for message in calls[0][1]["input"] if message["type"] == "message"
+        for part in message["content"] if part["type"] == "input_image"]
+    import base64
+    assert len(image_parts) == 1 and base64.b64decode(image_parts[0]["image_url"].split(",", 1)[1]) == png(large=large)
+    public = await store.attempt("caller-a", attempt["id"])
+    assert "data:image" not in str(public) and "base64" not in str(public)
+    assert image_ref in str(public["snapshot"]["inputs"])

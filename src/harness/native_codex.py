@@ -19,6 +19,8 @@ from .codex_egress import CodexEgress
 from .codex_rootfs import validate_rootfs
 from .codex_model_policy import model_catalog
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
+from .codex_images import image_data_uris
+from .codex_request_policy import parse_json
 from .execution_resources import codex_execution_failure
 from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
@@ -51,15 +53,59 @@ _CONFIG = {
 
 
 class _Protocol:
-    def __init__(self, process, limit: int):
+    def __init__(self, process, limit: int, image_uris: tuple[str, ...] = (), prompt: str = ""):
         self.process = process
         self.limit = limit
         self.bytes = 0
         self.sequence = 0
         self.pending = deque()
+        self.image_uris = image_uris
+        self.prompt = prompt
+        self.thread_id = None
+        self.turn_id = None
+        self.echo_item_id = None
+        self.echo_methods = set()
 
-    def consume(self, data: bytes) -> None:
-        self.bytes += len(data)
+    def _image_echo_bytes(self, value: dict) -> int:
+        params = value.get("params", {})
+        item = params.get("item", {}) if isinstance(params, dict) else {}
+        if not self.image_uris or not isinstance(item, dict) or item.get("type") != "userMessage":
+            return 0
+        method = value.get("method")
+        if (set(value) - {"method", "params", "emittedAtMs"}
+                or value.get("emittedAtMs") is not None and (not isinstance(value["emittedAtMs"], int)
+                    or isinstance(value["emittedAtMs"], bool) or value["emittedAtMs"] < 0)
+                or method not in {"item/started", "item/completed"}
+                or method in self.echo_methods or params.get("threadId") != self.thread_id
+                or not isinstance(params.get("turnId"), str)
+                or self.turn_id is not None and params["turnId"] != self.turn_id
+                or set(params) - {"threadId", "turnId", "item", "startedAtMs", "completedAtMs"}
+                or any(not isinstance(params[key], int) or isinstance(params[key], bool)
+                       for key in ("startedAtMs", "completedAtMs") if params.get(key) is not None)
+                or set(item) - {"type", "id", "content", "clientId"} or item.get("clientId") is not None
+                or not isinstance(item.get("id"), str)
+                or self.echo_item_id is not None and self.echo_item_id != item["id"]):
+            raise ValueError("invalid_protocol")
+        content = item.get("content")
+        if not isinstance(content, list) or len(content) != len(self.image_uris) + 1:
+            raise ValueError("invalid_protocol")
+        text = content[0]
+        if (not isinstance(text, dict) or text.get("type") != "text" or text.get("text") != self.prompt
+                or set(text) - {"type", "text", "text_elements"} or text.get("text_elements", []) != []):
+            raise ValueError("invalid_protocol")
+        for part, uri in zip(content[1:], self.image_uris, strict=True):
+            if (not isinstance(part, dict) or set(part) - {"type", "url", "detail"}
+                    or part.get("type") != "image" or part.get("url") != uri or part.get("detail") is not None):
+                raise ValueError("invalid_protocol")
+        self.echo_item_id = item["id"]
+        self.echo_methods.add(method)
+        self.turn_id = params["turnId"]
+        # 大きな raw/base64 は pending queue、journal、event に保持しない。
+        item["content"] = [text, *({"type": "image"} for _ in self.image_uris)]
+        return sum(len(uri.encode("ascii")) for uri in self.image_uris)
+
+    def consume(self, count: int) -> None:
+        self.bytes += count
         if self.bytes > self.limit:
             raise ValueError("output_limit_exceeded")
 
@@ -69,12 +115,12 @@ class _Protocol:
 
     async def read(self) -> dict:
         raw = await self.process.stdout.readline()
-        self.consume(raw)
         if not raw:
             raise ValueError("missing_completion")
-        value = json.loads(raw)
+        value = parse_json(raw)
         if not isinstance(value, dict):
             raise ValueError("invalid_protocol")
+        self.consume(len(raw) - self._image_echo_bytes(value))
         return value
 
     async def request(self, method: str, params: dict) -> dict:
@@ -96,7 +142,7 @@ class _Protocol:
 
     async def drain_stderr(self) -> None:
         while data := await self.process.stderr.read(4096):
-            self.consume(data)
+            self.consume(len(data))
 
 
 class NativeCodexWorker:
@@ -125,8 +171,10 @@ class NativeCodexWorker:
         usage = {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None}
         content = b""
         messages = {}
-        process = identity = stderr = operation = cancellation = None
+        process = identity = stderr = operation = cancellation = broker_failure = None
         egress = None
+        egress_closed = False
+        egress_confirmation = "confirmed"
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         try:
@@ -134,7 +182,7 @@ class NativeCodexWorker:
             if ((subscription and (job.credential_value or job.codex_auth_file is None or not job.codex_auth_identity))
                     or (not subscription and (job.credential_name != "OPENAI_API_KEY" or not job.credential_value
                                              or job.codex_auth_file is not None or job.codex_auth_identity is not None))
-                    or job.base_url is not None or job.image_inputs or job.client_tool_specs
+                    or job.base_url is not None or job.client_tool_specs
                     or job.approval_bindings or set(job.tool_refs) - {_TOOL_REF}
                     or job.resume_mode == "native" or job.provider_session_ref is not None
                     or not job.model or "\x00" in job.model or not job.cli_binary.is_absolute()
@@ -147,6 +195,7 @@ class NativeCodexWorker:
                                for value in (job.timeout_seconds, job.grace_seconds))
                     or job.timeout_seconds <= 0):
                 raise ValueError("invalid_job")
+            image_uris = image_data_uris(job.image_inputs)
             # 実 OAuth は broker が所有する。CLI は実行限定 capability だけを受け取る。
             credential = secrets.token_urlsafe(32) if subscription else job.credential_value
             environment = provider_environment({CAPABILITY_ENV if subscription else "OPENAI_API_KEY": credential}, provider="codex")
@@ -161,10 +210,11 @@ class NativeCodexWorker:
                                  job.model, credential,
                                  _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None,
                                  auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
-                                 authorize=job.provider_authorize)
+                                 authorize=job.provider_authorize, image_uris=image_uris,
+                                 image_request_limit=min(32, job.max_turns + 1))
             socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
-            catalog.write_text(json.dumps(model_catalog(job.model)))
+            catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris))))
             catalog.chmod(0o600)
             environment["AHS_NATIVE_CODEX_BINARY"] = str(job.cli_binary)
             environment["AHS_NATIVE_CODEX_ROOTFS"] = str(rootfs)
@@ -180,19 +230,26 @@ class NativeCodexWorker:
                 *(argument for key, value in _CONFIG.items() if isinstance(value, bool)
                   for argument in ("--config", f"{key}={json.dumps(value)}")),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=environment, limit=job.output_limit_bytes + _PROTOCOL_OVERHEAD,
+                env=environment, limit=job.output_limit_bytes + _PROTOCOL_OVERHEAD
+                    + sum(len(uri.encode("ascii")) for uri in image_uris),
             )
             confirmation = "unconfirmed"
             identity = capture_process_identity(process.pid)
             async with asyncio.timeout(job.timeout_seconds):
                 await on_process_started(process.pid)
-                rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD)
+                rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
                 stderr = asyncio.create_task(rpc.drain_stderr())
                 operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
-                done, _ = await asyncio.wait({operation, cancellation, stderr}, return_when=asyncio.FIRST_COMPLETED)
+                awaited = {operation, cancellation, stderr}
+                if image_uris:
+                    broker_failure = asyncio.create_task(egress.failure_event.wait())
+                    awaited.add(broker_failure)
+                done, _ = await asyncio.wait(awaited, return_when=asyncio.FIRST_COMPLETED)
                 if cancellation in done and cancel.is_set():
                     status, reason = "cancelled", "cancelled"
+                elif broker_failure in done:
+                    status, reason = "failed", egress.failure_reason
                 elif stderr in done:
                     stderr.result()
                     raise ValueError("missing_completion")
@@ -210,7 +267,7 @@ class NativeCodexWorker:
                 "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
             } else "provider_error")
         finally:
-            tasks = [task for task in (operation, cancellation, stderr) if task is not None]
+            tasks = [task for task in (operation, cancellation, stderr, broker_failure) if task is not None]
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -222,6 +279,10 @@ class NativeCodexWorker:
                             task.result()
             else:
                 pending = set()
+            if egress is not None and job.image_inputs and status in {"cancelled", "timeout"}:
+                # 取消後は pending provider 接続も直ちに閉じ、停止待ち中の retry を許さない。
+                egress_confirmation = await egress.close(job.grace_seconds)
+                egress_closed = True
             if process is not None:
                 if identity is not None:
                     confirmation = await stop_codex_process(identity, job.grace_seconds, self._namespace_policy)
@@ -234,7 +295,9 @@ class NativeCodexWorker:
                     confirmation = "unconfirmed"
             if pending:
                 confirmation = "unconfirmed"
-            if egress is not None and await egress.close(job.grace_seconds) != "confirmed":
+            if egress is not None and not egress_closed:
+                egress_confirmation = await egress.close(job.grace_seconds)
+            if egress_confirmation != "confirmed":
                 confirmation = "unconfirmed"
         if not content and messages:
             content = "\n".join(messages.values()).encode()[:job.output_limit_bytes]
@@ -243,8 +306,13 @@ class NativeCodexWorker:
             if len(content) > job.output_limit_bytes:
                 content = content[:job.output_limit_bytes]
                 status, reason = "failed", "output_limit_exceeded"
-            if egress.failure_reason is not None:
+            if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
                 status, reason = "failed", egress.failure_reason
+            elif status == "succeeded" and job.image_inputs and (egress.image_requests_completed == 0
+                    or egress.image_requests_completed != egress.connections):
+                # 接続開始は最初の await 前に記録される。cleanup の取消も未完要求を消せない。
+                status, reason = "failed", ("image_delivery_missing" if egress.image_requests_completed == 0
+                                            else "image_delivery_incomplete")
         elif job.credential_value:
             content = content.replace(job.credential_value.encode(), b"[redacted]")
         if cancel.is_set() and status == "succeeded":
@@ -269,9 +337,14 @@ class NativeCodexWorker:
         if thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native":
             raise ValueError("provider_error")
         thread_id = thread["thread"]["id"]
+        rpc.thread_id = thread_id
         turn = await rpc.request("turn/start", {"threadId": thread_id,
-                                              "input": [{"type": "text", "text": job.prompt}]})
+            "input": [{"type": "text", "text": job.prompt},
+                      *({"type": "image", "url": uri} for uri in rpc.image_uris)]})
         turn_id = turn["turn"]["id"]
+        if rpc.turn_id is not None and rpc.turn_id != turn_id:
+            raise ValueError("invalid_protocol")
+        rpc.turn_id = turn_id
         assistant_items = set()
         tool_calls = {}
         semantic_calls = {}

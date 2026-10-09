@@ -362,7 +362,6 @@ class ExecutionAdmission:
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
         if profile.backend == "native" and profile.provider == "codex":
             if (request.requirements.isolation != "sandbox" or request.mcp_refs or request.approval_bindings
-                    or any(item.kind == "image" for item in request.inputs)
                     or set(request.tool_refs) - {"builtin:sandbox-exec@1"}):
                 raise ExecutionError("unsupported_capability", "Codex sandbox supports only the admitted workspace tool", 501)
         self._scope(grant, request.mcp_refs)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import structlog
 
-from .execution_images import validate_image_artifact
+from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_image_artifact
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
                                   codex_authentication_binding, codex_profile_authentication)
 from .execution_store import ExecutionStore
@@ -342,6 +342,7 @@ class AgentExecutor:
         instructions = definition["instructions"]
         data = []
         images: list[NativeImageInput] = []
+        image_bytes = 0
         for item in snapshot["inputs"]:
             if item["kind"] == "instructions":
                 instructions += "\n\n" + item["text"]
@@ -349,10 +350,14 @@ class AgentExecutor:
                 artifact = await self.store.artifact(
                     attempt["principal"], item["artifact_ref"], attempt_id=attempt["id"],
                 )
-                validate_image_artifact(
+                validated = validate_image_artifact(
                     item["artifact_ref"], artifact,
                     expected_digest=item["digest"], expected_media_type=item["media_type"],
                 )
+                image_bytes += validated["size"]
+                if (validated["size"] != item["size"] or len(images) >= MAX_IMAGE_COUNT
+                        or image_bytes > MAX_IMAGE_TOTAL_BYTES):
+                    raise ExecutionError("request_conflict", "Image artifact input limits changed", 409)
                 data.append({**item, "image_index": len(images)})
                 images.append(NativeImageInput(
                     artifact_ref=item["artifact_ref"], digest=item["digest"],

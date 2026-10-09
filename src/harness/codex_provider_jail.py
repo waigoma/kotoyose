@@ -29,7 +29,8 @@ def main() -> None:
             or not catalog_path.is_file() or catalog_path.stat().st_size > 8192):
         raise ValueError("invalid_codex_model_catalog")
     value = json.loads(catalog_path.read_text())
-    if value != model_catalog(value["models"][0]["slug"]):
+    slug = value["models"][0]["slug"]
+    if value not in (model_catalog(slug), model_catalog(slug, images=True)):
         raise ValueError("invalid_codex_model_catalog")
     command = build_jail_command(binary, sys.argv[1:], provider="codex", rootfs=rootfs,
                                  egress_socket=Path(socket_value), model_catalog=catalog_path)

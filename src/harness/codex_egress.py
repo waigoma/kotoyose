@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable
 from .codex_request_policy import parse_json, validate_input
 from .codex_subscription import read_subscription
 from .execution_resources import codex_execution_failure
+from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES
+from .codex_response_policy import validate_image_response
 
 
 _HOST = "api.openai.com"
@@ -29,7 +31,7 @@ _FIELDS = {"model", "instructions", "input", "tools", "tool_choice", "parallel_t
            "client_metadata"}
 
 
-def parse_request(header: bytes) -> tuple[bytes, int]:
+def parse_request(header: bytes, *, image_bytes: int = 0) -> tuple[bytes, int]:
     """request target/authority/framing を閉じ、Host と接続設定を固定する。"""
     if len(header) > _MAX_HEADER or not header.endswith(b"\r\n\r\n"):
         raise ValueError("egress_denied")
@@ -51,7 +53,7 @@ def parse_request(header: bytes) -> tuple[bytes, int]:
             or values.get("connection", "close").lower() not in {"close", "keep-alive"}):
         raise ValueError("egress_denied")
     length = values.get("content-length", "0")
-    if not length.isdecimal() or len(length) > 8 or int(length) > _MAX_BODY:
+    if not length.isdecimal() or len(length) > 8 or int(length) > _MAX_BODY + image_bytes:
         raise ValueError("egress_denied")
     if int(length) == 0:
         raise ValueError("egress_denied")
@@ -97,7 +99,8 @@ class CodexEgress:
 
     def __init__(self, timeout: float, byte_limit: int, model: str, credential: str, tool_schema: dict | None,
                  *, auth_file: Path | None = None, auth_identity: str | None = None,
-                 authorize: Callable[[], Awaitable[None]] | None = None):
+                 authorize: Callable[[], Awaitable[None]] | None = None,
+                 image_uris: tuple[str, ...] = (), image_request_limit: int = 1):
         if (auth_file is None) != (auth_identity is None):
             raise ValueError("authentication_failed")
         self.timeout = timeout
@@ -116,8 +119,24 @@ class CodexEgress:
         self.auth_file = auth_file
         self.auth_identity = auth_identity
         self.failure_reason = None
+        self.failure_event = asyncio.Event()
         self.secrets = {credential.encode()}
         self.authorize = authorize
+        # この追加枠は毎回照合する固定 image URI の入力だけ。応答・text 枠を増やさない。
+        self.image_uris = image_uris
+        self.image_bytes = sum(len(uri.encode("ascii")) for uri in image_uris)
+        if (not isinstance(image_uris, tuple) or len(image_uris) > MAX_IMAGE_COUNT
+                or self.image_bytes > 4 * ((MAX_IMAGE_TOTAL_BYTES + 2) // 3) + MAX_IMAGE_COUNT * 32
+                or any(not uri.startswith(("data:image/png;base64,", "data:image/jpeg;base64,",
+                                           "data:image/gif;base64,", "data:image/webp;base64,")) for uri in image_uris)
+                or not isinstance(image_request_limit, int) or isinstance(image_request_limit, bool)
+                or not 1 <= image_request_limit <= 32):
+            self.directory.cleanup()
+            raise ValueError("invalid_job")
+        self.image_request_limit = image_request_limit
+        self.image_input_bytes = 0
+        self.image_requests_completed = 0
+        self.secrets.update(uri.encode("ascii") for uri in image_uris)
 
     def redact(self, content: bytes) -> bytes:
         """provider の成功・部分出力と upstream response から broker 内の秘密を除去する。"""
@@ -169,6 +188,8 @@ class CodexEgress:
             elif isinstance(event, h11.EndOfMessage):
                 if status != 200:
                     raise ValueError("provider_error")
+                if self.image_uris:
+                    validate_image_response(bytes(content))
                 body = self.redact(bytes(content))
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
                              + str(len(body)).encode() + b"\r\n\r\n" + body)
@@ -207,7 +228,7 @@ class CodexEgress:
                 raise ValueError("egress_denied")
         if value.get("tool_choice", "auto") not in {"auto", "none"}:
             raise ValueError("egress_denied")
-        validate_input(value.get("input", []), self.tool_schema is not None)
+        validate_input(value.get("input", []), self.tool_schema is not None, self.image_uris)
         metadata = value.pop("client_metadata", None)
         if metadata is not None and (not isinstance(metadata, dict) or len(metadata) > 32
                 or any(not isinstance(key, str) or not isinstance(item, str)
@@ -223,16 +244,23 @@ class CodexEgress:
         self.connections += 1
         upstream = None
         try:
-            if self.closed or self.connections > 32 or len(self.tasks) > 4:
+            if (self.closed or self.connections > 32 or len(self.tasks) > 4
+                    or self.image_uris and self.connections > self.image_request_limit):
                 raise ValueError("egress_denied")
             async with asyncio.timeout(self.timeout):
                 raw = await reader.readuntil(b"\r\n\r\n")
-                request, length = parse_request(raw)
-                self.consume(len(raw) + length)
+                request, length = parse_request(raw, image_bytes=self.image_bytes)
+                if not self.image_uris:
+                    self.consume(len(raw) + length)
                 body = await reader.readexactly(length)
                 if self.failure_reason is not None:
                     raise ValueError("egress_denied")
                 body = self.validate_request(request, body)
+                if self.image_uris:
+                    self.image_input_bytes += self.image_bytes
+                    if self.image_input_bytes > self.image_bytes * self.image_request_limit:
+                        raise ValueError("egress_limit_exceeded")
+                    self.consume(len(raw) + length - self.image_bytes)
                 if self.authorize is not None:
                     await self.authorize()
                 request = b"\r\n".join(b"content-length: " + str(len(body)).encode()
@@ -251,19 +279,23 @@ class CodexEgress:
                     request = self.subscription_request(request)
                 upstream.write(request + body)
                 await upstream.drain()
-                if self.auth_file is not None:
+                if self.auth_file is not None or self.image_uris:
                     await self.subscription_response(remote, writer)
+                    if self.image_uris:
+                        self.image_requests_completed += 1
                     return
                 while chunk := await remote.read(16384):
                     self.consume(len(chunk))
                     writer.write(chunk)
                     await writer.drain()
         except Exception as exc:
-            if self.auth_file is not None:
+            if self.auth_file is not None or self.image_uris:
                 failure = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                     "authentication_failed", "subscription_denied", "subscription_limit_reached",
+                    "egress_denied", "egress_limit_exceeded",
                 } else "provider_error")
                 self.failure_reason = self.failure_reason or failure
+                self.failure_event.set()
             # 例外、headers、TLS 本文、credential はログに残さない。
             with contextlib.suppress(Exception):
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -281,14 +313,26 @@ class CodexEgress:
         self.closed = True
         if self.server is not None:
             self.server.close()
-            await self.server.wait_closed()
+        # Python 3.13 の server 待ちは active transport も含むため、先に処理を閉じる。
         for writer in tuple(self.writers):
             writer.close()
         for task in tuple(self.tasks):
             task.cancel()
         pending = set()
-        if self.tasks:
-            _, pending = await asyncio.wait(tuple(self.tasks), timeout=max(.1, grace))
+        server_wait = asyncio.create_task(self.server.wait_closed()) if self.server is not None else None
+        waits = {*self.tasks, *([server_wait] if server_wait is not None else [])}
+        if waits:
+            _, pending = await asyncio.wait(waits, timeout=max(.1, grace))
+        if server_wait is not None:
+            if server_wait in pending:
+                server_wait.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await server_wait
+            else:
+                try:
+                    server_wait.result()
+                except Exception:
+                    pending.add(server_wait)
         if not pending:
             self.directory.cleanup()
         return "unconfirmed" if pending else "confirmed"
