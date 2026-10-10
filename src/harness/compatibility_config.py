@@ -1,11 +1,11 @@
 """互換 client の既定 Grant を管理者の明示設定から組み立てる。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from .execution_contract import ContractModel
 from .execution_resources import ExecutionError, TimeoutPolicy
@@ -22,7 +22,9 @@ class CompatibilityProfile(ContractModel):
     caller_workspace_ref: str = Field(min_length=1)
     policy_ref: str = Field(min_length=1)
     policy_version: int = Field(default=1, ge=1)
-    expires_at: datetime
+    expires_at: datetime | None = None
+    # Operator-owned template; each first admission still issues a finite Grant.
+    expires_after_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
     instructions: str = Field(min_length=1, max_length=65536)
     accept_system_instructions: bool = False
     tool_refs: list[Literal["builtin:sandbox-exec@1"]] = Field(default_factory=list)
@@ -39,11 +41,35 @@ class CompatibilityProfile(ContractModel):
 
     @field_validator("expires_at")
     @classmethod
-    def aware_expiry(cls, value: datetime) -> datetime:
+    def aware_expiry(cls, value: datetime | None) -> datetime | None:
         """期限を host の timezone に依存させない。"""
-        if value.utcoffset() is None:
+        if value is not None and value.utcoffset() is None:
             raise ValueError("expires_at must include a timezone")
         return value
+
+    @model_validator(mode="after")
+    def one_expiry_mode(self):
+        if (self.expires_at is None) == (self.expires_after_seconds is None):
+            raise ValueError("exactly one of expires_at or expires_after_seconds is required")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_expiry_mode(self, handler):
+        # Old absolute profiles must retain their canonical request digest on upgrade.
+        # Do not use exclude_none globally: legacy null fields are part of that digest.
+        value = handler(self)
+        if self.expires_after_seconds is None:
+            value.pop("expires_after_seconds", None)
+        if self.expires_at is None:
+            value.pop("expires_at", None)
+        return value
+
+    def execution_deadline(self, now: datetime) -> datetime:
+        """Only first preparation calls this; replay uses the persisted execution."""
+        expiry = self.expires_at
+        if expiry is None:
+            expiry = now + timedelta(seconds=self.expires_after_seconds)
+        return min(expiry, now + timedelta(seconds=self.timeout.hard_seconds))
 
     @model_validator(mode="after")
     def absolute_workspace(self):

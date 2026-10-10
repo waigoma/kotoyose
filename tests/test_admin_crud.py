@@ -246,12 +246,13 @@ def test_runtime_profile_admin_repairs_or_deletes_unresolvable_profile(isolated_
     assert "native" not in saved["callers"]["caller"]["isolation_modes"]
 
 
-def test_native_alias_admin_save_round_trip(isolated_config):
+@pytest.mark.parametrize("expiry", [{"expires_at": "2030-01-01T12:00:00+09:00"}, {"expires_after_seconds": 300}])
+def test_native_alias_admin_save_round_trip(isolated_config, expiry):
     native = {
         "callers": ["reviewer"], "runtime_profile": "claude-native",
         "workspace_path": str(isolated_config.parent / "workspace"),
         "caller_workspace_ref": "workspace:reviewer", "policy_ref": "policy:reviewer",
-        "policy_version": 2, "expires_at": "2030-01-01T12:00:00+09:00",
+        "policy_version": 2, **expiry,
         "instructions": "Review the change.", "accept_system_instructions": True,
         "tool_refs": ["builtin:sandbox-exec@1"], "max_turns": 12,
         "timeout": {"schema_version": "1", "kind": "timeout_policy",

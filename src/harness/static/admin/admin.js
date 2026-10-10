@@ -616,10 +616,18 @@ function nativeCallers(){
 function updateNativeHints(){
   const expiry=document.getElementById('native-expiry'),status=document.getElementById('native-expiry-status');
   if(!expiry||!status)return;
+  const relative=document.getElementById('native-expiry-mode').value==='relative';
+  const ttl=document.getElementById('native-expiry-seconds'),seconds=Number(ttl.value);
+  expiry.parentElement.classList.toggle('hidden',relative);ttl.parentElement.classList.toggle('hidden',!relative);
   const expiryDate=new Date(expiry.value),days=Math.ceil((expiryDate.getTime()-Date.now())/86400000);
   const expired=Number.isFinite(days)&&expiryDate.getTime()<=Date.now();
   status.classList.toggle('native-warning',!!expiry.value&&Number.isFinite(days)&&(days<14||expired));
   status.textContent=!expiry.value?'有効期限を指定してください':!Number.isFinite(days)?'日時を確認してください':expired?'期限切れ ('+Math.ceil((Date.now()-expiryDate.getTime())/86400000)+' 日経過)':days<14?'⚠ 残り '+days+' 日':'残り '+days+' 日';
+  if(relative){
+    const valid=ttl.value.trim()!==''&&Number.isInteger(seconds)&&seconds>=1&&seconds<=86400;
+    status.classList.toggle('native-warning',!valid);
+    status.textContent=valid?'初回受付ごとに '+seconds+' 秒の有限期限 (hard timeout 以下)':'1〜86400 の整数秒を指定してください';
+  }
   const hint=document.getElementById('native-policy-hints');
   if(!nativeOptions.enabled){if(hint)hint.textContent='';return;}
   const warnings=[];
@@ -679,8 +687,16 @@ function renderNativeSettings(grid,p){
   field('CALLER WORKSPACE REF','native-caller-workspace-ref',native.caller_workspace_ref||'');
   field('POLICY REF','native-policy-ref',native.policy_ref||'');
   field('POLICY VERSION','native-policy-version',native.policy_version??1,{type:'number',min:'1'});
+  const expiryMode=mkBlock(false);expiryMode.appendChild(mkLabel('EXPIRY MODE'));
+  const expirySelect=document.createElement('select');expirySelect.id='native-expiry-mode';expirySelect.className='field-input';expirySelect.disabled=!nativeOptions.enabled;
+  [['absolute','固定日時'],['relative','初回受付からの秒数']].forEach(function(item){const option=document.createElement('option');option.value=item[0];option.textContent=item[1];expirySelect.appendChild(option);});
+  expirySelect.value=native.expires_after_seconds==null?'absolute':'relative';
+  expirySelect.addEventListener('change',function(){section.dataset.touched='true';markDirty();updateNativeHints();});
+  expiryMode.appendChild(expirySelect);section.appendChild(expiryMode);
   const expiry=field('EXPIRES AT (ローカル時刻)','native-expiry',nativeLocalDateTime(native.expires_at),{type:'datetime-local'});
-  const expiryStatus=mkHelp('');expiryStatus.id='native-expiry-status';expiryStatus.className+=' native-expiry-chip';expiry.block.appendChild(expiryStatus);
+  const ttl=field('EXPIRES AFTER (秒)','native-expiry-seconds',native.expires_after_seconds??300,{type:'number',min:'1',step:'1'});ttl.input.max='86400';
+  expiry.block.classList.toggle('hidden',expirySelect.value==='relative');ttl.block.classList.toggle('hidden',expirySelect.value!=='relative');
+  const expiryStatus=mkHelp('');expiryStatus.id='native-expiry-status';expiryStatus.className+=' native-expiry-chip';expiryMode.appendChild(expiryStatus);
   field('INSTRUCTIONS','native-instructions',native.instructions||'',{textarea:true,full:true});
   const accept=mkBlock(false);accept.appendChild(mkLabel('SYSTEM INSTRUCTIONS'));
   const acceptButtons=document.createElement('div');acceptButtons.className='toggle-group';
@@ -705,7 +721,7 @@ function collectNativeSettings(){
   return {
     callers:nativeCallers(),runtime_profile:existing&&existing.runtime_profile||null,workspace_path:get('native-workspace-path'),
     caller_workspace_ref:get('native-caller-workspace-ref'),policy_ref:get('native-policy-ref'),policy_version:Number(get('native-policy-version')),
-    expires_at:nativeDateWithOffset(get('native-expiry')),instructions:document.getElementById('native-instructions').value,
+    ...(get('native-expiry-mode')==='relative'?{expires_after_seconds:Number(get('native-expiry-seconds'))}:{expires_at:nativeDateWithOffset(get('native-expiry'))}),instructions:document.getElementById('native-instructions').value,
     accept_system_instructions:document.getElementById('native-accept-on').classList.contains('active'),
     tool_refs:document.getElementById('native-sandbox-tool').checked?['builtin:sandbox-exec@1']:[],
     max_turns:Number(get('native-max-turns')),

@@ -108,7 +108,7 @@ class CompatibilityExecution:
         profile: CompatibilityProfile, key: str, conversation_key: str | None, images: dict,
     ) -> AgentExecution:
         now = datetime.now(timezone.utc)
-        deadline = min(profile.expires_at, now + timedelta(seconds=profile.timeout.hard_seconds))
+        deadline = profile.execution_deadline(now)
         isolation = "sandbox" if (profile.runtime_profile is not None
                                   or agent_execution_mode(request.model, self.service.config) == "sandbox") else "native"
         if deadline <= now:
