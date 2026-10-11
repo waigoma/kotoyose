@@ -97,6 +97,12 @@ class AgentExecution(ExecutionBase):
         default=None, exclude_if=lambda value: value is None)
     expected_authentication_binding_digest: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None)
+    required_provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    # Subscription means a subscription route with no metered-provider fallback.
+    # The server resolves the registered alias once and checks the plan it saves.
+    required_billing_mode: Literal["subscription"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     inputs: list[ExecutionInput] = Field(min_length=1)
     tool_refs: list[Ref] = Field(default_factory=list)
     skill_refs: list[Ref] = Field(default_factory=list)

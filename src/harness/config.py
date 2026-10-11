@@ -12,6 +12,7 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
@@ -463,6 +464,9 @@ class RuntimeModelDefinition(BaseModel):
     model_provider: str | dict | None = None
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None
+    # Owner assertion about this exact endpoint/source, including auth/quota failures.
+    # This is not inferred from a model ID or from the credential's name/value.
+    subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
     @field_validator("provider")
     @classmethod
@@ -492,6 +496,13 @@ class RuntimeModelDefinition(BaseModel):
             raise ValueError(
                 "anthropic_base_url / anthropic_auth_token_env は provider='claude' の場合だけ指定できます"
             )
+        if self.subscription_only:
+            endpoint = urlsplit(self.anthropic_base_url or "")
+            if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+                    or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment
+                    or any(character.isspace() or character == "\x00" for character in self.anthropic_base_url or "")
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.anthropic_auth_token_env or "")):
+                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment source")
         return self
 
 

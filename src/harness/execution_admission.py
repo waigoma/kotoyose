@@ -30,6 +30,7 @@ from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
 from .mcp_resources import McpResourceResolver
 from .compression_contract import CompressionPolicy
 from .legacy_runtime import legacy_runtime_snapshot, validate_legacy_request
+from .execution_billing import require_runtime_selection
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -524,6 +525,9 @@ class ExecutionAdmission:
             }
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
+            if profile.subscription_only:
+                runtime.update({"subscription_only": True, "credential_mode": profile.credential_mode,
+                                "credential_env": profile.credential_env, "credential_name": profile.credential_name})
         if profile.backend == "native" and profile.provider == "codex":
             from .codex_rootfs import validate_rootfs
             try:
@@ -573,6 +577,10 @@ class ExecutionAdmission:
                                      reason_code="authentication_binding_mismatch")
         if request.expected_authentication_binding_digest is not None:
             plan["expected_authentication_binding_digest"] = request.expected_authentication_binding_digest
+        billing = require_runtime_selection(runtime, provider=request.required_provider,
+                                            billing_mode=request.required_billing_mode)
+        if billing is not None:
+            plan["runtime_billing"] = billing
         if request.artifact_spec_ref is not None:
             spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
             plan["artifact_spec"] = spec.model_dump(mode="json")

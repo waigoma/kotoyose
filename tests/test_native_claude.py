@@ -654,3 +654,31 @@ async def test_unavailable_client_is_a_tool_error_without_stopping_attempt(tmp_p
     assert result["isError"]
     assert json.loads(result["content"][0]["text"])["error"] == "client_unavailable"
     assert invocation.terminal is False
+
+
+@pytest.mark.parametrize("failure", ["authentication failed", "subscription quota exhausted", "provider unavailable"])
+async def test_custom_route_failure_has_no_alternate_credential_or_model(tmp_path, failure, monkeypatch):
+    """Synthetic SDK failure tests AHS behavior; upstream router policy is owner-declared."""
+    class FailingClient(_Client):
+        instances = []
+        async def query(self, prompt):
+            self.queried.append(prompt)
+            raise RuntimeError(failure)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-unselected-api-key")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-unselected-oauth-token")
+    monkeypatch.setattr("harness.native_claude.ClaudeSDKClient", FailingClient)
+    job = _job(tmp_path, model="opaque-model", base_url="http://127.0.0.1:19999/v1",
+               credential_name="ANTHROPIC_AUTH_TOKEN", credential_value="synthetic-route-token")
+    async def on_started(pid):
+        pass
+    result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
+        job, asyncio.Event(), _successful_tool, on_process_started=on_started)
+    assert result.status == "failed" and result.reason == "sdk_error"
+    assert len(FailingClient.instances) == 1
+    client = FailingClient.instances[0]
+    assert len(client.queried) == 1
+    assert client.options.model == job.model and client.options.fallback_model is None
+    environment = provider_environment(client.options.env)
+    assert environment["ANTHROPIC_BASE_URL"] == job.base_url
+    assert environment["ANTHROPIC_AUTH_TOKEN"] == "synthetic-route-token"
+    assert "ANTHROPIC_API_KEY" not in environment and "CLAUDE_CODE_OAUTH_TOKEN" not in environment

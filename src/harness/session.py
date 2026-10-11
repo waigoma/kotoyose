@@ -17,6 +17,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 from dataclasses import dataclass
 
 from claude_agent_sdk import ClaudeSDKClient
@@ -31,6 +32,9 @@ from .runtime.claude_auth import validate_auth_options
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
 from .runtime.gemini import build_gemini_session
+
+if TYPE_CHECKING:
+    from .chat_selection import PinnedChatSelection
 
 # { 会話キー: 接続済みの RuntimeSession }
 sessions: dict[str, RuntimeSession] = {}
@@ -111,6 +115,7 @@ async def get_or_resume_client(
     model: str,
     cwd_override: str | None = None,
     request_headers: dict[str, str] | None = None,
+    *, selection: "PinnedChatSelection | None" = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -146,9 +151,11 @@ async def get_or_resume_client(
     なお、build_options() で session_store が ClaudeAgentOptions に注入されるため、
     過去の replay_messages による N 倍 Claude API 呼び出しは不要になっている。
     """
-    preset = get_config().preset_for(model)
+    if selection is not None and selection.preset_key != model:
+        raise SDKConnectionError("Pinned PM preset does not match the requested alias")
+    preset = selection.preset if selection is not None else get_config().preset_for(model)
     provider = preset.provider
-    requested_identity = _cache_identity(
+    requested_identity = selection.identity if selection is not None else _cache_identity(
         provider, model, preset.model, preset.required_request_headers, request_headers,
         output_schema=preset.output_schema,
     )
@@ -225,16 +232,21 @@ async def get_or_resume_client(
     # build_options は _build_auth_env 経由で urllib による OAuth refresh を呼ぶため、
     # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
     # 同期 urlopen (timeout=10) がメインスレッドを塞ぐのを防ぐ目的。
-    loop = asyncio.get_running_loop()
-    options = await loop.run_in_executor(
-        None,
-        functools.partial(
-            build_options,
-            model,
-            cwd_override=cwd_override,
-            request_headers=request_headers,
-        ),
-    )
+    if selection is not None:
+        # Use the exact options whose route/policy identity was checked before
+        # cache lookup. Config reloads cannot change this request's execution.
+        options = selection.options
+    else:
+        loop = asyncio.get_running_loop()
+        options = await loop.run_in_executor(
+            None,
+            functools.partial(
+                build_options,
+                model,
+                cwd_override=cwd_override,
+                request_headers=request_headers,
+            ),
+        )
     try:
         validate_auth_options(options)
     except ValueError as exc:

@@ -124,3 +124,41 @@ assert.deepStrictEqual(helpers.parseViewState('?view=runtime_model&new=1'),
 assert.strictEqual(helpers.parseViewState('?view=unknown'),null);
 """
     subprocess.run(["node", "-e", script, str(ADMIN_JS)], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node 未導入")
+def test_admin_preserves_owner_route_policy_only_for_unchanged_source(admin_js):
+    """Execute the real save collector with a synthetic DOM and non-network API seam."""
+    body = _function_body(admin_js, "handleResourceSave")
+    script = r"""
+const assert=require('assert');
+const saveSource=process.argv[1];
+async function collect(existing, values) {
+  const fields=Object.assign({'resource-name':'route','resource-runtime-provider':'claude',
+    'resource-runtime-model':'changed-model','resource-runtime-anthropic-base-url':'http://127.0.0.1:19999/v1',
+    'resource-runtime-auth-token-env':'FIXTURE_TOKEN'}, values);
+  let written;
+  const document={getElementById:id=>({value:fields[id]||''})};
+  const cfg={runtime_models:{route:existing}}, cur={id:'route',type:'runtime_model'};
+  const resourceBase=()=>'/synthetic', promptDefinitionEditRevision=0;
+  const RESOURCE_CONFIG={runtime_model:{collection:'runtime_models',refsField:'runtime_ref'}};
+  const api=async(_,options)=>{written=JSON.parse(options.body);};
+  const isCurrentItem=()=>false, renderSidebar=()=>{}, showErr=message=>{throw new Error(message);};
+  const handle=eval('('+saveSource+')');
+  await handle('runtime_model');
+  return written;
+}
+(async()=>{
+  const owner={provider:'claude',model:'original-model',anthropic_base_url:'http://127.0.0.1:19999/v1',
+    anthropic_auth_token_env:'FIXTURE_TOKEN',subscription_only:true};
+  assert.strictEqual((await collect(owner,{})).subscription_only,true);
+  for(const values of [
+    {'resource-runtime-anthropic-base-url':'http://127.0.0.1:20000/v1'},
+    {'resource-runtime-auth-token-env':'OTHER_TOKEN'},
+    {'resource-runtime-provider':'cursor'},
+  ]) assert.ok(!('subscription_only' in await collect(owner,values)));
+  assert.ok(!('subscription_only' in await collect({...owner,subscription_only:false},{})));
+  assert.ok(!('subscription_only' in await collect({...owner,subscription_only:'true'},{})));
+})().catch(error=>{console.error(error);process.exit(1);});
+"""
+    subprocess.run(["node", "-e", script, body], check=True, capture_output=True, text=True)

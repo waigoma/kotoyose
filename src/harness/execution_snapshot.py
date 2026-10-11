@@ -23,6 +23,14 @@ class ResolvedMemorySnapshot(ContractModel):
     captured_at: str = Field(min_length=1)
 
 
+class ResolvedRuntimeBilling(ContractModel):
+    """Established admission policy only; no credentials or routing internals."""
+
+    mode: Literal["subscription"]
+    metered_fallback: Literal["forbidden"]
+    policy_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ResolvedAttemptSnapshot(ContractModel):
     """保存済み Attempt / Grant の参照と実効制約だけを公開する。"""
 
@@ -72,6 +80,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
     compression_policy: CompressionPolicy | None = None
     snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
+    runtime_billing: ResolvedRuntimeBilling | None = Field(default=None, exclude_if=lambda value: value is None)
     resume_manifest: ResumeManifest | None = None
     resume_manifest_digest: str | None = Field(default=None, pattern=_DIGEST)
     resume_mode: ResumeMode | None = None
@@ -148,6 +157,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         memory_snapshots=memory_snapshots,
         compression_policy=snapshot.get('compression_policy'),
         snapshot_digest=content_digest(snapshot),
+        runtime_billing=snapshot.get("runtime_billing"),
         resume_manifest=snapshot.get("resume_manifest"),
         resume_manifest_digest=snapshot.get("resume_manifest_digest"),
         resume_mode=snapshot.get("resume_mode"),

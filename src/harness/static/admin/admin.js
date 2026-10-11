@@ -2170,6 +2170,10 @@ async function handleResourceSave(type){
         const tokenEnv=document.getElementById('resource-runtime-auth-token-env').value.trim();
         if(baseUrl)definition.anthropic_base_url=baseUrl;
         if(tokenEnv)definition.anthropic_auth_token_env=tokenEnv;
+        // Preserve owner trust only for the exact route/source already reviewed.
+        if(existingRuntime&&existingRuntime.subscription_only===true&&existingRuntime.provider===definition.provider
+          &&existingRuntime.anthropic_base_url===baseUrl&&existingRuntime.anthropic_auth_token_env===tokenEnv)
+          definition.subscription_only=true;
       }
     }else{
       definition.path=document.getElementById('resource-path').value.trim()||promptDefaultPath(name);

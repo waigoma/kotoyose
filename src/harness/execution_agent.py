@@ -123,7 +123,7 @@ class AgentExecutor:
             credential_mode = profile.credential_mode
             credential_env = profile.credential_env
             credential_name = profile.credential_name
-        if snapshot.get("provider") == "codex" and "alias" not in snapshot:
+        if (snapshot.get("provider") == "codex" or snapshot.get("subscription_only") is True) and "alias" not in snapshot:
             if (profile.credential_mode != snapshot.get("credential_mode")
                     or profile.credential_env != snapshot.get("credential_env")
                     or profile.credential_name != snapshot.get("credential_name")

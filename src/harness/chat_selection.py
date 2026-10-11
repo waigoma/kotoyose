@@ -1,0 +1,144 @@
+"""Opt-in saved-PM selection for the existing full-featured Claude chat path.
+
+No Native Attempt/Grant or new runtime registry is involved. The owner policy
+and the actual legacy SDK options are checked and pinned before session reuse.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from starlette.datastructures import Headers
+
+from .chat_policy import validate_cwd, validate_required_headers
+from .execution_billing import owner_claude_subscription_billing
+from .execution_resources import ExecutionError
+from .runtime.claude_options import build_claude_options
+
+if TYPE_CHECKING:
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from .config import HarnessConfig, ModelPreset
+    from .models import ChatCompletionRequest
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedChatSelection:
+    """Request-local options; secrets never appear in repr or public metadata."""
+
+    preset_key: str
+    preset: ModelPreset = field(repr=False)
+    options: ClaudeAgentOptions = field(repr=False)
+    billing: dict
+    identity: tuple[str, str, str]
+
+
+def _identity_value(value):
+    if dataclasses.is_dataclass(value):
+        return {item.name: _identity_value(getattr(value, item.name)) for item in dataclasses.fields(value)}
+    if isinstance(value, dict):
+        return {key: _identity_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_identity_value(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+def pin_pm_saved_preset(
+    config: HarnessConfig,
+    request: ChatCompletionRequest,
+    headers: dict[str, str],
+) -> PinnedChatSelection:
+    """Resolve an exact registered PM alias once, preserving its whole recipe.
+
+    Owner policy is read only from runtime_models, and inherited only by its
+    identical resolved endpoint/source. The client may request a guarantee,
+    never assert a guarantee or supply an alternative route.
+    """
+    requirements = request.metadata.ahs.pm_saved_preset if request.metadata and request.metadata.ahs else None
+    if requirements is None:
+        raise ValueError("An explicit PM saved-preset requirement is required")
+    # Deep-copy synchronously before any await or option/resource construction.
+    # A config reload or in-place owner edit cannot mix selection generations.
+    config = config.model_copy(deep=True)
+    if config.compatibility_config.has_model(request.model):
+        raise ExecutionError("unsupported_capability", "Saved PM preset does not support ordinary chat", 501,
+                             reason_code="pm_chat_transport_unavailable")
+    if request.model not in config.models:
+        raise ExecutionError("invalid_request", "Saved PM preset alias is not registered", 422,
+                             reason_code="pm_saved_preset_not_found")
+    if config.models[request.model].execution != "legacy":
+        raise ExecutionError("unsupported_capability", "Saved PM preset does not support ordinary chat", 501,
+                             reason_code="pm_chat_transport_unavailable")
+    preset = config.preset_for(request.model)
+    if preset.provider != requirements.provider:
+        raise ExecutionError("permission_denied", "Saved PM preset provider does not meet request", 403,
+                             reason_code="runtime_provider_mismatch")
+    definition = config.runtime_models.get(preset.runtime_ref)
+    subscription_only = bool(
+        definition is not None and definition.subscription_only and definition.provider == "claude"
+        and preset.anthropic_base_url == definition.anthropic_base_url
+        and preset.anthropic_auth_token_env == definition.anthropic_auth_token_env
+    )
+    runtime = {
+        "backend": "legacy", "provider": preset.provider, "model": preset.model,
+        "base_url": preset.anthropic_base_url, "credential_mode": "environment",
+        # Keep the ordinary SDK's existing header/auth convention. The owner
+        # assertion belongs to endpoint/source, not the spelling of this name.
+        "credential_name": "ANTHROPIC_API_KEY", "credential_env": preset.anthropic_auth_token_env,
+        "subscription_only": subscription_only,
+    }
+    billing = owner_claude_subscription_billing(runtime, adapter="legacy_claude_sdk")
+    if billing is None:
+        raise ExecutionError("unsupported_capability", "Subscription-only billing is not established for this PM preset", 501,
+                             reason_code="billing_policy_unavailable")
+    validate_required_headers(preset, Headers(headers))
+    validate_cwd(preset, request.model, request.cwd)
+    token = os.environ.get(preset.anthropic_auth_token_env)
+    if not token:
+        raise ExecutionError("unsupported_capability", "Saved PM preset credential source is unavailable", 503,
+                             reason_code="pm_credential_unavailable")
+    from .session_store import get_default_store
+    options = build_claude_options(
+        config, preset, model_name=request.model, cwd_override=request.cwd,
+        request_headers=headers, env={}, session_store=get_default_store(),
+    )
+    # Pin after full recipe composition. Preserve tools, MCP, memory prompts,
+    # plugins, skills, session store, system prompt snapshots, and streaming.
+    # No OAuth/API-key fallback is consulted when the approved source is empty.
+    options = dataclasses.replace(options, model=preset.model, fallback_model=None, env={
+        **options.env,
+        "ANTHROPIC_BASE_URL": preset.anthropic_base_url,
+        "ANTHROPIC_API_KEY": token,
+        "ANTHROPIC_AUTH_TOKEN": "",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+        "ANTHROPIC_CUSTOM_HEADERS": "",
+        "CLAUDE_CODE_USE_BEDROCK": "0",
+        "CLAUDE_CODE_USE_VERTEX": "0",
+        "CLAUDE_CODE_USE_FOUNDRY": "0",
+    })
+    # Include actual resource contents/options, not only alias or model labels.
+    # Session store is infrastructure; its contents must not become identity.
+    # Header and credential values enter the digest only, never persisted raw.
+    effective_options = {
+        item.name: _identity_value(getattr(options, item.name))
+        for item in dataclasses.fields(options) if item.name not in {"session_store", "debug_stderr"}
+    }
+    identity_source = {
+        "contract": "pm_saved_preset_v1", "alias": request.model,
+        "preset": preset.model_dump(mode="json"), "options": effective_options,
+        "billing": billing,
+        "required_headers": [(name.lower(), {key.lower(): value for key, value in headers.items()}.get(name.lower(), ""))
+                             for name in sorted(preset.required_request_headers, key=str.lower)],
+    }
+    digest = hashlib.sha256(json.dumps(identity_source, ensure_ascii=False, sort_keys=True,
+                                      separators=(",", ":")).encode()).hexdigest()
+    return PinnedChatSelection(request.model, preset, options, billing,
+                               (preset.provider, request.model, digest))

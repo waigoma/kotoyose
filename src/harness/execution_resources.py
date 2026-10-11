@@ -390,6 +390,7 @@ class NativeRuntimeProfile(ContractModel):
     credential_env: str | None = None
     credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"] = "CLAUDE_CODE_OAUTH_TOKEN"
     codex_auth_file: Path | None = None
+    subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def fixed_configuration(self) -> NativeRuntimeProfile:
@@ -417,6 +418,14 @@ class NativeRuntimeProfile(ContractModel):
                 raise ValueError("Codex sandbox does not inherit endpoint overrides")
         elif self.credential_name in {"OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"} or self.credential_mode == "chatgpt_subscription" or self.codex_auth_file is not None:
             raise ValueError("Claude profile cannot use a Codex credential")
+        if self.subscription_only:
+            endpoint = urlsplit(self.base_url or "")
+            if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+                    or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment
+                    or any(character.isspace() or character == "\x00" for character in self.base_url or "")
+                    or self.credential_mode != "environment" or self.credential_name != "ANTHROPIC_AUTH_TOKEN"
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.credential_env or "")):
+                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment source")
         return self
 
 
@@ -505,11 +514,20 @@ def resolve_runtime_profile(
         credential_mode = profile.credential_mode or "runtime_managed"
         credential_env = profile.credential_env
         credential_name = profile.credential_name
+    definition = config.runtime_models.get(preset.runtime_ref)
+    # Trust belongs to the owner-declared route, never an alias label or a
+    # caller override. Copy it during this one resolution, before any await.
+    subscription_only = bool(
+        definition is not None and definition.subscription_only and definition.provider == "claude"
+        and preset.anthropic_base_url == definition.anthropic_base_url
+        and preset.anthropic_auth_token_env == definition.anthropic_auth_token_env
+    )
     return NativeRuntimeProfile(
         provider="claude", model=preset.model or "", cli_binary=profile.cli_binary,
         base_url=preset.anthropic_base_url,
         credential_mode=credential_mode, credential_env=credential_env,
         credential_name=credential_name, compression_mode=profile.compression_mode,
+        subscription_only=subscription_only,
     )
 
 

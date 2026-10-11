@@ -42,6 +42,7 @@ def prepare_chat_request(
     ports: RequestPreparationPorts,
     *,
     conversation_key: str | None,
+    session_identity: tuple[str, str, str] | None = None,
 ) -> PreparedChatRequest:
     """Chat request の prompt、lookup key、cache 状態を副作用なしで解決する。
 
@@ -75,7 +76,7 @@ def prepare_chat_request(
         if conversation_key is not None
         else derive_lookup_key(request.messages)
     )
-    session_identity = ports.resolve_session_identity(
+    session_identity = session_identity or ports.resolve_session_identity(
         preset.provider,
         request.model,
         preset.model,

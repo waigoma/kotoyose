@@ -31,6 +31,7 @@ from ..chat_policy import (
     validate_required_headers,
 )
 from ..chat_request import RequestPreparationPorts, prepare_chat_request
+from ..chat_selection import pin_pm_saved_preset
 from ..chat_session import (
     is_session_cache_hit,
     rotate_hash_key as _rotate_hash_key,
@@ -151,7 +152,8 @@ async def chat_completions(
 ):
     request_id = getattr(request.state, "request_id", "unknown")
 
-    if uses_native_execution(request, req.model):
+    pm_requirements = req.metadata.ahs.pm_saved_preset if req.metadata and req.metadata.ahs else None
+    if pm_requirements is None and uses_native_execution(request, req.model):
         return await native_chat_response(request, req, x_conversation_key)
 
     if req.metadata is not None and req.metadata.ahs is not None:
@@ -159,7 +161,15 @@ async def chat_completions(
         if missing:
             return unsupported_response(missing, request_id)
 
-    preset = get_config().preset_for(req.model)
+    # The strict PM path owns one config/preset/options snapshot. It never
+    # falls through to defaults or forwards the requirement to Native chat.
+    selection = None
+    try:
+        if pm_requirements is not None:
+            selection = pin_pm_saved_preset(get_config(), req, dict(request.headers))
+        preset = selection.preset if selection is not None else get_config().preset_for(req.model)
+    except ChatPolicyViolation as exc:
+        return _invalid_request_error(str(exc), request_id)
     provider = preset.provider
 
     # Provider 接続前に受付 policy を適用し、設定ミスを silent ignore しない。
@@ -199,6 +209,7 @@ async def chat_completions(
                 is_cache_hit=is_session_cache_hit,
             ),
             conversation_key=x_conversation_key,
+            **({"session_identity": selection.identity} if selection is not None else {}),
         )
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
@@ -227,6 +238,8 @@ async def chat_completions(
     # ── セッション取得 ──────────────────────────────────────────
     try:
         client_kwargs: dict[str, object] = {"cwd_override": req.cwd}
+        if selection is not None:
+            client_kwargs["selection"] = selection
         # 既存 preset の session 生成 API は変えず、MCP request header を宣言した
         # preset だけに接続設定の解決値を渡す。
         if preset.required_request_headers:

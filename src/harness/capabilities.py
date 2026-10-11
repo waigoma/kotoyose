@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 CapabilityName = Literal[
@@ -35,12 +35,29 @@ class CapabilityManifest(BaseModel):
     safe_resume_modes: tuple[Literal["native", "durable_state"], ...] = ()
 
 
+class PMSavedPresetRequirements(BaseModel):
+    """Opt-in PM contract: exact saved alias and owner-declared billing route."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    provider: Literal["claude"]
+    billing_mode: Literal["subscription"]
+    metered_fallback: Literal["forbidden"]
+
+
 class ChatRequirements(BaseModel):
     """metadata.ahs の要求。未知の制約を無視して実行しない。"""
 
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal["1"]
     required_capabilities: list[CapabilityName] = Field(default_factory=list)
+    pm_saved_preset: PMSavedPresetRequirements | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("pm_saved_preset", mode="before")
+    @classmethod
+    def _reject_null_pm_requirement(cls, value):
+        if value is None:
+            raise ValueError("pm_saved_preset must be an explicit requirement object")
+        return value
 
 
 class ChatMetadata(BaseModel):
