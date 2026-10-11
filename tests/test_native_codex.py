@@ -403,7 +403,10 @@ def test_only_explicit_sandbox_mapping_changes_codex_alias_execution(tmp_path):
                             "max_seconds": 10, "max_memory_bytes": 64*1024*1024, "max_pids": 10,
                             "max_cpus": 1, "max_concurrent": 1}},
         runtime_profiles={"reviewed": profile}, agent_sandbox_profiles={"automatic": "reviewed"}, agent_cli_binary=None)
-    assert resolve_agent_model("automatic", settings, config=config) == profile
+    resolved = resolve_agent_model("automatic", settings, config=config)
+    assert resolved.model_dump(exclude={"codex_preferences"}) == profile.model_dump()
+    assert resolved.codex_preferences.requested_effort is None
+    assert resolved.codex_preferences.effort == "low"
     assert agent_execution_mode("automatic", settings, config=config) == "sandbox"
     assert agent_execution_mode("normal", settings, config=config) == "host"
     config.models["automatic"].model = "other"

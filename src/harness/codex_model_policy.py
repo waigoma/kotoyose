@@ -1,17 +1,36 @@
-"""固定 CLI の tool/transport metadata。job の model を変更せず能力を閉じる。"""
+"""固定 CLI の tool/transport metadata。stdlib-only launcher からも import する。"""
 
 import re
+from typing import Literal
 
 
-def model_catalog(model: str, *, images: bool = False) -> dict:
+CodexEffort = Literal["low", "medium", "high", "xhigh", "max"]
+# Codex rust-v0.160.0, commit a956835d020762cb2b570053af06f643a11c0ecc:
+# codex-rs/models-manager/models.json:527,563-585. This pins metadata, not entitlement.
+_REVIEWED_EFFORTS = {"gpt-6-luna": ("low", "medium", "high", "xhigh", "max")}
+# Omitted alias effort retains the existing native default; it is not the upstream medium default.
+_ALIAS_DEFAULT_EFFORT = {"gpt-6-luna": "low"}
+
+
+def validate_reasoning_effort(model: str, effort: str) -> str:
+    """Fail closed on unreviewed model/effort pairs; never remap max to xhigh/low."""
+    if effort not in _REVIEWED_EFFORTS.get(model, ()):
+        raise ValueError("unsupported_codex_reasoning_effort")
+    return effort
+
+
+def model_catalog(model: str, *, images: bool = False, reasoning_effort: str | None = None) -> dict:
     """network discovery に依存せず同じ model slug の制限付き catalog を返す。"""
     if not isinstance(model, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._:-]{0,127}", model):
         raise ValueError("invalid_codex_model")
+    # Direct native profiles keep the historical low-only catalog unchanged.
+    efforts = ("low",) if reasoning_effort is None else _REVIEWED_EFFORTS.get(model, ())
+    selected = "low" if reasoning_effort is None else validate_reasoning_effort(model, reasoning_effort)
     return {"models": [{
         "slug": model, "display_name": model, "description": "AHS restricted native execution",
         "base_instructions": "Follow the developer instructions and use only the admitted tools.",
-        "supported_reasoning_levels": [{"effort": "low", "description": "Bounded native execution"}],
-        "default_reasoning_level": "low", "shell_type": "disabled", "visibility": "hide",
+        "supported_reasoning_levels": [{"effort": effort, "description": "Bounded native execution"} for effort in efforts],
+        "default_reasoning_level": selected, "shell_type": "disabled", "visibility": "hide",
         "supported_in_api": True, "priority": 0, "availability_nux": None, "upgrade": None,
         "support_verbosity": False, "default_verbosity": None, "apply_patch_tool_type": None,
         "truncation_policy": {"mode": "bytes", "limit": 65536}, "experimental_supported_tools": [],

@@ -20,15 +20,16 @@ BINARY = os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY")
 pytestmark = pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.160.0 CLI fixture required")
 
 
+@pytest.mark.parametrize("effort", [None, "max"])
 @pytest.mark.parametrize("tool", [False, True])
 @pytest.mark.parametrize("authentication", ["subscription", "api"])
-async def test_real_cli_uses_only_admitted_provider_auth_model_and_dynamic_tools(provider, tmp_path, monkeypatch, tool, authentication):
+async def test_real_cli_uses_only_admitted_provider_auth_model_and_dynamic_tools(provider, tmp_path, monkeypatch, tool, authentication, effort):
     callback = AsyncMock(return_value=WorkerResult("succeeded", 0, b"ok", b"", "confirmed", "completed"))
     credentials = subscription_job(tmp_path) if authentication == "subscription" else {"credential_value": "fake-provider-key"}
     monkeypatch.setenv("OPENAI_API_KEY", "host-api-key-must-never-be-selected")
     async with fake_api(monkeypatch, tool=tool) as calls:
         result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=Path(BINARY),
-            **credentials, instructions="Follow the supplied fixture transcript.",
+            **credentials, instructions="Follow the supplied fixture transcript.", reasoning_effort=effort,
             tool_refs=("builtin:sandbox-exec@1",) if tool else (), max_turns=4, timeout_seconds=8,
             output_limit_bytes=65536), asyncio.Event(), callback, on_process_started=AsyncMock())
     assert (result.status, result.content, result.stop_confirmation) == ("succeeded", b"fixture answer", "confirmed"), result
@@ -49,6 +50,7 @@ async def test_real_cli_uses_only_admitted_provider_auth_model_and_dynamic_tools
         assert b"responses-lite" not in request and b"x-codex" not in request
         assert body["model"] == "gpt-6-luna" and "client_metadata" not in body
         assert body["stream"] is True and body["store"] is False
+        assert body["reasoning"]["effort"] == (effort or "low")
         tools = [{key: item[key] for key in ("type", "name") if key in item} for item in body["tools"]]
         assert tools == ([{"type": "function", "name": "sandbox_exec"}] if tool else [])
         assert not any(item["type"] == "additional_tools" for item in body["input"])

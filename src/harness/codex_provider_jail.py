@@ -31,7 +31,10 @@ def main() -> None:
     value = json.loads(catalog_path.read_text())
     slug = value["models"][0]["slug"]
     if value not in (model_catalog(slug), model_catalog(slug, images=True)):
-        raise ValueError("invalid_codex_model_catalog")
+        effort = value["models"][0].get("default_reasoning_level")
+        if effort is None or value not in (model_catalog(slug, reasoning_effort=effort),
+                                          model_catalog(slug, images=True, reasoning_effort=effort)):
+            raise ValueError("invalid_codex_model_catalog")
     command = build_jail_command(binary, sys.argv[1:], provider="codex", rootfs=rootfs,
                                  egress_socket=Path(socket_value), model_catalog=catalog_path)
     os.execve(bwrap, command, provider_environment(os.environ, provider="codex"))

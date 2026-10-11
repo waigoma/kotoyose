@@ -17,7 +17,7 @@ from .codex_process_stop import stop_codex_process
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
 from .codex_rootfs import validate_rootfs
-from .codex_model_policy import model_catalog
+from .codex_model_policy import model_catalog, validate_reasoning_effort
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .codex_images import image_data_uris
 from .codex_request_policy import parse_json
@@ -195,26 +195,42 @@ class NativeCodexWorker:
                                for value in (job.timeout_seconds, job.grace_seconds))
                     or job.timeout_seconds <= 0):
                 raise ValueError("invalid_job")
+            if job.reasoning_effort is not None:
+                validate_reasoning_effort(job.model, job.reasoning_effort)
+            deadline = asyncio.get_running_loop().time() + job.timeout_seconds
+            if job.deadline_monotonic is not None:
+                if (isinstance(job.deadline_monotonic, bool)
+                        or not isinstance(job.deadline_monotonic, (int, float))
+                        or not math.isfinite(job.deadline_monotonic)):
+                    raise ValueError("invalid_job")
+                deadline = min(deadline, job.deadline_monotonic)
+            if deadline <= asyncio.get_running_loop().time():
+                raise TimeoutError
             image_uris = image_data_uris(job.image_inputs)
             # 実 OAuth は broker が所有する。CLI は実行限定 capability だけを受け取る。
             credential = secrets.token_urlsafe(32) if subscription else job.credential_value
             environment = provider_environment({CAPABILITY_ENV if subscription else "OPENAI_API_KEY": credential}, provider="codex")
             config = dict(_CONFIG)
+            if job.reasoning_effort is not None:
+                config["model_reasoning_effort"] = job.reasoning_effort
             if subscription:
                 config["model_providers.ahs_native"] = {
                     **_CONFIG["model_providers.ahs_native"], "env_key": CAPABILITY_ENV,
                     "name": "AHS ChatGPT subscription broker", "request_max_retries": 0, "stream_max_retries": 0,
                 }
             rootfs = validate_rootfs(job.codex_rootfs, job.codex_rootfs_digest)
-            egress = CodexEgress(job.timeout_seconds, max(1048576, job.output_limit_bytes * 8),
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError
+            egress = CodexEgress(remaining, max(1048576, job.output_limit_bytes * 8),
                                  job.model, credential,
                                  _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None,
                                  auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
                                  authorize=job.provider_authorize, image_uris=image_uris,
-                                 image_request_limit=min(32, job.max_turns + 1))
+                                 image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort)
             socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
-            catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris))))
+            catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris), reasoning_effort=job.reasoning_effort)))
             catalog.chmod(0o600)
             environment["AHS_NATIVE_CODEX_BINARY"] = str(job.cli_binary)
             environment["AHS_NATIVE_CODEX_ROOTFS"] = str(rootfs)
@@ -222,6 +238,8 @@ class NativeCodexWorker:
             environment["AHS_NATIVE_CODEX_EGRESS_SOCKET"] = str(socket_path)
             environment["AHS_NATIVE_CODEX_MODEL_CATALOG"] = str(catalog)
             # launcher の execve で HOME/CODEX_HOME と loader を含む全 host 環境を破棄する。
+            if deadline <= asyncio.get_running_loop().time():
+                raise TimeoutError
             if cancel.is_set():
                 return NativeAgentResult("cancelled", "cancelled", b"", "confirmed", usage)
             process = await asyncio.create_subprocess_exec(
@@ -235,14 +253,14 @@ class NativeCodexWorker:
             )
             confirmation = "unconfirmed"
             identity = capture_process_identity(process.pid)
-            async with asyncio.timeout(job.timeout_seconds):
+            async with asyncio.timeout_at(deadline):
                 await on_process_started(process.pid)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
                 stderr = asyncio.create_task(rpc.drain_stderr())
                 operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
                 awaited = {operation, cancellation, stderr}
-                if image_uris:
+                if image_uris or job.reasoning_effort is not None:
                     broker_failure = asyncio.create_task(egress.failure_event.wait())
                     awaited.add(broker_failure)
                 done, _ = await asyncio.wait(awaited, return_when=asyncio.FIRST_COMPLETED)
@@ -334,11 +352,13 @@ class NativeCodexWorker:
                 "inputSchema": _EXEC_SCHEMA,
             }] if _TOOL_REF in job.tool_refs else []),
         })
-        if thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native":
+        if (thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native"
+                or job.reasoning_effort is not None and thread.get("reasoningEffort") != job.reasoning_effort):
             raise ValueError("provider_error")
         thread_id = thread["thread"]["id"]
         rpc.thread_id = thread_id
         turn = await rpc.request("turn/start", {"threadId": thread_id,
+            **({"effort": job.reasoning_effort} if job.reasoning_effort is not None else {}),
             "input": [{"type": "text", "text": job.prompt},
                       *({"type": "image", "url": uri} for uri in rpc.image_uris)]})
         turn_id = turn["turn"]["id"]

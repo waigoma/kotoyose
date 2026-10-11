@@ -115,6 +115,8 @@ class NativeAgentJob:
     codex_auth_file: Path | None = None
     codex_auth_identity: str | None = None
     provider_authorize: Callable[[], Awaitable[None]] | None = None
+    reasoning_effort: str | None = None
+    deadline_monotonic: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -523,6 +523,8 @@ class ExecutionAdmission:
                 "sdk_version": version("openai-codex" if profile.provider == "codex" else "claude-agent-sdk"),
                 "compression_policy": CompressionPolicy().model_dump(mode="json"),
             }
+            if getattr(profile, "codex_preferences", None) is not None:
+                runtime["codex_preferences"] = profile.codex_preferences.model_dump(mode="json")
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
             if profile.subscription_only:

@@ -27,6 +27,7 @@ from .legacy_agent import LegacyAgentJob, LegacyAgentWorker
 from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
+from .codex_preferences import CodexModelPreferences
 
 
 log = structlog.get_logger()
@@ -99,6 +100,8 @@ class AgentExecutor:
         snapshot = attempt["snapshot"]
         if snapshot.get("backend") == "legacy":
             return await self._execute_legacy(attempt, cancel, interaction=interaction)
+        preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
+                       if "codex_preferences" in snapshot else None)
         runtime = self.codex_runtime if snapshot.get("provider") == "codex" else self.runtime
         if snapshot.get("resume_mode") is not None:
             if (not isinstance(runtime, ResumeAdapter)
@@ -133,7 +136,7 @@ class AgentExecutor:
         from .execution_resources import resolve_agent_model
         if "alias" in snapshot and snapshot.get("provider") == "codex":
             try:
-                current_profile = resolve_agent_model(snapshot["alias"], self.config)
+                current_profile = resolve_agent_model(snapshot["alias"], self.config, resolve_preferences=False)
             except (OSError, ValueError) as exc:
                 raise ExecutionError("request_conflict", "Runtime alias changed after admission", 409) from exc
             if (current_profile.backend != "native" or current_profile.provider != snapshot["provider"]
@@ -178,6 +181,13 @@ class AgentExecutor:
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
         started = asyncio.get_running_loop().time()
+        hard_seconds = timeout["hard_seconds"]
+        if preferences is not None and preferences.timeout_seconds is not None:
+            hard_seconds = min(hard_seconds, preferences.timeout_seconds)
+        deadline_monotonic = started + min(remaining, hard_seconds)
+
+        def remaining_seconds():
+            return min(self._remaining(snapshot), deadline_monotonic - asyncio.get_running_loop().time())
 
         async def on_process_started(pid: int) -> None:
             await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
@@ -192,12 +202,12 @@ class AgentExecutor:
         async def authorize_provider() -> None:
             # subscription の各要求でも Grant/世代/期限を照合し、失効後の推論を止める。
             await self.store.authorize_provider_request(attempt["id"], attempt["principal"])
-            if self._remaining(snapshot) <= 0:
+            if remaining_seconds() <= 0:
                 raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
             pinned = codex_authentication_binding(snapshot)
             expected = snapshot.get("expected_authentication_binding_digest", pinned["binding_digest"])
             try:
-                current = (resolve_agent_model(snapshot["alias"], self.config) if "alias" in snapshot
+                current = (resolve_agent_model(snapshot["alias"], self.config, resolve_preferences=False) if "alias" in snapshot
                            else self.config.runtime_profiles[snapshot["runtime_profile"]])
                 if current.backend != "native" or current.provider != "codex":
                     raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
@@ -219,7 +229,7 @@ class AgentExecutor:
         async def execute_tool(argv: tuple[str, ...], cwd: str) -> WorkerResult:
             if cancel.is_set():
                 raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
-            remaining = min(self._remaining(snapshot), timeout["hard_seconds"] - (asyncio.get_running_loop().time() - started))
+            remaining = remaining_seconds()
             if remaining <= 0:
                 raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
             tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
@@ -261,6 +271,9 @@ class AgentExecutor:
              'max_payload_bytes': item['tool']['ceiling']['max_argument_bytes'],
              'timeout_seconds': item['tool']['ceiling']['timeout_seconds']} for item in snapshot.get('mcp_tools', [])
         ]
+        remaining = remaining_seconds()
+        if remaining <= 0:
+            raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
         progress = _ProgressWriter(self.store, attempt["id"])
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
@@ -269,7 +282,8 @@ class AgentExecutor:
             instructions=instructions,
             prompt=prompt,
             output_contract=definition["output_contract"], max_turns=definition["max_turns"],
-            timeout_seconds=min(remaining, timeout["hard_seconds"]), grace_seconds=timeout["grace_seconds"],
+            timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
+            deadline_monotonic=deadline_monotonic,
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
             image_inputs=tuple(images),
             client_tool_specs=tuple([*snapshot.get("client_tools", []), *external_specs]),
@@ -280,6 +294,7 @@ class AgentExecutor:
             progress_event=progress.emit,
             resume_mode=snapshot.get("resume_mode"),
             provider_session_ref=snapshot.get("resume_manifest", {}).get("provider_session_ref"),
+            reasoning_effort=preferences.effort if preferences is not None else None,
             codex_rootfs=Path(snapshot["codex_rootfs"]) if snapshot.get("codex_rootfs") else None,
             codex_rootfs_digest=snapshot.get("codex_rootfs_digest"),
             codex_auth_file=Path(snapshot["codex_auth_file"]) if snapshot.get("codex_auth_file") else None,

@@ -12,6 +12,7 @@ import tempfile
 import h11
 from collections.abc import Awaitable, Callable
 
+from .codex_model_policy import validate_reasoning_effort
 from .codex_request_policy import parse_json, validate_input
 from .codex_subscription import read_subscription
 from .execution_resources import codex_execution_failure
@@ -100,9 +101,13 @@ class CodexEgress:
     def __init__(self, timeout: float, byte_limit: int, model: str, credential: str, tool_schema: dict | None,
                  *, auth_file: Path | None = None, auth_identity: str | None = None,
                  authorize: Callable[[], Awaitable[None]] | None = None,
-                 image_uris: tuple[str, ...] = (), image_request_limit: int = 1):
+                 image_uris: tuple[str, ...] = (), image_request_limit: int = 1,
+                 reasoning_effort: str | None = None):
         if (auth_file is None) != (auth_identity is None):
             raise ValueError("authentication_failed")
+        if reasoning_effort is not None:
+            validate_reasoning_effort(model, reasoning_effort)
+        self.reasoning_effort = reasoning_effort
         self.timeout = timeout
         self.byte_limit = byte_limit
         self.model = model
@@ -218,6 +223,10 @@ class CodexEgress:
                 or value.get("stream") is not True or value.get("store") is not False
                 or value.get("service_tier") not in {None, "auto"}):
             raise ValueError("egress_denied")
+        if self.reasoning_effort is not None:
+            reasoning = value.get("reasoning")
+            if not isinstance(reasoning, dict) or reasoning.get("effort") != self.reasoning_effort:
+                raise ValueError("reasoning_effort_mismatch")
         tools = value.get("tools", [])
         if not isinstance(tools, list) or len(tools) != (1 if self.tool_schema is not None else 0):
             raise ValueError("egress_denied")
@@ -289,10 +298,10 @@ class CodexEgress:
                     writer.write(chunk)
                     await writer.drain()
         except Exception as exc:
-            if self.auth_file is not None or self.image_uris:
+            if self.auth_file is not None or self.image_uris or self.reasoning_effort is not None:
                 failure = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                     "authentication_failed", "subscription_denied", "subscription_limit_reached",
-                    "egress_denied", "egress_limit_exceeded",
+                    "egress_denied", "egress_limit_exceeded", "reasoning_effort_mismatch",
                 } else "provider_error")
                 self.failure_reason = self.failure_reason or failure
                 self.failure_event.set()

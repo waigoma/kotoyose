@@ -9,6 +9,7 @@ from pydantic import Field
 from .execution_contract import ContractModel, ResumeManifest, ResumeMode
 from .execution_resources import content_digest
 from .compression_contract import CompressionPolicy
+from .codex_preferences import CodexModelPreferences
 
 
 _DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
@@ -79,6 +80,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     resource_refs: dict[str, str]
     memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
     compression_policy: CompressionPolicy | None = None
+    codex_preferences: CodexModelPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
     snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
     runtime_billing: ResolvedRuntimeBilling | None = Field(default=None, exclude_if=lambda value: value is None)
     resume_manifest: ResumeManifest | None = None
@@ -156,6 +158,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         resource_refs=resource_refs,
         memory_snapshots=memory_snapshots,
         compression_policy=snapshot.get('compression_policy'),
+        codex_preferences=snapshot.get('codex_preferences'),
         snapshot_digest=content_digest(snapshot),
         runtime_billing=snapshot.get("runtime_billing"),
         resume_manifest=snapshot.get("resume_manifest"),

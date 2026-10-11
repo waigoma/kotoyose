@@ -17,6 +17,7 @@ from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_se
 import structlog
 
 from .execution_contract import ContractModel, Ref, WorkerRequirements
+from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig
 from .artifact_retention import OutputArtifactLimits
@@ -429,6 +430,12 @@ class NativeRuntimeProfile(ContractModel):
         return self
 
 
+class ResolvedCodexRuntimeProfile(NativeRuntimeProfile):
+    """Ephemeral alias resolution; never installed back into runtime_profiles."""
+
+    codex_preferences: CodexModelPreferences
+
+
 def codex_authentication_binding(snapshot: dict) -> dict:
     """Codex の明示認証方式と source/account の digest だけを Caller に公開する。
 
@@ -531,7 +538,8 @@ def resolve_runtime_profile(
     )
 
 
-def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None):
+def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None,
+                        resolve_preferences: bool = True):
     """models alias から Agent backend を決め、CLI 設定を全体既定から取得する。"""
     if settings is None:
         raise ValueError("Native execution configuration is unavailable")
@@ -546,8 +554,14 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
         preset = selected_config.preset_for(alias)
         if preset.provider != "codex" or preset.model != profile.model:
             raise ValueError("Sandbox alias provider/model differs from the reviewed profile")
-        # Alias の host 設定・cwd・MCP・credential は隔離 profile へ移さない。
-        return profile
+        # Execution revalidation checks only security identity. Already-admitted
+        # preferences come from the persisted snapshot, never from today's alias.
+        if not resolve_preferences:
+            return profile
+        # Host approval/sandbox/cwd/MCP/credentials are deliberately not inherited.
+        preferences = resolve_codex_preferences(
+            profile.model, preset.effort, preset.codex.get("timeout", preset.timeout_seconds))
+        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences)
     profile = AliasRuntimeProfile(
         alias=alias,
         cli_binary=settings.agent_cli_binary,
