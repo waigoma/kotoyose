@@ -49,7 +49,7 @@ for line in sys.stdin:
   assert p['sandbox']=='read-only' and p['ephemeral'] and p['approvalPolicy']=='never'
   assert p['config']['features.shell_tool'] is False
   assert p['environments']==[] and p['modelProvider']=='ahs_native'
-  emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native'}})
+  emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   if mode=='hang':time.sleep(60)
@@ -103,8 +103,9 @@ async def run(provider, tmp_path, mode="answer", **values):
     return result, callback
 
 
-async def test_transcript_completes_with_reported_tokens_and_observed_stop(provider, tmp_path):
-    result, callback = await run(provider, tmp_path)
+@pytest.mark.parametrize("effort", [None, "low", "medium", "high", "xhigh", "max"])
+async def test_transcript_completes_with_reported_tokens_and_observed_stop(provider, tmp_path, effort):
+    result, callback = await run(provider, tmp_path, reasoning_effort=effort)
     assert (result.status, result.content, result.stop_confirmation) == ("succeeded", b"answer", "confirmed")
     assert result.usage == {"source": "reported", "cost": None, "input_tokens": 7, "output_tokens": 5}
     callback.assert_not_awaited()

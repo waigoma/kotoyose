@@ -167,7 +167,7 @@ class ExecutionService:
 
     def _native_alias_available(self, alias: str) -> bool:
         try:
-            return resolve_agent_model(alias, self.config).backend == "native"
+            return resolve_agent_model(alias, self.config, resolve_prompts=False).backend == "native"
         except (OSError, ValueError):
             return False
 
@@ -202,7 +202,7 @@ class ExecutionService:
                        for policy in self.config.callers.values()):
                 continue
             try:
-                resolved = resolve_agent_model(alias, self.config)
+                resolved = resolve_agent_model(alias, self.config, resolve_prompts=False)
             except (OSError, ValueError):
                 continue
             if resolved.backend == "native":
@@ -495,7 +495,7 @@ class ExecutionService:
         if not allowed:
             raise ExecutionError("permission_denied", "Runtime is outside caller scope", 403)
         try:
-            profile = (resolve_agent_model(request.model, self.config) if request.model is not None
+            profile = (resolve_agent_model(request.model, self.config, resolve_prompts=False) if request.model is not None
                        else resolve_runtime_profile(self.config.runtime_profiles[request.runtime_profile]))
         except (KeyError, OSError, ValueError):
             raise ExecutionError("unsupported_capability", "Runtime authentication is unavailable", 501) from None
@@ -520,7 +520,7 @@ class ExecutionService:
         from .config import get_config
         for alias in get_config().models:
             try:
-                native_available |= resolve_agent_model(alias, self.config).backend == "native"
+                native_available |= resolve_agent_model(alias, self.config, resolve_prompts=False).backend == "native"
             except (OSError, ValueError):
                 continue
         if (native_available and isinstance(runtime, ResumeAdapter)

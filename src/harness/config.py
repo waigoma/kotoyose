@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 import urllib.request
 from pathlib import Path
@@ -851,7 +852,7 @@ def save_config(cfg: HarnessConfig) -> None:
     _config = validated
 
 
-def resolve_prompt_texts(files: list[str]) -> list[str]:
+def resolve_prompt_texts(files: list[str], *, strict_limits: tuple[int, int] | None = None) -> list[str]:
     """prompt file 群の本文を読み込む。
 
     provider 非依存 (Claude の system prompt append / Codex の developer_instructions /
@@ -859,6 +860,28 @@ def resolve_prompt_texts(files: list[str]) -> list[str]:
     (_build_system_prompt と同じ寛容さ — system_prompt_files 時代からの既存挙動を維持)。
     UTF-8 でなければ ValueError で loud に失敗させる。
     """
+    # Native admission uses bounded, fail-closed reads. The existing host loader
+    # remains permissive unless this mode is explicitly requested.
+    if strict_limits is not None:
+        per_file, total_limit = strict_limits
+        texts, total = [], 0
+        try:
+            for path in files:
+                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                with os.fdopen(descriptor, "rb") as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise ValueError("not a regular file")
+                    limit = min(per_file, total_limit - total)
+                    content = stream.read(limit + 1)
+                if len(content) > limit or b"\x00" in content:
+                    raise ValueError("invalid prompt size or content")
+                texts.append(content.decode("utf-8"))
+                total += len(content)
+        except (OSError, ValueError, TypeError) as exc:
+            # Paths and decoder excerpts are private configuration, not errors
+            # suitable for a public admission response or event.
+            raise ValueError("Preset prompt files are unavailable or invalid") from exc
+        return texts
     texts: list[str] = []
     for path in files:
         p = Path(path)

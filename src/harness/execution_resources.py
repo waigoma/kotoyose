@@ -18,6 +18,7 @@ import structlog
 
 from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
+from .preset_prompts import PresetPromptSnapshot, resolve_preset_prompts
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig
 from .artifact_retention import OutputArtifactLimits
@@ -434,6 +435,7 @@ class ResolvedCodexRuntimeProfile(NativeRuntimeProfile):
     """Ephemeral alias resolution; never installed back into runtime_profiles."""
 
     codex_preferences: CodexModelPreferences
+    preset_prompt_snapshot: PresetPromptSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def codex_authentication_binding(snapshot: dict) -> dict:
@@ -539,7 +541,7 @@ def resolve_runtime_profile(
 
 
 def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None,
-                        resolve_preferences: bool = True):
+                        resolve_preferences: bool = True, resolve_prompts: bool = True):
     """models alias から Agent backend を決め、CLI 設定を全体既定から取得する。"""
     if settings is None:
         raise ValueError("Native execution configuration is unavailable")
@@ -561,7 +563,8 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
         # Host approval/sandbox/cwd/MCP/credentials are deliberately not inherited.
         preferences = resolve_codex_preferences(
             profile.model, preset.effort, preset.codex.get("timeout", preset.timeout_seconds))
-        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences)
+        prompts = resolve_preset_prompts(selected_config, preset) if resolve_prompts else None
+        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences, preset_prompt_snapshot=prompts)
     profile = AliasRuntimeProfile(
         alias=alias,
         cli_binary=settings.agent_cli_binary,
@@ -576,7 +579,7 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
 def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None) -> str | None:
     """alias の Agent 実行 mode。解決できない alias は実行不可として公開する。"""
     try:
-        resolved = resolve_agent_model(alias, settings, config=config)
+        resolved = resolve_agent_model(alias, settings, config=config, resolve_prompts=False)
     except (OSError, ValueError):
         return None
     return "sandbox" if resolved.backend == "native" else "host"

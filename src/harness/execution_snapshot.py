@@ -10,6 +10,7 @@ from .execution_contract import ContractModel, ResumeManifest, ResumeMode
 from .execution_resources import content_digest
 from .compression_contract import CompressionPolicy
 from .codex_preferences import CodexModelPreferences
+from .preset_prompts import stored_preset_prompts
 
 
 _DIGEST = r"^(?:sha256:)?[0-9a-f]{64}$"
@@ -81,6 +82,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
     compression_policy: CompressionPolicy | None = None
     codex_preferences: CodexModelPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
+    preset_prompt_digest: str | None = Field(default=None, pattern=_DIGEST, exclude_if=lambda value: value is None)
     snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
     runtime_billing: ResolvedRuntimeBilling | None = Field(default=None, exclude_if=lambda value: value is None)
     resume_manifest: ResumeManifest | None = None
@@ -159,6 +161,8 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         memory_snapshots=memory_snapshots,
         compression_policy=snapshot.get('compression_policy'),
         codex_preferences=snapshot.get('codex_preferences'),
+        preset_prompt_digest=(stored_preset_prompts(snapshot["preset_prompt_snapshot"]).digest
+                              if "preset_prompt_snapshot" in snapshot else None),
         snapshot_digest=content_digest(snapshot),
         runtime_billing=snapshot.get("runtime_billing"),
         resume_manifest=snapshot.get("resume_manifest"),

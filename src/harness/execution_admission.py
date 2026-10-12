@@ -31,6 +31,7 @@ from .mcp_resources import McpResourceResolver
 from .compression_contract import CompressionPolicy
 from .legacy_runtime import legacy_runtime_snapshot, validate_legacy_request
 from .execution_billing import require_runtime_selection
+from .preset_prompts import stored_preset_prompts
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
@@ -78,6 +79,10 @@ class ExecutionAdmission:
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
         """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
         request, profile = self._effective_request(request)
+        return await self._resolve(principal, policy, request, profile)
+
+    async def _resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest, profile) -> dict:
+        """Apply admission checks to one already-resolved alias/profile."""
         if isinstance(request, AgentExecution):
             allowed = (agent_profile_allowed(request.runtime_profile, policy, self.profiles)
                        if request.model is None else self._model_allowed(request.model, policy))
@@ -154,14 +159,14 @@ class ExecutionAdmission:
             **({"remote_binding": remote_binding.public_snapshot()} if remote_binding else {}),
         }
 
-    def _effective_request(self, request: ExecutionRequest):
+    def _effective_request(self, request: ExecutionRequest, *, resolve_prompts: bool = True):
         """alias の実行 mode を固定し、明示された矛盾する isolation を拒否する。"""
         if not isinstance(request, AgentExecution):
             return request, None
         if request.model is None:
             return request, self._resolved_profile(self.profiles.get(request.runtime_profile))
         try:
-            profile = resolve_agent_model(request.model, self.settings)
+            profile = resolve_agent_model(request.model, self.settings, resolve_prompts=resolve_prompts)
         except (OSError, ValueError) as exc:
             raise ExecutionError("unsupported_capability", f"Agent model '{request.model}' is unavailable: {exc}", 422) from exc
         isolation = "sandbox" if profile.backend == "native" else "native"
@@ -177,7 +182,7 @@ class ExecutionAdmission:
                              request: ResumeRequest, support: ResumeSupport) -> dict:
         """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
         try:
-            effective, profile = self._effective_request(request.execution)
+            effective, profile = self._effective_request(request.execution, resolve_prompts=False)
         except ExecutionError as exc:
             raise unsafe("runtime_mismatch") from exc
         if previous["snapshot"].get("backend") == "legacy":
@@ -222,9 +227,19 @@ class ExecutionAdmission:
             except ExecutionError as exc:
                 raise unsafe("checkpoint_mismatch") from exc
         try:
-            snapshot = await self.resolve(principal, policy, request.execution)
+            snapshot = await self._resolve(principal, policy, effective, profile)
         except (OSError, ExecutionError) as exc:
             raise unsafe("admission_rejected") from exc
+        # Resume inherits the predecessor's admitted text, including absence in
+        # older snapshots. It never consults today's prompt refs or files.
+        old = previous["snapshot"]
+        if content_digest(old) != request.predecessor_snapshot_digest:
+            raise unsafe("snapshot_mismatch")
+        if "preset_prompt_snapshot" in old:
+            try:
+                snapshot["preset_prompt_snapshot"] = stored_preset_prompts(old["preset_prompt_snapshot"]).model_dump(mode="json")
+            except ValueError as exc:
+                raise unsafe("snapshot_mismatch") from exc
         manifest = build_resume_manifest(principal, previous, operations, request, snapshot, support)
         snapshot["resume_manifest"] = manifest.model_dump(mode="json")
         snapshot["resume_manifest_digest"] = content_digest(snapshot["resume_manifest"])
@@ -525,6 +540,8 @@ class ExecutionAdmission:
             }
             if getattr(profile, "codex_preferences", None) is not None:
                 runtime["codex_preferences"] = profile.codex_preferences.model_dump(mode="json")
+            if getattr(profile, "preset_prompt_snapshot", None) is not None:
+                runtime["preset_prompt_snapshot"] = profile.preset_prompt_snapshot.model_dump(mode="json")
             if profile.base_url is not None:
                 runtime["base_url"] = profile.base_url
             if profile.subscription_only:

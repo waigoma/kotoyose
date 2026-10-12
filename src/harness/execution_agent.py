@@ -28,6 +28,7 @@ from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
+from .preset_prompts import stored_preset_prompts
 
 
 log = structlog.get_logger()
@@ -385,6 +386,19 @@ class AgentExecutor:
                 ))
             else:
                 data.append(item)
+        if "preset_prompt_snapshot" in snapshot:
+            try:
+                prompts = stored_preset_prompts(snapshot["preset_prompt_snapshot"])
+            except ValueError as exc:
+                raise ExecutionError("request_conflict", "Invalid preset prompt snapshot", 409) from exc
+            # Hub definition and trusted inputs keep their existing order and
+            # authority. Preset text is additional instructions, never tools or
+            # permissions; untrusted task inputs remain in the separate JSON.
+            if any(prompts.texts):
+                instructions += "\n\nAHS saved preset instructions (admission-pinned; tools, permissions and task-data provenance remain fixed):"
+            for index, text in enumerate(prompts.texts, 1):
+                if text:
+                    instructions += f"\n\nSaved preset instruction {index}:\n{text}"
         for skill in snapshot.get("skills", []):
             # Skill は system 権限を得ない pinned data として provider prompt に渡す。
             data.append({
