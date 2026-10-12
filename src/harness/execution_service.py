@@ -395,7 +395,7 @@ class ExecutionService:
             await asyncio.sleep(interval)
 
     async def _reap_containers_once(self) -> int:
-        """DB の実行所有を照合し、未知の attempt にのみ終了時刻の猶予を課す。"""
+        """正確な実行世代と永続停止証拠が揃う停止済み container だけを回収する。"""
         if not isinstance(self.worker, DockerLocalWorker):
             return 0
         candidates = await self.worker.list_stopped_containers()
@@ -407,21 +407,34 @@ class ExecutionService:
         self._container_cursor = (start + batch) % len(candidates)
         ids = [_expected_container_identity(name)[0] for _, name in selected]
         owners = await self.store.container_attempt_owners(ids)
-        now = datetime.now(timezone.utc)
         removed = 0
+        retained = {"missing_owner": 0, "malformed_owner": 0, "unconfirmed_stop": 0, "generation_mismatch": 0}
         for container_id, name in selected:
             state = await self.worker.inspect_stopped_container(name, container_id)
             if state is None:
                 continue
-            attempt_id, _ = _expected_container_identity(name)
+            attempt_id, generation = _expected_container_identity(name)
             owner = owners.get(attempt_id)
-            if owner is not None:
-                if not owner[1] or owner[0] in self._tasks:
-                    continue
-            elif (state.finished_at is None or
-                  (now - state.finished_at).total_seconds() < self.config.container_cleanup.unknown_grace_seconds):
+            if owner is None:
+                # A missing sandbox operation is not evidence that its stop was persisted.
+                retained["missing_owner"] += 1
+                continue
+            if (not isinstance(owner, tuple) or len(owner) != 3
+                    or not isinstance(owner[0], str) or not owner[0]
+                    or type(owner[2]) is not int or owner[2] < 0):
+                retained["malformed_owner"] += 1
+                continue
+            if owner[1] is not True:
+                retained["unconfirmed_stop"] += 1
+                continue
+            if owner[2] != generation:
+                retained["generation_mismatch"] += 1
+                continue
+            if owner[0] in self._tasks:
                 continue
             removed += await self.worker._remove_stopped(name, container_id)
+        if any(retained.values()):
+            log.info("execution.container_cleanup_retained", reasons=retained)
         return removed
 
     async def register_resource(self, principal: str, policy: CallerPolicy, resource: Resource) -> str:

@@ -16,7 +16,7 @@ from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_i
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
                                   codex_authentication_binding, codex_profile_authentication)
 from .execution_store import ExecutionStore
-from .command_worker import CommandWorker
+from .command_worker import CommandCancelledError, CommandWorker
 from .execution_jobs import CommandJob, WorkerResult
 from .native_claude import NativeAgentJob, NativeClaudeWorker, NativeImageInput
 from .native_codex import NativeCodexWorker
@@ -241,8 +241,13 @@ class AgentExecutor:
             )
             try:
                 result = await command_worker.execute(job, cancel)
-            except BaseException:
-                stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
+            except BaseException as exc:
+                # ID の一致だけで別呼出しの証拠を流用しない。worker が返した
+                # 同じ job の一次停止確認は、削除後の再 stop で失わない。
+                if isinstance(exc, CommandCancelledError) and exc.job is job and exc.stop_confirmation == "confirmed":
+                    stop = "confirmed"
+                else:
+                    stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
                 await self.store.resolve_operation(tool_operation, stop)
                 raise
             await self.store.resolve_operation(tool_operation, result.stop_confirmation)

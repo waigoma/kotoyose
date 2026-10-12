@@ -224,8 +224,8 @@ async def test_reaper_removes_only_terminal_owned_stopped_containers():
         {"id": "other-id", "name": "foreign-container", "labels": {}},
     ]
     owners = {
-        "terminal": ("terminal", True), "running": ("running", True),
-        "inflight": ("inflight", True), "unfinished": ("unfinished", False),
+        "terminal": ("terminal", True, 0), "running": ("running", True, 0),
+        "inflight": ("inflight", True, 0), "unfinished": ("unfinished", False, 0),
     }
     service, calls, fake = _reaper_case(entries, owners, active=("inflight",))
     with patch("asyncio.create_subprocess_exec", new=fake):
@@ -235,8 +235,8 @@ async def test_reaper_removes_only_terminal_owned_stopped_containers():
 
 
 @pytest.mark.asyncio
-async def test_reaper_unknown_attempt_waits_for_exit_grace():
-    """台帳にない停止済み実体は終了後 1 時間を超えてから削除する。"""
+async def test_reaper_unknown_attempt_retains_stop_evidence_regardless_of_age():
+    """台帳にない停止済み実体は経過時間だけで停止確認に変えず保持する。"""
     now = datetime.now(timezone.utc)
     entries = [
         _reaper_entry("old", finished_at=now - timedelta(hours=2)),
@@ -245,15 +245,15 @@ async def test_reaper_unknown_attempt_waits_for_exit_grace():
     ]
     service, calls, fake = _reaper_case(entries, {})
     with patch("asyncio.create_subprocess_exec", new=fake):
-        assert await service._reap_containers_once() == 1
-    assert [call[2] for call in calls if call[1] == "rm"] == ["id-old"]
+        assert await service._reap_containers_once() == 0
+    assert not [call for call in calls if call[1] == "rm"]
 
 
 @pytest.mark.asyncio
 async def test_reaper_batch_rotates_across_candidates():
     """1 周回の inspect/rm を batch 上限に抑え、次の候補へ進む。"""
     entries = [_reaper_entry(f"terminal-{index}") for index in range(3)]
-    owners = {f"terminal-{index}": (f"terminal-{index}", True) for index in range(3)}
+    owners = {f"terminal-{index}": (f"terminal-{index}", True, 0) for index in range(3)}
     service, calls, fake = _reaper_case(entries, owners, batch_size=1)
     with patch("asyncio.create_subprocess_exec", new=fake):
         assert await service._reap_containers_once() == 1
@@ -393,7 +393,7 @@ async def test_remove_failure_does_not_change_result(tmp_path):
 
 @pytest.mark.asyncio
 async def test_finished_container_with_different_generation_is_not_removed(tmp_path):
-    """同じ名前でも inspect label が別世代なら ID を削除しない。"""
+    """同じ名前でも inspect label が別世代なら停止確認も削除もしない。"""
     calls: list[tuple[str, ...]] = []
     state = {"running": False, "status": "exited", "exit_code": 0}
     with patch("asyncio.create_subprocess_exec", new=_fake_docker(
@@ -401,7 +401,8 @@ async def test_finished_container_with_different_generation_is_not_removed(tmp_p
         inspect_labels={"ahs.attempt_id": "attempt-1", "ahs.generation": "4"},
     )):
         result = await DockerLocalWorker(IMAGE_ID).execute(_job(tmp_path), asyncio.Event())
-    assert result.status == "succeeded"
+    assert result.status == "worker_lost"
+    assert result.stop_confirmation == "unconfirmed"
     assert "rm" not in [call[1] for call in calls]
 
 
@@ -585,7 +586,7 @@ async def test_stop_fences_created_container_after_identity_check(tmp_path):
         confirmation = await DockerLocalWorker(IMAGE_ID).stop("attempt-1", 3, 0)
 
     assert confirmation == "confirmed"
-    assert [call[1] for call in calls] == ["stop", "inspect", "rm", "inspect"]
+    assert [call[1] for call in calls] == ["inspect", "stop", "inspect", "rm", "inspect"]
 
 
 @pytest.mark.asyncio

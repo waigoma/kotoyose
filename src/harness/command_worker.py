@@ -5,7 +5,16 @@ from __future__ import annotations
 import asyncio
 from typing import Protocol
 
-from .execution_jobs import CommandJob, WorkerResult
+from .execution_jobs import CommandJob, StopConfirmation, WorkerResult
+
+
+class CommandCancelledError(asyncio.CancelledError):
+    """同じ execute 呼出しで得た停止確認を、取消のまま controller へ渡す。"""
+
+    def __init__(self, job: CommandJob, stop_confirmation: StopConfirmation) -> None:
+        super().__init__()
+        self.job = job
+        self.stop_confirmation = stop_confirmation
 
 
 class CommandWorker(Protocol):

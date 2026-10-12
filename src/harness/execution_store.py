@@ -411,19 +411,25 @@ class ExecutionStore:
         )
         return [_decoded(row) for row in rows]
 
-    async def container_attempt_owners(self, ids: list[str]) -> dict[str, tuple[str, bool]]:
-        """container の attempt または sandbox operation の親と終端状態を返す。"""
+    async def container_attempt_owners(self, ids: list[str]) -> dict[str, tuple[str, bool, int]]:
+        """親、永続停止証拠に基づく回収可否、実行時の世代を返す。"""
         rows = await self.pool.fetch(
-            "SELECT candidate.id,COALESCE(operation.attempt_id,attempt.id) AS owner_id,"
-            "owner.finished_at IS NOT NULL AS finished "
+            "SELECT candidate.id,owner.id AS owner_id,owner.generation,"
+            "(owner.finished_at IS NOT NULL AND owner.stop_confirmation='confirmed' AND "
+            "CASE WHEN operation.id IS NOT NULL THEN "
+            "attempt.id IS NULL AND operation.kind='sandbox_command' AND operation.state='confirmed' "
+            "ELSE local_operation.kind='local_execution' AND local_operation.state='confirmed' "
+            "END) AS cleanup_ready "
             "FROM unnest($1::text[]) AS candidate(id) "
             "LEFT JOIN harness.execution_operations operation ON operation.id=candidate.id "
             "LEFT JOIN harness.execution_attempts attempt ON attempt.id=candidate.id "
+            "LEFT JOIN harness.execution_operations local_operation "
+            "ON local_operation.id='execution:' || attempt.id AND local_operation.attempt_id=attempt.id "
             "LEFT JOIN harness.execution_attempts owner "
             "ON owner.id=COALESCE(operation.attempt_id,attempt.id)", ids,
         )
         return {
-            row["id"]: (row["owner_id"], row["finished"])
+            row["id"]: (row["owner_id"], row["cleanup_ready"] is True, row["generation"])
             for row in rows if row["owner_id"] is not None
         }
 

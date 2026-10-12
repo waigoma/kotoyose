@@ -13,6 +13,7 @@ from pathlib import Path
 
 import structlog
 
+from .command_worker import CommandCancelledError
 from .execution_jobs import (
     CommandJob, WorkerResult, ExecutionStatus,
     _validate_identifier, _validate_text, _validate_nonnegative_finite,
@@ -143,8 +144,9 @@ class DockerLocalWorker:
         try:
             create = await self._create_container(job, workspace, name)
         except asyncio.CancelledError:
-            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
-                await asyncio.shield(self._remove_stopped(name))
+            confirmation = await self._cleanup_cancelled_execute(job)
+            if confirmation == "confirmed":
+                raise CommandCancelledError(job, confirmation) from None
             raise
         if not create:
             state = await self._inspect(name)
@@ -170,8 +172,9 @@ class DockerLocalWorker:
                 stderr=asyncio.subprocess.PIPE,
             )
         except asyncio.CancelledError:
-            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
-                await asyncio.shield(self._remove_stopped(name))
+            confirmation = await self._cleanup_cancelled_execute(job)
+            if confirmation == "confirmed":
+                raise CommandCancelledError(job, confirmation) from None
             raise
         except (OSError, RuntimeError) as exc:
             state = await self._inspect(name)
@@ -181,7 +184,10 @@ class DockerLocalWorker:
                 else "unconfirmed"
             )
             if confirmation == "confirmed":
-                await self._remove_stopped(name)
+                try:
+                    await self._remove_stopped(name)
+                except asyncio.CancelledError:
+                    raise CommandCancelledError(job, confirmation) from None
             return WorkerResult(
                 status="worker_lost",
                 exit_code=state.exit_code if state is not None else None,
@@ -198,6 +204,7 @@ class DockerLocalWorker:
         timeout_task = asyncio.create_task(asyncio.sleep(job.timeout_seconds))
         status: ExecutionStatus | None = None
         reason = ""
+        confirmation = "unconfirmed"
         try:
             pending = {process_wait, output_task, cancel_task, timeout_task}
             while status is None:
@@ -256,6 +263,8 @@ class DockerLocalWorker:
                 confirmation = "unconfirmed"
 
             state = await self._inspect(name)
+            if state is not None and not _matches_container_identity(state, job.attempt_id, job.generation):
+                state = None
             if state is None:
                 if confirmation == "confirmed":
                     await self._remove_stopped(name)
@@ -273,6 +282,8 @@ class DockerLocalWorker:
                 reason = "docker start ended while container was still running"
                 if confirmation == "confirmed":
                     state = await self._inspect(name)
+                    if state is not None and not _matches_container_identity(state, job.attempt_id, job.generation):
+                        state = None
                     if state is None:
                         await self._remove_stopped(name)
                         return WorkerResult(
@@ -305,30 +316,69 @@ class DockerLocalWorker:
                 stop_confirmation=("confirmed" if _is_stopped_state(state) else "unconfirmed"),
                 reason=reason,
             )
+            confirmation = result.stop_confirmation
             if result.stop_confirmation == "confirmed":
                 await self._remove_stopped(name)
             return result
         except asyncio.CancelledError:
-            for task in (process_wait, output_task, cancel_task, timeout_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.shield(
-                asyncio.gather(
-                    process_wait, output_task, cancel_task, timeout_task,
-                    return_exceptions=True,
-                )
+            confirmation = await self._cleanup_cancelled_execute(
+                job, process=process,
+                tasks=(process_wait, output_task, cancel_task, timeout_task),
+                stop_confirmation=confirmation,
             )
-            if await asyncio.shield(self._stop_name(name, job.grace_seconds)) == "confirmed":
-                await asyncio.shield(self._remove_stopped(name))
-            await asyncio.shield(self._reap_process(process))
+            if confirmation == "confirmed":
+                raise CommandCancelledError(job, confirmation) from None
             raise
         finally:
-            for task in (process_wait, output_task, cancel_task, timeout_task):
+            tasks = (process_wait, output_task, cancel_task, timeout_task)
+            for task in tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(
-                process_wait, output_task, cancel_task, timeout_task, return_exceptions=True
-            )
+            if not all(task.done() for task in tasks):
+                try:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                except asyncio.CancelledError:
+                    confirmation = await self._cleanup_cancelled_execute(
+                        job, process=process, tasks=tasks, stop_confirmation=confirmation,
+                    )
+                    if confirmation == "confirmed":
+                        raise CommandCancelledError(job, confirmation) from None
+                    raise
+
+    async def _cleanup_cancelled_execute(self, job: CommandJob, *, process=None, tasks=(), stop_confirmation="unconfirmed") -> str:
+        """再取消でも cleanup を切り離さず、その呼出しの一次停止確認を返す。"""
+        async def cleanup() -> str:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            confirmation = stop_confirmation
+            try:
+                try:
+                    name = self._container_name(job)
+                    if confirmation != "confirmed":
+                        confirmation = await self._stop_name(name, job.grace_seconds)
+                    if confirmation == "confirmed":
+                        await self._remove_stopped(name)
+                finally:
+                    if process is not None:
+                        await self._reap_process(process)
+            except (Exception, asyncio.CancelledError) as exc:
+                if confirmation != "confirmed":
+                    raise
+                log.warning("docker.cancel_cleanup_failed", error_type=type(exc).__name__)
+            return confirmation
+
+        cleanup_task = asyncio.create_task(cleanup())
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                # shield は cleanup を守るが caller の再取消は待機を中断する。
+                # 結果を取り切ってから元の取消を伝え、証拠を取り落とさない。
+                continue
+        return cleanup_task.result()
 
     async def stop(self, attempt_id: str, generation: int, grace_seconds: float) -> str:
         """deterministic name の container を停止し、inspect で停止を確認する。"""
@@ -502,32 +552,38 @@ class DockerLocalWorker:
         return process.returncode == 0 and bool(stdout.strip())
 
     async def _stop_name(self, name: str, grace_seconds: float) -> str:
-        """名前で停止し、未起動 container は identity 検証後に fencing する。"""
+        """名前の所有を検証してから immutable ID を停止し、同じ実体を確認する。"""
         grace = str(max(0, math.ceil(grace_seconds)))
         deadline = asyncio.get_running_loop().time() + grace_seconds + _CONTROL_DEADLINE_SECONDS
+        identity = _expected_container_identity(name)
+        state = await self._inspect(name, timeout_seconds=max(0.0, deadline - asyncio.get_running_loop().time()))
+        if state is None or identity is None or not _matches_container_identity(state, *identity):
+            return "unconfirmed"
+        container_id = state.container_id
+        if _is_stopped_state(state):
+            return "confirmed"
         try:
             process = await self._spawn(
                 "stop",
                 "--time",
                 grace,
-                name,
+                container_id,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             await self._communicate_control(
                 process,
-                timeout_seconds=grace_seconds + _CONTROL_DEADLINE_SECONDS,
+                timeout_seconds=max(0.0, deadline - asyncio.get_running_loop().time()),
             )
         except (OSError, RuntimeError, asyncio.TimeoutError, _OutputLimitExceeded):
             pass
         remaining = max(0.0, deadline - asyncio.get_running_loop().time())
-        state = await self._inspect(name, timeout_seconds=remaining)
+        state = await self._inspect(container_id, timeout_seconds=remaining)
+        if state is None or state.container_id != container_id or not _matches_container_identity(state, *identity):
+            return "unconfirmed"
         if _is_stopped_state(state):
             return "confirmed"
-        if state is None or state.running or state.status != "created":
-            return "unconfirmed"
-        identity = _expected_container_identity(name)
-        if identity is None or not _matches_container_identity(state, *identity):
+        if state.running or state.status != "created":
             return "unconfirmed"
         remaining = max(0.0, deadline - asyncio.get_running_loop().time())
         try:
