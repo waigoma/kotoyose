@@ -45,7 +45,7 @@ for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{'userAgent':'fake'}})
  elif method=='thread/start':
-  mode=p['developerInstructions']
+  mode=p['developerInstructions'].splitlines()[0]
   assert p['sandbox']=='read-only' and p['ephemeral'] and p['approvalPolicy']=='never'
   assert p['config']['features.shell_tool'] is False
   assert p['environments']==[] and p['modelProvider']=='ahs_native'
@@ -101,6 +101,62 @@ async def run(provider, tmp_path, mode="answer", **values):
     result = await provider.execute(job(tmp_path, mode, **values), asyncio.Event(), callback,
                                     on_process_started=AsyncMock())
     return result, callback
+
+
+@pytest.mark.parametrize("instructions", ["", "  Preset instructions.\n\n作業範囲を守る。  \n"])
+@pytest.mark.parametrize("granted", [False, True])
+async def test_workspace_contract_preserves_instructions_and_provider_policy(tmp_path, instructions, granted):
+    rpc = Mock(image_uris=(), turn_id=None)
+    rpc.send = AsyncMock()
+    rpc.request = AsyncMock(side_effect=[
+        {},
+        {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "ahs_native"},
+        {"turn": {"id": "turn"}},
+    ])
+    rpc.next = AsyncMock(side_effect=[
+        {"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn",
+            "item": {"type": "agentMessage", "id": "answer", "text": "answer"}}},
+        {"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn", "status": "completed"}}},
+    ])
+    from harness.native_codex import _CONFIG
+    current_job = job(tmp_path, instructions, tool_refs=("builtin:sandbox-exec@1",) if granted else ())
+    result = await NativeCodexWorker()._run(rpc, current_job, asyncio.Event(), AsyncMock(), {}, {}, dict(_CONFIG))
+    assert result == b"answer"
+    params = rpc.request.await_args_list[1].args[1]
+    assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+    assert params["environments"] == [] and params["ephemeral"] is True
+    assert params["cwd"] == "/tmp" and params["modelProvider"] == "ahs_native"
+    assert params["config"] == _CONFIG
+    for key in (
+        "features.shell_tool", "features.code_mode_host", "features.goals", "features.sleep_tool",
+        "features.view_image", "features.unified_exec", "features.multi_agent", "features.apps",
+        "tools.update_plan.enabled", "tools.experimental_request_user_input.enabled",
+    ):
+        assert params["config"][key] is False
+    assert params["config"]["web_search"] == "disabled"
+    if not granted:
+        assert params["developerInstructions"] == instructions
+        assert params["dynamicTools"] == []
+        return
+    prefix = instructions + "\n\n"
+    assert params["developerInstructions"].startswith(prefix)
+    contract = params["developerInstructions"][len(prefix):]
+    assert contract.startswith("AHS workspace tool contract:\n")
+    assert "read-only sandbox is separate from the admitted AHS workspace" in contract
+    assert "use sandbox_exec to edit workspace files and run tests" in contract
+    assert "user-authorized task" in contract and "actual tool errors" in contract
+    assert "Do not conclude that all editing or testing is unavailable from that metadata alone" in contract
+    assert "report actual tool failures" in contract
+    assert "grants no additional access or permissions" in contract
+    assert len(params["dynamicTools"]) == 1
+    tool = params["dynamicTools"][0]
+    assert tool["type"] == "function" and tool["name"] == "sandbox_exec"
+    for text in (contract, tool["description"]):
+        assert "workspace-relative" in text and "'.'" in text
+        assert str(tmp_path) not in text and "/tmp" not in text
+    assert "user-authorized task" in tool["description"]
+    assert "admission restrictions and actual tool errors" in tool["description"]
+    assert tool["inputSchema"]["required"] == ["argv", "cwd"]
 
 
 @pytest.mark.parametrize("effort", [None, "low", "medium", "high", "xhigh", "max"])

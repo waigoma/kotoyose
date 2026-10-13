@@ -29,6 +29,23 @@ from .runtime.resume import ResumeSupport
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
+_SANDBOX_EXEC_INSTRUCTIONS = (
+    "AHS workspace tool contract:\n"
+    "The Codex provider CLI's read-only sandbox is separate from the admitted AHS workspace "
+    "used by sandbox_exec. For the user-authorized task, use sandbox_exec to edit workspace "
+    "files and run tests as needed. The provider CLI's read-only metadata does not itself "
+    "prohibit these tool operations. Do not conclude that all editing or testing is unavailable "
+    "from that metadata alone; report actual tool failures. Pass cwd as a workspace-relative "
+    "directory, using '.' "
+    "for the workspace root. Respect the task scope, admission restrictions, and actual tool "
+    "errors; this contract grants no additional access or permissions."
+)
+_SANDBOX_EXEC_DESCRIPTION = (
+    "Execute commands in the admitted AHS workspace, separately from the provider CLI's "
+    "read-only sandbox. Supports workspace edits and tests for the user-authorized task, "
+    "subject to admission restrictions and actual tool errors. cwd must be workspace-relative; "
+    "use '.' for the workspace root."
+)
 _PROTOCOL_OVERHEAD = 64 * 1024
 _MAX_PENDING = 512
 _EXEC_SCHEMA = {
@@ -346,9 +363,11 @@ class NativeCodexWorker:
         thread = await rpc.request("thread/start", {
             "model": job.model, "cwd": "/tmp", "ephemeral": True, "sandbox": "read-only",
             "modelProvider": "ahs_native", "environments": [],
-            "approvalPolicy": "never", "developerInstructions": job.instructions,
+            "approvalPolicy": "never", "developerInstructions": (
+                job.instructions + "\n\n" + _SANDBOX_EXEC_INSTRUCTIONS if _TOOL_REF in job.tool_refs else job.instructions
+            ),
             "config": config, "dynamicTools": ([{
-                "type": "function", "name": "sandbox_exec", "description": "Execute in the admitted AHS workspace.",
+                "type": "function", "name": "sandbox_exec", "description": _SANDBOX_EXEC_DESCRIPTION,
                 "inputSchema": _EXEC_SCHEMA,
             }] if _TOOL_REF in job.tool_refs else []),
         })
