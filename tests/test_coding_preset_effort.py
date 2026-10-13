@@ -74,11 +74,14 @@ def test_snapshot_preferences_cannot_claim_an_effort_downgrade():
         CodexModelPreferences(requested_effort="max", effort="low")
 
 
-def test_host_security_options_are_not_copied_to_native_profile():
+def test_incompatible_sandbox_is_rejected_and_other_security_options_are_not_copied():
     profile, config, settings = setup_alias(codex={
         "approval_mode": "never", "sandbox": "danger-full-access",
         "config": {"model_provider": "unreviewed", "features.shell_tool": True},
     })
+    with pytest.raises(ValueError, match="requires read-only"):
+        resolve_agent_model("coding", settings, config=config)
+    config.models["coding"].codex["sandbox"] = "read-only"
     resolved = resolve_agent_model("coding", settings, config=config)
     assert set(resolved.model_dump()) - set(profile.model_dump()) == {"codex_preferences"}
     assert resolved.codex_preferences.effort == "max"
@@ -103,7 +106,11 @@ async def admitted_snapshot(tmp_path, monkeypatch):
         grant_refs=["timeout", "budget", "definition"])
     profile, config, settings = setup_alias()
     monkeypatch.setattr(config_module, "get_config", lambda: config)
-    monkeypatch.setattr(codex_rootfs, "validate_rootfs", lambda *args: Path("/fixture-rootfs-not-created"))
+    def legacy_rootfs(root, digest, *, coding=False):
+        assert root == profile.codex_rootfs and digest == profile.codex_rootfs_digest
+        assert coding is False
+        return Path("/fixture-rootfs-not-created")
+    monkeypatch.setattr(codex_rootfs, "validate_rootfs", legacy_rootfs)
     admission.settings = settings
     policy = policy.model_copy(update={"agent_models": ["coding"]})
     resources[("caller-a", "grant")] = resources[("caller-a", "grant")].model_copy(update={"agent_models": ["coding"]})
@@ -251,7 +258,7 @@ def test_invalid_preset_timeout_is_rejected_without_fallback(value):
 
 
 def test_timeout_uses_exact_host_adapter_key_and_precedence():
-    _, config, settings = setup_alias(codex={"timeout": 600, "sandbox": "danger-full-access", "approval_mode": "never"})
+    _, config, settings = setup_alias(codex={"timeout": 600, "sandbox": "read-only", "approval_mode": "never"})
     config.models["coding"].timeout_seconds = 1200
     assert resolve_agent_model("coding", settings, config=config).codex_preferences.timeout_seconds == 600
     config.models["coding"].codex = {}
@@ -371,7 +378,11 @@ async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(t
         return process
 
     monkeypatch.setattr(native_codex, "CodexEgress", FakeBroker)
-    monkeypatch.setattr(native_codex, "validate_rootfs", lambda *args: Path("/fixture-never-created"))
+    def legacy_rootfs(root, digest, *, coding=False):
+        assert root is None and digest is None
+        assert coding is False
+        return Path("/fixture-never-created")
+    monkeypatch.setattr(native_codex, "validate_rootfs", legacy_rootfs)
     monkeypatch.setattr(native_codex, "capture_process_identity", lambda *args: SimpleNamespace(pid=123456))
     monkeypatch.setattr(native_codex, "stop_codex_process", AsyncMock(return_value="confirmed"))
     monkeypatch.setattr(native_codex, "_Protocol", lambda *args: rpc)
@@ -406,7 +417,11 @@ def test_launcher_accepts_only_canonical_restricted_effort_catalog(tmp_path, mon
         "AHS_NATIVE_CODEX_EGRESS_SOCKET": "/fixture", "AHS_NATIVE_CODEX_MODEL_CATALOG": str(path),
     }, execve=execute))
     monkeypatch.setattr(codex_provider_jail, "_trusted_binary", lambda *args: Path("/fixture"))
-    monkeypatch.setattr(codex_provider_jail, "validate_rootfs", lambda *args: Path("/fixture"))
+    def legacy_rootfs(root, digest, *, coding=False):
+        assert root == Path("/fixture") and digest == "fixture"
+        assert coding is False
+        return Path("/fixture")
+    monkeypatch.setattr(codex_provider_jail, "validate_rootfs", legacy_rootfs)
     monkeypatch.setattr(codex_provider_jail.shutil, "which", lambda *args: "/fixture")
     monkeypatch.setattr(codex_provider_jail, "build_jail_command", lambda *args, **kwargs: ["fixture"])
     monkeypatch.setattr(codex_provider_jail, "provider_environment", lambda *args, **kwargs: {})

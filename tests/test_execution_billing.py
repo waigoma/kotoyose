@@ -399,10 +399,12 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
     executor.worker = SimpleNamespace(execute=AsyncMock(side_effect=AssertionError("no tool worker")))
     executor.store = SimpleNamespace(prepare_operation=AsyncMock(return_value="synthetic-operation"),
         resolve_operation=AsyncMock(), append_event=AsyncMock())
-    attempt = {"id": "synthetic-attempt", "principal": "caller", "request": request.model_dump(mode="json"), "snapshot": plan}
+    attempt = {"id": "synthetic-attempt", "principal": "caller", "request": request.model_dump(mode="json"),
+        "snapshot": plan, "generation": plan["generation"]}
     await executor.execute(attempt, asyncio.Event())
     job = worker.call_args.args[0]
     assert (job.model, job.base_url, job.credential_name) == (plan["model"], plan["base_url"], plan["credential_name"])
+    assert job.generation == plan["generation"]
     assert job.credential_value == "synthetic-route-token"
     options = _build_options(job, Path("/usr/bin/true"), tmp_path, None)
     assert options.fallback_model is None

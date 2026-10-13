@@ -113,11 +113,17 @@ class ExecutionAdmission:
         if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
             raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
         grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
-        worker = self._select_worker(
-            request.requirements.worker_requirements, grant.isolation,
-            caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
-            legacy_agent=legacy,
-        )
+        host_coding = (profile is not None and profile.backend == "native" and profile.provider == "codex"
+                       and profile.codex_execution_mode == "host_native_coding_v1")
+        if host_coding:
+            from .codex_provider_scope import admit_provider_executor
+            worker = admit_provider_executor(request.requirements.worker_requirements)
+        else:
+            worker = self._select_worker(
+                request.requirements.worker_requirements, grant.isolation,
+                caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
+                legacy_agent=legacy,
+            )
         remote_binding = None
         if worker.workspace_locality == "remote":
             if not isinstance(request, CommandExecution):
@@ -135,6 +141,12 @@ class ExecutionAdmission:
             plan, timeout = await self._command(principal, policy, grant, request)
         else:
             plan, timeout = await self._agent(principal, policy, grant, request, profile)
+        if host_coding and plan.get("execution_environment") == "isolated":
+            from .codex_coding_policy import protected_workspace_entries
+            try:
+                plan["codex_protected_workspace"] = protected_workspace_entries(path)
+            except (ValueError, OSError) as exc:
+                raise ExecutionError("unsupported_capability", str(exc), 501) from exc
         if timeout.hard_seconds > min(grant.max_seconds, policy.max_seconds):
             raise ExecutionError("permission_denied", "Timeout exceeds caller or grant ceiling", 403)
         if (budget.memory_bytes > policy.max_memory_bytes or budget.pids_limit > policy.max_pids
@@ -147,7 +159,7 @@ class ExecutionAdmission:
             "schema_version": "1",
             "worker_id": worker.worker_id,
             "worker_capabilities": worker.public_snapshot(),
-            "image_id": self.image_id if grant.isolation == "sandbox" else None,
+            "image_id": self.image_id if grant.isolation == "sandbox" and not host_coding else None,
             "isolation": grant.isolation, "network": grant.network, "credential_mode": "isolated",
             "workspace_id": workspace["id"], "workspace_ref": request.workspace_ref,
             "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
@@ -376,10 +388,14 @@ class ExecutionAdmission:
             validate_legacy_request(request)
         elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
+        host_coding = (profile.backend == "native" and profile.provider == "codex"
+                       and profile.codex_execution_mode == "host_native_coding_v1")
         if profile.backend == "native" and profile.provider == "codex":
+            allowed_tools = {"builtin:host-coding@1"} if host_coding else {"builtin:sandbox-exec@1"}
             if (request.requirements.isolation != "sandbox" or request.mcp_refs or request.approval_bindings
-                    or set(request.tool_refs) - {"builtin:sandbox-exec@1"}):
-                raise ExecutionError("unsupported_capability", "Codex sandbox supports only the admitted workspace tool", 501)
+                    or set(request.tool_refs) - allowed_tools
+                    or host_coding and set(request.tool_refs) != allowed_tools):
+                raise ExecutionError("unsupported_capability", "Codex mode requires its explicitly admitted workspace tool", 501)
         self._scope(grant, request.mcp_refs)
         if request.mcp_refs and not self.mcp_resolver.servers:
             raise ExecutionError('unsupported_capability', 'External MCP transport is not configured', 501)
@@ -395,7 +411,7 @@ class ExecutionAdmission:
         definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
         client_tools: list[dict] = []
         for tool_ref in request.tool_refs:
-            if tool_ref == "builtin:sandbox-exec@1":
+            if tool_ref == "builtin:sandbox-exec@1" or host_coding and tool_ref == "builtin:host-coding@1":
                 continue
             if tool_ref == "builtin:request-approval@1":
                 continue
@@ -550,10 +566,25 @@ class ExecutionAdmission:
         if profile.backend == "native" and profile.provider == "codex":
             from .codex_rootfs import validate_rootfs
             try:
-                rootfs = validate_rootfs(profile.codex_rootfs, profile.codex_rootfs_digest)
+                rootfs = validate_rootfs(profile.codex_rootfs, profile.codex_rootfs_digest, coding=host_coding)
             except (ValueError, OSError) as exc:
                 raise ExecutionError("unsupported_capability", "Reviewed Codex rootfs is unavailable", 501) from exc
             runtime.update({"codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
+            if host_coding:
+                from .codex_coding_policy import (
+                    TOOL_POLICY_DIGEST, EXTERNAL_TOOL_POLICY_DIGEST, EXTERNAL_SANDBOX_POLICY, resolve_codex_sandbox,
+                )
+                runtime.update({"codex_execution_mode": profile.codex_execution_mode,
+                                "codex_tool_policy_digest": TOOL_POLICY_DIGEST,
+                                "codex_sandbox": resolve_codex_sandbox(
+                                    profile.codex_execution_mode, getattr(profile, "codex_sandbox", None)),
+                                "tools_mode": "provider_native", "credential_isolation": True,
+                                "sandbox": True, "network_policy_enforced": True,
+                                "resource_limits": "provider_systemd_cgroup_v1"})
+                if getattr(profile, "execution_environment", None) == "isolated":
+                    runtime.update({"execution_environment": "isolated",
+                                    "codex_sandbox_policy": EXTERNAL_SANDBOX_POLICY,
+                                    "codex_tool_policy_digest": EXTERNAL_TOOL_POLICY_DIGEST})
             try:
                 runtime.update(codex_profile_authentication(profile))
             except ValueError as exc:

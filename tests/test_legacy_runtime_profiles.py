@@ -354,9 +354,11 @@ async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config,
     service.store.prepare_operation = AsyncMock(return_value="operation")
     service.store.resolve_operation = AsyncMock()
     service.agent_executor.runtime.execute = AsyncMock(return_value=SimpleNamespace(stop_confirmation="confirmed"))
-    await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot}, asyncio.Event())
+    await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot,
+                                          "generation": snapshot["generation"]}, asyncio.Event())
     job = service.agent_executor.runtime.execute.await_args.args[0]
     assert job.model == "claude-sonnet-4-5"
+    assert job.generation == snapshot["generation"]
 
 
 async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy_config, tmp_path, monkeypatch):

@@ -384,6 +384,8 @@ class NativeRuntimeProfile(ContractModel):
     provider: Literal["claude", "codex"]
     codex_rootfs: Path | None = None
     codex_rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    codex_execution_mode: Literal["sandbox_exec_v1", "host_native_coding_v1"] = Field(
+        default="sandbox_exec_v1", exclude_if=lambda value: value == "sandbox_exec_v1")
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
@@ -420,6 +422,9 @@ class NativeRuntimeProfile(ContractModel):
                 raise ValueError("Codex sandbox does not inherit endpoint overrides")
         elif self.credential_name in {"OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"} or self.credential_mode == "chatgpt_subscription" or self.codex_auth_file is not None:
             raise ValueError("Claude profile cannot use a Codex credential")
+        if self.codex_execution_mode == "host_native_coding_v1" and (
+                self.provider != "codex" or self.credential_mode != "chatgpt_subscription"):
+            raise ValueError("Host coding requires an explicit Codex subscription profile")
         if self.subscription_only:
             endpoint = urlsplit(self.base_url or "")
             if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
@@ -434,7 +439,10 @@ class NativeRuntimeProfile(ContractModel):
 class ResolvedCodexRuntimeProfile(NativeRuntimeProfile):
     """Ephemeral alias resolution; never installed back into runtime_profiles."""
 
-    codex_preferences: CodexModelPreferences
+    codex_preferences: CodexModelPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
+    execution_environment: Literal["isolated"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    codex_sandbox: Literal["read-only", "workspace-write", "danger-full-access"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     preset_prompt_snapshot: PresetPromptSnapshot | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -502,6 +510,8 @@ def resolve_runtime_profile(
     if profile.alias not in config.models:
         raise ValueError(f"Unknown models alias: {profile.alias}")
     preset = config.preset_for(profile.alias)
+    if preset.execution_environment == "isolated":
+        raise ValueError("Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping")
     if preset.provider != "claude":
         from .legacy_runtime import resolve_legacy_model
         resolve_legacy_model(profile.alias, config)
@@ -545,26 +555,54 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
     """models alias から Agent backend を決め、CLI 設定を全体既定から取得する。"""
     if settings is None:
         raise ValueError("Native execution configuration is unavailable")
-    if alias in settings.agent_sandbox_profiles:
-        from .config import get_config
-        selected_config = config if config is not None else get_config()
+    from .config import get_config
+    selected_config = config if config is not None else get_config()
+    if alias not in selected_config.models:
+        raise ValueError(f"Unknown models alias: {alias}")
+    preset = selected_config.preset_for(alias, resolve_execution_environment=resolve_preferences)
+    environment = preset.execution_environment
+    if environment not in {None, "isolated", "host"}:
+        raise ValueError("execution_environment requires isolated or host")
+    if environment is not None and (preset.provider == "claude" or (environment == "isolated" and preset.provider != "codex")):
+        raise ValueError(f"execution_environment={environment!r} is not supported for {preset.provider}")
+    if environment == "isolated" and alias not in settings.agent_sandbox_profiles:
+        raise ValueError("Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping")
+    # The explicit host choice bypasses any old mapping. Authority still belongs
+    # to the existing Caller/Grant checks on the selected legacy backend.
+    if environment != "host" and alias in settings.agent_sandbox_profiles:
         profile = settings.runtime_profiles.get(settings.agent_sandbox_profiles[alias])
         if not isinstance(profile, NativeRuntimeProfile) or profile.provider != "codex":
             raise ValueError("Sandbox alias must reference a native Codex profile")
-        if alias not in selected_config.models:
-            raise ValueError("Sandbox alias is unavailable")
-        preset = selected_config.preset_for(alias)
         if preset.provider != "codex" or preset.model != profile.model:
             raise ValueError("Sandbox alias provider/model differs from the reviewed profile")
+        if environment == "isolated" and (profile.codex_execution_mode != "host_native_coding_v1"
+                or profile.credential_mode != "chatgpt_subscription"):
+            raise ValueError("Isolated Codex requires a reviewed host_native_coding_v1 subscription profile")
         # Execution revalidation checks only security identity. Already-admitted
         # preferences come from the persisted snapshot, never from today's alias.
         if not resolve_preferences:
+            if environment == "isolated":
+                return ResolvedCodexRuntimeProfile(**profile.model_dump(), execution_environment="isolated")
             return profile
-        # Host approval/sandbox/cwd/MCP/credentials are deliberately not inherited.
+        # Only this explicit SDK sandbox setting is inherited. Approval/cwd/MCP/
+        # credentials remain controller-owned, and bypass flags cannot override it.
+        from .codex_coding_policy import resolve_codex_sandbox
+        bypass = preset.codex.get("dangerously_bypass_approvals_and_sandbox")
+        if bypass is not None and bypass is not False:
+            raise ValueError("Native Codex does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox")
+        # Under the new isolated choice, the SDK sandbox is inactive: the outer
+        # AHS boundary owns effects. Retain only an explicitly saved host choice.
+        sandbox = (preset.codex.get("sandbox") if environment == "isolated"
+                   else resolve_codex_sandbox(profile.codex_execution_mode, preset.codex.get("sandbox")))
+        if environment == "isolated" and sandbox == "full-access":
+            sandbox = "danger-full-access"
         preferences = resolve_codex_preferences(
             profile.model, preset.effort, preset.codex.get("timeout", preset.timeout_seconds))
         prompts = resolve_preset_prompts(selected_config, preset) if resolve_prompts else None
-        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences, preset_prompt_snapshot=prompts)
+        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences,
+                                          execution_environment=environment,
+                                          codex_sandbox=(sandbox if profile.codex_execution_mode == "host_native_coding_v1" else None),
+                                          preset_prompt_snapshot=prompts)
     profile = AliasRuntimeProfile(
         alias=alias,
         cli_binary=settings.agent_cli_binary,
@@ -573,7 +611,7 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
         credential_name=settings.agent_credential_name,
         compression_mode=settings.agent_compression_mode,
     )
-    return resolve_runtime_profile(profile, config=config)
+    return resolve_runtime_profile(profile, config=selected_config)
 
 
 def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None) -> str | None:

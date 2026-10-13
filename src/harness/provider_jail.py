@@ -43,7 +43,8 @@ def _ro_bind_if_exists(command: list[str], source: str, destination: str) -> Non
 
 def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "claude",
                        rootfs: Path | None = None, egress_socket: Path | None = None,
-                       model_catalog: Path | None = None) -> list[str]:
+                       model_catalog: Path | None = None, workspace: Path | None = None,
+                       protected_workspace: list[dict] | None = None) -> list[str]:
     """bubblewrap の固定 mount / namespace と provider argv を組み立てる。
 
     ``binary`` は absolute な regular executable でなければならず、``args`` は
@@ -51,6 +52,8 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
     """
     if provider not in {"claude", "codex"}:
         raise ValueError("unsupported provider jail")
+    if protected_workspace is not None and (provider != "codex" or workspace is None):
+        raise ValueError("invalid_codex_protected_workspace_entry")
     runtime_binary = f"/runtime/{provider}"
     resolved = _trusted_binary(str(binary))
     forwarded = list(args)
@@ -79,8 +82,18 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
                         "--ro-bind", str(resolved), runtime_binary,
                         "--ro-bind", str(bridge), "/runtime/egress_bridge.py",
                         "--ro-bind", str(egress_socket), "/runtime/egress.sock",
-                        "--ro-bind", str(model_catalog), "/runtime/models.json",
-                        "--proc", "/proc", "--dev", "/dev", "--chdir", "/tmp", "--",
+                        "--ro-bind", str(model_catalog), "/runtime/models.json"))
+        if workspace is not None:
+            from .codex_coding_policy import validate_workspace
+            command.extend(("--ro-bind", str(rootfs / "runtime/codex-resources/bwrap"), "/runtime/codex-resources/bwrap",
+                            "--bind", str(validate_workspace(workspace)), "/workspace"))
+            if protected_workspace is not None:
+                from .codex_coding_policy import protected_workspace_entries
+                for entry in protected_workspace_entries(workspace, protected_workspace):
+                    name = entry["name"]
+                    command.extend(("--ro-bind", str(workspace / name), f"/workspace/{name}"))
+        command.extend(("--proc", "/proc", "--dev", "/dev",
+                        "--chdir", "/workspace" if workspace is not None else "/tmp", "--",
                         "/usr/bin/python3", "/runtime/egress_bridge.py", *forwarded))
         return command
     for path in ("/usr", "/bin", "/lib", "/lib64"):

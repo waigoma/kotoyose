@@ -154,10 +154,20 @@ async def get_or_resume_client(
     if selection is not None and selection.preset_key != model:
         raise SDKConnectionError("Pinned PM preset does not match the requested alias")
     preset = selection.preset if selection is not None else get_config().preset_for(model)
+    # This session path has no admitted outer jail. Reject before cache lookup,
+    # database resume, auth construction, or any provider launch; never fall back.
+    if preset.execution_environment == "isolated":
+        raise SDKConnectionError("Isolated execution requires the admitted Agent runtime; ordinary chat cannot run this preset")
+    try:
+        preset = preset.with_execution_environment()
+    except ValueError as exc:
+        raise SDKConnectionError(str(exc)) from exc
     provider = preset.provider
     requested_identity = selection.identity if selection is not None else _cache_identity(
         provider, model, preset.model, preset.required_request_headers, request_headers,
         output_schema=preset.output_schema,
+        execution_environment=preset.execution_environment,
+        codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
     )
     identity_mismatch = False
 
@@ -287,6 +297,8 @@ def _cache_identity(
     required_headers: list[str],
     request_headers: dict[str, str] | None,
     *, output_schema: dict | None = None,
+    execution_environment: str | None = None,
+    codex_sandbox: object = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -296,6 +308,8 @@ def _cache_identity(
             "preset_key": preset_key,
             "runtime_model": runtime_model or "",
             **({"output_schema": output_schema} if output_schema is not None else {}),
+            **({"execution_environment": execution_environment,
+                "codex_sandbox": codex_sandbox} if execution_environment is not None else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)

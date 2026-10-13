@@ -16,6 +16,8 @@ def resolve_legacy_model(alias: str, config=None):
     if alias not in config.models:
         raise ValueError(f"Unknown legacy models alias: {alias}")
     preset = config.preset_for(alias)
+    if preset.execution_environment == "isolated":
+        raise ValueError("Isolated aliases cannot use the legacy host runtime")
     if preset.provider == "claude":
         raise ValueError("Claude aliases must use the native backend")
     if preset.provider not in RUNTIME_PROVIDER_REGISTRY:
@@ -34,6 +36,8 @@ def legacy_runtime_snapshot(alias: str) -> dict:
         "preset": declared_preset.model_dump(mode="json"),
         "runtime_model": runtime_definition.model_dump(mode="json") if runtime_definition is not None else None,
     }
+    if preset.execution_environment == "host" and preset.provider == "codex":
+        runtime_config["effective_codex_sandbox"] = preset.codex["sandbox"]
     package = {"cursor": "cursor-sdk", "codex": "openai-codex"}.get(preset.provider)
     sdk_version = None
     if package:
@@ -41,7 +45,7 @@ def legacy_runtime_snapshot(alias: str) -> dict:
             sdk_version = version(package)
         except PackageNotFoundError:
             pass
-    return {
+    snapshot = {
         "backend": "legacy", "legacy_model": alias, "provider": preset.provider,
         "model": preset.model, "runtime_ref": preset.runtime_ref,
         "runtime_config_digest": content_digest(runtime_config),
@@ -53,6 +57,9 @@ def legacy_runtime_snapshot(alias: str) -> dict:
         "max_turns_enforced": False,
         "resource_limits": "observed_process_group",
     }
+    if preset.execution_environment == "host":
+        snapshot["execution_environment"] = "host"
+    return snapshot
 
 
 def validate_legacy_request(request) -> None:

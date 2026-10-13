@@ -7,7 +7,7 @@ import re
 import stat
 
 
-def rootfs_digest(root: Path) -> str:
+def rootfs_digest(root: Path, *, coding: bool = False) -> str:
     """canonical な専用 tree の inventory/content/mode を固定する。秘密領域を拒否する。"""
     if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
         raise ValueError("invalid_codex_rootfs")
@@ -26,6 +26,9 @@ def rootfs_digest(root: Path) -> str:
                                 "usr", "usr/bin", "usr/bin/python3", "usr/lib", "lib", "lib64",
                                 "etc", "etc/ssl", "etc/ssl/certs", "etc/ssl/certs/ca-certificates.crt"}
                    or re.fullmatch(r"(?:usr/)?lib(?:64)?/[^\n]+", relative))
+        if coding and relative in {"bin", "bin/sh", "bin/bash", "usr/bin/bash", "usr/bin/git", "usr/bin/env", "usr/bin/rg", "workspace",
+                                  "runtime/codex-resources", "runtime/codex-resources/bwrap"}:
+            allowed = True
         if (not allowed or any(part in {"site-packages", "dist-packages", "harness", "private"}
                                for part in path.relative_to(root).parts)):
             raise ValueError("invalid_codex_rootfs")
@@ -40,16 +43,20 @@ def rootfs_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def validate_rootfs(root: Path | None, approved_digest: str | None) -> Path:
+def validate_rootfs(root: Path | None, approved_digest: str | None, *, coding: bool = False) -> Path:
     """未設定、内容変更、controller tree と重なる rootfs では起動しない。"""
     if root is None or approved_digest is None or not re.fullmatch(r"[a-f0-9]{64}", approved_digest):
         raise ValueError("invalid_codex_rootfs")
     controller = Path(__file__).resolve()
-    if controller.is_relative_to(root) or rootfs_digest(root) != approved_digest:
+    if controller.is_relative_to(root) or rootfs_digest(root, coding=coding) != approved_digest:
         raise ValueError("invalid_codex_rootfs")
     interpreter = root / "usr/bin/python3"
     if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
         raise ValueError("invalid_codex_rootfs")
     if any(not (root / name).is_dir() for name in ("tmp", "home", "runtime", "proc", "dev")):
         raise ValueError("invalid_codex_rootfs")
+    if coding:
+        for executable in ("bin/sh", "bin/bash", "usr/bin/git", "runtime/codex-resources/bwrap"):
+            if not (root / executable).is_file() or not os.access(root / executable, os.X_OK):
+                raise ValueError("invalid_codex_rootfs")
     return root

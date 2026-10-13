@@ -28,6 +28,7 @@ from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
+from .codex_coding_policy import LEGACY_MODE, HOST_MODE, validate_mode, validate_workspace
 from .preset_prompts import stored_preset_prompts
 
 
@@ -151,10 +152,29 @@ class AgentExecutor:
         if snapshot.get("provider") == "codex":
             from .codex_rootfs import validate_rootfs
             selected = current_profile if "alias" in snapshot else profile
+            mode = snapshot.get("codex_execution_mode", LEGACY_MODE)
+            try:
+                from .codex_coding_policy import resolve_codex_sandbox, validate_coding_policy, protected_workspace_entries
+                resolve_codex_sandbox(mode, snapshot.get("codex_sandbox"))
+                coding = validate_mode(mode)
+                if (selected.codex_execution_mode != mode
+                        or getattr(selected, "execution_environment", None) != snapshot.get("execution_environment")):
+                    raise ValueError("changed_codex_mode")
+                if coding:
+                    external = validate_coding_policy(snapshot.get("execution_environment"),
+                        snapshot.get("codex_sandbox_policy"), snapshot.get("codex_tool_policy_digest"))
+                    validate_workspace(Path(snapshot["workspace_path"]), device=snapshot["workspace_device"],
+                                       inode=snapshot["workspace_inode"])
+                    if external:
+                        if snapshot.get("codex_protected_workspace") is None:
+                            raise ValueError("invalid_codex_coding_policy")
+                        protected_workspace_entries(Path(snapshot["workspace_path"]), snapshot["codex_protected_workspace"])
+            except (OSError, ValueError) as exc:
+                raise ExecutionError("request_conflict", "Codex execution mode or workspace changed after admission", 409) from exc
             if (str(selected.codex_rootfs) != snapshot.get("codex_rootfs")
                     or selected.codex_rootfs_digest != snapshot.get("codex_rootfs_digest")):
                 raise ExecutionError("request_conflict", "Runtime rootfs changed after admission", 409)
-            validate_rootfs(selected.codex_rootfs, selected.codex_rootfs_digest)
+            validate_rootfs(selected.codex_rootfs, selected.codex_rootfs_digest, coding=coding)
             if str(selected.codex_auth_file) != str(snapshot.get("codex_auth_file")):
                 raise ExecutionError("request_conflict", "Runtime authentication source changed after admission", 409)
         if credential_mode == "chatgpt_subscription":
@@ -190,8 +210,15 @@ class AgentExecutor:
         def remaining_seconds():
             return min(self._remaining(snapshot), deadline_monotonic - asyncio.get_running_loop().time())
 
-        async def on_process_started(pid: int) -> None:
-            await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
+        async def on_process_started(pid: int, *, scope_identity: dict | None = None) -> None:
+            identity = asdict(capture_process_identity(pid))
+            if snapshot.get("codex_execution_mode") == HOST_MODE:
+                if scope_identity is None:
+                    raise ExecutionError("request_conflict", "Host coding scope identity is unavailable", 409)
+                identity["codex_provider_scope"] = scope_identity
+            elif scope_identity is not None:
+                raise ExecutionError("request_conflict", "Unexpected provider scope identity", 409)
+            await self.store.record_process(operation_id, identity)
             if snapshot.get("provider") == "codex":
                 await authorize_provider()
             else:
@@ -306,6 +333,18 @@ class AgentExecutor:
             codex_auth_file=Path(snapshot["codex_auth_file"]) if snapshot.get("codex_auth_file") else None,
             codex_auth_identity=snapshot.get("codex_auth_identity"),
             provider_authorize=authorize_provider if snapshot.get("provider") == "codex" else None,
+            codex_execution_mode=snapshot.get("codex_execution_mode", LEGACY_MODE),
+            codex_tool_policy_digest=snapshot.get("codex_tool_policy_digest"),
+            codex_sandbox=snapshot.get("codex_sandbox"),
+            execution_environment=snapshot.get("execution_environment"),
+            codex_sandbox_policy=snapshot.get("codex_sandbox_policy"),
+            codex_protected_workspace=snapshot.get("codex_protected_workspace"),
+            workspace=Path(snapshot["workspace_path"]) if snapshot.get("codex_execution_mode") == HOST_MODE else None,
+            workspace_device=snapshot.get("workspace_device"), workspace_inode=snapshot.get("workspace_inode"),
+            generation=attempt["generation"], memory_bytes=budget["memory_bytes"],
+            pids_limit=budget["pids_limit"], cpus=budget["cpus"],
+            soft_deadline_monotonic=(min(deadline_monotonic, started + timeout["soft_seconds"])
+                                     if snapshot.get("codex_execution_mode") == HOST_MODE else None),
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)

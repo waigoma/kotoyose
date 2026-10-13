@@ -606,24 +606,35 @@ class NativeLocalWorker:
             if started is not None:
                 loop.call_soon_threadsafe(started.set)
             deadline = time.monotonic() + wait_seconds
-            try:
-                initial = os.pread(events_fd, 4096, 0)
-                if "populated 0" in initial.decode("ascii", errors="strict").splitlines():
-                    return True
-            except (OSError, UnicodeError):
-                return False
+
+            def removed(notifications: list[tuple[int, int]]) -> bool:
+                return any(
+                    fd == events_fd and mask & select.POLLHUP and not mask & select.POLLNVAL
+                    for fd, mask in notifications
+                )
+
             while True:
                 try:
                     data = os.pread(events_fd, 4096, 0)
                 except OSError:
+                    # Removal can make pread fail before poll observes HUP. The
+                    # read error itself is not proof; require the kernel's HUP
+                    # on this retained events inode (never an invalid FD).
+                    try:
+                        return removed(poller.poll(0))
+                    except (OSError, ValueError):
+                        return False
+                try:
+                    empty = "populated 0" in data.decode("ascii", errors="strict").splitlines()
+                except UnicodeError:
                     return False
-                if "populated 0" in data.decode("ascii", errors="strict").splitlines():
+                if empty:
                     return True
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
                 notifications = poller.poll(max(1, int(min(remaining, 0.05) * 1000)))
-                if any(mask & select.POLLHUP for _fd, mask in notifications):
+                if removed(notifications):
                     # cgroup v2 は live process が残る cgroup を削除できないため、
                     # 既知 inode の HUP は path 消失そのものではなく削除完了の kernel
                     # 通知として扱える。単なる systemctl の unit 不在とは異なる。
@@ -685,7 +696,13 @@ class NativeLocalWorker:
     ) -> StopConfirmation:
         term = await self._control("kill", "--kill-whom=all", "--signal=TERM", unit)
         if term is None or term[0] != 0:
-            return "unconfirmed"
+            # Another owned stop path may finish and unload the scope before
+            # TERM reaches systemd. Keep the already-retained evidence usable,
+            # just as after a failed KILL; control failure/absence is not proof.
+            confirmation = await self._finish_cgroup_watch(events_watch, events_fd, cgroup)
+            if confirmation == "confirmed":
+                return confirmation
+            return await self._confirm_scope_inactive(unit)
         await asyncio.sleep(grace_seconds)
         if await self._finish_cgroup_watch(events_watch, events_fd, cgroup, wait_seconds=0) == "confirmed":
             return "confirmed"

@@ -102,7 +102,10 @@ class CodexEgress:
                  *, auth_file: Path | None = None, auth_identity: str | None = None,
                  authorize: Callable[[], Awaitable[None]] | None = None,
                  image_uris: tuple[str, ...] = (), image_request_limit: int = 1,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None, coding: bool = False):
+        if coding and (auth_file is None or tool_schema is not None):
+            raise ValueError("invalid_job")
+        self.coding = coding
         if (auth_file is None) != (auth_identity is None):
             raise ValueError("authentication_failed")
         if reasoning_effort is not None:
@@ -228,16 +231,20 @@ class CodexEgress:
             if not isinstance(reasoning, dict) or reasoning.get("effort") != self.reasoning_effort:
                 raise ValueError("reasoning_effort_mismatch")
         tools = value.get("tools", [])
-        if not isinstance(tools, list) or len(tools) != (1 if self.tool_schema is not None else 0):
-            raise ValueError("egress_denied")
-        for tool in tools:
-            if (not isinstance(tool, dict) or tool.get("type") != "function"
-                    or tool.get("name") != "sandbox_exec" or tool.get("parameters") != self.tool_schema
-                    or set(tool) - {"type", "name", "description", "parameters", "strict"}):
+        if self.coding:
+            from .codex_coding_policy import validate_builtin_tools
+            validate_builtin_tools(tools)
+        else:
+            if not isinstance(tools, list) or len(tools) != (1 if self.tool_schema is not None else 0):
                 raise ValueError("egress_denied")
+            for tool in tools:
+                if (not isinstance(tool, dict) or tool.get("type") != "function"
+                        or tool.get("name") != "sandbox_exec" or tool.get("parameters") != self.tool_schema
+                        or set(tool) - {"type", "name", "description", "parameters", "strict"}):
+                    raise ValueError("egress_denied")
         if value.get("tool_choice", "auto") not in {"auto", "none"}:
             raise ValueError("egress_denied")
-        validate_input(value.get("input", []), self.tool_schema is not None, self.image_uris)
+        validate_input(value.get("input", []), self.coding or self.tool_schema is not None, self.image_uris, coding=self.coding)
         metadata = value.pop("client_metadata", None)
         if metadata is not None and (not isinstance(metadata, dict) or len(metadata) > 32
                 or any(not isinstance(key, str) or not isinstance(item, str)

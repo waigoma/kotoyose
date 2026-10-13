@@ -40,7 +40,7 @@ CAPABILITIES = 'Hub capability instructions: only the admitted tool surface is a
 
 
 def prompt_alias(tmp_path, texts=("FIRST_PRIVATE_INSTRUCTION", "SECOND_PRIVATE_INSTRUCTION")):
-    profile, config, settings = setup_alias(codex={"timeout": 6, "sandbox": "danger-full-access", "approval_mode": "never"})
+    profile, config, settings = setup_alias(codex={"timeout": 6, "sandbox": "read-only", "approval_mode": "never"})
     paths = []
     for index, text in enumerate(texts):
         path = tmp_path / f"private-prompt-{index}.txt"
@@ -66,7 +66,11 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
         settings.runtime_profiles["reviewed"] = profile
         monkeypatch.setattr(codex_subscription, "read_subscription", lambda *args: SimpleNamespace(identity="fixture-identity"))
     monkeypatch.setattr(config_module, "get_config", lambda: config)
-    monkeypatch.setattr(codex_rootfs, "validate_rootfs", lambda *args: Path("/fixture-rootfs-not-created"))
+    def legacy_rootfs(root, digest, *, coding=False):
+        assert root == profile.codex_rootfs and digest == profile.codex_rootfs_digest
+        assert coding is False
+        return Path("/fixture-rootfs-not-created")
+    monkeypatch.setattr(codex_rootfs, "validate_rootfs", legacy_rootfs)
     admission.settings = settings
     policy = policy.model_copy(update={"agent_models": [ALIAS], "provenance": [*policy.provenance, "trusted"]})
     resources[("caller-a", "grant")] = resources[("caller-a", "grant")].model_copy(update={"agent_models": [ALIAS]})

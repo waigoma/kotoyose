@@ -17,6 +17,12 @@ from .codex_process_stop import stop_codex_process
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
 from .codex_rootfs import validate_rootfs
+from .codex_coding_policy import (
+    LEGACY_MODE, HOST_MODE, HOST_TOOL_REF, resolve_codex_sandbox,
+    validate_mode, validate_thread_sandbox, validate_workspace, validate_coding_policy, protected_workspace_entries,
+)
+from .codex_provider_scope import CodexProviderScope
+from .codex_soft_stop import CodexSoftStop
 from .codex_model_policy import model_catalog, validate_reasoning_effort
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .codex_images import image_data_uris
@@ -174,6 +180,7 @@ class NativeCodexWorker:
         installed = Path(sys.executable).parent / "harness-native-codex"
         self.launcher_path = launcher_path or (repository if repository.is_file() else installed)
         self._namespace_policy = "fixture_process" if launcher_path is not None else "private_pid"
+        self._late_cleanup_tasks = set()
 
     def resume_support(self) -> ResumeSupport:
         """tmpfs の会話を保持しないため native 再開は公開しない。"""
@@ -190,17 +197,38 @@ class NativeCodexWorker:
         messages = {}
         process = identity = stderr = operation = cancellation = broker_failure = None
         egress = None
+        scope = None
+        coding = False
+        scope_launch_attempted = False
+        startup_cancel = None
+        launch_task = None
         egress_closed = False
         egress_confirmation = "confirmed"
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         try:
+            coding = validate_mode(job.codex_execution_mode)
+            resolve_codex_sandbox(job.codex_execution_mode, job.codex_sandbox)
             subscription = job.credential_name == AUTH_NAME
+            if coding:
+                if not subscription or set(job.tool_refs) != {HOST_TOOL_REF}:
+                    raise ValueError("invalid_job")
+                external = validate_coding_policy(job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest)
+                validate_workspace(job.workspace, device=job.workspace_device, inode=job.workspace_inode)
+                if external:
+                    if job.codex_protected_workspace is None:
+                        raise ValueError("invalid_job")
+                    protected_workspace_entries(job.workspace, job.codex_protected_workspace)
+                scope = CodexProviderScope(job)
+            elif (job.workspace is not None or job.codex_tool_policy_digest is not None or job.soft_deadline_monotonic is not None
+                    or job.execution_environment is not None or job.codex_sandbox_policy is not None
+                    or job.codex_protected_workspace is not None):
+                raise ValueError("invalid_job")
             if ((subscription and (job.credential_value or job.codex_auth_file is None or not job.codex_auth_identity))
                     or (not subscription and (job.credential_name != "OPENAI_API_KEY" or not job.credential_value
                                              or job.codex_auth_file is not None or job.codex_auth_identity is not None))
                     or job.base_url is not None or job.client_tool_specs
-                    or job.approval_bindings or set(job.tool_refs) - {_TOOL_REF}
+                    or job.approval_bindings or set(job.tool_refs) - ({HOST_TOOL_REF} if coding else {_TOOL_REF})
                     or job.resume_mode == "native" or job.provider_session_ref is not None
                     or not job.model or "\x00" in job.model or not job.cli_binary.is_absolute()
                     or job.output_contract not in {"text", "json"}
@@ -221,13 +249,28 @@ class NativeCodexWorker:
                         or not math.isfinite(job.deadline_monotonic)):
                     raise ValueError("invalid_job")
                 deadline = min(deadline, job.deadline_monotonic)
+            if job.soft_deadline_monotonic is not None:
+                CodexSoftStop(job.soft_deadline_monotonic)
+                if job.soft_deadline_monotonic > deadline:
+                    raise ValueError("invalid_job")
             if deadline <= asyncio.get_running_loop().time():
                 raise TimeoutError
+            if coding:
+                owner = asyncio.current_task()
+                async def cancel_owner():
+                    await cancel.wait()
+                    owner.cancel()
+                startup_cancel = asyncio.create_task(cancel_owner())
             image_uris = image_data_uris(job.image_inputs)
             # 実 OAuth は broker が所有する。CLI は実行限定 capability だけを受け取る。
             credential = secrets.token_urlsafe(32) if subscription else job.credential_value
             environment = provider_environment({CAPABILITY_ENV if subscription else "OPENAI_API_KEY": credential}, provider="codex")
             config = dict(_CONFIG)
+            if coding:
+                config.update({"features.shell_tool": True, "features.unified_exec": True,
+                               "shell_environment_policy.inherit": "none",
+                               "shell_environment_policy.set": {"PATH": "/usr/bin:/bin", "HOME": "/home/ahs", "LANG": "C.UTF-8"},
+                               "sandbox_workspace_write.network_access": False})
             if job.reasoning_effort is not None:
                 config["model_reasoning_effort"] = job.reasoning_effort
             if subscription:
@@ -235,7 +278,7 @@ class NativeCodexWorker:
                     **_CONFIG["model_providers.ahs_native"], "env_key": CAPABILITY_ENV,
                     "name": "AHS ChatGPT subscription broker", "request_max_retries": 0, "stream_max_retries": 0,
                 }
-            rootfs = validate_rootfs(job.codex_rootfs, job.codex_rootfs_digest)
+            rootfs = validate_rootfs(job.codex_rootfs, job.codex_rootfs_digest, coding=coding)
             remaining = deadline - asyncio.get_running_loop().time()
             if remaining <= 0:
                 raise TimeoutError
@@ -244,40 +287,69 @@ class NativeCodexWorker:
                                  _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None,
                                  auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
                                  authorize=job.provider_authorize, image_uris=image_uris,
-                                 image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort)
-            socket_path = await egress.start()
+                                 image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort, coding=coding)
+            async with asyncio.timeout_at(deadline if coding else None):
+                socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
-            catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris), reasoning_effort=job.reasoning_effort)))
+            catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris), reasoning_effort=job.reasoning_effort, coding=coding)))
             catalog.chmod(0o600)
             environment["AHS_NATIVE_CODEX_BINARY"] = str(job.cli_binary)
             environment["AHS_NATIVE_CODEX_ROOTFS"] = str(rootfs)
             environment["AHS_NATIVE_CODEX_ROOTFS_DIGEST"] = job.codex_rootfs_digest
             environment["AHS_NATIVE_CODEX_EGRESS_SOCKET"] = str(socket_path)
             environment["AHS_NATIVE_CODEX_MODEL_CATALOG"] = str(catalog)
+            if coding:
+                environment["AHS_NATIVE_CODEX_MODE"] = HOST_MODE
+                environment["AHS_NATIVE_CODEX_WORKSPACE"] = str(job.workspace)
+                if external:
+                    environment["AHS_NATIVE_CODEX_ENVIRONMENT"] = "isolated"
+                    environment["AHS_NATIVE_CODEX_PROTECTED_WORKSPACE"] = json.dumps(job.codex_protected_workspace)
             # launcher の execve で HOME/CODEX_HOME と loader を含む全 host 環境を破棄する。
             if deadline <= asyncio.get_running_loop().time():
                 raise TimeoutError
             if cancel.is_set():
                 return NativeAgentResult("cancelled", "cancelled", b"", "confirmed", usage)
-            process = await asyncio.create_subprocess_exec(
-                str(self.launcher_path), "app-server", "--listen", "stdio://",
-                "--config", 'model_catalog_json="/runtime/models.json"',
-                *(argument for key, value in _CONFIG.items() if isinstance(value, bool)
-                  for argument in ("--config", f"{key}={json.dumps(value)}")),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=environment, limit=job.output_limit_bytes + _PROTOCOL_OVERHEAD
-                    + sum(len(uri.encode("ascii")) for uri in image_uris),
-            )
+            argv = [str(self.launcher_path), "app-server", "--listen", "stdio://",
+                    "--config", 'model_catalog_json="/runtime/models.json"',
+                    *(argument for key, value in config.items() if isinstance(value, bool)
+                      for argument in ("--config", f"{key}={json.dumps(value)}"))]
+            if scope is not None:
+                argv = scope.command(argv)
+                environment = scope.environment(environment)
+            if scope is not None:
+                scope_launch_attempted = True
+                confirmation = "unconfirmed"
+            async with asyncio.timeout_at(deadline if coding else None):
+                launch = asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    env=environment, limit=job.output_limit_bytes + _PROTOCOL_OVERHEAD
+                        + sum(len(uri.encode("ascii")) for uri in image_uris),
+                )
+                if coding:
+                    launch_task = asyncio.create_task(launch)
+                    process = await asyncio.shield(launch_task)
+                else:
+                    process = await launch
+            if coding and cancel.is_set():
+                raise asyncio.CancelledError
+            if coding and asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
             confirmation = "unconfirmed"
             identity = capture_process_identity(process.pid)
             async with asyncio.timeout_at(deadline):
-                await on_process_started(process.pid)
+                if scope is not None:
+                    await scope.capture(process.pid)
+                if scope is not None:
+                    await on_process_started(process.pid, scope_identity=scope.identity())
+                else:
+                    await on_process_started(process.pid)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
                 stderr = asyncio.create_task(rpc.drain_stderr())
                 operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
                 awaited = {operation, cancellation, stderr}
-                if image_uris or job.reasoning_effort is not None:
+                if coding or image_uris or job.reasoning_effort is not None:
                     broker_failure = asyncio.create_task(egress.failure_event.wait())
                     awaited.add(broker_failure)
                 done, _ = await asyncio.wait(awaited, return_when=asyncio.FIRST_COMPLETED)
@@ -300,9 +372,23 @@ class NativeCodexWorker:
             reason = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                 "invalid_job", "invalid_protocol", "provider_error", "missing_completion",
                 "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
+                "builtin_tool_failed", "soft_timeout", "provider_scope_unavailable",
+                "sandbox_policy_mismatch",
             } else "provider_error")
         finally:
-            tasks = [task for task in (operation, cancellation, stderr, broker_failure) if task is not None]
+            # Coding effects belong to the provider tree. Start hard cleanup now,
+            # before waiting on cooperative Python tasks; grace is not more work time.
+            process_stop = (asyncio.create_task(stop_codex_process(identity, 0, self._namespace_policy))
+                            if coding and identity is not None else None)
+            scope_stop = (asyncio.create_task(scope.stop(0))
+                          if coding and scope is not None and scope_launch_attempted else None)
+            egress_stop = asyncio.create_task(egress.close(0)) if coding and egress is not None else None
+            if launch_task is not None and process is None:
+                launch_task.cancel()
+                # Keep ownership of a cancelled launch even when its coroutine
+                # returns a process late. The Attempt remains unknown throughout.
+                self._retain_late_launch(launch_task, scope, job.grace_seconds)
+            tasks = [task for task in (operation, cancellation, stderr, broker_failure, startup_cancel) if task is not None]
             for task in tasks:
                 task.cancel()
             if tasks:
@@ -314,12 +400,17 @@ class NativeCodexWorker:
                             task.result()
             else:
                 pending = set()
-            if egress is not None and job.image_inputs and status in {"cancelled", "timeout"}:
+            if egress_stop is not None:
+                egress_confirmation = await egress_stop
+                egress_closed = True
+            if not egress_closed and egress is not None and job.image_inputs and status in {"cancelled", "timeout"}:
                 # 取消後は pending provider 接続も直ちに閉じ、停止待ち中の retry を許さない。
                 egress_confirmation = await egress.close(job.grace_seconds)
                 egress_closed = True
             if process is not None:
-                if identity is not None:
+                if process_stop is not None:
+                    confirmation = await process_stop
+                elif identity is not None:
                     confirmation = await stop_codex_process(identity, job.grace_seconds, self._namespace_policy)
                 if process.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
@@ -327,6 +418,12 @@ class NativeCodexWorker:
                 try:
                     await asyncio.wait_for(process.wait(), timeout=max(0.1, job.grace_seconds))
                 except TimeoutError:
+                    confirmation = "unconfirmed"
+            if scope_stop is not None:
+                try:
+                    if await scope_stop != "confirmed":
+                        confirmation = "unconfirmed"
+                except Exception:
                     confirmation = "unconfirmed"
             if pending:
                 confirmation = "unconfirmed"
@@ -350,19 +447,83 @@ class NativeCodexWorker:
                                             else "image_delivery_incomplete")
         elif job.credential_value:
             content = content.replace(job.credential_value.encode(), b"[redacted]")
+        if reason == "soft_timeout":
+            status = "timeout"
         if cancel.is_set() and status == "succeeded":
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and confirmation != "confirmed":
             status, reason = "worker_lost", "worker_lost"
         return NativeAgentResult(status, reason, content, confirmation, usage)
 
+    def _retain_late_launch(self, launch_task, scope, grace) -> None:
+        async def cleanup():
+            try:
+                late = await launch_task
+            except BaseException:
+                return
+            try:
+                identity = capture_process_identity(late.pid)
+                await stop_codex_process(identity, 0, self._namespace_policy)
+            except (OSError, ValueError, RuntimeError):
+                pass
+            finally:
+                if late.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        late.kill()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(late.wait(), max(.1, grace))
+                # A launch may have outlived the earlier scope kill. Re-target
+                # only that deterministic owned unit; never upgrade stop proof.
+                await scope.worker._control("kill", "--kill-whom=all", "--signal=KILL", scope.unit)
+        task = asyncio.create_task(cleanup())
+        self._late_cleanup_tasks.add(task)
+        def finished(done):
+            self._late_cleanup_tasks.discard(done)
+            with contextlib.suppress(BaseException):
+                done.result()
+        task.add_done_callback(finished)
+
+    async def _apply_external_policy(self, rpc, thread_id: str) -> None:
+        policy = {"type": "externalSandbox", "networkAccess": "restricted"}
+        await rpc.request("thread/settings/update", {
+            "threadId": thread_id, "cwd": "/workspace", "approvalPolicy": "never", "sandboxPolicy": policy,
+        })
+        # The empty RPC response only acknowledges queuing. Use the same reader
+        # and wait for the actual applied-settings notification before any turn.
+        deferred = []
+        for _ in range(_MAX_PENDING):
+            message = await rpc.next()
+            if message.get("method") == "thread/settings/updated":
+                params = message.get("params", {})
+                settings = params.get("threadSettings") if isinstance(params, dict) else None
+                if (not isinstance(params, dict) or not isinstance(settings, dict)
+                        or params.get("threadId") != thread_id or settings.get("cwd") != "/workspace"
+                        or settings.get("approvalPolicy") != "never" or settings.get("sandboxPolicy") != policy):
+                    raise ValueError("sandbox_policy_mismatch")
+                rpc.pending.extendleft(reversed(deferred))
+                return
+            if ("id" in message or not isinstance(message.get("method"), str)
+                    or message["method"].startswith(("turn/", "item/"))
+                    or message.get("method") == "error"):
+                raise ValueError("invalid_protocol")
+            deferred.append(message)
+        raise ValueError("output_limit_exceeded")
+
     async def _run(self, rpc, job, cancel, execute_tool, usage, messages, config) -> bytes:
         await rpc.request("initialize", {"clientInfo": {"name": "ahs-native-codex", "version": "1"},
                                         "capabilities": {"experimentalApi": True}})
         await rpc.send({"method": "initialized"})
+        coding = validate_mode(job.codex_execution_mode)
+        sandbox = resolve_codex_sandbox(job.codex_execution_mode, job.codex_sandbox)
+        external = coding and validate_coding_policy(
+            job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest)
+        if external:
+            # No model input is sent before official external delegation is applied.
+            sandbox = "read-only"
         thread = await rpc.request("thread/start", {
-            "model": job.model, "cwd": "/tmp", "ephemeral": True, "sandbox": "read-only",
-            "modelProvider": "ahs_native", "environments": [],
+            "model": job.model, "cwd": "/workspace" if coding else "/tmp", "ephemeral": True,
+            "sandbox": sandbox,
+            "modelProvider": "ahs_native", **({} if coding else {"environments": []}),
             "approvalPolicy": "never", "developerInstructions": (
                 job.instructions + "\n\n" + _SANDBOX_EXEC_INSTRUCTIONS if _TOOL_REF in job.tool_refs else job.instructions
             ),
@@ -374,8 +535,12 @@ class NativeCodexWorker:
         if (thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native"
                 or job.reasoning_effort is not None and thread.get("reasoningEffort") != job.reasoning_effort):
             raise ValueError("provider_error")
+        if coding and (job.codex_sandbox is not None or external):
+            validate_thread_sandbox(thread, sandbox)
         thread_id = thread["thread"]["id"]
         rpc.thread_id = thread_id
+        if external:
+            await self._apply_external_policy(rpc, thread_id)
         turn = await rpc.request("turn/start", {"threadId": thread_id,
             **({"effort": job.reasoning_effort} if job.reasoning_effort is not None else {}),
             "input": [{"type": "text", "text": job.prompt},
@@ -389,113 +554,159 @@ class NativeCodexWorker:
         semantic_calls = {}
         response_body = _AssistantResponse()
         tool_bytes = 0
-        while True:
-            message = await rpc.next()
-            method, params = message.get("method"), message.get("params", {})
-            if "id" in message and method is not None:
-                call_id = message["id"]
-                if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
-                    raise ValueError("invalid_protocol")
-                if (isinstance(params.get("threadId"), str) and params.get("threadId") != thread_id
-                        or isinstance(params.get("turnId"), str) and params.get("turnId") != turn_id):
-                    await rpc.send({"id": call_id, "result": {
-                        "contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}})
+        builtin_items = set()
+        soft = CodexSoftStop(job.soft_deadline_monotonic if coding else None)
+        interrupt_id = None
+        read_task = None
+        try:
+            while True:
+                if not coding or rpc.pending:
+                    message = await rpc.next()
+                else:
+                    soft.mark_ready()
+                    if read_task is None:
+                        read_task = asyncio.create_task(rpc.next())
+                    if not read_task.done() and soft.claim_interrupt(asyncio.get_running_loop().time()):
+                        rpc.sequence += 1
+                        interrupt_id = f"ahs-{rpc.sequence}"
+                        await rpc.send({"id": interrupt_id, "method": "turn/interrupt",
+                                        "params": {"threadId": thread_id, "turnId": turn_id}})
+                    done, _ = await asyncio.wait({read_task}, timeout=soft.wake_timeout(asyncio.get_running_loop().time()))
+                    if not done:
+                        continue
+                    message = read_task.result()
+                    read_task = None
+                if interrupt_id is not None and message.get("id") == interrupt_id and "method" not in message:
+                    # Acknowledgment is not a process-stop proof. Never retry it.
                     continue
-                fingerprint = json.dumps({"method": method, "params": params}, sort_keys=True, separators=(",", ":"))
-                if call_id in tool_calls:
-                    previous, cached = tool_calls[call_id]
-                    if previous != fingerprint:
+                method, params = message.get("method"), message.get("params", {})
+                if "id" in message and method is not None:
+                    call_id = message["id"]
+                    if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
                         raise ValueError("invalid_protocol")
-                    await rpc.send({"id": call_id, "result": cached})
-                    continue
-                response = {"contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}
-                admitted = False
-                in_scope = params.get("threadId") == thread_id and params.get("turnId") == turn_id
-                call = params.get("callId")
-                semantic_key = (thread_id, turn_id, call) if isinstance(call, str) and call else None
-                if in_scope and semantic_key in semantic_calls:
-                    previous, cached = semantic_calls[semantic_key]
-                    if previous != fingerprint:
-                        raise ValueError("invalid_protocol")
-                    tool_calls[call_id] = (fingerprint, cached)
-                    await rpc.send({"id": call_id, "result": cached})
-                    continue
-                if (method == "item/tool/call" and params.get("threadId") == thread_id
-                        and params.get("turnId") == turn_id and params.get("tool") == "sandbox_exec"
-                        and params.get("namespace") is None and semantic_key is not None
-                        and _TOOL_REF in job.tool_refs and not cancel.is_set()):
-                    arguments = params.get("arguments")
-                    if (isinstance(arguments, dict) and set(arguments) == {"argv", "cwd"}
-                            and _valid_argv(arguments["argv"]) and _valid_cwd(arguments["cwd"])):
-                        admitted = True
-                        if len(assistant_items) + len(semantic_calls) >= job.max_turns:
-                            raise ValueError("turn_limit_exceeded")
-                        result = await execute_tool(tuple(arguments["argv"]), arguments["cwd"])
-                        if result.stop_confirmation != "confirmed":
-                            cancel.set()
-                            raise ValueError("provider_error")
-                        text = json.dumps({"status": result.status, "exit_code": result.exit_code,
-                                           "stdout": result.stdout.decode("utf-8", errors="replace"),
-                                           "stderr": result.stderr.decode("utf-8", errors="replace")})
-                        tool_bytes += len(text.encode())
-                        if tool_bytes > job.output_limit_bytes:
-                            raise ValueError("output_limit_exceeded")
-                        response = {"contentItems": [{"type": "inputText", "text": text}],
-                                    "success": result.status == "succeeded"}
-                        self._emit(job, RuntimeEvent(kind="tool_result", tool_name="sandbox_exec", summary=result.status))
-                # Unknown approval/permission requests receive an RPC error, never an accept response.
-                if method != "item/tool/call":
-                    await rpc.send({"id": message["id"], "error": {"code": -32601, "message": "tool_denied"}})
-                    raise ValueError("tool_denied")
-                tool_calls[call_id] = (fingerprint, response)
-                if in_scope and semantic_key is not None:
-                    semantic_calls[semantic_key] = (fingerprint, response)
-                await rpc.send({"id": call_id, "result": response})
-                if not admitted:
-                    raise ValueError("tool_denied")
-                continue
-            if (params.get("threadId") != thread_id
-                    or params.get("turnId", params.get("turn", {}).get("id")) != turn_id):
-                continue
-            if method in {"item/started", "item/completed"}:
-                item = params.get("item", {})
-                if item.get("type") == "agentMessage":
-                    assistant_items.add(item["id"])
-                    if len(assistant_items) + len(semantic_calls) > job.max_turns:
-                        raise ValueError("turn_limit_exceeded")
-                    if method == "item/completed":
-                        value = item.get("text", "")
-                        if not isinstance(value, str):
+                    if (isinstance(params.get("threadId"), str) and params.get("threadId") != thread_id
+                            or isinstance(params.get("turnId"), str) and params.get("turnId") != turn_id):
+                        await rpc.send({"id": call_id, "result": {
+                            "contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}})
+                        continue
+                    fingerprint = json.dumps({"method": method, "params": params}, sort_keys=True, separators=(",", ":"))
+                    if call_id in tool_calls:
+                        previous, cached = tool_calls[call_id]
+                        if previous != fingerprint:
                             raise ValueError("invalid_protocol")
-                        response_body.add_item(AgentMessageThreadItem.model_validate(item), completed=True)
-                        messages[item["id"]] = value
-                        if sum(len(text.encode()) for text in messages.values()) + tool_bytes > job.output_limit_bytes:
-                            raise ValueError("output_limit_exceeded")
-                elif item.get("type") not in {"userMessage", "reasoning", "dynamicToolCall", "contextCompaction"}:
-                    raise ValueError("tool_denied")
-            elif method == "thread/tokenUsage/updated":
-                tokens = params.get("tokenUsage", {}).get("total", {})
-                for key, target in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens")):
-                    value = tokens.get(key)
-                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                        usage[target] = value
-                        usage["source"] = "reported"
-            elif method == "turn/completed":
-                if params.get("turn", {}).get("status") != "completed":
+                        await rpc.send({"id": call_id, "result": cached})
+                        continue
+                    response = {"contentItems": [{"type": "inputText", "text": "tool_denied"}], "success": False}
+                    admitted = False
+                    in_scope = params.get("threadId") == thread_id and params.get("turnId") == turn_id
+                    call = params.get("callId")
+                    semantic_key = (thread_id, turn_id, call) if isinstance(call, str) and call else None
+                    if in_scope and semantic_key in semantic_calls:
+                        previous, cached = semantic_calls[semantic_key]
+                        if previous != fingerprint:
+                            raise ValueError("invalid_protocol")
+                        tool_calls[call_id] = (fingerprint, cached)
+                        await rpc.send({"id": call_id, "result": cached})
+                        continue
+                    if (method == "item/tool/call" and params.get("threadId") == thread_id
+                            and params.get("turnId") == turn_id and params.get("tool") == "sandbox_exec"
+                            and params.get("namespace") is None and semantic_key is not None
+                            and _TOOL_REF in job.tool_refs and not cancel.is_set()):
+                        arguments = params.get("arguments")
+                        if (isinstance(arguments, dict) and set(arguments) == {"argv", "cwd"}
+                                and _valid_argv(arguments["argv"]) and _valid_cwd(arguments["cwd"])):
+                            admitted = True
+                            if len(assistant_items) + len(semantic_calls) >= job.max_turns:
+                                raise ValueError("turn_limit_exceeded")
+                            result = await execute_tool(tuple(arguments["argv"]), arguments["cwd"])
+                            if result.stop_confirmation != "confirmed":
+                                cancel.set()
+                                raise ValueError("provider_error")
+                            text = json.dumps({"status": result.status, "exit_code": result.exit_code,
+                                               "stdout": result.stdout.decode("utf-8", errors="replace"),
+                                               "stderr": result.stderr.decode("utf-8", errors="replace")})
+                            tool_bytes += len(text.encode())
+                            if tool_bytes > job.output_limit_bytes:
+                                raise ValueError("output_limit_exceeded")
+                            response = {"contentItems": [{"type": "inputText", "text": text}],
+                                        "success": result.status == "succeeded"}
+                            self._emit(job, RuntimeEvent(kind="tool_result", tool_name="sandbox_exec", summary=result.status))
+                    # Unknown approval/permission requests receive an RPC error, never an accept response.
+                    if method != "item/tool/call":
+                        await rpc.send({"id": message["id"], "error": {"code": -32601, "message": "tool_denied"}})
+                        raise ValueError("tool_denied")
+                    tool_calls[call_id] = (fingerprint, response)
+                    if in_scope and semantic_key is not None:
+                        semantic_calls[semantic_key] = (fingerprint, response)
+                    await rpc.send({"id": call_id, "result": response})
+                    if not admitted:
+                        raise ValueError("tool_denied")
+                    continue
+                if (params.get("threadId") != thread_id
+                        or params.get("turnId", params.get("turn", {}).get("id")) != turn_id):
+                    continue
+                if method in {"item/started", "item/completed"}:
+                    item = params.get("item", {})
+                    if coding:
+                        soft.observe(method, item)
+                    if item.get("type") == "agentMessage":
+                        assistant_items.add(item["id"])
+                        if len(assistant_items) + (len(builtin_items) if coding else len(semantic_calls)) > job.max_turns:
+                            raise ValueError("turn_limit_exceeded")
+                        if method == "item/completed":
+                            value = item.get("text", "")
+                            if not isinstance(value, str):
+                                raise ValueError("invalid_protocol")
+                            response_body.add_item(AgentMessageThreadItem.model_validate(item), completed=True)
+                            messages[item["id"]] = value
+                            if sum(len(text.encode()) for text in messages.values()) + tool_bytes > job.output_limit_bytes:
+                                raise ValueError("output_limit_exceeded")
+                    elif coding and item.get("type") in {"commandExecution", "fileChange"}:
+                        item_id = item.get("id")
+                        if not isinstance(item_id, str) or not item_id:
+                            raise ValueError("invalid_protocol")
+                        builtin_items.add(item_id)
+                        if len(assistant_items) + len(builtin_items) > job.max_turns:
+                            raise ValueError("turn_limit_exceeded")
+                        if method == "item/completed":
+                            state = item.get("status")
+                            self._emit(job, RuntimeEvent(kind="tool_result", tool_name=item["type"], summary=str(state)))
+                            if state not in {"completed", "failed", "declined"}:
+                                raise ValueError("invalid_protocol")
+                            # Ordinary failed tests/patches stay visible to the SDK's
+                            # repair loop. A final answer is not a verification receipt.
+                    elif item.get("type") not in {"userMessage", "reasoning", "dynamicToolCall", "contextCompaction"}:
+                        raise ValueError("tool_denied")
+                elif method == "thread/tokenUsage/updated":
+                    tokens = params.get("tokenUsage", {}).get("total", {})
+                    for key, target in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens")):
+                        value = tokens.get(key)
+                        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                            usage[target] = value
+                            usage["source"] = "reported"
+                elif method == "turn/completed":
+                    if soft.interrupt_claimed and params.get("turn", {}).get("status") == "interrupted":
+                        raise ValueError("soft_timeout")
+                    if params.get("turn", {}).get("status") != "completed":
+                        raise ValueError("provider_error")
+                    final, _ = response_body.final_response()
+                    if not final:
+                        raise ValueError("missing_completion")
+                    text = (final.replace(job.credential_value, "[redacted]") if job.credential_value else final).encode()
+                    if len(text) + tool_bytes > job.output_limit_bytes:
+                        raise ValueError("output_limit_exceeded")
+                    if job.output_contract == "json":
+                        text = _extract_json_object(text)
+                        if text is None:
+                            raise ValueError("invalid_json_output")
+                    return text
+                elif method == "error" and not params.get("willRetry", False):
                     raise ValueError("provider_error")
-                final, _ = response_body.final_response()
-                if not final:
-                    raise ValueError("missing_completion")
-                text = (final.replace(job.credential_value, "[redacted]") if job.credential_value else final).encode()
-                if len(text) + tool_bytes > job.output_limit_bytes:
-                    raise ValueError("output_limit_exceeded")
-                if job.output_contract == "json":
-                    text = _extract_json_object(text)
-                    if text is None:
-                        raise ValueError("invalid_json_output")
-                return text
-            elif method == "error" and not params.get("willRetry", False):
-                raise ValueError("provider_error")
+
+        finally:
+            if read_task is not None:
+                read_task.cancel()
+                await asyncio.gather(read_task, return_exceptions=True)
 
     @staticmethod
     def _emit(job, event) -> None:

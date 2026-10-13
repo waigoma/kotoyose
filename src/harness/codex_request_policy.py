@@ -30,7 +30,7 @@ def _text_content(content, types):
             raise ValueError("egress_denied")
 
 
-def validate_input(items, has_tool, image_uris: tuple[str, ...] = ()):
+def validate_input(items, has_tool, image_uris: tuple[str, ...] = (), *, coding: bool = False):
     """remote media/files、AdditionalTools、未知の API input を推論前に拒否する。"""
     if not isinstance(items, list):
         raise ValueError("egress_denied")
@@ -56,7 +56,8 @@ def validate_input(items, has_tool, image_uris: tuple[str, ...] = ()):
                 else:
                     _text_content([part], {"input_text", "output_text"})
         elif kind == "function_call":
-            if (not has_tool or item.get("name") != "sandbox_exec"
+            names = {"exec_command", "write_stdin"} if coding else {"sandbox_exec"}
+            if (not has_tool or item.get("name") not in names
                     or not isinstance(item.get("arguments"), str)
                     or set(item) - {"type", "id", "call_id", "name", "arguments", "status"}):
                 raise ValueError("egress_denied")
@@ -66,6 +67,15 @@ def validate_input(items, has_tool, image_uris: tuple[str, ...] = ()):
                 raise ValueError("egress_denied")
             if not isinstance(item.get("output"), str):
                 _text_content(item.get("output"), {"input_text"})
+        elif kind == "custom_tool_call" and coding:
+            if (item.get("name") != "apply_patch" or not isinstance(item.get("call_id"), str)
+                    or not isinstance(item.get("input"), str)
+                    or set(item) - {"type", "id", "call_id", "name", "input", "status"}):
+                raise ValueError("egress_denied")
+        elif kind == "custom_tool_call_output" and coding:
+            if (not isinstance(item.get("call_id"), str) or not isinstance(item.get("output"), str)
+                    or set(item) - {"type", "id", "call_id", "output", "status"}):
+                raise ValueError("egress_denied")
         elif kind == "reasoning":
             if set(item) - {"type", "id", "summary", "content", "encrypted_content", "status"}:
                 raise ValueError("egress_denied")

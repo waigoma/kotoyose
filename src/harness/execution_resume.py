@@ -49,17 +49,29 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
     execution = request.execution
     if old.get("kind") != "agent" or execution.kind != "agent":
         raise unsafe("execution_kind_unsupported")
+    sandbox_matches = (snapshot.get("codex_sandbox") == old.get("codex_sandbox")
+                       and ("codex_sandbox" in snapshot) == ("codex_sandbox" in old))
+    # Only the historical host mode hard-coded workspace-write. Preserve that
+    # effective policy on a new resume without mutating the old snapshot, or
+    # treating other missing/explicit policies and today's alias as equivalent.
+    if ("codex_sandbox" not in old and old.get("codex_execution_mode") == "host_native_coding_v1"
+            and snapshot.get("codex_execution_mode") == "host_native_coding_v1"
+            and snapshot.get("codex_sandbox") == "workspace-write"):
+        sandbox_matches = True
     conditions: tuple[tuple[bool, ResumeReason], ...] = (
         (content_digest(old) == request.predecessor_snapshot_digest, "snapshot_mismatch"),
         (previous["request"]["caller_run_ref"] == execution.caller_run_ref, "run_mismatch"),
         (snapshot["workspace_id"] == previous["workspace_id"]
          and snapshot["generation"] == previous["generation"] + 1, "workspace_mismatch"),
         (snapshot["provider"] == old["provider"], "provider_mismatch"),
+        (sandbox_matches, "runtime_mismatch"),
         (all(snapshot.get(key) == old.get(key) for key in (
             "runtime_profile", "alias", "backend", "model", "base_url", "cli_digest", "sdk_version",
             "credential_mode", "credential_env", "credential_name", "compression_policy",
             "isolation", "image_id", "worker_id", "worker_capabilities",
             "codex_rootfs", "codex_rootfs_digest", "codex_preferences",
+            "codex_execution_mode", "codex_tool_policy_digest",
+            "execution_environment", "codex_sandbox_policy", "codex_protected_workspace",
             "preset_prompt_snapshot",
             "codex_auth_file", "codex_auth_identity",
         )), "runtime_mismatch"),

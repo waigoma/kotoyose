@@ -84,6 +84,10 @@ class AgentPreset(BaseModel):
 
 class ModelPreset(BaseModel):
     execution: Literal["legacy", "native"] = "legacy"
+    # Separate from the historical backend selector. An absent choice preserves
+    # existing routing, SDK defaults, and serialized configuration digests.
+    execution_environment: Literal["isolated", "host"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     # legacy でも検証・保存し、Native への切替時に設定値を復元できるようにする。
     native: NativeAliasSettings | None = None
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
@@ -230,6 +234,42 @@ class ModelPreset(BaseModel):
     cursor: dict[str, object] = Field(default_factory=dict)
     gemini: dict[str, object] = Field(default_factory=dict)
     antigravity: dict[str, object] = Field(default_factory=dict)
+
+    def validate_execution_environment(self, provider: str) -> None:
+        """Validate the new choice against the resolved provider, never its label."""
+        choice = self.execution_environment
+        if choice is None:
+            return
+        if choice not in {"isolated", "host"}:
+            raise ValueError("execution_environment requires isolated or host")
+        if provider == "claude" or (choice == "isolated" and provider != "codex"):
+            raise ValueError(f"execution_environment={choice!r} is not supported for {provider}")
+        if provider == "codex":
+            from .codex_coding_policy import CODEX_SANDBOXES
+            sandbox = self.codex.get("sandbox")
+            inactive_alias = choice == "isolated" and sandbox == "full-access"
+            if sandbox is not None and not inactive_alias and (not isinstance(sandbox, str) or sandbox not in CODEX_SANDBOXES):
+                raise ValueError("codex.sandbox requires read-only, workspace-write, or danger-full-access")
+            bypass = self.codex.get("dangerously_bypass_approvals_and_sandbox")
+            if bypass is not None and bypass is not False:
+                raise ValueError("Explicit execution_environment does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox")
+            if choice == "host" and self.codex.get("approval_mode") not in (None, "deny_all"):
+                raise ValueError("Explicit host execution requires codex.approval_mode=deny_all; auto_review can bypass codex.sandbox")
+
+    @model_validator(mode="after")
+    def _validate_execution_environment(self) -> "ModelPreset":
+        # runtime_ref owns the effective provider and is resolved by HarnessConfig.
+        if self.runtime_ref is None:
+            self.validate_execution_environment(self.provider)
+        return self
+
+    def with_execution_environment(self) -> "ModelPreset":
+        """Apply host-only defaults to a copy, without rewriting saved presets."""
+        self.validate_execution_environment(self.provider)
+        if (self.execution_environment == "host" and self.provider == "codex"
+                and self.codex.get("sandbox") is None):
+            return self.model_copy(update={"codex": {**self.codex, "sandbox": "workspace-write"}})
+        return self
 
     @model_validator(mode="after")
     def _validate_native_execution(self) -> "ModelPreset":
@@ -566,6 +606,8 @@ class HarnessConfig(BaseModel):
             if (preset.execution == "native" and preset.runtime_ref is not None
                     and self.runtime_models[preset.runtime_ref].provider != "claude"):
                 raise ValueError("execution='native' is supported only for claude aliases")
+            preset.validate_execution_environment(
+                self.runtime_models[preset.runtime_ref].provider if preset.runtime_ref is not None else preset.provider)
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
@@ -601,11 +643,11 @@ class HarnessConfig(BaseModel):
                             )
         return self
 
-    def preset_for(self, model: str) -> ModelPreset:
+    def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
         """モデル名に対応する preset を返し、runtime model 参照を解決する。"""
         preset = self.models.get(model, self.defaults)
         if preset.runtime_ref is None:
-            return preset
+            return preset.with_execution_environment() if resolve_execution_environment else preset
 
         definition = self.runtime_models.get(preset.runtime_ref)
         if definition is None:
@@ -645,7 +687,7 @@ class HarnessConfig(BaseModel):
             }
         )
         resolved._validate_output_schema()
-        return resolved
+        return resolved.with_execution_environment() if resolve_execution_environment else resolved
 
     def resolve_resources(
         self, preset: ModelPreset

@@ -453,7 +453,7 @@ def test_only_explicit_sandbox_mapping_changes_codex_alias_execution(tmp_path):
                                    credential_name="OPENAI_API_KEY")
     config = HarnessConfig(models={"normal": ModelPreset(provider="codex", model="gpt-6-luna"),
                                    "automatic": ModelPreset(provider="codex", model="gpt-6-luna",
-                                                            codex={"sandbox": "danger-full-access"})})
+                                                            codex={"sandbox": "read-only"})})
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
         callers={"fixture": {"token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
                             "agent_models": ["automatic"], "env_keys": [], "provenance": ["project"],

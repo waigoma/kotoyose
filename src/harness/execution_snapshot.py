@@ -77,6 +77,13 @@ class ResolvedAttemptSnapshot(ContractModel):
     cli_digest: str | None = Field(default=None, pattern=_DIGEST)
     cli_state: Literal["resolved", "not_applicable"]
     sdk_version: str | None = None
+    codex_execution_mode: Literal["host_native_coding_v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    codex_tool_policy_digest: str | None = Field(default=None, pattern=_DIGEST, exclude_if=lambda value: value is None)
+    codex_sandbox: Literal["read-only", "workspace-write", "danger-full-access"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    execution_environment: Literal["isolated", "host"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    codex_sandbox_policy: Literal["external_sandbox_restricted_v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     sdk_state: Literal["resolved", "not_applicable"]
     resource_refs: dict[str, str]
     memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
@@ -138,7 +145,8 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         **{key: snapshot.get(key) for key in (
             "backend", "alias", "base_url", "legacy_model", "runtime_ref", "tools_mode", "credential_isolation", "sandbox",
             "network_policy_enforced", "safe_resume", "compression_control", "max_turns_enforced",
-            "resource_limits", "cli_version",
+            "resource_limits", "cli_version", "codex_execution_mode", "codex_tool_policy_digest", "codex_sandbox",
+            "execution_environment", "codex_sandbox_policy",
         )},
         external_capabilities=tuple(
             capability for capability in execution.get("requirements", {}).get("capabilities", [])

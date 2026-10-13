@@ -117,6 +117,20 @@ class NativeAgentJob:
     provider_authorize: Callable[[], Awaitable[None]] | None = None
     reasoning_effort: str | None = None
     deadline_monotonic: float | None = None
+    codex_execution_mode: str = "sandbox_exec_v1"
+    codex_tool_policy_digest: str | None = None
+    codex_sandbox: str | None = None
+    execution_environment: str | None = None
+    codex_sandbox_policy: str | None = None
+    codex_protected_workspace: list[dict] | None = None
+    workspace: Path | None = None
+    workspace_device: int | None = None
+    workspace_inode: int | None = None
+    generation: int = 0
+    memory_bytes: int | None = None
+    pids_limit: int | None = None
+    cpus: float | None = None
+    soft_deadline_monotonic: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

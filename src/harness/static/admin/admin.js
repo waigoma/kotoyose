@@ -71,7 +71,7 @@ const FIELD_HELP={
   'SKILLS (individual)':'用途: skill_refs で参照する個別 Skill。既定: 空。適用: 全 Provider。注意: Claude / Codex は runtime へ直接注入し、Cursor / Gemini / Antigravity は本文を system prompt へ前置します。',
   'SKILLS':'用途: Claude skill filter の inline 定義。既定: null。適用: Claude。注意: 個別 Skill resource を推奨します。',
   'AGENTS':'用途: Claude subagent 定義。既定: 空。適用: Claude。注意: 個別 agent resource を推奨します (inline は JSON object)。',
-  'CODEX':'用途: Codex SDK 固有設定 (sandbox / timeout / codex_bin / approval_mode / profile / config)。既定: 空。適用: Codex。注意: model_provider は専用欄 (Codex Endpoint) で編集します。',
+  'CODEX':'用途: Codex SDK 固有設定 (timeout / codex_bin / approval_mode / profile / config)。既定: 空。適用: Codex。注意: sandbox と model_provider は専用欄で編集します。',
   'ENDPOINT PROVIDER ID':'用途: Responses API endpoint の provider id。既定: 空 (未設定)。適用: Codex。注意: BASE URL 未指定時は config.toml 定義済み provider の選択になります。',
   'ENDPOINT BASE URL':'用途: custom endpoint の base URL。既定: 空 (OpenAI 既定 / サブスク)。適用: Codex。注意: 指定すると model_provider が object 定義になり、wire_api は responses 固定です。',
   'ENDPOINT ENV KEY':'用途: custom endpoint の API キーを読む環境変数名。既定: 空 (未設定)。適用: Codex。注意: BASE URL 指定時のみ有効です。',
@@ -731,6 +731,110 @@ function collectNativeSettings(){
   };
 }
 
+const CODEX_SANDBOX_MODES=['read-only','workspace-write','danger-full-access'];
+function selectedPresetProvider(){
+  const ref=((document.getElementById('f-runtime-ref')||{}).value||'').trim();
+  const runtime=ref&&cfg&&cfg.runtime_models&&cfg.runtime_models[ref];
+  return runtime?runtime.provider:((document.getElementById('f-provider')||{}).value||'claude');
+}
+function executionEnvironmentError(value,provider,execution){
+  if(value==null||value==='')return '';
+  if(value!=='isolated'&&value!=='host')return '未対応の execution_environment です。実行環境を選び直してください。';
+  if(execution==='native')return '既存の execution=native と新しい実行環境指定は併用できません。既存経路（未指定）を選んでください。';
+  if(provider==='claude')return 'Claude はこの新しい実行環境切替に未対応です。既存経路（未指定）では従来の Native / session 経路を維持します。';
+  if(!['codex','cursor','gemini','antigravity'].includes(provider))return 'この provider は明示的な実行環境指定に未対応です。';
+  if(value==='isolated'&&provider!=='codex')return 'この provider は host のみ対応しています。isolated は Codex の対応済み Agent API 経路に限定されます。';
+  return '';
+}
+function renderExecutionEnvironment(p){
+  const block=mkBlock(true);block.appendChild(mkLabel('実行環境'));
+  const select=document.createElement('select');select.className='field-input';select.id='f-execution-environment';
+  [['','既存経路（未指定）'],['isolated','isolated — AHS 隔離実行'],['host','host — ホスト実行']].forEach(function(item){
+    const option=document.createElement('option');option.value=item[0];option.textContent=item[1];select.appendChild(option);
+  });
+  if(p.execution_environment!=null&&!['isolated','host'].includes(p.execution_environment)){
+    const option=document.createElement('option');option.value=String(p.execution_environment);option.textContent='未対応の既存値: '+String(p.execution_environment);option.disabled=true;select.appendChild(option);
+  }
+  select.value=p.execution_environment==null?'':String(p.execution_environment);select.dataset.touched='false';
+  select.addEventListener('change',function(){select.dataset.touched='true';updateExecutionEnvironmentFields(selectedPresetProvider());markDirty();});
+  block.appendChild(select);
+  const help=mkHelp('');help.id='execution-environment-help';block.appendChild(help);
+  block.appendChild(mkHelp('未指定は既存の routing と実行方式 legacy/native を維持します。明示指定は実行開始時に固定され、途中の権限昇格や別環境への自動 fallback は行いません。Provider ごとの対応範囲は異なります。'));
+  return block;
+}
+function updateExecutionEnvironmentFields(provider){
+  const select=document.getElementById('f-execution-environment');
+  if(!select)return;
+  Array.from(select.options||select.children).forEach(function(option){option.disabled=!!executionEnvironmentError(option.value,provider,'legacy');});
+  const help=document.getElementById('execution-environment-help');
+  const error=executionEnvironmentError(select.value,provider,'legacy');
+  if(help)help.textContent=error||(provider==='codex'?'Codex: isolated は Agent API と承認済み host-coding profile の対応付けが必要です。AHS が境界を担い、Codex は externalSandbox / restricted を使用します。従来 chat / session 経路では isolated を拒否します。host は既存の直接実行経路と下の Codex sandbox 設定を使います。':provider==='claude'?'Claude の新しい切替は未対応です。Claude 全体の host 実行を禁止する設定ではなく、未指定なら従来の Native / session 経路を維持します。':'この provider は host のみ対応しています。Codex の AHS 隔離と同じ保証ではありません。未対応の組合せは保存または実行受付時に拒否されます。');
+  if(help&&select.value==='host'&&!error)help.textContent+=' host では AHS の外側 filesystem / credential 隔離はなく、実行サービスのユーザー権限と provider 設定で動きます。ホストのネットワークを利用でき、isolated の CPU / RAM / PID 上限保証はありません。danger-full-access は AHS の隔離内で動く設定ではありません。';
+  const sandbox=document.getElementById('f-codex-sandbox');
+  const isolated=provider==='codex'&&select.value==='isolated';
+  if(sandbox){
+    sandbox.disabled=isolated;
+    Array.from(sandbox.options||sandbox.children).forEach(function(option){if(option.value==='')option.textContent=select.value==='host'?'未指定（host 既定: workspace-write）':'未指定を保持（既存の動作を変更しない）';});
+  }
+  const sandboxStatus=document.getElementById('codex-sandbox-environment-note');
+  if(sandboxStatus)sandboxStatus.textContent=isolated?'現在は isolated: 有効な policy は externalSandbox / restricted です。下の値は host 用の保存設定で、この実行には適用されません。AHS の境界が唯一の隔離境界です。':select.value==='host'?'現在は host: 下の Codex sandbox 設定を適用します。未指定 / null の既定は workspace-write です。':'実行環境は未指定です。下の設定は従来の対応経路で使い、既存の省略時動作は変更しません。';
+}
+function collectExecutionEnvironment(select,existing,provider,execution){
+  let value=existing&&Object.prototype.hasOwnProperty.call(existing,'execution_environment')?existing.execution_environment:undefined;
+  if(select&&select.dataset.touched==='true')value=select.value||null;
+  const error=executionEnvironmentError(value,provider,execution);
+  if(error)throw new Error(error);
+  return value;
+}
+
+function renderCodexSandbox(p,isNew){
+  const block=requireCapability(mkBlock(true),'codex');
+  block.appendChild(mkLabel('CODEX SANDBOX（host 用）'));
+  const status=mkHelp('');status.id='codex-sandbox-environment-note';block.appendChild(status);
+  const select=document.createElement('select');select.className='field-input';select.id='f-codex-sandbox';
+  const original=(p.codex||{}).sandbox;
+  const known=CODEX_SANDBOX_MODES.includes(original)||original==='full-access';
+  if(!known){
+    const option=document.createElement('option');option.value='';option.disabled=true;
+    option.textContent=original==null?'未指定を保持（既存の動作を変更しない）':'未対応の既存値: '+String(original)+'（選び直してください）';
+    select.appendChild(option);
+  }
+  CODEX_SANDBOX_MODES.forEach(function(value){const option=document.createElement('option');option.value=value;option.textContent=value+(value==='workspace-write'?'（新規の既定）':'');select.appendChild(option);});
+  select.value=known?(original==='full-access'?'danger-full-access':original):(isNew&&original==null?'workspace-write':'');
+  select.dataset.touched='false';
+  select.addEventListener('change',function(){select.dataset.touched='true';markDirty();});
+  block.appendChild(select);
+  block.appendChild(mkHelp('read-only は Codex の書き込み禁止、workspace-write は workspace 内の書き込み、danger-full-access は Codex 内部 sandbox を無効化します。明示的な host の省略時は workspace-write、既存 Legacy の省略時は SDK の既定を維持します。旧 AHS 隔離経路では外側の AHS 境界は残り、sandbox_exec_v1 は明示値 read-only のみ対応します。'));
+  block.appendChild(mkHelp('workspace-write でも SDK が .git / .codex / .agents を保護するため、git add / commit 等は拒否される場合があります。externalSandbox は app-server の別の sandboxPolicy で、isolated では AHS が設定するためこの欄では選びません。実行環境が選択した mode を実装できない場合は失敗し、自動で制限を緩めません。'));
+  block.appendChild(mkHelp('旧 Legacy の dangerously_bypass_approvals_and_sandbox はこの欄より優先されます。併用せず Advanced Provider Config から取り除いてください。明示的な host は bypass と approval_mode=auto_review を拒否し、途中の昇格を許可しません。'));
+  return block;
+}
+
+function codexAdvancedConfig(value){
+  const rest=Object.assign({},value||{});
+  delete rest.model_provider;
+  delete rest.sandbox;
+  return rest;
+}
+
+function collectCodexSandbox(value,select,existing,isCodex){
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('CODEX は JSON object を指定してください');
+  const result=Object.assign({},value);
+  if(Object.prototype.hasOwnProperty.call(result,'sandbox'))throw new Error('sandbox は CODEX SANDBOX 専用欄で選択してください');
+  const previous=existing&&existing.codex||{};
+  const hasPrevious=Object.prototype.hasOwnProperty.call(previous,'sandbox');
+  const touched=select&&select.dataset.touched==='true';
+  if((touched||(!existing&&isCodex))&&result.dangerously_bypass_approvals_and_sandbox)throw new Error('sandbox を指定する前に Advanced Provider Config の dangerously_bypass_approvals_and_sandbox を取り除いてください');
+  if(!touched&&hasPrevious){
+    if(previous.sandbox!=null&&!CODEX_SANDBOX_MODES.includes(previous.sandbox)&&previous.sandbox!=='full-access')throw new Error('未対応の codex.sandbox です。CODEX SANDBOX を選び直してください');
+    result.sandbox=previous.sandbox;
+  }else if(select&&(touched||(!existing&&isCodex))){
+    if(!CODEX_SANDBOX_MODES.includes(select.value))throw new Error('CODEX SANDBOX を選択してください');
+    result.sandbox=select.value;
+  }
+  return result;
+}
+
 function renderForm(type,id,p,isNew){
   invalidateMcpProbe(true);
   deny=(p.deny||[]).slice();
@@ -915,6 +1019,8 @@ function renderForm(type,id,p,isNew){
   grid.appendChild(cmpb);
 
   grid.appendChild(mkSection('Runtime Defaults'));
+  grid.appendChild(renderExecutionEnvironment(p));
+  grid.appendChild(renderCodexSandbox(p,isNew&&!(cur&&cur.clonePreset)));
   // BARE と request ごとの CWD 上書きは実行時の既定動作を決めるため、同じセクションに置く。
   const bb=mkBlock(false);
   requireCapability(bb,'claude');
@@ -1195,13 +1301,9 @@ function renderForm(type,id,p,isNew){
   pcb.appendChild(mkLabel('ADVANCED PROVIDER CONFIG'));
   const pcGrid=document.createElement('div');
   pcGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px';
-  // codex.model_provider は専用欄 (Codex Endpoint) が single source of truth なので、
+  // codex.sandbox / model_provider は専用欄が single source of truth なので、
   // JSON textarea 側の表示・編集対象からは除外する。
-  const codexJsonValue=(function(){
-    const rest=Object.assign({},p.codex||{});
-    delete rest.model_provider;
-    return rest;
-  })();
+  const codexJsonValue=codexAdvancedConfig(p.codex);
   const cursorJsonValue=(function(){
     const rest=Object.assign({},p.cursor||{});
     delete rest.model_params;
@@ -1856,6 +1958,7 @@ async function loadAntigravityDiagnostics(provider){
 }
 
 function applyProviderVisibility(provider){
+  updateExecutionEnvironmentFields(provider);
   const executionToggle=document.getElementById('execution-mode-toggle');
   const legacyNote=document.getElementById('execution-legacy-note');
   const nativeSection=document.getElementById('native-settings');
@@ -2008,7 +2111,7 @@ function collectPreset(){
   if(ssRaw==='__null__'){ssVal=null;}
   else if(ssRaw==='__empty__'){ssVal=[];}
   else{ssVal=ssRaw.split(',').map(function(s){return s.trim();}).filter(Boolean);}
-  // codex.model_provider の合成に既存 preset の object 定義 (wire_api 明示や http_headers 等、
+  // codex.sandbox の未指定保持と model_provider の合成に既存 preset の定義 (wire_api 明示や http_headers 等、
   // API 経由でのみ設定された未知キー) を参照するため、preset 本体より先に解決しておく。
   const existing=cur&&cur.type==='model'&&cfg&&cfg.models?cfg.models[cur.id]:(cur&&cur.type==='defaults'&&cfg?cfg.defaults:(cur&&cur.type==='new'?cur.clonePreset:null));
   const nativeSection=document.getElementById('native-settings');
@@ -2016,6 +2119,7 @@ function collectPreset(){
   const native=nativeSection&&(execution==='native'||(existing&&existing.native)||nativeSection.dataset.touched==='true')?collectNativeSettings():(existing&&existing.native)||null;
   const preset={
     execution:execution,
+    execution_environment:collectExecutionEnvironment(document.getElementById('f-execution-environment'),existing,selectedPresetProvider(),execution),
     native:native,
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
@@ -2053,7 +2157,10 @@ function collectPreset(){
     skills:parseJsonField('f-skills-config',null),
     agents:parseJsonField('f-agents-config',{}),
     codex:(function(){
-      const codexBase=parseJsonField('f-codex-config',{});
+      const environment=document.getElementById('f-execution-environment');
+      const codexBase=collectCodexSandbox(parseJsonField('f-codex-config',{}),document.getElementById('f-codex-sandbox'),existing,selectedPresetProvider()==='codex'&&(!environment||environment.value!=='isolated'));
+      // Intentional host selection upgrades only the spelling of the historical alias.
+      if(environment&&environment.dataset.touched==='true'&&environment.value==='host'&&codexBase.sandbox==='full-access')codexBase.sandbox='danger-full-access';
       const mpId=((document.getElementById('f-codex-mp-id')||{}).value||'').trim();
       const mpBaseUrl=((document.getElementById('f-codex-mp-base-url')||{}).value||'').trim();
       const mpEnvKey=((document.getElementById('f-codex-mp-env-key')||{}).value||'').trim();
