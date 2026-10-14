@@ -15,7 +15,10 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .execution_resources import CodexEgressLimits
 
 import structlog
 
@@ -131,6 +134,7 @@ class NativeAgentJob:
     pids_limit: int | None = None
     cpus: float | None = None
     soft_deadline_monotonic: float | None = None
+    codex_egress_limits: CodexEgressLimits | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +148,7 @@ class NativeAgentResult:
     usage: NativeUsage
     required_action: dict[str, str] | None = None
     provider_session_id: str | None = None
+    codex_egress_metrics: dict[str, int] | None = None
 
 
 @dataclass(slots=True)

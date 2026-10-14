@@ -17,6 +17,7 @@ from harness.execution_resources import (
     InputText, NativeExecutionConfig, TimeoutPolicy,
 )
 from harness.execution_service import ExecutionService
+from harness.native_claude import NativeAgentResult, _unknown_usage
 
 
 def envelope(**updates):
@@ -392,7 +393,9 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-forbidden-alternative")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-forbidden-alternative")
     monkeypatch.setattr("harness.execution_resources.resolve_agent_model", lambda *a, **k: pytest.fail("alias re-resolved"))
-    worker = AsyncMock(return_value=SimpleNamespace(stop_confirmation="confirmed", status="failed"))
+    worker = AsyncMock(return_value=NativeAgentResult(
+        status="failed", reason="provider_error", content=b"", stop_confirmation="confirmed", usage=_unknown_usage(),
+    ))
     executor = object.__new__(AgentExecutor)
     executor.config = admission.settings
     executor.runtime = SimpleNamespace(execute=worker)

@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from .codex_model_policy import validate_reasoning_effort
 from .codex_request_policy import parse_json, validate_input
 from .codex_subscription import read_subscription
-from .execution_resources import codex_execution_failure
+from .execution_resources import codex_execution_failure, CodexEgressLimits
 from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES
 from .codex_response_policy import validate_image_response
 
@@ -32,7 +32,11 @@ _FIELDS = {"model", "instructions", "input", "tools", "tool_choice", "parallel_t
            "client_metadata"}
 
 
-def parse_request(header: bytes, *, image_bytes: int = 0) -> tuple[bytes, int]:
+class _RequestLimitExceeded(ValueError):
+    pass
+
+
+def parse_request(header: bytes, *, image_bytes: int = 0, request_bytes: int = _MAX_BODY) -> tuple[bytes, int]:
     """request target/authority/framing を閉じ、Host と接続設定を固定する。"""
     if len(header) > _MAX_HEADER or not header.endswith(b"\r\n\r\n"):
         raise ValueError("egress_denied")
@@ -54,8 +58,10 @@ def parse_request(header: bytes, *, image_bytes: int = 0) -> tuple[bytes, int]:
             or values.get("connection", "close").lower() not in {"close", "keep-alive"}):
         raise ValueError("egress_denied")
     length = values.get("content-length", "0")
-    if not length.isdecimal() or len(length) > 8 or int(length) > _MAX_BODY + image_bytes:
+    if not length.isdecimal() or len(length) > 8:
         raise ValueError("egress_denied")
+    if int(length) > request_bytes + image_bytes:
+        raise _RequestLimitExceeded("egress_denied")
     if int(length) == 0:
         raise ValueError("egress_denied")
     # 固定 CLI の session/診断 metadata は受理するが upstream には転送しない。
@@ -102,10 +108,14 @@ class CodexEgress:
                  *, auth_file: Path | None = None, auth_identity: str | None = None,
                  authorize: Callable[[], Awaitable[None]] | None = None,
                  image_uris: tuple[str, ...] = (), image_request_limit: int = 1,
-                 reasoning_effort: str | None = None, coding: bool = False):
+                 reasoning_effort: str | None = None, coding: bool = False,
+                 limits: CodexEgressLimits | None = None):
         if coding and (auth_file is None or tool_schema is not None):
             raise ValueError("invalid_job")
         self.coding = coding
+        if limits is not None and not coding:
+            raise ValueError("invalid_job")
+        self.limits = CodexEgressLimits.model_validate(limits) if limits is not None else None
         if (auth_file is None) != (auth_identity is None):
             raise ValueError("authentication_failed")
         if reasoning_effort is not None:
@@ -117,6 +127,11 @@ class CodexEgress:
         self.credential = credential
         self.tool_schema = tool_schema
         self.bytes = 0
+        self.accounted_request_bytes = 0
+        self.request_bytes_read = 0
+        self.response_bytes_read = 0
+        self.peak_concurrent = 0
+        self.cap_reason = 0
         self.tasks = set()
         self.writers = set()
         self.connections = 0
@@ -146,10 +161,67 @@ class CodexEgress:
         self.image_requests_completed = 0
         self.secrets.update(uri.encode("ascii") for uri in image_uris)
 
-    def redact(self, content: bytes) -> bytes:
+    def metrics(self) -> dict[str, int]:
+        """Application read counts, not TLS/wire traffic; no payloads, identities or headers."""
+        return {
+            "accounted_request_bytes": self.accounted_request_bytes,
+            "request_bytes_read": self.request_bytes_read,
+            "response_bytes_read": self.response_bytes_read,
+            "connections_started": self.connections,
+            "peak_concurrent": self.peak_concurrent,
+            # 0 none, 1 total bytes, 2 total connections, 3 request body, 4 response, 5 concurrency.
+            "cap_reason": self.cap_reason,
+        }
+
+    def _cap(self, reason: int, message: str = "egress_limit_exceeded"):
+        self.cap_reason = self.cap_reason or reason
+        raise ValueError(message)
+
+    async def _read_header(self, reader):
+        try:
+            value = await reader.readuntil(b"\r\n\r\n")
+        except asyncio.IncompleteReadError as exc:
+            self.request_bytes_read += len(exc.partial)
+            raise
+        except asyncio.LimitOverrunError as exc:
+            # readuntil leaves rejected bytes buffered. Count only bytes actually consumed.
+            value = await reader.readexactly(exc.consumed)
+            self.request_bytes_read += len(value)
+            raise
+        self.request_bytes_read += len(value)
+        return value
+
+    async def _read_body(self, reader, length):
+        body = bytearray()
+        while len(body) < length:
+            chunk = await reader.read(min(16384, length - len(body)))
+            self.request_bytes_read += len(chunk)
+            if not chunk:
+                raise asyncio.IncompleteReadError(b"", length)
+            body.extend(chunk)
+        return bytes(body)
+
+    def _account_request(self, count):
+        self.accounted_request_bytes += count
+        self.consume(count)
+
+    async def _read_response(self, remote, consumed):
+        # Read at most the remaining per-response allowance plus one detection byte.
+        size = min(16384, self.limits.response_bytes - consumed + 1) if self.limits is not None else 16384
+        data = await remote.read(size)
+        self.response_bytes_read += len(data)
+        consumed += len(data)
+        self.consume(len(data))
+        if self.limits is not None and consumed > self.limits.response_bytes:
+            self._cap(4)
+        return data, consumed
+
+    def redact(self, content: bytes, *, byte_limit: int | None = None) -> bytes:
         """provider の成功・部分出力と upstream response から broker 内の秘密を除去する。"""
         for secret in sorted(self.secrets, key=len, reverse=True):
             if secret:
+                if byte_limit is not None and len(content) + content.count(secret) * (len(b"[redacted]") - len(secret)) > byte_limit:
+                    self._cap(4)
                 content = content.replace(secret, b"[redacted]")
         return content
 
@@ -180,11 +252,11 @@ class CodexEgress:
         parser.send(h11.EndOfMessage())
         content = bytearray()
         status = None
+        response_bytes = 0
         while True:
             event = parser.next_event()
             if event is h11.NEED_DATA:
-                data = await remote.read(16384)
-                self.consume(len(data))
+                data, response_bytes = await self._read_response(remote, response_bytes)
                 parser.receive_data(data)
             elif isinstance(event, h11.Response):
                 status = event.status_code
@@ -198,9 +270,15 @@ class CodexEgress:
                     raise ValueError("provider_error")
                 if self.image_uris:
                     validate_image_response(bytes(content))
-                body = self.redact(bytes(content))
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
-                             + str(len(body)).encode() + b"\r\n\r\n" + body)
+                body = self.redact(bytes(content), byte_limit=self.limits.response_bytes if self.limits is not None else None)
+                del content
+                header = (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
+                          + str(len(body)).encode() + b"\r\n\r\n")
+                if self.limits is None:
+                    writer.write(header + body)
+                else:
+                    writer.write(header)
+                    writer.write(body)
                 await writer.drain()
                 return
             elif isinstance(event, h11.ConnectionClosed) or event is h11.PAUSED:
@@ -213,8 +291,9 @@ class CodexEgress:
 
     def consume(self, count):
         self.bytes += count
-        if self.bytes > self.byte_limit:
-            raise ValueError("egress_limit_exceeded")
+        limit = self.limits.total_bytes if self.limits is not None else self.byte_limit
+        if limit != "disabled" and self.bytes > limit:
+            self._cap(1)
 
     def validate_request(self, request, body):
         lines = request.decode("ascii").split("\r\n")
@@ -251,7 +330,12 @@ class CodexEgress:
                        or len(key) > 128 or len(item) > 16384 for key, item in metadata.items())):
             raise ValueError("egress_denied")
         # metadata の routing hints/credit hints は固定 endpoint へ転送しない。
-        return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+        # New pins bound both the received and normalized JSON body. Keep UTF-8
+        # instead of inflating non-ASCII/DEL history into repeated ASCII escapes.
+        encoded = json.dumps(value, separators=(",", ":"), allow_nan=False, ensure_ascii=self.limits is None).encode()
+        if self.limits is not None and len(encoded) > self.limits.request_bytes:
+            self._cap(3)
+        return encoded
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
@@ -260,15 +344,26 @@ class CodexEgress:
         self.connections += 1
         upstream = None
         try:
-            if (self.closed or self.connections > 32 or len(self.tasks) > 4
-                    or self.image_uris and self.connections > self.image_request_limit):
+            if self.closed:
                 raise ValueError("egress_denied")
+            limit = self.limits.total_connections if self.limits is not None else 32
+            if limit != "disabled" and self.connections > limit:
+                self._cap(2, "egress_denied" if self.limits is None else "egress_limit_exceeded")
+            if len(self.tasks) > 4:
+                self._cap(5, "egress_denied")
+            if self.image_uris and self.connections > self.image_request_limit:
+                raise ValueError("egress_denied")
+            self.peak_concurrent = max(self.peak_concurrent, len(self.tasks))
             async with asyncio.timeout(self.timeout):
-                raw = await reader.readuntil(b"\r\n\r\n")
-                request, length = parse_request(raw, image_bytes=self.image_bytes)
+                raw = await self._read_header(reader)
+                try:
+                    request, length = parse_request(raw, image_bytes=self.image_bytes if self.limits is None else 0,
+                        request_bytes=self.limits.request_bytes if self.limits is not None else _MAX_BODY)
+                except _RequestLimitExceeded:
+                    self._cap(3, "egress_denied" if self.limits is None else "egress_limit_exceeded")
                 if not self.image_uris:
-                    self.consume(len(raw) + length)
-                body = await reader.readexactly(length)
+                    self._account_request(len(raw) + length)
+                body = await self._read_body(reader, length)
                 if self.failure_reason is not None:
                     raise ValueError("egress_denied")
                 body = self.validate_request(request, body)
@@ -276,7 +371,7 @@ class CodexEgress:
                     self.image_input_bytes += self.image_bytes
                     if self.image_input_bytes > self.image_bytes * self.image_request_limit:
                         raise ValueError("egress_limit_exceeded")
-                    self.consume(len(raw) + length - self.image_bytes)
+                    self._account_request(len(raw) + length - self.image_bytes)
                 if self.authorize is not None:
                     await self.authorize()
                 request = b"\r\n".join(b"content-length: " + str(len(body)).encode()
@@ -300,8 +395,11 @@ class CodexEgress:
                     if self.image_uris:
                         self.image_requests_completed += 1
                     return
-                while chunk := await remote.read(16384):
-                    self.consume(len(chunk))
+                response_bytes = 0
+                while True:
+                    chunk, response_bytes = await self._read_response(remote, response_bytes)
+                    if not chunk:
+                        break
                     writer.write(chunk)
                     await writer.drain()
         except Exception as exc:

@@ -16,6 +16,7 @@ from .process_identity import capture_process_identity
 from .codex_process_stop import stop_codex_process
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
+from .execution_resources import CodexEgressLimits
 from .codex_rootfs import validate_rootfs
 from .codex_coding_policy import (
     LEGACY_MODE, HOST_MODE, HOST_TOOL_REF, resolve_codex_sandbox,
@@ -208,6 +209,10 @@ class NativeCodexWorker:
         status, reason = "failed", "invalid_job"
         try:
             coding = validate_mode(job.codex_execution_mode)
+            limits = (CodexEgressLimits.model_validate(job.codex_egress_limits)
+                      if job.codex_egress_limits is not None else None)
+            if limits is not None and not coding:
+                raise ValueError("invalid_job")
             resolve_codex_sandbox(job.codex_execution_mode, job.codex_sandbox)
             subscription = job.credential_name == AUTH_NAME
             if coding:
@@ -287,7 +292,8 @@ class NativeCodexWorker:
                                  _EXEC_SCHEMA if _TOOL_REF in job.tool_refs else None,
                                  auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
                                  authorize=job.provider_authorize, image_uris=image_uris,
-                                 image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort, coding=coding)
+                                  image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort, coding=coding,
+                                  limits=limits)
             async with asyncio.timeout_at(deadline if coding else None):
                 socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
@@ -453,7 +459,9 @@ class NativeCodexWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and confirmation != "confirmed":
             status, reason = "worker_lost", "worker_lost"
-        return NativeAgentResult(status, reason, content, confirmation, usage)
+        return NativeAgentResult(status, reason, content, confirmation, usage,
+                                 codex_egress_metrics=(egress.metrics() if egress is not None
+                                                      and job.codex_egress_limits is not None else None))
 
     def _retain_late_launch(self, launch_task, scope, grace) -> None:
         async def cleanup():

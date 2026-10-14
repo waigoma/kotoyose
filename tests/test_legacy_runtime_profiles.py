@@ -353,7 +353,9 @@ async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config,
     assert mismatch.value.reason_code == "runtime_mismatch"
     service.store.prepare_operation = AsyncMock(return_value="operation")
     service.store.resolve_operation = AsyncMock()
-    service.agent_executor.runtime.execute = AsyncMock(return_value=SimpleNamespace(stop_confirmation="confirmed"))
+    service.agent_executor.runtime.execute = AsyncMock(return_value=NativeAgentResult(
+        status="succeeded", reason="completed", content=b"", stop_confirmation="confirmed", usage=_usage(None),
+    ))
     await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot,
                                           "generation": snapshot["generation"]}, asyncio.Event())
     job = service.agent_executor.runtime.execute.await_args.args[0]
@@ -398,7 +400,9 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
 
     async def run_provider(job, cancel, execute_tool, **kwargs):
         await execute_tool(("echo", "hello"), ".")
-        return SimpleNamespace(stop_confirmation="confirmed")
+        return NativeAgentResult(
+            status="succeeded", reason="completed", content=b"", stop_confirmation="confirmed", usage=_usage(None),
+        )
 
     service.agent_executor.runtime.execute = AsyncMock(side_effect=run_provider)
     await service.agent_executor.execute({"id": "attempt", "principal": "caller", "snapshot": snapshot,

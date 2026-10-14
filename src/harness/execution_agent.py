@@ -28,6 +28,7 @@ from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
+from .execution_resources import pinned_codex_egress_limits
 from .codex_coding_policy import LEGACY_MODE, HOST_MODE, validate_mode, validate_workspace
 from .preset_prompts import stored_preset_prompts
 
@@ -100,6 +101,13 @@ class AgentExecutor:
                       interaction: AgentInteraction | None = None):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
+        try:
+            egress_limits = pinned_codex_egress_limits(snapshot)
+            if egress_limits is not None and (snapshot.get("provider") != "codex"
+                    or snapshot.get("codex_execution_mode") != HOST_MODE):
+                raise ValueError("invalid_codex_egress_limits")
+        except ValueError as exc:
+            raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc
         if snapshot.get("backend") == "legacy":
             return await self._execute_legacy(attempt, cancel, interaction=interaction)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
@@ -318,6 +326,7 @@ class AgentExecutor:
             timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
             deadline_monotonic=deadline_monotonic,
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
+            codex_egress_limits=egress_limits,
             image_inputs=tuple(images),
             client_tool_specs=tuple([*snapshot.get("client_tools", []), *external_specs]),
             approval_bindings=tuple(snapshot.get("approval_bindings", [])),
@@ -351,6 +360,8 @@ class AgentExecutor:
         finally:
             await progress.finish()
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
+        if result.codex_egress_metrics is not None:
+            await self.store.append_event(attempt["id"], "codex_egress_metrics", result.codex_egress_metrics)
         return result
 
     async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event, *,

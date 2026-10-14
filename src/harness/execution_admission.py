@@ -19,7 +19,7 @@ from .execution_resources import (
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
     ResourceBase, RuntimeProfile, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     agent_model_allowed, agent_profile_allowed, default_worker_capabilities, resolve_agent_model, resolve_runtime_profile,
-    content_digest, codex_authentication_binding, codex_profile_authentication,
+    content_digest, codex_authentication_binding, codex_profile_authentication, pinned_codex_egress_limits,
 )
 from .execution_store import ExecutionStore
 from .execution_images import (
@@ -247,6 +247,13 @@ class ExecutionAdmission:
         old = previous["snapshot"]
         if content_digest(old) != request.predecessor_snapshot_digest:
             raise unsafe("snapshot_mismatch")
+        try:
+            old_egress_limits = pinned_codex_egress_limits(old)
+        except ValueError as exc:
+            raise unsafe("snapshot_mismatch") from exc
+        snapshot.pop("codex_egress_limits", None)
+        if old_egress_limits is not None:
+            snapshot["codex_egress_limits"] = old_egress_limits.model_dump(mode="json")
         if "preset_prompt_snapshot" in old:
             try:
                 snapshot["preset_prompt_snapshot"] = stored_preset_prompts(old["preset_prompt_snapshot"]).model_dump(mode="json")
@@ -571,6 +578,8 @@ class ExecutionAdmission:
                 raise ExecutionError("unsupported_capability", "Reviewed Codex rootfs is unavailable", 501) from exc
             runtime.update({"codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
             if host_coding:
+                if profile.codex_egress_limits is not None:
+                    runtime["codex_egress_limits"] = profile.codex_egress_limits.model_dump(mode="json")
                 from .codex_coding_policy import (
                     TOOL_POLICY_DIGEST, EXTERNAL_TOOL_POLICY_DIGEST, EXTERNAL_SANDBOX_POLICY, resolve_codex_sandbox,
                 )

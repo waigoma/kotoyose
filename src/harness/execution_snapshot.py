@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .execution_contract import ContractModel, ResumeManifest, ResumeMode
-from .execution_resources import content_digest
+from .execution_resources import content_digest, CodexEgressLimits, pinned_codex_egress_limits
 from .compression_contract import CompressionPolicy
 from .codex_preferences import CodexModelPreferences
 from .preset_prompts import stored_preset_prompts
@@ -89,12 +89,20 @@ class ResolvedAttemptSnapshot(ContractModel):
     memory_snapshots: tuple[ResolvedMemorySnapshot, ...] = ()
     compression_policy: CompressionPolicy | None = None
     codex_preferences: CodexModelPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
+    codex_egress_limits: CodexEgressLimits | None = Field(default=None, exclude_if=lambda value: value is None)
     preset_prompt_digest: str | None = Field(default=None, pattern=_DIGEST, exclude_if=lambda value: value is None)
     snapshot_digest: str | None = Field(default=None, pattern=_DIGEST)
     runtime_billing: ResolvedRuntimeBilling | None = Field(default=None, exclude_if=lambda value: value is None)
     resume_manifest: ResumeManifest | None = None
     resume_manifest_digest: str | None = Field(default=None, pattern=_DIGEST)
     resume_mode: ResumeMode | None = None
+
+    @field_validator("codex_egress_limits", mode="before")
+    @classmethod
+    def explicit_egress_limits(cls, value):
+        if value is None:
+            raise ValueError("An explicit Codex egress pin cannot be null")
+        return value
 
 
 def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
@@ -169,6 +177,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         memory_snapshots=memory_snapshots,
         compression_policy=snapshot.get('compression_policy'),
         codex_preferences=snapshot.get('codex_preferences'),
+        **({"codex_egress_limits": pinned_codex_egress_limits(snapshot)} if "codex_egress_limits" in snapshot else {}),
         preset_prompt_digest=(stored_preset_prompts(snapshot["preset_prompt_snapshot"]).digest
                               if "preset_prompt_snapshot" in snapshot else None),
         snapshot_digest=content_digest(snapshot),

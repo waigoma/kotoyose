@@ -377,6 +377,34 @@ class CallerPolicy(ContractModel):
         return data
 
 
+_EgressPositiveInt = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
+
+
+class CodexEgressLimits(ContractModel):
+    """One administrator-owned, admission-pinned broker limit set; never tool authority."""
+
+    model_config = {"extra": "forbid", "frozen": True, "revalidate_instances": "always"}
+    version: Literal[1]
+    total_bytes: _EgressPositiveInt | Literal["disabled"]
+    total_connections: _EgressPositiveInt | Literal["disabled"]
+    request_bytes: _EgressPositiveInt
+    response_bytes: _EgressPositiveInt
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def exact_version(cls, value):
+        if type(value) is not int or value != 1:
+            raise ValueError("Unsupported Codex egress limits version")
+        return value
+
+
+def pinned_codex_egress_limits(snapshot: dict) -> CodexEgressLimits | None:
+    """Only absence means the old contract. Never fill a stored pin from today's profile."""
+    if "codex_egress_limits" not in snapshot:
+        return None
+    return CodexEgressLimits.model_validate(snapshot["codex_egress_limits"])
+
+
 class NativeRuntimeProfile(ContractModel):
     """隔離 adapter が解釈する固定 profile。Caller domain は内容を解釈しない。"""
 
@@ -395,10 +423,21 @@ class NativeRuntimeProfile(ContractModel):
     credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"] = "CLAUDE_CODE_OAUTH_TOKEN"
     codex_auth_file: Path | None = None
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    codex_egress_limits: CodexEgressLimits | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("codex_egress_limits", mode="before")
+    @classmethod
+    def explicit_egress_limits(cls, value):
+        if value is None:
+            raise ValueError("Omit Codex egress limits for the legacy contract; null is invalid")
+        return value
 
     @model_validator(mode="after")
     def fixed_configuration(self) -> NativeRuntimeProfile:
         """自動選択 alias と曖昧な credential source を拒否する。"""
+        if self.codex_egress_limits is not None and (
+                self.provider != "codex" or self.codex_execution_mode != "host_native_coding_v1"):
+            raise ValueError("Codex egress limits require the coding runtime")
         if self.model in {"opus", "sonnet", "haiku", "best", "inherit"}:
             raise ValueError("Native runtime requires an explicit model identifier")
         if self.base_url is not None:

@@ -1,7 +1,7 @@
 """Resume の停止証拠と互換性を照合する。fresh Handoff の選択は Caller に委ねる。"""
 
 from .execution_contract import ResumeManifest, ResumeReason, ResumeRequest
-from .execution_resources import ExecutionError, content_digest
+from .execution_resources import ExecutionError, content_digest, pinned_codex_egress_limits
 from .runtime.resume import ResumeSupport
 
 
@@ -46,6 +46,14 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
                           request: ResumeRequest, snapshot: dict, support: ResumeSupport) -> ResumeManifest:
     """解決済み設定と停止証拠だけから mode と manifest を作り、Caller の申告を信用しない。"""
     old = previous["snapshot"]
+    try:
+        pinned_codex_egress_limits(old)
+    except ValueError as exc:
+        raise unsafe("snapshot_mismatch") from exc
+    try:
+        pinned_codex_egress_limits(snapshot)
+    except ValueError as exc:
+        raise unsafe("runtime_mismatch") from exc
     execution = request.execution
     if old.get("kind") != "agent" or execution.kind != "agent":
         raise unsafe("execution_kind_unsupported")
@@ -72,7 +80,7 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
             "codex_rootfs", "codex_rootfs_digest", "codex_preferences",
             "codex_execution_mode", "codex_tool_policy_digest",
             "execution_environment", "codex_sandbox_policy", "codex_protected_workspace",
-            "preset_prompt_snapshot",
+            "preset_prompt_snapshot", "codex_egress_limits",
             "codex_auth_file", "codex_auth_identity",
         )), "runtime_mismatch"),
     )
