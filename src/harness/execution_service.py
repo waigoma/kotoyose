@@ -186,7 +186,10 @@ class ExecutionService:
                         from .provider_jail import _trusted_binary
                         from .codex_rootfs import validate_rootfs
                         _trusted_binary(str(resolved.cli_binary))
-                        validate_rootfs(resolved.codex_rootfs, resolved.codex_rootfs_digest)
+                        validate_rootfs(
+                            resolved.codex_rootfs, resolved.codex_rootfs_digest,
+                            coding=resolved.codex_execution_mode == "host_native_coding_v1",
+                        )
                     else:
                         build_jail_command(resolved.cli_binary, [])
             except ValueError as exc:
