@@ -12,6 +12,10 @@ EnvironmentFile=__REPO_ROOT__/.env
 # 開発ツールを見つけられなくなるため、install.sh が実体を探して組み立てた PATH を
 # ここへ埋める。決め打ちにすると導入方法が違う環境で黙って壊れる
 Environment=PATH=__SERVICE_PATH__
+# system service は login session の user bus 環境を継承しない。
+# User= と同じ UID の既存 user manager に接続する。bus 自体は作成しない。
+Environment=XDG_RUNTIME_DIR=/run/user/__DEPLOY_UID__
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/__DEPLOY_UID__/bus
 ExecStart=__REPO_ROOT__/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
 Restart=on-failure
 RestartSec=5

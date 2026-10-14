@@ -10,12 +10,12 @@
 # 初回以降のデプロイに sudo は要らない (scripts/deploy.sh を使うこと)。
 #
 # infra/ 配下の *.in ファイルはテンプレート。__DEPLOY_USER__ / __DEPLOY_HOME__ /
-# __REPO_ROOT__ / __SERVICE_PATH__ をこのスクリプトが実値に置換してから
+# __DEPLOY_UID__ / __REPO_ROOT__ / __SERVICE_PATH__ を実値に置換してから
 # /etc/ へ配置する。
 # 置換漏れがあれば配置前に検知して中断する (下記 guard_rendered を参照)。
 #
 # 副作用を伴う工程は main() に閉じてあり、source しても走らない。
-# scripts/tests/install.test.sh が compose_service_path() だけを取り出して検証する。
+# scripts/tests/install.test.sh が UID / PATH / unit のレンダリングを検証する。
 
 set -euo pipefail
 
@@ -30,6 +30,21 @@ SYSTEM_BIN_DIRS=(/usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /bin /snap/bi
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "$1 が見つかりません。" >&2; exit 2; }
+}
+
+# User= と同じユーザーの既存 user bus を指す。呼び出し元の XDG/DBUS は使わない。
+# 数値だけに限定し、unit のパスへ未検証の値を埋め込まない。
+resolve_deploy_uid() {
+  local uid
+  uid="$(id -u "$DEPLOY_USER")" || {
+    echo "deploy ユーザーの UID を取得できません。" >&2
+    return 2
+  }
+  if [[ ! "$uid" =~ ^[0-9]+$ ]]; then
+    echo "deploy ユーザーの UID が数値ではありません。" >&2
+    return 2
+  fi
+  printf '%s' "$uid"
 }
 
 # 引数のコマンドが置かれているディレクトリを絶対パスで返す。
@@ -86,6 +101,7 @@ render() {
   RENDERED_FILES+=("$dest")
   sed -e "s|__DEPLOY_USER__|${DEPLOY_USER}|g" \
       -e "s|__DEPLOY_HOME__|${DEPLOY_HOME}|g" \
+      -e "s|__DEPLOY_UID__|${DEPLOY_UID}|g" \
       -e "s|__REPO_ROOT__|${REPO_ROOT}|g" \
       -e "s|__SERVICE_PATH__|${SERVICE_PATH}|g" \
       "$src" > "$dest"
@@ -128,6 +144,9 @@ main() {
   require_cmd systemctl
   require_cmd sudo
   require_cmd curl
+
+  # 名前から解決し、サービスと同じ UID の既存 user manager だけを使う。
+  DEPLOY_UID="$(resolve_deploy_uid)"
 
   # unit は systemd から起動されるためログインシェルの PATH を引き継がない。
   # ツールの在処を決め打ちにすると環境ごとに黙って壊れるため、実体を探して埋め込む。
@@ -187,7 +206,7 @@ main() {
   exit 1
 }
 
-# source されたときは main を走らせない (テストが compose_service_path だけを使うため)
+# source されたときは main を走らせない (テストが純粋な helper だけを使うため)
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   main "$@"
 fi

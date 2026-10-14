@@ -2,7 +2,7 @@
 #
 # scripts/tests/install.test.sh
 #
-# install.sh の PATH 組み立てロジック compose_service_path() の単体テスト。
+# install.sh の UID / PATH / service unit レンダリングの単体テスト。
 # install.sh を source して関数だけを取り出すため、sudo も systemd も要らない。
 
 set -uo pipefail
@@ -66,6 +66,59 @@ assert_eq "候補もシステム標準も 1 つずつなら区切り文字は付
 
 assert_eq "bin_dir_of はコマンドが置かれた場所を返す" \
   "$TMP/user1" "$(bin_dir_of "$TMP/user1/pnpm")"
+
+# OS 操作をせず User= の名前を UID に解決する。呼び出し元の UID は使わない。
+DEPLOY_USER="fixture-service"
+ID_TEST_UID="24017"
+ID_TEST_STATUS=0
+id() {
+  [[ "$#" -eq 2 && "$1" == "-u" && "$2" == "fixture-service" ]] || return 3
+  [[ "$ID_TEST_STATUS" -eq 0 ]] || return "$ID_TEST_STATUS"
+  printf '%s\n' "$ID_TEST_UID"
+}
+assert_eq "UID はサービスの DEPLOY_USER から解決する" "24017" "$(resolve_deploy_uid)"
+
+for invalid_uid in "" "-1" "1000/path" '$(id)' $'1000\n2000'; do
+  ID_TEST_UID="$invalid_uid"
+  resolve_deploy_uid >/dev/null 2>&1
+  assert_eq "数値でない UID を拒否する [$invalid_uid]" "2" "$?"
+done
+ID_TEST_STATUS=1
+resolve_deploy_uid >/dev/null 2>&1
+assert_eq "存在しないユーザーを拒否する" "2" "$?"
+ID_TEST_STATUS=0
+
+# render の一時ファイルもテスト用ディレクトリで完結する。
+export TMPDIR="$TMP"
+export XDG_RUNTIME_DIR="/run/user/99999"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/99999/bus"
+RENDERED_FILES=()
+DEPLOY_HOME="/home/fixture-service"
+REPO_ROOT="/srv/ahs-fixture"
+SERVICE_PATH="/usr/bin:/bin"
+for ID_TEST_UID in 1000 24017; do
+  DEPLOY_UID="$(resolve_deploy_uid)"
+  rendered="$(render "$SCRIPT_DIR/../../infra/systemd/harness.service.in")"
+  assert_eq "User= は UID 解決元と一致する" "User=fixture-service" \
+    "$(grep '^User=' "$rendered")"
+  assert_eq "XDG は同じサービス UID の runtime dir を指す [$DEPLOY_UID]" \
+    "Environment=XDG_RUNTIME_DIR=/run/user/$DEPLOY_UID" \
+    "$(grep '^Environment=XDG_RUNTIME_DIR=' "$rendered")"
+  assert_eq "DBUS は同じサービス UID の既存 bus を指す [$DEPLOY_UID]" \
+    "Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$DEPLOY_UID/bus" \
+    "$(grep '^Environment=DBUS_SESSION_BUS_ADDRESS=' "$rendered")"
+  assert_eq "呼び出し元の別 UID 環境を継承しない" "" "$(grep '99999' "$rendered")"
+  assert_eq "既存の PATH 設定を維持する" "Environment=PATH=/usr/bin:/bin" \
+    "$(grep '^Environment=PATH=' "$rendered")"
+  assert_eq "既存の EnvironmentFile 設定を維持する" "EnvironmentFile=/srv/ahs-fixture/.env" \
+    "$(grep '^EnvironmentFile=' "$rendered")"
+  (guard_rendered "$rendered" "fixture harness.service") >/dev/null 2>&1
+  assert_eq "unit の全トークンを置換する" "0" "$?"
+done
+sed 's|/run/user/24017|/run/user/__DEPLOY_UID__|g' "$rendered" > "$TMP/unrendered.service"
+(guard_rendered "$TMP/unrendered.service" "unrendered fixture") >/dev/null 2>&1
+assert_eq "UID の未置換トークンも配置前に拒否する" "2" "$?"
+unset -f id
 
 if [[ "$failures" -eq 0 ]]; then
   echo "all tests passed"
