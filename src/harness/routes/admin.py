@@ -87,6 +87,8 @@ def _config_to_dict() -> dict[str, Any]:
     def preset_dict(preset) -> dict[str, Any]:
         return {
             "execution": preset.execution,
+            **({"execution_environment": preset.execution_environment}
+               if preset.execution_environment is not None else {}),
             "native": preset.native.model_dump(mode="json") if preset.native is not None else None,
             "provider": preset.provider,
             "model": preset.model,
