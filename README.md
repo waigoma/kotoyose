@@ -46,7 +46,7 @@ Native への自動 fallback はありません。
 Claude agent は固定した runtime profile と provider credential を使い、CLI の builtin tools、ambient settings、plugin、任意の MCP、skill、autonomous subagent を有効にしません。
 SDK MCP の `builtin:sandbox-exec@1` と、Caller が固定した [Native client tools / Approval](docs/features/agent-platform-v2-client-tools.md) を個別に許可できます。
 Agent の image input は同じ Caller が所有し Grant に含めた immutable ArtifactRef に限り、PNG、JPEG、GIF、WEBP の実 signature、digest、provenance を検証します。
-image は 1 枚 20 MiB、合計 20 MiB、最大 5 枚までです。
+image は 1 枚 20 MiB、合計 20 MiB、最大 10 枚までです。
 
 `ArtifactCaptureSpec` による workspace 相対 artifact は confirmed stop 後だけ収集します。
 bytes の保存と照合後に、media type、digest、manifest を terminal transaction に保存します。

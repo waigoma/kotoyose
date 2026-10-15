@@ -383,7 +383,7 @@ async def test_image_input_enforces_count_and_total_size_bound_before_sdk(tmp_pa
     image = NativeImageInput("artifact:attempt:image:" + digest, digest, "image/png", content)
     with patch("harness.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
-            _job(tmp_path, image_inputs=(image,) * 6), asyncio.Event(), _successful_tool,
+            _job(tmp_path, image_inputs=(image,) * 11), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
         )
     assert result.status == "failed"

@@ -11,7 +11,8 @@ from .execution_resources import ExecutionError
 
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_IMAGE_COUNT = 5
+# Local finite admission/transport contract, not a provider/model maximum.
+MAX_IMAGE_COUNT = 10
 MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 IMAGE_ARTIFACT_REF_PATTERN = re.compile(r"^artifact:[^:]+:.+:[0-9a-f]{64}$")

@@ -73,7 +73,7 @@ def test_direct_adapter_image_validation_is_closed(changed):
     elif changed == "mime": images = (replace(item, media_type="image/jpeg"),)
     elif changed == "magic": images = (image(b"not an image"),)
     elif changed == "ref": images = (replace(item, artifact_ref="artifact:fixture:image:" + "0" * 64),)
-    elif changed == "count": images = (item,) * 6
+    elif changed == "count": images = (item,) * 11
     elif changed == "size": images = (image(b"\x89PNG\r\n\x1a\n" + b"x" * MAX_IMAGE_TOTAL_BYTES),)
     elif changed == "aggregate": images = (image(b"\x89PNG\r\n\x1a\n" + b"x" * (MAX_IMAGE_TOTAL_BYTES // 2)),) * 2
     elif changed == "type": images = [item]
@@ -82,7 +82,7 @@ def test_direct_adapter_image_validation_is_closed(changed):
 
 
 def test_exact_upper_byte_and_count_bounds_and_text_catalog():
-    assert len(image_data_uris((image(),) * 5)) == 5
+    assert len(image_data_uris((image(),) * 10)) == 10
     assert len(image_data_uris((image(b"\x89PNG\r\n\x1a\n" + b"x" * (MAX_IMAGE_TOTAL_BYTES - 8)),))) == 1
     text = model_catalog("gpt-6-luna")["models"][0]
     visual = model_catalog("gpt-6-luna", images=True)["models"][0]
@@ -480,8 +480,8 @@ async def test_broker_shutdown_requires_server_and_handler_convergence(waiter):
 
 
 @pytest.mark.skipif(not BINARY, reason="Explicit reviewed CLI and fake API required")
-async def test_actual_cli_images_json_review_contract_and_count_five(provider, tmp_path, monkeypatch):
-    images = (image(png()),) * 5
+async def test_actual_cli_images_json_review_contract_and_count_ten(provider, tmp_path, monkeypatch):
+    images = (image(png()),) * 10
     expected = {"passed": True, "summary": "fixture transport only", "checks": []}
     async with fake_api(monkeypatch, tool=False, answer=json.dumps(expected)) as calls:
         result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=Path(BINARY), image_inputs=images,

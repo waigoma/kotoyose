@@ -352,7 +352,7 @@ async def test_chat_image_upload_uses_native_artifact_ownership_and_order(native
 @pytest.mark.parametrize("parts", [
     [image_part(b"not-a-PNG")],
     [image_part(detail="low")],
-    [image_part()] * 6,
+    [image_part()] * 11,
     [image_part(PNG + b"x" * (11 * 1024 * 1024))] * 2,
     [{**image_part(), "unknown_native_option": True}],
 ])

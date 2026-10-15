@@ -231,7 +231,7 @@ async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_p
     elif change == "mime":
         await store.pool.execute("UPDATE harness.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
     elif change == "size": attempt["snapshot"]["inputs"][0]["size"] += 1
-    elif change == "count": attempt["snapshot"]["inputs"] *= 6
+    elif change == "count": attempt["snapshot"]["inputs"] *= 11
     elif change == "total":
         from harness import execution_agent
         monkeypatch.setattr(execution_agent, "MAX_IMAGE_TOTAL_BYTES", 1)
