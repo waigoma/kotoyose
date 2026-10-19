@@ -33,6 +33,7 @@ from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
 from .runtime.resume import ResumeSupport
+from .native_codex_diagnostics import NativeCodexProviderError
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
@@ -155,7 +156,7 @@ class _Protocol:
             message = await self.read()
             if message.get("id") == request_id and "method" not in message:
                 if "error" in message or not isinstance(message.get("result"), dict):
-                    raise ValueError("provider_error")
+                    raise NativeCodexProviderError("rpc_response", message.get("error"))
                 return message["result"]
             if len(self.pending) >= _MAX_PENDING:
                 raise ValueError("output_limit_exceeded")
@@ -207,6 +208,7 @@ class NativeCodexWorker:
         egress_confirmation = "confirmed"
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
+        diagnostic = None
         try:
             coding = validate_mode(job.codex_execution_mode)
             limits = (CodexEgressLimits.model_validate(job.codex_egress_limits)
@@ -381,6 +383,8 @@ class NativeCodexWorker:
                 "builtin_tool_failed", "soft_timeout", "provider_scope_unavailable",
                 "sandbox_policy_mismatch",
             } else "provider_error")
+            if reason == "provider_error":
+                diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
         finally:
             # Coding effects belong to the provider tree. Start hard cleanup now,
             # before waiting on cooperative Python tasks; grace is not more work time.
@@ -446,6 +450,8 @@ class NativeCodexWorker:
                 status, reason = "failed", "output_limit_exceeded"
             if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
                 status, reason = "failed", egress.failure_reason
+                if reason == "provider_error":
+                    diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status)
             elif status == "succeeded" and job.image_inputs and (egress.image_requests_completed == 0
                     or egress.image_requests_completed != egress.connections):
                 # 接続開始は最初の await 前に記録される。cleanup の取消も未完要求を消せない。
@@ -459,6 +465,10 @@ class NativeCodexWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and confirmation != "confirmed":
             status, reason = "worker_lost", "worker_lost"
+        if reason == "provider_error" and diagnostic is not None:
+            # 診断の観測先が壊れても、既に得た終端結果や停止証拠を変更しない。
+            with contextlib.suppress(Exception):
+                self._emit(job, diagnostic.as_event())
         return NativeAgentResult(status, reason, content, confirmation, usage,
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
@@ -542,7 +552,7 @@ class NativeCodexWorker:
         })
         if (thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native"
                 or job.reasoning_effort is not None and thread.get("reasoningEffort") != job.reasoning_effort):
-            raise ValueError("provider_error")
+            raise NativeCodexProviderError("thread_start")
         if coding and (job.codex_sandbox is not None or external):
             validate_thread_sandbox(thread, sandbox)
         thread_id = thread["thread"]["id"]
@@ -696,7 +706,8 @@ class NativeCodexWorker:
                     if soft.interrupt_claimed and params.get("turn", {}).get("status") == "interrupted":
                         raise ValueError("soft_timeout")
                     if params.get("turn", {}).get("status") != "completed":
-                        raise ValueError("provider_error")
+                        turn = params.get("turn", {})
+                        raise NativeCodexProviderError("turn_completed", turn.get("error"), turn_status=turn.get("status"))
                     final, _ = response_body.final_response()
                     if not final:
                         raise ValueError("missing_completion")
@@ -709,7 +720,7 @@ class NativeCodexWorker:
                             raise ValueError("invalid_json_output")
                     return text
                 elif method == "error" and not params.get("willRetry", False):
-                    raise ValueError("provider_error")
+                    raise NativeCodexProviderError("error_notification", params.get("error"))
 
         finally:
             if read_task is not None:

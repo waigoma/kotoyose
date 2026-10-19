@@ -142,6 +142,7 @@ class CodexEgress:
         self.auth_file = auth_file
         self.auth_identity = auth_identity
         self.failure_reason = None
+        self.failure_http_status = None
         self.failure_event = asyncio.Event()
         self.secrets = {credential.encode()}
         self.authorize = authorize
@@ -261,6 +262,9 @@ class CodexEgress:
             elif isinstance(event, h11.Response):
                 status = event.status_code
                 if status != 200:
+                    # 最初の失敗に対応する数値だけを保持し、本文や headers は診断に渡さない。
+                    if self.failure_reason is None:
+                        self.failure_http_status = status
                     raise ValueError({401: "authentication_failed", 403: "subscription_denied",
                                       429: "subscription_limit_reached"}.get(status, "provider_error"))
             elif isinstance(event, h11.Data):
