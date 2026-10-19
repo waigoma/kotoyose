@@ -169,8 +169,8 @@ class CodexTurnError(RuntimeTurnError):
         # Provider messages can repeat arbitrary prompts, URLs and credentials.
         # Regex redaction is not sufficient: public errors contain only typed,
         # allowlisted classification, never message/additionalDetails contents.
-        code = code if code in _CODEX_ERROR_CODES else None
-        status = status if status in _CODEX_ERROR_STATUSES else None
+        code = code if isinstance(code, str) and code in _CODEX_ERROR_CODES else None
+        status = status if isinstance(status, str) and status in _CODEX_ERROR_STATUSES else None
         http_status_code = http_status_code if type(http_status_code) is int and 100 <= http_status_code <= 599 else None
         will_retry = will_retry if type(will_retry) is bool else None
         message = "codex turn が完了通知なしに終了しました" if status == "missing_completion" else "codex provider turn failed"
@@ -202,8 +202,12 @@ class CodexTurnError(RuntimeTurnError):
 
     @classmethod
     def from_turn_error(cls, error: Any, *, status: str | None = None, will_retry: bool | None = None) -> CodexTurnError:
-        info = getattr(error, "codex_error_info", None)
-        info = info.model_dump(mode="json", by_alias=True) if info is not None else None
+        """SDK model または native JSON の既知分類だけを読み、本文を保持しない。"""
+        if isinstance(error, dict):
+            info = error.get("codexErrorInfo")
+        else:
+            info = getattr(error, "codex_error_info", None)
+            info = info.model_dump(mode="json", by_alias=True) if info is not None else None
         code: str | None = None
         http_status_code: int | None = None
         if isinstance(info, str):
