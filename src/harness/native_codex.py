@@ -33,7 +33,7 @@ from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
 from .runtime.resume import ResumeSupport
-from .native_codex_diagnostics import NativeCodexProviderError
+from .native_codex_diagnostics import NativeCodexLimitError, NativeCodexProviderError
 
 
 _TOOL_REF = "builtin:sandbox-exec@1"
@@ -77,6 +77,12 @@ _CONFIG = {
 }
 
 
+async def _discard_stream(reader) -> None:
+    # 終端処理では本文を保持せず pipe を空け、Process.wait の EOF 待ちを詰まらせない。
+    while await reader.read(4096):
+        pass
+
+
 class _Protocol:
     def __init__(self, process, limit: int, image_uris: tuple[str, ...] = (), prompt: str = ""):
         self.process = process
@@ -84,7 +90,10 @@ class _Protocol:
         self.bytes = 0
         self.sequence = 0
         self.pending = deque()
+        self.pending_bytes = 0
+        self.frame_bytes = 0
         self.image_uris = image_uris
+        self.line_limit = limit + sum(len(uri.encode("ascii")) for uri in image_uris)
         self.prompt = prompt
         self.thread_id = None
         self.turn_id = None
@@ -129,23 +138,27 @@ class _Protocol:
         item["content"] = [text, *({"type": "image"} for _ in self.image_uris)]
         return sum(len(uri.encode("ascii")) for uri in self.image_uris)
 
-    def consume(self, count: int) -> None:
-        self.bytes += count
-        if self.bytes > self.limit:
-            raise ValueError("output_limit_exceeded")
-
     async def send(self, message: dict) -> None:
         self.process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode())
         await self.process.stdin.drain()
 
     async def read(self) -> dict:
-        raw = await self.process.stdout.readline()
-        if not raw:
-            raise ValueError("missing_completion")
+        try:
+            raw = await self.process.stdout.readuntil(b"\n")
+        except asyncio.LimitOverrunError as exc:
+            # readline は量を持たない ValueError に変換するため、元の有限境界で分類する。
+            raise NativeCodexLimitError("protocol_line_bytes", exc.consumed, self.line_limit) from None
+        except asyncio.IncompleteReadError as exc:
+            raise ValueError("invalid_protocol" if exc.partial else "missing_completion") from None
         value = parse_json(raw)
         if not isinstance(value, dict):
             raise ValueError("invalid_protocol")
-        self.consume(len(raw) - self._image_echo_bytes(value))
+        size = len(raw) - self._image_echo_bytes(value)
+        if size > self.limit:
+            raise NativeCodexLimitError("protocol_frame_bytes", size, self.limit)
+        # 累積値は観測用だけ。処理済み frame は保持せず、保存予算による通信打切りに使わない。
+        self.bytes += size
+        self.frame_bytes = size
         return value
 
     async def request(self, method: str, params: dict) -> dict:
@@ -159,15 +172,24 @@ class _Protocol:
                     raise NativeCodexProviderError("rpc_response", message.get("error"))
                 return message["result"]
             if len(self.pending) >= _MAX_PENDING:
-                raise ValueError("output_limit_exceeded")
-            self.pending.append(message)
+                raise NativeCodexLimitError("rpc_pending_count", len(self.pending) + 1, _MAX_PENDING)
+            held = self.pending_bytes + self.frame_bytes
+            if held > self.limit:
+                raise NativeCodexLimitError("rpc_pending_bytes", held, self.limit)
+            self.pending.append((self.frame_bytes, message))
+            self.pending_bytes = held
 
     async def next(self) -> dict:
-        return self.pending.popleft() if self.pending else await self.read()
+        if not self.pending:
+            return await self.read()
+        self.frame_bytes, message = self.pending.popleft()
+        self.pending_bytes -= self.frame_bytes
+        return message
 
     async def drain_stderr(self) -> None:
         while data := await self.process.stderr.read(4096):
-            self.consume(len(data))
+            # stderr は保存しない。排出を続け、pipe の逆流や累積保存量で停止させない。
+            self.bytes += len(data)
 
 
 class NativeCodexWorker:
@@ -385,6 +407,8 @@ class NativeCodexWorker:
             } else "provider_error")
             if reason == "provider_error":
                 diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
+            elif reason == "output_limit_exceeded":
+                diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
         finally:
             # Coding effects belong to the provider tree. Start hard cleanup now,
             # before waiting on cooperative Python tasks; grace is not more work time.
@@ -425,10 +449,17 @@ class NativeCodexWorker:
                 if process.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
                         process.kill()
+                drains = [asyncio.create_task(_discard_stream(reader)) for reader, owner in (
+                    (process.stdout, operation), (process.stderr, stderr),
+                ) if reader is not None and owner not in pending]
                 try:
                     await asyncio.wait_for(process.wait(), timeout=max(0.1, job.grace_seconds))
                 except TimeoutError:
                     confirmation = "unconfirmed"
+                finally:
+                    for drain in drains:
+                        drain.cancel()
+                    await asyncio.gather(*drains, return_exceptions=True)
             if scope_stop is not None:
                 try:
                     if await scope_stop != "confirmed":
@@ -446,6 +477,7 @@ class NativeCodexWorker:
         if egress is not None:
             content = egress.redact(content)
             if len(content) > job.output_limit_bytes:
+                diagnostic = NativeCodexLimitError("redacted_output_bytes", len(content), job.output_limit_bytes)
                 content = content[:job.output_limit_bytes]
                 status, reason = "failed", "output_limit_exceeded"
             if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
@@ -465,7 +497,7 @@ class NativeCodexWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and confirmation != "confirmed":
             status, reason = "worker_lost", "worker_lost"
-        if reason == "provider_error" and diagnostic is not None:
+        if reason in {"provider_error", "output_limit_exceeded"} and diagnostic is not None:
             # 診断の観測先が壊れても、既に得た終端結果や停止証拠を変更しない。
             with contextlib.suppress(Exception):
                 self._emit(job, diagnostic.as_event())
@@ -509,6 +541,7 @@ class NativeCodexWorker:
         # The empty RPC response only acknowledges queuing. Use the same reader
         # and wait for the actual applied-settings notification before any turn.
         deferred = []
+        deferred_bytes = 0
         for _ in range(_MAX_PENDING):
             message = await rpc.next()
             if message.get("method") == "thread/settings/updated":
@@ -519,13 +552,19 @@ class NativeCodexWorker:
                         or settings.get("approvalPolicy") != "never" or settings.get("sandboxPolicy") != policy):
                     raise ValueError("sandbox_policy_mismatch")
                 rpc.pending.extendleft(reversed(deferred))
+                rpc.pending_bytes += deferred_bytes
                 return
             if ("id" in message or not isinstance(message.get("method"), str)
                     or message["method"].startswith(("turn/", "item/"))
                     or message.get("method") == "error"):
                 raise ValueError("invalid_protocol")
-            deferred.append(message)
-        raise ValueError("output_limit_exceeded")
+            # 待機中データだけを制限し、処理済み通信量とは結びつけない。
+            held = deferred_bytes + rpc.pending_bytes + rpc.frame_bytes
+            if held > rpc.limit:
+                raise NativeCodexLimitError("settings_pending_bytes", held, rpc.limit)
+            deferred.append((rpc.frame_bytes, message))
+            deferred_bytes += rpc.frame_bytes
+        raise NativeCodexLimitError("settings_pending_count", len(deferred), _MAX_PENDING)
 
     async def _run(self, rpc, job, cancel, execute_tool, usage, messages, config) -> bytes:
         await rpc.request("initialize", {"clientInfo": {"name": "ahs-native-codex", "version": "1"},
@@ -645,7 +684,7 @@ class NativeCodexWorker:
                                                "stderr": result.stderr.decode("utf-8", errors="replace")})
                             tool_bytes += len(text.encode())
                             if tool_bytes > job.output_limit_bytes:
-                                raise ValueError("output_limit_exceeded")
+                                raise NativeCodexLimitError("tool_result_bytes", tool_bytes, job.output_limit_bytes)
                             response = {"contentItems": [{"type": "inputText", "text": text}],
                                         "success": result.status == "succeeded"}
                             self._emit(job, RuntimeEvent(kind="tool_result", tool_name="sandbox_exec", summary=result.status))
@@ -677,8 +716,9 @@ class NativeCodexWorker:
                                 raise ValueError("invalid_protocol")
                             response_body.add_item(AgentMessageThreadItem.model_validate(item), completed=True)
                             messages[item["id"]] = value
-                            if sum(len(text.encode()) for text in messages.values()) + tool_bytes > job.output_limit_bytes:
-                                raise ValueError("output_limit_exceeded")
+                            retained = sum(len(text.encode()) for text in messages.values()) + tool_bytes
+                            if retained > job.output_limit_bytes:
+                                raise NativeCodexLimitError("agent_message_bytes", retained, job.output_limit_bytes)
                     elif coding and item.get("type") in {"commandExecution", "fileChange"}:
                         item_id = item.get("id")
                         if not isinstance(item_id, str) or not item_id:
@@ -713,7 +753,7 @@ class NativeCodexWorker:
                         raise ValueError("missing_completion")
                     text = (final.replace(job.credential_value, "[redacted]") if job.credential_value else final).encode()
                     if len(text) + tool_bytes > job.output_limit_bytes:
-                        raise ValueError("output_limit_exceeded")
+                        raise NativeCodexLimitError("final_response_bytes", len(text) + tool_bytes, job.output_limit_bytes)
                     if job.output_contract == "json":
                         text = _extract_json_object(text)
                         if text is None:
