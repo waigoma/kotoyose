@@ -116,7 +116,7 @@ async def test_images_reach_renderer_and_codex_wire_in_exact_order(tmp_path, mon
     ]
     writes = []
     process = SimpleNamespace(stdin=SimpleNamespace(write=writes.append, drain=AsyncMock()),
-        stdout=SimpleNamespace(readline=AsyncMock(side_effect=[(json.dumps(item) + "\n").encode() for item in responses])))
+        stdout=SimpleNamespace(readuntil=AsyncMock(side_effect=[(json.dumps(item) + "\n").encode() for item in responses])))
     rpc = _Protocol(process, 65536, uris, prompt)
     job = _job(tmp_path, model="fixture-model", instructions=instructions, prompt=prompt,
         output_contract="json", image_inputs=tuple(rendered), max_turns=1)

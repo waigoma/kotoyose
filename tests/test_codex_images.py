@@ -136,7 +136,7 @@ def echo(uris, method="item/started"):
 async def test_only_two_exact_image_echoes_are_input_and_are_removed_from_queue():
     uris = image_data_uris((image(png(large=True)),))
     reader = AsyncMock()
-    reader.readline.side_effect = [(json.dumps(echo(uris, method)) + "\n").encode()
+    reader.readuntil.side_effect = [(json.dumps(echo(uris, method)) + "\n").encode()
         for method in ("item/started", "item/completed", "item/completed")]
     rpc = _Protocol(SimpleNamespace(stdout=reader), 2048, uris, "prompt")
     rpc.thread_id = "thread"
@@ -150,7 +150,7 @@ async def test_only_two_exact_image_echoes_are_input_and_are_removed_from_queue(
 
 
 @pytest.mark.parametrize("change", ["thread", "turn", "unknown", "id", "client", "role", "drop", "replace",
-    "timestamp", "detail", "text", "assistant", "tool", "stderr"])
+    "timestamp", "detail", "text", "assistant", "tool"])
 async def test_echo_cannot_expand_original_output_or_authority(change):
     uris = image_data_uris((image(png(large=True)),))
     value = echo(uris)
@@ -169,12 +169,17 @@ async def test_echo_cannot_expand_original_output_or_authority(change):
     elif change == "detail": item["content"][1]["detail"] = "original"
     elif change == "text": item["content"][0]["text"] += "changed"
     elif change in {"assistant", "tool"}: item["type"] = "agentMessage" if change == "assistant" else "dynamicToolCall"
-    if change == "stderr":
-        rpc.process = SimpleNamespace(stderr=SimpleNamespace(read=AsyncMock(return_value=uris[0].encode())))
-        with pytest.raises(ValueError, match="output_limit_exceeded"): await rpc.drain_stderr()
-    else:
-        rpc.process = SimpleNamespace(stdout=SimpleNamespace(readline=AsyncMock(return_value=(json.dumps(value) + "\n").encode())))
-        with pytest.raises(ValueError): await rpc.read()
+    rpc.process = SimpleNamespace(stdout=SimpleNamespace(readuntil=AsyncMock(return_value=(json.dumps(value) + "\n").encode())))
+    with pytest.raises(ValueError): await rpc.read()
+
+
+async def test_image_text_on_stderr_is_discarded_without_an_input_echo_exception():
+    uri = image_data_uris((image(png(large=True)),))[0]
+    reader = SimpleNamespace(read=AsyncMock(side_effect=[uri.encode(), b""]))
+    rpc = _Protocol(SimpleNamespace(stderr=reader), 1024)
+    await rpc.drain_stderr()
+    assert rpc.bytes == len(uri) > rpc.limit
+    assert not rpc.pending and reader.read.await_count == 2
 
 
 async def send(broker, body):

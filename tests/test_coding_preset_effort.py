@@ -370,7 +370,7 @@ async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(t
         def redact(self, value):
             return value
 
-    process = SimpleNamespace(pid=123456, returncode=0, wait=AsyncMock(return_value=0))
+    process = SimpleNamespace(pid=123456, returncode=0, stdout=None, stderr=None, wait=AsyncMock(return_value=0))
 
     async def spawn(*args, **kwargs):
         captured["catalog"] = json.loads(Path(kwargs["env"]["AHS_NATIVE_CODEX_MODEL_CATALOG"]).read_text())

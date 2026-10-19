@@ -149,6 +149,10 @@ def test_catalog_and_environment_have_only_reviewed_builtin_authority():
 class ScriptedRPC:
     def __init__(self, events):
         self.pending = deque(events)
+        # wire を使わないモデル単体fixture。bytes境界は _Protocol の試験で検証する。
+        self.pending_bytes = 0
+        self.frame_bytes = 0
+        self.limit = 65536
         self.image_uris = ()
         self.turn_id = None
         self.thread_id = None
