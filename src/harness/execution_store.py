@@ -499,6 +499,40 @@ class ExecutionStore:
             "WHERE id=$1 AND kind='provider_process' AND state='prepared'", operation_id, canonical_json(identity),
         )
 
+    async def record_codex_stop(self, operation_id: str, evidence: dict) -> None:
+        """観測中の停止証拠と安全な診断を原子的に保存する。既存の異なる証拠は上書きしない。"""
+        from .codex_stop_evidence import stop_evidence_context, validate_stop_evidence
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT a.*,o.result,o.kind AS operation_kind,w.generation AS workspace_generation,w.writer_attempt "
+                "FROM harness.execution_attempts a JOIN harness.execution_operations o ON o.attempt_id=a.id "
+                "JOIN harness.execution_workspaces w ON w.id=a.workspace_id WHERE o.id=$1 FOR UPDATE OF a,o,w",
+                operation_id,
+            )
+            if row is None:
+                raise ExecutionError("request_conflict", "Provider operation is unavailable", 409)
+            attempt = _decoded(row)
+            if (attempt["operation_kind"] != "provider_process" or attempt["resumed_by"] is not None
+                    or attempt["snapshot"].get("codex_execution_mode") != "host_native_coding_v1"
+                    or attempt["writer_attempt"] != attempt["id"]
+                    or attempt["workspace_generation"] != attempt["generation"]):
+                raise ExecutionError("request_conflict", "Provider stop ownership changed", 409)
+            ownership = dict(attempt["result"] or {})
+            previous = ownership.pop("codex_stop_evidence", None)
+            try:
+                proof = validate_stop_evidence(evidence, stop_evidence_context(attempt), ownership)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ExecutionError("request_conflict", "Provider stop evidence is invalid", 409) from exc
+            if previous is not None:
+                if previous != proof.model_dump():
+                    raise ExecutionError("request_conflict", "Provider stop evidence is immutable", 409)
+                return
+            await conn.execute(
+                "UPDATE harness.execution_operations SET result=$2::jsonb,updated_at=now() WHERE id=$1",
+                operation_id, canonical_json({**ownership, "codex_stop_evidence": proof.model_dump()}),
+            )
+            await self._event(conn, attempt["id"], "codex_stop_diagnostic", proof.diagnostic())
+
     async def resolve_operation(self, operation_id: str, stop: str) -> None:
         """操作の停止確認を記録し、unknown のまま次の tool が始まることを防ぐ。"""
         async with self.pool.acquire() as conn, conn.transaction():

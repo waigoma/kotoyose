@@ -18,6 +18,7 @@ from harness.codex_rootfs import rootfs_digest, validate_rootfs
 from harness.execution_resources import NativeRuntimeProfile
 from harness.native_claude import NativeAgentJob
 from harness.native_codex import NativeCodexWorker
+from harness.process_identity import ProcessIdentity
 from harness.provider_jail import build_jail_command, provider_environment
 
 
@@ -31,7 +32,7 @@ def job(tmp_path, **overrides):
                   output_contract="text", max_turns=8, timeout_seconds=1, grace_seconds=.05, output_limit_bytes=65536,
                   tool_refs=(HOST_TOOL_REF,), codex_execution_mode=HOST_MODE, codex_tool_policy_digest=TOOL_POLICY_DIGEST,
                   workspace=workspace, workspace_device=info.st_dev, workspace_inode=info.st_ino,
-                  generation=7, memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=.5)
+                  record_codex_stop=AsyncMock(), generation=7, memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=.5)
     values.update(overrides)
     return NativeAgentJob(**values)
 
@@ -257,7 +258,8 @@ def lifecycle(tmp_path, monkeypatch):
             return value
     class Scope:
         def __init__(self, *args):
-            self.unit = "owned-fixture-unit"
+            self.unit = "ahs-native-attempt-1-provider-7.scope"
+            self.namespace_init = ProcessIdentity(424243, 2, "fixture", 1000)
             self.worker = SimpleNamespace(_control=AsyncMock(side_effect=self.control))
             instances.append(self)
         async def control(self, *args):
@@ -270,17 +272,20 @@ def lifecycle(tmp_path, monkeypatch):
         async def capture(self, pid):
             events.append(("scope_capture", 0))
         def identity(self):
-            return {"unit": self.unit, "control_group": "/fixture", "device": 1, "inode": 2}
-        async def stop(self, grace):
+            return {"unit": self.unit, "control_group": "/fixture", "device": 1, "inode": 2,
+                    "namespace_init": {"pid": 424243, "start_ticks": 2, "boot_id": "fixture", "uid": 1000}}
+        async def aclose(self):
+            events.append(("scope_close", 0))
+        async def stop_retaining_evidence(self, grace):
             events.append(("scope_stop", grace))
             return "confirmed"
-    async def stop(identity, grace, policy):
+    async def stop(identity, grace, policy, **kwargs):
         events.append(("pid_stop", grace))
         return "confirmed"
     monkeypatch.setattr(native_codex, "CodexEgress", Broker)
     monkeypatch.setattr(native_codex, "CodexProviderScope", Scope)
     monkeypatch.setattr(native_codex, "validate_rootfs", lambda *args, **kwargs: tmp_path)
-    monkeypatch.setattr(native_codex, "capture_process_identity", lambda pid: SimpleNamespace(pid=pid))
+    monkeypatch.setattr(native_codex, "capture_process_identity", lambda pid: ProcessIdentity(pid, 1, "fixture", 1000))
     monkeypatch.setattr(native_codex, "stop_codex_process", stop)
     return SimpleNamespace(events=events, broker=Broker, scopes=instances)
 

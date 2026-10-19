@@ -118,6 +118,8 @@ class NativeAgentJob:
     codex_auth_file: Path | None = None
     codex_auth_identity: str | None = None
     provider_authorize: Callable[[], Awaitable[None]] | None = None
+    # controller 専用。保持中の停止観測を operation 台帳へ保存し、失敗時は確定させない。
+    record_codex_stop: Callable[[dict], Awaitable[None]] | None = None
     reasoning_effort: str | None = None
     deadline_monotonic: float | None = None
     codex_execution_mode: str = "sandbox_exec_v1"

@@ -1,0 +1,122 @@
+"""controller 専用の停止観測を型と所有 identity に固定する。外部入力は証拠にしない。"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .execution_resources import content_digest
+
+
+Stage = Literal["provider", "scope", "tasks", "pipes", "egress"]
+Outcome = Literal["confirmed", "unconfirmed", "exception", "timeout", "pending", "unavailable"]
+STAGES: tuple[Stage, ...] = ("provider", "scope", "tasks", "pipes", "egress")
+
+
+class ObservedProcess(BaseModel):
+    """入力送信前に procfs から採取した process identity の保存形式。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    pid: int = Field(gt=0)
+    start_ticks: int = Field(ge=0)
+    boot_id: str = Field(min_length=1, max_length=128)
+    uid: int = Field(ge=0)
+
+
+class ObservedScope(BaseModel):
+    """保持 FD の inode と、同じ scope 内で観測した private namespace init。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    unit: str = Field(min_length=1, max_length=256)
+    control_group: str = Field(min_length=1, max_length=4096)
+    device: int = Field(ge=0)
+    inode: int = Field(gt=0)
+    namespace_init: ObservedProcess
+
+
+class ObservedOwnership(ObservedProcess):
+    """controller PID と provider scope を一つの観測として固定する。"""
+
+    codex_provider_scope: ObservedScope
+
+
+class StopComponents(BaseModel):
+    """全 component が確定した時だけ、全体の停止証明として使用できる。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    provider: Outcome
+    scope: Outcome
+    tasks: Outcome
+    pipes: Outcome
+    egress: Outcome
+
+
+class StopEvidence(BaseModel):
+    """private 操作台帳の版付き観測。digest は破損検出用で、DB 書込権限の認証ではない。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    schema_version: Literal["1"]
+    attempt_id: str = Field(min_length=1, max_length=128)
+    generation: int = Field(ge=0)
+    workspace_device: int = Field(ge=0)
+    workspace_inode: int = Field(gt=0)
+    ownership_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    components: StopComponents
+    pending_tasks: int = Field(ge=0, le=5)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def diagnostic(self) -> dict:
+        """公開可能な固定 stage/reason と件数だけを返す。PID・本文・path は含めない。"""
+        first = next((stage for stage in STAGES if getattr(self.components, stage) != "confirmed"), None)
+        return {"schema_version": "1", "stage": first or "complete",
+                "reason": getattr(self.components, first) if first else "confirmed",
+                "pending_tasks": self.pending_tasks}
+
+    def confirmed(self) -> bool:
+        """pending task を含まない完全な肯定観測かを返す。"""
+        return self.pending_tasks == 0 and all(getattr(self.components, stage) == "confirmed" for stage in STAGES)
+
+
+def stop_evidence_context(attempt: dict) -> dict:
+    """保存 admission から照合に必要な所有境界だけを取り出す。欠落は拒否する。"""
+    return {"attempt_id": attempt["id"], "generation": attempt["generation"],
+            "workspace_device": attempt["snapshot"]["workspace_device"],
+            "workspace_inode": attempt["snapshot"]["workspace_inode"]}
+
+
+def make_stop_evidence(context: dict, ownership: dict, components: StopComponents, pending_tasks: int) -> StopEvidence:
+    """保持中の観測を所有 identity に固定する。I/O や台帳更新は行わない。"""
+    value = {"schema_version": "1", **context, "ownership_digest": content_digest(ownership),
+             "components": components.model_dump(), "pending_tasks": pending_tasks}
+    return StopEvidence.model_validate({**value, "digest": content_digest(value)})
+
+
+def validate_stop_evidence(raw: object, context: dict, ownership: dict) -> StopEvidence:
+    """版・完全性・所有境界を厳密に照合し、不一致なら ValueError を返す。"""
+    proof = StopEvidence.model_validate(raw)
+    expected = make_stop_evidence(context, ownership, proof.components, proof.pending_tasks)
+    if proof != expected:
+        raise ValueError("invalid_stop_evidence")
+    observed = ObservedOwnership.model_validate(ownership)
+    init = observed.codex_provider_scope.namespace_init
+    if (observed.codex_provider_scope.unit != f"ahs-native-{proof.attempt_id}-provider-{proof.generation}.scope"
+            or init.uid != observed.uid or init.boot_id != observed.boot_id
+            or init.start_ticks < observed.start_ticks):
+        raise ValueError("invalid_stop_ownership")
+    return proof
+
+
+@dataclass(slots=True)
+class CleanupObservation:
+    """cleanup 内の固定順で最初の失敗を診断する、有限個の観測値。"""
+
+    provider: Outcome = "unavailable"
+    scope: Outcome = "unavailable"
+    tasks: Outcome = "confirmed"
+    pipes: Outcome = "unavailable"
+    egress: Outcome = "confirmed"
+    pending_tasks: int = 0
+
+    def components(self) -> StopComponents:
+        """保存時に未知の stage/reason や本文が混入しない型へ変換する。"""
+        return StopComponents(**{stage: getattr(self, stage) for stage in STAGES})
