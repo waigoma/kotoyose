@@ -818,13 +818,8 @@ class ExecutionService:
                 elif attempt["snapshot"].get("provider") == "codex":
                     from .codex_process_stop import stop_codex_process
                     if attempt["snapshot"].get("codex_execution_mode") == "host_native_coding_v1":
-                        from .codex_provider_scope import stop_recovered_provider_scope
-                        identity = dict(operation["result"])
-                        scope = identity.pop("codex_provider_scope", None)
-                        outcomes = await asyncio.gather(
-                            stop_codex_process(ProcessIdentity(**identity), 0),
-                            stop_recovered_provider_scope(attempt["id"], attempt["generation"], scope))
-                        stop = "confirmed" if outcomes == ["confirmed", "confirmed"] else "unconfirmed"
+                        from .codex_stop_recovery import recover_codex_stop
+                        stop = await recover_codex_stop(attempt, operation["result"])
                     else:
                         stop = await stop_codex_process(ProcessIdentity(**operation["result"]), 5)
                 else:

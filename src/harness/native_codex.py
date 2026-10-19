@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from dataclasses import asdict
 import contextlib
 import json
 import math
@@ -14,6 +15,7 @@ import sys
 from .native_claude import NativeAgentJob, NativeAgentResult, _extract_json_object, _valid_argv, _valid_cwd
 from .process_identity import capture_process_identity
 from .codex_process_stop import stop_codex_process
+from .codex_stop_evidence import CleanupObservation, make_stop_evidence
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
 from .execution_resources import CodexEgressLimits
@@ -222,6 +224,8 @@ class NativeCodexWorker:
         process = identity = stderr = operation = cancellation = broker_failure = None
         egress = None
         scope = None
+        ownership = None
+        cleanup = CleanupObservation()
         coding = False
         scope_launch_attempted = False
         startup_cancel = None
@@ -371,7 +375,9 @@ class NativeCodexWorker:
                 if scope is not None:
                     await scope.capture(process.pid)
                 if scope is not None:
-                    await on_process_started(process.pid, scope_identity=scope.identity())
+                    scope_identity = scope.identity()
+                    ownership = {**asdict(identity), "codex_provider_scope": scope_identity}
+                    await on_process_started(process.pid, scope_identity=scope_identity)
                 else:
                     await on_process_started(process.pid)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
@@ -410,68 +416,116 @@ class NativeCodexWorker:
             elif reason == "output_limit_exceeded":
                 diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
         finally:
-            # Coding effects belong to the provider tree. Start hard cleanup now,
-            # before waiting on cooperative Python tasks; grace is not more work time.
-            process_stop = (asyncio.create_task(stop_codex_process(identity, 0, self._namespace_policy))
-                            if coding and identity is not None else None)
-            scope_stop = (asyncio.create_task(scope.stop(0))
-                          if coding and scope is not None and scope_launch_attempted else None)
-            egress_stop = asyncio.create_task(egress.close(0)) if coding and egress is not None else None
-            if launch_task is not None and process is None:
-                launch_task.cancel()
-                # Keep ownership of a cancelled launch even when its coroutine
-                # returns a process late. The Attempt remains unknown throughout.
-                self._retain_late_launch(launch_task, scope, job.grace_seconds)
-            tasks = [task for task in (operation, cancellation, stderr, broker_failure, startup_cancel) if task is not None]
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                # Tool 停止の収束を確認するまで provider だけの終了を完了証明にしない。
-                _, pending = await asyncio.wait(tasks, timeout=job.grace_seconds)
+            try:
+                # Coding effects belong to the provider tree. Start hard cleanup now,
+                # before waiting on cooperative Python tasks; grace is not more work time.
+                process_stop = (asyncio.create_task(stop_codex_process(identity, 0, self._namespace_policy,
+                                    namespace_init=scope.namespace_init if scope is not None else None))
+                                if coding and identity is not None else None)
+                scope_stop = (asyncio.create_task(scope.stop_retaining_evidence(0))
+                              if coding and scope is not None and scope_launch_attempted else None)
+                egress_stop = asyncio.create_task(egress.close(0)) if coding and egress is not None else None
+                if launch_task is not None and process is None:
+                    launch_task.cancel()
+                    # Keep ownership of a cancelled launch even when its coroutine
+                    # returns a process late. The Attempt remains unknown throughout.
+                    self._retain_late_launch(launch_task, scope, job.grace_seconds)
+                tasks = [task for task in (operation, cancellation, stderr, broker_failure, startup_cancel) if task is not None]
                 for task in tasks:
-                    if task.done():
-                        with contextlib.suppress(BaseException):
-                            task.result()
-            else:
-                pending = set()
-            if egress_stop is not None:
-                egress_confirmation = await egress_stop
-                egress_closed = True
-            if not egress_closed and egress is not None and job.image_inputs and status in {"cancelled", "timeout"}:
-                # 取消後は pending provider 接続も直ちに閉じ、停止待ち中の retry を許さない。
-                egress_confirmation = await egress.close(job.grace_seconds)
-                egress_closed = True
-            if process is not None:
-                if process_stop is not None:
-                    confirmation = await process_stop
-                elif identity is not None:
-                    confirmation = await stop_codex_process(identity, job.grace_seconds, self._namespace_policy)
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                drains = [asyncio.create_task(_discard_stream(reader)) for reader, owner in (
-                    (process.stdout, operation), (process.stderr, stderr),
-                ) if reader is not None and owner not in pending]
-                try:
-                    await asyncio.wait_for(process.wait(), timeout=max(0.1, job.grace_seconds))
-                except TimeoutError:
-                    confirmation = "unconfirmed"
-                finally:
-                    for drain in drains:
-                        drain.cancel()
-                    await asyncio.gather(*drains, return_exceptions=True)
-            if scope_stop is not None:
-                try:
-                    if await scope_stop != "confirmed":
+                    task.cancel()
+                if tasks:
+                    # Tool 停止の収束を確認するまで provider だけの終了を完了証明にしない。
+                    _, pending = await asyncio.wait(tasks, timeout=job.grace_seconds)
+                    for task in tasks:
+                        if task.done():
+                            with contextlib.suppress(BaseException):
+                                task.result()
+                else:
+                    pending = set()
+                if egress_stop is not None:
+                    try:
+                        egress_confirmation = await egress_stop
+                    except Exception:
+                        egress_confirmation = "unconfirmed"
+                        cleanup.egress = "exception"
+                    egress_closed = True
+                if not egress_closed and egress is not None and job.image_inputs and status in {"cancelled", "timeout"}:
+                    # 取消後は pending provider 接続も直ちに閉じ、停止待ち中の retry を許さない。
+                    egress_confirmation = await egress.close(job.grace_seconds)
+                    egress_closed = True
+                if process is not None:
+                    if process_stop is not None:
+                        try:
+                            confirmation = await process_stop
+                            cleanup.provider = confirmation
+                        except Exception:
+                            confirmation = "unconfirmed"
+                            cleanup.provider = "exception"
+                    elif identity is not None:
+                        confirmation = await stop_codex_process(identity, job.grace_seconds, self._namespace_policy)
+                    if process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            process.kill()
+                    drains = [asyncio.create_task(_discard_stream(reader)) for reader, owner in (
+                        (process.stdout, operation), (process.stderr, stderr),
+                    ) if reader is not None and owner not in pending]
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=max(0.1, job.grace_seconds))
+                        cleanup.pipes = "confirmed"
+                    except Exception as exc:
                         confirmation = "unconfirmed"
-                except Exception:
+                        cleanup.pipes = "timeout" if isinstance(exc, TimeoutError) else "exception"
+                    finally:
+                        for drain in drains:
+                            drain.cancel()
+                        await asyncio.gather(*drains, return_exceptions=True)
+                if scope_stop is not None:
+                    try:
+                        cleanup.scope = await scope_stop
+                        if cleanup.scope != "confirmed":
+                            confirmation = "unconfirmed"
+                    except Exception:
+                        confirmation = "unconfirmed"
+                        cleanup.scope = "exception"
+                cleanup.pending_tasks = len(pending)
+                if pending:
+                    cleanup.tasks = "pending"
                     confirmation = "unconfirmed"
-            if pending:
-                confirmation = "unconfirmed"
-            if egress is not None and not egress_closed:
-                egress_confirmation = await egress.close(job.grace_seconds)
-            if egress_confirmation != "confirmed":
-                confirmation = "unconfirmed"
+                if egress is not None and not egress_closed:
+                    egress_confirmation = await egress.close(job.grace_seconds)
+                if egress_confirmation != "confirmed":
+                    confirmation = "unconfirmed"
+                    if cleanup.egress == "confirmed":
+                        cleanup.egress = "unconfirmed"
+                if coding and scope_launch_attempted:
+                    if ownership is None or job.record_codex_stop is None:
+                        confirmation = "unconfirmed"
+                        with contextlib.suppress(Exception):
+                            self._emit(job, RuntimeEvent(kind="codex_stop_diagnostic", payload={
+                                "schema_version": "1", "stage": "scope" if ownership is None else "persistence",
+                                "reason": "unavailable", "pending_tasks": cleanup.pending_tasks,
+                            }))
+                    else:
+                        try:
+                            proof = make_stop_evidence({
+                                "attempt_id": job.attempt_id, "generation": job.generation,
+                                "workspace_device": job.workspace_device, "workspace_inode": job.workspace_inode,
+                            }, ownership, cleanup.components(), cleanup.pending_tasks)
+                            # FD を手放す前に保存する。保存待ちは実行時間の延長に使用しない。
+                            await asyncio.wait_for(job.record_codex_stop(proof.model_dump()), max(.1, job.grace_seconds))
+                            if not proof.confirmed():
+                                confirmation = "unconfirmed"
+                        except Exception as exc:
+                            confirmation = "unconfirmed"
+                            with contextlib.suppress(Exception):
+                                self._emit(job, RuntimeEvent(kind="codex_stop_diagnostic", payload={
+                                    "schema_version": "1", "stage": "persistence",
+                                    "reason": "timeout" if isinstance(exc, TimeoutError) else "exception",
+                                    "pending_tasks": cleanup.pending_tasks,
+                                }))
+            finally:
+                if scope is not None:
+                    await scope.aclose()
         if not content and messages:
             content = "\n".join(messages.values()).encode()[:job.output_limit_bytes]
         if egress is not None:

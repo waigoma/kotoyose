@@ -136,12 +136,11 @@ def test_provider_descriptor_does_not_change_command_registry():
 @pytest.mark.parametrize("pid_proof,scope_proof,expected", [("confirmed", "confirmed", "confirmed"),
     ("confirmed", "unconfirmed", "unconfirmed"), ("unconfirmed", "confirmed", "unconfirmed")])
 async def test_restart_requires_pid_and_scope_evidence(monkeypatch, pid_proof, scope_proof, expected):
-    import harness.codex_process_stop as process_module
-    import harness.codex_provider_scope as scope_module
+    import harness.codex_stop_recovery as recovery_module
     pid_stop = AsyncMock(return_value=pid_proof)
     scope_stop = AsyncMock(return_value=scope_proof)
-    monkeypatch.setattr(process_module, "stop_codex_process", pid_stop)
-    monkeypatch.setattr(scope_module, "stop_recovered_provider_scope", scope_stop)
+    monkeypatch.setattr(recovery_module, "stop_codex_process", pid_stop)
+    monkeypatch.setattr(recovery_module, "stop_recovered_provider_scope", scope_stop)
     identity = {"pid": 42, "start_ticks": 7, "uid": 1000, "boot_id": "fixture-boot"}
     scope = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture", "device": 1, "inode": 2}
     service = ExecutionService.__new__(ExecutionService)
@@ -163,7 +162,8 @@ async def test_missing_recovered_scope_cannot_be_confirmed(monkeypatch):
     assert await stop_recovered_provider_scope("attempt-1", 7, evidence) == "unconfirmed"
 
 
-async def test_recovery_keeps_validated_events_inode_across_replacement(tmp_path, monkeypatch):
+@pytest.mark.parametrize("control_result", ["confirmed", "unconfirmed"])
+async def test_recovery_keeps_validated_events_inode_across_replacement(tmp_path, monkeypatch, control_result):
     import os
     from harness import native_worker
     events = tmp_path / "cgroup.events"
@@ -179,7 +179,7 @@ async def test_recovery_keeps_validated_events_inode_across_replacement(tmp_path
         assert os.fstat(fd).st_ino == original.st_ino
         assert events.stat().st_ino != original.st_ino
         assert os.pread(fd, 4096, 0) == b"populated 1\n"
-        return "unconfirmed"
+        return control_result
     monkeypatch.setattr(native_worker.NativeLocalWorker, "_create_cgroup_watch", watch)
     monkeypatch.setattr(native_worker.NativeLocalWorker, "_stop_unit_with_events", stop)
     evidence = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture",

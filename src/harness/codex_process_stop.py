@@ -64,23 +64,29 @@ def _private_init(children: list[ProcessIdentity]) -> ProcessIdentity | None:
 
 
 async def stop_codex_process(identity: ProcessIdentity, grace: float,
-                             namespace_policy: Literal["private_pid", "fixture_process"] = "private_pid") -> str:
+                             namespace_policy: Literal["private_pid", "fixture_process"] = "private_pid",
+                             *, namespace_init: ProcessIdentity | None = None) -> str:
     """観測済み subtree を pidfd で止め、全停止証明が揃った場合だけ confirmed を返す。
 
     列挙・identity・停止の失敗は unconfirmed。親も止めるが、未知 PID や process
     group への signal は使わない。採取数を制限し、停止部分を bounded timeout 内で
     並行する。production は private namespace init の identity と退出も要求する。
+    init は入力送信前に scope 内で固定した identity も使用できる。この場合も
+    呼出側には保持中の cgroup empty/HUP 証明が別途必要。PID 不在だけでは不十分。
     init の退出により採取後 fork/reparent した未知の子も kernel が終了させる。
     fixture_process は明示された偽 launcher のモデルなしテストだけで使う。
     """
     complete = True
     try:
         children = _children(identity)
-        if namespace_policy == "private_pid" and _private_init(children) is None:
+        if namespace_policy == "private_pid" and namespace_init is None and _private_init(children) is None:
             complete = False
     except (OSError, ValueError, RuntimeError, StopIteration):
         children = []
-        complete = namespace_policy == "fixture_process" and not Path(f"/proc/{identity.pid}").exists()
+        complete = (namespace_init is not None or
+                    (namespace_policy == "fixture_process" and not Path(f"/proc/{identity.pid}").exists()))
+    if namespace_init is not None and namespace_init not in children:
+        children.append(namespace_init)
     try:
         async with asyncio.timeout(max(.1, grace) + 6):
             results = await asyncio.gather(*(stop_identified_process(item, grace) for item in [*children, identity]))

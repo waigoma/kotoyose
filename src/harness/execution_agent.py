@@ -204,7 +204,6 @@ class AgentExecutor:
             credential = os.environ.get(credential_env, "")
         if not credential and credential_mode != "chatgpt_subscription":
             raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
-        operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
         timeout, budget = snapshot["timeout"], snapshot["budget"]
         remaining = self._remaining(snapshot)
         if remaining <= 0:
@@ -214,6 +213,11 @@ class AgentExecutor:
         if preferences is not None and preferences.timeout_seconds is not None:
             hard_seconds = min(hard_seconds, preferences.timeout_seconds)
         deadline_monotonic = started + min(remaining, hard_seconds)
+        soft_deadline_monotonic = None
+        if snapshot.get("codex_execution_mode") == HOST_MODE:
+            from .agent_deadlines import coding_deadlines
+            deadline_monotonic, soft_deadline_monotonic = coding_deadlines(started, remaining, timeout, hard_seconds)
+        operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
 
         def remaining_seconds():
             return min(self._remaining(snapshot), deadline_monotonic - asyncio.get_running_loop().time())
@@ -342,6 +346,8 @@ class AgentExecutor:
             codex_auth_file=Path(snapshot["codex_auth_file"]) if snapshot.get("codex_auth_file") else None,
             codex_auth_identity=snapshot.get("codex_auth_identity"),
             provider_authorize=authorize_provider if snapshot.get("provider") == "codex" else None,
+            record_codex_stop=((lambda evidence: self.store.record_codex_stop(operation_id, evidence))
+                               if snapshot.get("codex_execution_mode") == HOST_MODE else None),
             codex_execution_mode=snapshot.get("codex_execution_mode", LEGACY_MODE),
             codex_tool_policy_digest=snapshot.get("codex_tool_policy_digest"),
             codex_sandbox=snapshot.get("codex_sandbox"),
@@ -352,8 +358,7 @@ class AgentExecutor:
             workspace_device=snapshot.get("workspace_device"), workspace_inode=snapshot.get("workspace_inode"),
             generation=attempt["generation"], memory_bytes=budget["memory_bytes"],
             pids_limit=budget["pids_limit"], cpus=budget["cpus"],
-            soft_deadline_monotonic=(min(deadline_monotonic, started + timeout["soft_seconds"])
-                                     if snapshot.get("codex_execution_mode") == HOST_MODE else None),
+            soft_deadline_monotonic=soft_deadline_monotonic,
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
