@@ -36,6 +36,7 @@ class PostgresSessionStore(SessionStore):
         self,
         pool: asyncpg.Pool,
         table: str = "harness.claude_session_store",
+        max_session_bytes: int | None = None,
     ) -> None:
         if pool is None:
             raise ValueError("PostgresSessionStore requires 'pool'")
@@ -46,6 +47,7 @@ class PostgresSessionStore(SessionStore):
             )
         self._pool = pool
         self._table = table
+        self.max_session_bytes = max_session_bytes
 
     async def create_schema(self) -> None:
         """テーブルとインデックスを作成 (idempotent)。
@@ -75,8 +77,25 @@ class PostgresSessionStore(SessionStore):
     ) -> None:
         if not entries:
             return
+        if self.max_session_bytes is None:
+            await self._append(self._pool, key, entries)
+            return
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", key['project_key']+':'+key['session_id'])
+            state = await conn.fetchrow(
+                f"SELECT COALESCE(sum(octet_length(entry::text)),0) AS bytes, "
+                f"bool_or(entry->>'type'='ahs_native_session_unavailable') AS disabled FROM {self._table} "
+                "WHERE project_key=$1 AND session_id=$2", key['project_key'], key['session_id'])
+            if state['disabled']:
+                return
+            if state['bytes'] + sum(len(json.dumps(e).encode()) for e in entries) > self.max_session_bytes:
+                # 不完全なprefixをnative再開へ渡さない。通常のcodingは中断しない。
+                entries = [{'type': 'ahs_native_session_unavailable'}]
+            await self._append(conn, key, entries)
+
+    async def _append(self, connection, key: SessionKey, entries: list[SessionStoreEntry]) -> None:
         subpath = key.get("subpath") or ""
-        await self._pool.execute(
+        await connection.execute(
             f"""
             INSERT INTO {self._table} (project_key, session_id, subpath, entry, mtime)
             SELECT $1, $2, $3, e,
@@ -91,6 +110,13 @@ class PostgresSessionStore(SessionStore):
         )
 
     async def load(self, key: SessionKey) -> list[SessionStoreEntry] | None:
+        if self.max_session_bytes is not None:
+            allowed = await self._pool.fetchval(
+                f"SELECT COALESCE(sum(octet_length(entry::text)),0)<=$3 AND "
+                f"NOT COALESCE(bool_or(entry->>'type'='ahs_native_session_unavailable'),false) FROM {self._table} "
+                "WHERE project_key=$1 AND session_id=$2", key['project_key'], key['session_id'], self.max_session_bytes)
+            if not allowed:
+                return None
         rows = await self._pool.fetch(
             f"""
             SELECT entry FROM {self._table}

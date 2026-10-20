@@ -212,6 +212,8 @@ def test_service_collects_only_after_confirmed_stop(tmp_path: Path):
         "workspace_device": identity[0], "workspace_inode": identity[1],
     }
     service = object.__new__(ExecutionService)
+    from types import SimpleNamespace
+    service.config = SimpleNamespace(artifact_disk_limits=None)
     artifacts, manifest, valid = asyncio.run(
         service._capture_artifacts(snapshot, workspace, "confirmed", {"stdout": b"out"})
     )

@@ -4,6 +4,7 @@ from collections import deque
 import json
 from types import SimpleNamespace
 import tracemalloc
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,6 +13,7 @@ from harness.execution_jobs import WorkerResult
 from harness.native_codex import NativeCodexWorker, _CONFIG, _Protocol
 from harness.native_codex_diagnostics import NativeCodexLimitError
 from tests.test_native_claude import _job
+from harness.codex_coding_policy import HOST_MODE, TOOL_POLICY_DIGEST
 
 
 CANARY = "PRIVATE_CANARY_protocol_stderr_prompt_headers_7f3a"
@@ -218,6 +220,17 @@ def item(method, **params):
 def final_events(text):
     return [item("item/completed", item={"type": "agentMessage", "id": "answer", "phase": "final_answer", "text": text}),
             item("turn/completed", turn={"id": "turn", "status": "completed"})]
+
+
+async def test_soft_deadline_never_interrupts_a_healthy_coding_turn(tmp_path):
+    rpc = run_rpc(final_events('complete after soft notification'))
+    rpc.pending, rpc.sequence = deque(), 0
+    job = replace(_job(tmp_path), model='gpt-6-luna', codex_execution_mode=HOST_MODE,
+                  codex_tool_policy_digest=TOOL_POLICY_DIGEST,
+                  soft_deadline_monotonic=asyncio.get_running_loop().time()-1)
+    result = await NativeCodexWorker()._run(rpc, job, asyncio.Event(), AsyncMock(), {}, {}, _CONFIG)
+    assert result == b'complete after soft notification'
+    assert all(call.args[0].get('method') != 'turn/interrupt' for call in rpc.send.await_args_list)
 
 
 async def test_tool_response_json_and_cumulative_limit_are_preserved(tmp_path):

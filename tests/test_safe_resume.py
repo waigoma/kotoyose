@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -102,6 +103,36 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
 
 async def _post(h, body=None):
     return await h.client.post(f"/v1/attempts/{h.old_id}/resume", json=h.body if body is None else body)
+
+
+async def test_failed_source_without_session_retains_workspace_and_one_durable_resume(native, monkeypatch):
+    h = await _source(native, monkeypatch)
+    await h.store.pool.execute("UPDATE harness.execution_attempts SET status='timeout',reason='hard_timeout' WHERE id=$1", h.old_id)
+    (h.workspace/'untracked-partial.txt').write_text('unfinished work')
+    source = await h.store.attempt(h.principal, h.old_id)
+    replies = await asyncio.gather(_post(h), _post(h))
+    assert all(response.status_code == 202 for response in replies), [r.text for r in replies]
+    assert replies[0].json()['attempt_id'] == replies[1].json()['attempt_id']
+    assert replies[0].json()['resume_mode'] == 'durable_state'
+    assert replies[0].json()['resume_manifest']['provider_session_ref'] is None
+    await _terminal(h.client, replies[0].json()['attempt_id'])
+    previous = await h.store.attempt(h.principal, h.old_id)
+    assert (previous['status'], previous['reason'], previous['snapshot']) == (source['status'], source['reason'], source['snapshot'])
+    assert (h.workspace/'untracked-partial.txt').read_text() == 'unfinished work'
+    assert len(h.runtime.jobs) == 2
+
+
+async def test_missing_retained_state_falls_back_before_acceptance_without_clearing_old_ref(native, monkeypatch):
+    h = await _source(native, monkeypatch, modes=('native', 'durable_state'))
+    old = await h.store.attempt(h.principal, h.old_id)
+    assert old['provider_session_ref']
+    h.runtime.can_resume_session = AsyncMock(return_value=False)
+    response = await _post(h)
+    assert response.status_code == 202, response.text
+    assert response.json()['resume_mode'] == 'durable_state'
+    await _terminal(h.client, response.json()['attempt_id'])
+    assert (await h.store.attempt(h.principal, h.old_id))['provider_session_ref'] == old['provider_session_ref']
+    assert h.runtime.jobs[-1].provider_session_ref is None
 
 
 async def test_safe_resume_pins_manifest_and_continues_durable_workspace(native, monkeypatch):

@@ -13,6 +13,8 @@ import asyncpg
 
 from .execution_resources import ExecutionError, Resource, canonical_json, content_digest, RESOURCE_ADAPTER
 from .execution_artifacts import CapturedArtifact
+from .artifact_file import ArtifactFile
+from .local_artifact_store import LocalArtifactStore
 from .artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
 from .input_artifacts import (
     InputArtifactLimits,
@@ -580,12 +582,21 @@ class ExecutionStore:
                 status, reason = "worker_lost", row["reason"]
             elif row["status"] == "cancelling" and stop == "confirmed":
                 status, reason = "cancelled", row["reason"]
+            execution_outcome = {"status": status, "reason": reason, "exit_code": exit_code}
+            manifest = {item['name']: dict(item) for item in artifact_manifest}
             for name, value in artifacts.items():
                 if isinstance(value, CapturedArtifact):
                     content, media_type = value.content, value.media_type
                 else:
                     content, media_type = value, "text/plain; charset=utf-8"
-                await self.save_artifact(conn, attempt_id, name, CapturedArtifact(content, media_type))
+                try:
+                    await self.save_artifact(conn, attempt_id, name, CapturedArtifact(content, media_type))
+                except ArtifactStorageError:
+                    # 保存先の不調で、実停止や元の失敗理由を失わない。原本は削除しない。
+                    manifest[name] = {'name': name, 'state': 'error', 'reason': 'artifact storage unavailable'}
+                    if status == 'succeeded':
+                        status, reason = 'failed', 'artifact_storage_error'
+            artifact_manifest = list(manifest.values())
             effects_pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 AND kind IN ('client_tool','mcp_tool') AND state <> 'confirmed')", attempt_id)
             resolution = "resolved" if stop == "confirmed" and not effects_pending else "unresolved"
             await conn.execute(
@@ -613,6 +624,7 @@ class ExecutionStore:
             await self._event(conn, attempt_id, status, {
                 "stop_confirmation": stop, "side_effect_resolution": resolution, "exit_code": exit_code,
                 "reason": reason,
+                "execution_outcome": execution_outcome,
                 "artifact_manifest": list(artifact_manifest),
                 "required_action": required_action,
                 "previous_workspace_ref": json.loads(row["request"])["workspace_ref"],
@@ -676,17 +688,25 @@ class ExecutionStore:
     async def save_artifact(self, conn: asyncpg.Connection, attempt_id: str, name: str, artifact: CapturedArtifact) -> dict:
         """保存確認後に bytes と初期 retention pin を同じ transaction へ追加する。"""
         content, media_type = artifact.content, artifact.media_type
-        digest = hashlib.sha256(content).hexdigest()
+        digest = content.digest if isinstance(content, ArtifactFile) else hashlib.sha256(content).hexdigest()
         ref = f"artifact:{attempt_id}:{name}:{digest}"
-        blob = ArtifactBlob.from_content(ref, content, media_type)
+        blob = (ArtifactBlob(hashlib.sha256(ref.encode()).hexdigest(), digest, content.size, media_type)
+                if isinstance(content, ArtifactFile) else ArtifactBlob.from_content(ref, content, media_type))
         backend_name = self.artifact_storage.default
         identity = None
         stored_content = content
         if backend_name != "postgres":
             backend = self.artifact_storage.resolve(backend_name)
             # 外部保存は rollback できない。immutable key の孤児は許容し、read-back 前の成功確定は許さない。
-            await backend.put(blob, content)
+            if isinstance(content, ArtifactFile):
+                if not isinstance(backend, LocalArtifactStore):
+                    raise ArtifactStorageError("Streaming capture requires local artifact storage")
+                await backend.put_file(blob, content, getattr(self, 'artifact_minimum_free_bytes', 5_000_000_000))
+            else:
+                await backend.put(blob, content)
             identity, stored_content = backend.identity, None
+        elif isinstance(content, ArtifactFile):
+            raise ArtifactStorageError("Large artifacts cannot be stored inline")
         await conn.execute(
             "INSERT INTO harness.execution_artifacts(ref,attempt_id,name,digest,content,media_type,"
             "storage_backend,storage_identity,storage_key,byte_size) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
@@ -696,8 +716,8 @@ class ExecutionStore:
         await self.artifact_retention.register(conn, ref)
         return {'ref': ref, 'name': name, 'digest': digest, 'size': blob.size, 'media_type': media_type}
 
-    async def artifact(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
-        """HTTP path から filesystem を開かず、所有を照合した bytes だけを返す。"""
+    async def artifact_record(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
+        """所有とretentionを照合した内部metadata。backend locatorはHTTPへ返さない。"""
         row = await self.pool.fetchrow(
             "SELECT r.*,p.state AS retention_state FROM harness.execution_artifacts r JOIN harness.execution_attempts a ON a.id=r.attempt_id "
             "LEFT JOIN harness.execution_artifact_retention p ON p.artifact_ref=r.ref "
@@ -733,11 +753,18 @@ class ExecutionStore:
             raise ExecutionError('artifact_expired', 'Artifact bytes were deleted', 410)
         if result.get('retention_state') == 'deleting':
             raise ExecutionError('artifact_storage_error', 'Artifact deletion is being reconciled', 503)
+        return result
+
+    async def artifact(self, principal: str, ref: str, *, attempt_id: str | None = None) -> dict:
+        """小さい内容だけをメモリへ返す。大容量の取得にはartifact_streamを使う。"""
+        result = await self.artifact_record(principal, ref, attempt_id=attempt_id)
         size = result["byte_size"]
         if size is None and result["content"] is not None:
             size = len(result["content"])
         if not isinstance(size, int) or size < 0:
             raise ExecutionError("artifact_storage_error", "Artifact size metadata is invalid", 503)
+        if size > 64 * 1024 * 1024:
+            raise ExecutionError("artifact_storage_error", "Large artifacts require streaming reads", 413)
         blob = ArtifactBlob(result["storage_key"] or hashlib.sha256(ref.encode()).hexdigest(),
                             result["digest"], size, result["media_type"])
         try:
@@ -755,6 +782,30 @@ class ExecutionStore:
         if "attempt_id" not in result:
             result["attempt_id"] = None
         return {key: value for key, value in result.items() if not key.startswith("storage_")}
+
+    async def artifact_stream(self, principal: str, ref: str):
+        """既存の所有・retention検査を通した有限chunk列と公開metadataを返す。"""
+        record = await self.artifact_record(principal, ref)
+        size = record['byte_size']
+        if size is None:
+            size = len(record['content'])
+        public = {'digest': record['digest'], 'media_type': record['media_type'], 'size': size}
+        if record['storage_backend'] == 'postgres':
+            artifact = await self.artifact(principal, ref)
+            async def inline():
+                yield artifact['content']
+            return public, inline()
+        try:
+            backend = self.artifact_storage.resolve(record['storage_backend'], record['storage_identity'])
+            if isinstance(backend, LocalArtifactStore):
+                blob = ArtifactBlob(record['storage_key'], record['digest'], size, record['media_type'])
+                return public, backend.stream(blob)
+            artifact = await self.artifact(principal, ref)
+            async def bounded():
+                yield artifact['content']
+            return public, bounded()
+        except ArtifactStorageError as exc:
+            raise ExecutionError('artifact_storage_error', 'Saved artifact backend is unavailable', 503) from exc
 
     async def _event(self, conn: asyncpg.Connection, attempt_id: str, event_type: str, payload: dict) -> None:
         sequence = await conn.fetchval(

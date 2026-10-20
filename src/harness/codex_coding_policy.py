@@ -22,7 +22,7 @@ _POLICY = {
     "tools": sorted(HOST_TOOLS), "workspace": "/workspace",
     "network": "fixed_subscription_broker_only", "credential": "ephemeral_broker_capability",
     "effect_owner": "provider_process", "resource_limits": "whole_provider_systemd_cgroup",
-    "soft_stop": "cooperative_idle_interrupt", "hard_stop": "original_attempt_deadline",
+    "soft_stop": "progress_notification_only", "hard_stop": "original_attempt_deadline",
 }
 TOOL_POLICY_DIGEST = hashlib.sha256(json.dumps(_POLICY, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 EXTERNAL_SANDBOX_POLICY = "external_sandbox_restricted_v1"
@@ -30,7 +30,20 @@ EXTERNAL_TOOL_POLICY_DIGEST = hashlib.sha256(json.dumps({
     **_POLICY, "sdk_sandbox": EXTERNAL_SANDBOX_POLICY,
     "protected_workspace_entries": [".codex", ".agents"], "git": "workspace_read_write",
 }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+# tools・通信・mount が同一で soft 停止だけを通知へ変える、レビュー済み二組に限定する。
+# 現在の _POLICY から旧値を逆算しない。将来 tools 等が変わった場合は一致せず拒否する。
+_PROGRESS_ONLY_TRANSITIONS = frozenset({
+    ("56283f6706f6175930d9eba87d9402f1780a9357af57cff0e1ba4b1be53ef42b",
+     "46c625672a4b2a2c681000dc40baa869ff905c3034372372ab6c586135a0b89d"),
+    ("ba6544c392b896e914946a933759a45610df527a444f68fb41d5b8436698f51b",
+     "394a8d2cbb682508e3f03397864b1d5cd4a5f4244a24ba5c91a4251ecae92a34"),
+})
 _UNPINNED = object()
+
+
+def progress_only_policy_transition(previous: str | None, current: str | None) -> bool:
+    """新 Grant に束縛した復旧で許す既知の soft 通知化だけを判定する。欠落や他の更新は拒否する。"""
+    return isinstance(previous, str) and isinstance(current, str) and (previous, current) in _PROGRESS_ONLY_TRANSITIONS
 
 
 def validate_coding_policy(environment: str | None, policy: str | None, digest: str | None) -> bool:

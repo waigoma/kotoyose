@@ -44,7 +44,8 @@ def _ro_bind_if_exists(command: list[str], source: str, destination: str) -> Non
 def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "claude",
                        rootfs: Path | None = None, egress_socket: Path | None = None,
                        model_catalog: Path | None = None, workspace: Path | None = None,
-                       protected_workspace: list[dict] | None = None) -> list[str]:
+                       protected_workspace: list[dict] | None = None,
+                       session_directory: Path | None = None) -> list[str]:
     """bubblewrap の固定 mount / namespace と provider argv を組み立てる。
 
     ``binary`` は absolute な regular executable でなければならず、``args`` は
@@ -56,6 +57,9 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
         raise ValueError("invalid_codex_protected_workspace_entry")
     runtime_binary = f"/runtime/{provider}"
     resolved = _trusted_binary(str(binary))
+    if session_directory is not None:
+        from .native_sessions import private_directory
+        private_directory(session_directory)
     forwarded = list(args)
     if any(not isinstance(value, str) or "\x00" in value for value in forwarded):
         raise ValueError("CLI arguments must be NUL-free strings")
@@ -83,6 +87,8 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
                         "--ro-bind", str(bridge), "/runtime/egress_bridge.py",
                         "--ro-bind", str(egress_socket), "/runtime/egress.sock",
                         "--ro-bind", str(model_catalog), "/runtime/models.json"))
+        if session_directory is not None:
+            command.extend(("--bind", str(session_directory), "/home/ahs/.codex/sessions"))
         if workspace is not None:
             from .codex_coding_policy import validate_workspace
             command.extend(("--ro-bind", str(rootfs / "runtime/codex-resources/bwrap"), "/runtime/codex-resources/bwrap",
@@ -117,6 +123,10 @@ def build_jail_command(binary: Path, args: Sequence[str], *, provider: str = "cl
             *forwarded,
         )
     )
+    if session_directory is not None:
+        # /tmpと/homeのtmpfsを作った後で、SDK領域だけを同じpathへbindする。
+        position = command.index('--')
+        command[position:position] = ['--bind', str(session_directory), str(session_directory)]
     return command
 
 
@@ -163,6 +173,13 @@ def main() -> NoReturn:
     binary = _trusted_binary(binary_value)
     command = build_jail_command(binary, sys.argv[1:])
     environment = provider_environment(os.environ)
+    if os.environ.get('AHS_NATIVE_CLAUDE_SESSION_ENABLED') == '1':
+        state = Path(os.environ.get('CLAUDE_CONFIG_DIR', ''))
+        if (not state.is_absolute() or not (state.name.startswith('claude-resume-')
+                or state.name == 'session-config' and state.parent.name.startswith('ahs-native-claude-'))):
+            raise ValueError('invalid_native_session_directory')
+        command = build_jail_command(binary, sys.argv[1:], session_directory=state)
+        environment['CLAUDE_CONFIG_DIR'] = str(state)
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bubblewrap (bwrap) is required")

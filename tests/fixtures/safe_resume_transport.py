@@ -111,7 +111,7 @@ def _taskhub_execution(execution: dict) -> dict:
 
 
 @app.post('/safe-resume-fixture')
-async def safe_resume_fixture(mode: Literal['native', 'durable_state']) -> dict:
+async def safe_resume_fixture(mode: Literal['native', 'durable_state'], cross_run: bool = False) -> dict:
     """停止・副作用解決済み predecessor と TaskHub 用の ResumeRequest を作る。"""
     service = app.state.execution_service
     # 前回の fixture round で resume した Attempt は provider を持たず dispatched のまま残り、
@@ -140,13 +140,16 @@ async def safe_resume_fixture(mode: Literal['native', 'durable_state']) -> dict:
     )
     current = await service.describe('caller-a', predecessor['id'])
     grant = await service.store.resource('caller-a', execution.execution_grant_ref)
+    caller_run_ref = 'run:recovery:' + str(uuid4()) if cross_run else execution.caller_run_ref
     grant_ref = await service.store.put_resource('caller-a', grant.model_copy(update={
         'version': grant.version + 1, 'workspace_ref': current['workspace_ref'],
+        **({'caller_run_ref': caller_run_ref, 'resume_predecessor_ref': predecessor['id']} if cross_run else {}),
     }))
     resume_execution = execution.model_copy(update={
         'idempotency_key': str(uuid4()),
         'workspace_ref': current['workspace_ref'],
         'execution_grant_ref': grant_ref,
+        'caller_run_ref': caller_run_ref,
     }).model_dump(mode='json')
     return {
         'predecessorAttemptId': predecessor['id'],

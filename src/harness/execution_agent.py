@@ -31,6 +31,7 @@ from .codex_preferences import CodexModelPreferences
 from .execution_resources import pinned_codex_egress_limits
 from .codex_coding_policy import LEGACY_MODE, HOST_MODE, validate_mode, validate_workspace
 from .preset_prompts import stored_preset_prompts
+from .native_sessions import session_scope, retention_binding
 
 
 log = structlog.get_logger()
@@ -92,15 +93,29 @@ class AgentExecutor:
         self.config = config
         self.store = store
         self.worker = worker
-        self.runtime = NativeClaudeWorker()
-        self.codex_runtime = NativeCodexWorker()
+        from .session_store import PostgresSessionStore
+        self.session_store = PostgresSessionStore(store.pool, max_session_bytes=32*1024*1024) if config.native_claude_session_store == 'postgres' else None
+        if config.native_codex_session_root is not None:
+            root = config.native_codex_session_root.resolve()
+            if any(root.is_relative_to(workspace.resolve()) or workspace.resolve().is_relative_to(root)
+                   for caller in config.callers.values() for workspace in caller.workspace_roots):
+                raise ValueError('Provider session storage and workspace roots must not overlap')
+        self.runtime = NativeClaudeWorker(session_store=self.session_store)
+        self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root)
         self.legacy_runtime = LegacyAgentWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
+
+    def runtime_for(self, provider: str):
+        """実行と再開で同じprovider adapterを選ぶ。未知providerへfallbackしない。"""
+        return getattr(self, {'claude': 'runtime', 'codex': 'codex_runtime'}[provider])
 
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None,
                       interaction: AgentInteraction | None = None):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
+        if ('provider_session_storage' in snapshot
+                and snapshot['provider_session_storage'] != retention_binding(self.config, snapshot.get('provider', 'claude'))):
+            raise ExecutionError('request_conflict', 'Provider session storage changed after admission', 409)
         try:
             egress_limits = pinned_codex_egress_limits(snapshot)
             if egress_limits is not None and (snapshot.get("provider") != "codex"
@@ -112,7 +127,7 @@ class AgentExecutor:
             return await self._execute_legacy(attempt, cancel, interaction=interaction)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
                        if "codex_preferences" in snapshot else None)
-        runtime = self.codex_runtime if snapshot.get("provider") == "codex" else self.runtime
+        runtime = self.runtime_for(snapshot.get('provider', 'claude'))
         if snapshot.get("resume_mode") is not None:
             if (not isinstance(runtime, ResumeAdapter)
                     or snapshot["resume_mode"] not in runtime.resume_support().modes):
@@ -359,6 +374,8 @@ class AgentExecutor:
             generation=attempt["generation"], memory_bytes=budget["memory_bytes"],
             pids_limit=budget["pids_limit"], cpus=budget["cpus"],
             soft_deadline_monotonic=soft_deadline_monotonic,
+            session_scope=(session_scope(attempt['principal'], attempt['workspace_id'], snapshot.get('provider', 'claude'))
+                           if 'provider_session_storage' in snapshot else None),
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)

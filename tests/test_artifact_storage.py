@@ -14,11 +14,41 @@ from harness.artifact_storage_factory import create_artifact_storage
 from harness.execution_resources import ExecutionError
 from harness.execution_store import ExecutionStore
 from harness.local_artifact_store import LocalArtifactStore
+from harness.artifact_file import ArtifactFile
+from harness.execution_artifacts import CapturedArtifact
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
 
 
 CONTENT = b"immutable evidence\x00\xff"
 BLOB = ArtifactBlob.from_content("artifact:attempt:a:digest", CONTENT, "application/octet-stream")
+
+
+async def test_streamed_failure_output_preserves_verdict_and_owner_bound_read(store, tmp_path):
+    backend = LocalArtifactStore(tmp_path / 'streamed-artifacts')
+    external = ExecutionStore(store.pool, ArtifactBlobRegistry('disk', {'disk': backend}))
+    _, _, request, snapshot = await _admit_ready(external, tmp_path)
+    attempt, _ = await external.admit('caller-a', request, snapshot, 1)
+    path = tmp_path/'partial.bin'
+    path.write_bytes(b'partial implementation remains')
+    with path.open('rb') as stream:
+        source = ArtifactFile.capture(stream.fileno(), 1024)
+    try:
+        await external.finish(attempt['id'], 'timeout', 'hard_timeout', 'confirmed', None,
+                              {'partial': CapturedArtifact(source, 'application/octet-stream')})
+    finally:
+        source.close()
+    old = await external.attempt('caller-a', attempt['id'])
+    assert old['status'] == 'timeout' and old['reason'] == 'hard_timeout'
+    assert old['stop_confirmation'] == 'confirmed'
+    ref = old['artifacts'][0]['ref']
+    metadata, chunks = await external.artifact_stream('caller-a', ref)
+    assert metadata['size'] == path.stat().st_size
+    assert b''.join([chunk async for chunk in chunks]) == path.read_bytes()
+    assert await store.pool.fetchval('SELECT content IS NULL FROM harness.execution_artifacts WHERE ref=$1', ref)
+    with pytest.raises(ExecutionError) as denied:
+        await external.artifact_stream('another-caller', ref)
+    assert denied.value.status == 404
+    assert path.is_file()
 
 
 @pytest.mark.asyncio
@@ -105,7 +135,11 @@ async def test_external_finish_keeps_owner_metadata_and_historical_postgres_read
 
 
 @pytest.mark.asyncio
-async def test_failed_external_save_cannot_publish_terminal_event_or_release_writer(store, tmp_path):
+@pytest.mark.parametrize('status,reason,stop', [
+    ('succeeded', 'ok', 'confirmed'), ('timeout', 'hard_timeout', 'confirmed'),
+    ('timeout', 'hard_timeout', 'unconfirmed'),
+])
+async def test_failed_external_save_preserves_stop_without_publishing_success(store, tmp_path, status, reason, stop):
     class FailedStore:
         identity = "fixture"
 
@@ -118,12 +152,18 @@ async def test_failed_external_save_cannot_publish_terminal_event_or_release_wri
     external = ExecutionStore(store.pool, ArtifactBlobRegistry("unavailable", {"unavailable": FailedStore()}))
     workspace, _, request, snapshot = await _admit_ready(external, tmp_path)
     attempt, _ = await external.admit("caller-a", request, snapshot, 1)
-    with pytest.raises(ArtifactStorageError):
-        await external.finish(attempt["id"], "succeeded", "ok", "confirmed", 0, {"stdout": CONTENT})
+    await external.finish(attempt["id"], status, reason, stop, 0, {"stdout": CONTENT})
     result = await external.attempt("caller-a", attempt["id"])
-    assert result["finished_at"] is None and result["artifacts"] == []
-    assert await store.pool.fetchval("SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", workspace["id"]) == attempt["id"]
+    assert result['status'] == ('failed' if status == 'succeeded' else status)
+    assert result['reason'] == ('artifact_storage_error' if status == 'succeeded' else reason)
+    assert result['stop_confirmation'] == stop
+    assert result['side_effect_resolution'] == ('resolved' if stop == 'confirmed' else 'unresolved')
+    assert result["finished_at"] is not None and result["artifacts"] == []
+    writer = await store.pool.fetchval("SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", workspace["id"])
+    assert writer == (None if stop == 'confirmed' else attempt['id'])
     assert not await store.pool.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_events WHERE attempt_id=$1 AND type='succeeded')", attempt["id"])
+    event = (await external.events('caller-a', attempt['id'], 0, 100))[-1]
+    assert event['payload']['execution_outcome'] == {'status': status, 'reason': reason, 'exit_code': 0}
 
 
 @pytest.mark.asyncio

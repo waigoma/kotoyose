@@ -13,7 +13,10 @@ from .capabilities import CapabilityManifest
 from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements, ResumeRequest
 from .execution_resume import build_resume_manifest, check_predecessor, operations_digest, unsafe
 from .runtime.resume import ResumeSupport
-from .execution_artifacts import ArtifactCaptureSpec
+from .execution_artifacts import ArtifactCaptureSpec, MAX_ARTIFACT_BYTES, MAX_TOTAL_BYTES
+from .local_artifact_store import LocalArtifactStore
+from .artifact_blob_store import ArtifactStorageError
+from .native_sessions import retention_binding
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
@@ -218,6 +221,7 @@ class ExecutionAdmission:
         if (not grant.not_before <= now < grant.expires_at
                 or grant.workspace_ref != request.execution.workspace_ref
                 or grant.caller_run_ref != request.execution.caller_run_ref
+                or (grant.resume_predecessor_ref is not None and grant.resume_predecessor_ref != previous["id"])
                 or grant.isolation != effective.requirements.isolation):
             raise unsafe("grant_mismatch")
         if isinstance(request.execution, AgentExecution):
@@ -245,6 +249,9 @@ class ExecutionAdmission:
         # Resume inherits the predecessor's admitted text, including absence in
         # older snapshots. It never consults today's prompt refs or files.
         old = previous["snapshot"]
+        snapshot.pop('provider_session_storage', None)
+        if 'provider_session_storage' in old:
+            snapshot['provider_session_storage'] = old['provider_session_storage']
         if content_digest(old) != request.predecessor_snapshot_digest:
             raise unsafe("snapshot_mismatch")
         try:
@@ -376,7 +383,7 @@ class ExecutionAdmission:
             env.update(resource.values)
         plan = {"kind": "command", "argv": [command.executable, *args.values], "cwd": cwd.path, "env": env}
         if request.artifact_spec_ref is not None:
-            spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
+            spec = await self._capture_spec(principal, request.artifact_spec_ref)
             plan["artifact_spec"] = spec.model_dump(mode="json")
         return plan, timeout
 
@@ -640,10 +647,33 @@ class ExecutionAdmission:
                                             billing_mode=request.required_billing_mode)
         if billing is not None:
             plan["runtime_billing"] = billing
+        session_binding = (retention_binding(self.settings, runtime['provider'])
+                           if self.settings is not None and profile.backend == 'native' else None)
+        if session_binding is not None:
+            plan['provider_session_storage'] = session_binding
         if request.artifact_spec_ref is not None:
-            spec = await self._get(principal, request.artifact_spec_ref, ArtifactCaptureSpec)
+            spec = await self._capture_spec(principal, request.artifact_spec_ref)
             plan["artifact_spec"] = spec.model_dump(mode="json")
         return plan, timeout
+
+    async def _capture_spec(self, principal: str, ref: str) -> ArtifactCaptureSpec:
+        """新規受付だけで保存方式と必要容量を検査する。既存snapshotを補完しない。"""
+        spec = await self._get(principal, ref, ArtifactCaptureSpec)
+        limits = getattr(self.settings, 'artifact_disk_limits', None)
+        if limits is None:
+            if spec.max_total_bytes > MAX_TOTAL_BYTES or any(e.max_bytes > MAX_ARTIFACT_BYTES for e in spec.entries):
+                raise ExecutionError('unsupported_capability', 'Large artifacts require configured streaming storage', 422)
+            return spec
+        if spec.max_total_bytes > limits.max_attempt_bytes:
+            raise ExecutionError('invalid_request', 'Artifact spec exceeds disk capture limit', 422)
+        try:
+            backend = self.store.artifact_storage.resolve(self.store.artifact_storage.default)
+            if not isinstance(backend, LocalArtifactStore):
+                raise ArtifactStorageError('Streaming capture requires local artifact storage')
+            backend.check_capacity(spec.max_total_bytes, limits.minimum_free_bytes)
+        except ArtifactStorageError as exc:
+            raise ExecutionError('artifact_storage_error', 'Streaming capture storage or capacity is unavailable', 503) from exc
+        return spec
 
     @staticmethod
     def _resolved_profile(profile: RuntimeProfile | None):

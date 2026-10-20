@@ -20,7 +20,7 @@ from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
 from .preset_prompts import PresetPromptSnapshot, resolve_preset_prompts
 from .execution_artifacts import ArtifactCaptureSpec
-from .artifact_storage_config import ArtifactStorageConfig
+from .artifact_storage_config import ArtifactStorageConfig, ArtifactDiskLimits
 from .artifact_retention import OutputArtifactLimits
 from .workspace_retention import WorkspaceLimits
 from .input_artifacts import InputArtifactLimits
@@ -169,6 +169,8 @@ class ExecutionGrant(ResourceBase):
     grant_id: Ref
     version: int = Field(ge=1)
     caller_run_ref: Ref
+    # 新 Run の復旧に限り、同じ認証主体が発行した Grant をこの前 Attempt へ束縛する。
+    resume_predecessor_ref: Ref | None = None
     workspace_ref: Ref
     isolation: Literal["sandbox", "native"]
     network: Literal["none"]
@@ -184,10 +186,12 @@ class ExecutionGrant(ResourceBase):
 
     @model_serializer(mode="wrap")
     def preserve_legacy_shape(self, handler):
-        """旧 Grant に存在しなかった agent_models は wire 形状から除く。"""
+        """旧 Grant にない model と復旧 binding を補完せず、保存済み wire 形状を維持する。"""
         data = handler(self)
         if "agent_models" not in self.model_fields_set:
             data.pop("agent_models", None)
+        if "resume_predecessor_ref" not in self.model_fields_set:
+            data.pop("resume_predecessor_ref", None)
         return data
 
     @model_validator(mode="after")
@@ -858,6 +862,9 @@ class NativeExecutionConfig(ContractModel):
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
+    artifact_disk_limits: ArtifactDiskLimits | None = None
+    native_claude_session_store: Literal['postgres'] | None = None
+    native_codex_session_root: Path | None = None
     input_artifact_limits: InputArtifactLimits = Field(default_factory=InputArtifactLimits)
     output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
     workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
