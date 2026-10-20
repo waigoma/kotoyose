@@ -201,20 +201,27 @@ class NativeCodexWorker:
     各 tool 呼出しは execute_tool に委ねる。再開は検証済み durable_state のみ。
     """
 
-    def __init__(self, launcher_path: Path | None = None) -> None:
+    def __init__(self, launcher_path: Path | None = None, *, session_root: Path | None = None) -> None:
         repository = Path(__file__).resolve().parents[2] / "scripts" / "native-codex"
         installed = Path(sys.executable).parent / "harness-native-codex"
         self.launcher_path = launcher_path or (repository if repository.is_file() else installed)
         self._namespace_policy = "fixture_process" if launcher_path is not None else "private_pid"
         self._late_cleanup_tasks = set()
+        from .native_sessions import CodexSessionDirectory
+        self.sessions = CodexSessionDirectory(session_root) if session_root is not None else None
 
     def resume_support(self) -> ResumeSupport:
-        """tmpfs の会話を保持しないため native 再開は公開しない。"""
-        return ResumeSupport(("durable_state",), "provider_session_state_not_retained")
+        """公式sessionsのprivate保存先を明示した構成だけnativeを広告する。"""
+        return ResumeSupport(("native", "durable_state") if self.sessions is not None else ("durable_state",),
+                             "provider_session_state_not_retained")
 
-    def resume_session_ref(self, session_id: str | None) -> None:
-        """観測した thread ID は永続再開の証拠にはならない。"""
-        return None
+    def resume_session_ref(self, session_id: str | None) -> str | None:
+        """executeで存在を確認した公式rollout locatorだけを再開refにする。"""
+        return session_id if self.sessions is not None else None
+
+    async def can_resume_session(self, scope: str, ref: str) -> bool:
+        """保持した公式rolloutが所有領域に存在するときだけresumeを許可する。"""
+        return self.sessions is not None and self.sessions.retained(scope, ref)
 
     async def execute(self, job: NativeAgentJob, cancel, execute_tool, *, on_process_started) -> NativeAgentResult:
         """provider の停止を観測して返す。停止未確認の成功は worker_lost へ落とす。"""
@@ -262,7 +269,7 @@ class NativeCodexWorker:
                                              or job.codex_auth_file is not None or job.codex_auth_identity is not None))
                     or job.base_url is not None or job.client_tool_specs
                     or job.approval_bindings or set(job.tool_refs) - ({HOST_TOOL_REF} if coding else {_TOOL_REF})
-                    or job.resume_mode == "native" or job.provider_session_ref is not None
+                    or (job.resume_mode == "native" or job.provider_session_ref is not None) and self.sessions is None
                     or not job.model or "\x00" in job.model or not job.cli_binary.is_absolute()
                     or job.output_contract not in {"text", "json"}
                     or not isinstance(job.max_turns, int) or isinstance(job.max_turns, bool) or job.max_turns < 1
@@ -332,6 +339,8 @@ class NativeCodexWorker:
             environment["AHS_NATIVE_CODEX_ROOTFS_DIGEST"] = job.codex_rootfs_digest
             environment["AHS_NATIVE_CODEX_EGRESS_SOCKET"] = str(socket_path)
             environment["AHS_NATIVE_CODEX_MODEL_CATALOG"] = str(catalog)
+            if self.sessions is not None and job.session_scope is not None:
+                environment['AHS_NATIVE_CODEX_SESSION_DIR'] = str(self.sessions.directory(job.session_scope))
             if coding:
                 environment["AHS_NATIVE_CODEX_MODE"] = HOST_MODE
                 environment["AHS_NATIVE_CODEX_WORKSPACE"] = str(job.workspace)
@@ -555,7 +564,10 @@ class NativeCodexWorker:
             # 診断の観測先が壊れても、既に得た終端結果や停止証拠を変更しない。
             with contextlib.suppress(Exception):
                 self._emit(job, diagnostic.as_event())
-        return NativeAgentResult(status, reason, content, confirmation, usage,
+        retained = getattr(rpc, 'session_ref', None) if 'rpc' in locals() else None
+        if retained and not await self.can_resume_session(job.session_scope, retained):
+            retained = None
+        return NativeAgentResult(status, reason, content, confirmation, usage, provider_session_id=retained,
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
 
@@ -631,17 +643,23 @@ class NativeCodexWorker:
         if external:
             # No model input is sent before official external delegation is applied.
             sandbox = "read-only"
-        thread = await rpc.request("thread/start", {
-            "model": job.model, "cwd": "/workspace" if coding else "/tmp", "ephemeral": True,
+        resuming = job.resume_mode == 'native'
+        if resuming and (not job.session_scope or not job.provider_session_ref
+                         or not await self.can_resume_session(job.session_scope, job.provider_session_ref)):
+            raise ValueError('provider_session_unavailable')
+        thread = await rpc.request("thread/resume" if resuming else "thread/start", {
+            "model": job.model, "cwd": "/workspace" if coding else "/tmp",
+            **({'threadId': job.provider_session_ref.split(':', 2)[1], 'excludeTurns': True} if resuming else
+               {'ephemeral': self.sessions is None or job.session_scope is None}),
             "sandbox": sandbox,
-            "modelProvider": "ahs_native", **({} if coding else {"environments": []}),
+            "modelProvider": "ahs_native", **({} if coding or resuming else {"environments": []}),
             "approvalPolicy": "never", "developerInstructions": (
                 job.instructions + "\n\n" + _SANDBOX_EXEC_INSTRUCTIONS if _TOOL_REF in job.tool_refs else job.instructions
             ),
-            "config": config, "dynamicTools": ([{
+            "config": config, **({"dynamicTools": ([{
                 "type": "function", "name": "sandbox_exec", "description": _SANDBOX_EXEC_DESCRIPTION,
                 "inputSchema": _EXEC_SCHEMA,
-            }] if _TOOL_REF in job.tool_refs else []),
+            }] if _TOOL_REF in job.tool_refs else [])} if not resuming else {}),
         })
         if (thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native"
                 or job.reasoning_effort is not None and thread.get("reasoningEffort") != job.reasoning_effort):
@@ -649,7 +667,12 @@ class NativeCodexWorker:
         if coding and (job.codex_sandbox is not None or external):
             validate_thread_sandbox(thread, sandbox)
         thread_id = thread["thread"]["id"]
+        if resuming and thread_id != job.provider_session_ref.split(':', 2)[1]:
+            raise ValueError("invalid_protocol")
         rpc.thread_id = thread_id
+        if self.sessions is not None and job.session_scope is not None:
+            rpc.session_ref = (job.provider_session_ref if resuming else
+                               self.sessions.reference(thread_id, thread['thread'].get('path')))
         if external:
             await self._apply_external_policy(rpc, thread_id)
         turn = await rpc.request("turn/start", {"threadId": thread_id,
@@ -666,7 +689,9 @@ class NativeCodexWorker:
         response_body = _AssistantResponse()
         tool_bytes = 0
         builtin_items = set()
-        soft = CodexSoftStop(job.soft_deadline_monotonic if coding else None)
+        # soft は controller の進捗保存要求。provider turn を中断する期限にはしない。
+        # hard deadline と所有 process tree の停止処理は外側で引き続き強制する。
+        soft = CodexSoftStop(None)
         interrupt_id = None
         read_task = None
         try:

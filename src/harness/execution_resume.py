@@ -3,6 +3,7 @@
 from .execution_contract import ResumeManifest, ResumeReason, ResumeRequest
 from .execution_resources import ExecutionError, content_digest, pinned_codex_egress_limits
 from .runtime.resume import ResumeSupport
+from .codex_coding_policy import HOST_MODE, progress_only_policy_transition
 
 
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timeout", "worker_lost", "budget_exceeded", "approval_required"})
@@ -66,22 +67,31 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
             and snapshot.get("codex_execution_mode") == "host_native_coding_v1"
             and snapshot.get("codex_sandbox") == "workspace-write"):
         sandbox_matches = True
+    tool_policy_matches = snapshot.get("codex_tool_policy_digest") == old.get("codex_tool_policy_digest")
+    if (not tool_policy_matches and previous.get("id") is not None
+            and snapshot.get("grant", {}).get("resume_predecessor_ref") == previous["id"]
+            and snapshot.get("codex_execution_mode") == old.get("codex_execution_mode") == HOST_MODE):
+        tool_policy_matches = progress_only_policy_transition(
+            old.get("codex_tool_policy_digest"), snapshot.get("codex_tool_policy_digest"))
     conditions: tuple[tuple[bool, ResumeReason], ...] = (
         (content_digest(old) == request.predecessor_snapshot_digest, "snapshot_mismatch"),
-        (previous["request"]["caller_run_ref"] == execution.caller_run_ref, "run_mismatch"),
+        (previous["request"]["caller_run_ref"] == execution.caller_run_ref
+         or snapshot["grant"].get("resume_predecessor_ref") == previous["id"], "run_mismatch"),
         (snapshot["workspace_id"] == previous["workspace_id"]
          and snapshot["generation"] == previous["generation"] + 1, "workspace_mismatch"),
         (snapshot["provider"] == old["provider"], "provider_mismatch"),
         (sandbox_matches, "runtime_mismatch"),
+        (tool_policy_matches, "runtime_mismatch"),
         (all(snapshot.get(key) == old.get(key) for key in (
             "runtime_profile", "alias", "backend", "model", "base_url", "cli_digest", "sdk_version",
             "credential_mode", "credential_env", "credential_name", "compression_policy",
             "isolation", "image_id", "worker_id", "worker_capabilities",
             "codex_rootfs", "codex_rootfs_digest", "codex_preferences",
-            "codex_execution_mode", "codex_tool_policy_digest",
+            "codex_execution_mode",
             "execution_environment", "codex_sandbox_policy", "codex_protected_workspace",
             "preset_prompt_snapshot", "codex_egress_limits",
             "codex_auth_file", "codex_auth_identity",
+            "provider_session_storage",
         )), "runtime_mismatch"),
     )
     for valid, reason in conditions:

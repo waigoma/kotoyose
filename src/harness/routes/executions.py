@@ -1,7 +1,7 @@
 """Native API の認証と wire 変換。実行保証は構成済み service に委ねる。"""
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..execution_http import authorize_execution as authorize, execution_service, resume_router
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
@@ -196,10 +196,11 @@ async def get_attempt_snapshot(attempt_id: str, request: Request) -> dict:
 @router.get("/v1/artifacts/{ref}")
 async def get_artifact(ref: str, request: Request) -> Response:
     """所有を照合した不変 bytes と digest を返す。"""
-    artifact = await execution_service(request).store.artifact(request.state.execution_principal, ref)
-    return Response(
-        content=artifact["content"], media_type=artifact["media_type"],
-        headers={"ETag": '"' + artifact["digest"] + '"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    artifact, chunks = await execution_service(request).store.artifact_stream(request.state.execution_principal, ref)
+    return StreamingResponse(
+        content=chunks, media_type=artifact["media_type"],
+        headers={"ETag": '"' + artifact["digest"] + '"', "Content-Length": str(artifact["size"]),
+                 "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

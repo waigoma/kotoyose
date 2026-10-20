@@ -62,3 +62,10 @@ class ArtifactStorageConfig(ContractModel):
         if self.default_backend != "postgres" and self.default_backend not in self.backends:
             raise ValueError("Default artifact backend must be configured")
         return self
+
+
+class ArtifactDiskLimits(ContractModel):
+    """明示有効化したlocal保存だけの容量枠。会話出力や通信上限へ転用しない。"""
+
+    max_attempt_bytes: int = Field(default=50_000_000_000, ge=1, le=50_000_000_000)
+    minimum_free_bytes: int = Field(default=5_000_000_000, ge=0)

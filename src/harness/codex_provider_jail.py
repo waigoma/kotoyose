@@ -51,7 +51,9 @@ def main() -> None:
             raise ValueError("invalid_codex_model_catalog")
     command = build_jail_command(binary, sys.argv[1:], provider="codex", rootfs=rootfs,
                                  egress_socket=Path(socket_value), model_catalog=catalog_path, workspace=workspace,
-                                 **({"protected_workspace": protection} if protection is not None else {}))
+                                 **({"protected_workspace": protection} if protection is not None else {}),
+                                 session_directory=(Path(os.environ['AHS_NATIVE_CODEX_SESSION_DIR'])
+                                                    if os.environ.get('AHS_NATIVE_CODEX_SESSION_DIR') else None))
     environment = provider_environment(os.environ, provider="codex")
     if coding:
         environment["SHELL"] = "/bin/bash"

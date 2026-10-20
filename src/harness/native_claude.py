@@ -13,7 +13,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, TypedDict, TYPE_CHECKING
 
@@ -38,6 +38,7 @@ from claude_agent_sdk import (
 )
 
 from .execution_jobs import WorkerResult
+from .native_sessions import ScopedSessionStore, private_directory
 from .execution_images import (
     MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, NativeImageInput, image_signature_valid,
 )
@@ -137,6 +138,7 @@ class NativeAgentJob:
     cpus: float | None = None
     soft_deadline_monotonic: float | None = None
     codex_egress_limits: CodexEgressLimits | None = None
+    session_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,20 +174,26 @@ class _Invocation:
 class NativeClaudeWorker:
     """リポジトリの provider launcher 経由で Native SDK session を実行する。"""
 
-    def __init__(self, launcher_path: Path | None = None) -> None:
+    def __init__(self, launcher_path: Path | None = None, *, session_store=None) -> None:
         repository_launcher = Path(__file__).resolve().parents[2] / "scripts" / "native-claude"
         installed_launcher = Path(sys.executable).parent / "harness-native-claude"
         self.launcher_path = launcher_path or (
             repository_launcher if repository_launcher.is_file() else installed_launcher
         )
+        self.session_store = session_store
 
     def resume_support(self) -> ResumeSupport:
-        """SDK の resume 引数だけでは、jail の終了で失う会話の保持を保証できない。"""
-        return ResumeSupport(("durable_state",), "provider_session_state_not_retained")
+        """Task所有の公式Storeを明示接続した構成だけnativeを広告する。"""
+        return ResumeSupport(("native", "durable_state") if self.session_store is not None else ("durable_state",),
+                             "provider_session_state_not_retained")
 
     def resume_session_ref(self, session_id: str | None) -> str | None:
-        """観測した SDK ID は再開可能な ref と異なり、tmpfs 構成では公開しない。"""
-        return None
+        """Storeへの保持をexecuteで確認したSDK IDだけを永続refにする。"""
+        return session_id if self.session_store is not None else None
+
+    async def can_resume_session(self, scope: str, session_id: str) -> bool:
+        """公式Storeに指定sessionが残るときだけnativeを選択する。"""
+        return await ScopedSessionStore.available(self.session_store, scope, session_id)
 
     async def execute(
         self,
@@ -198,7 +206,7 @@ class NativeClaudeWorker:
         """SDK 接続、process 停止、結果分類を同じ owner task で管理する。"""
         try:
             _validate_job(job)
-            if job.resume_mode == "native" or job.provider_session_ref is not None:
+            if (job.resume_mode == "native" or job.provider_session_ref is not None) and self.session_store is None:
                 # 継続状態を持たない構成で fresh conversation を native と偽らない。
                 raise ValueError("Native session state is not retained")
         except (TypeError, ValueError):
@@ -222,6 +230,7 @@ class NativeClaudeWorker:
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
+        store_view = None
         observation_session_id = None
         turn = 1
         tool_names: dict[str, str] = {}
@@ -242,6 +251,14 @@ class NativeClaudeWorker:
                     else None
                 )
                 options = _build_options(job, self.launcher_path, Path(empty_dir), server)
+                if self.session_store is not None and job.session_scope is not None:
+                    config_dir = private_directory(Path(empty_dir)/'session-config')
+                    store_view = ScopedSessionStore(self.session_store, job.session_scope)
+                    options = replace(options, cwd='/tmp',
+                        resume=job.provider_session_ref if job.resume_mode == 'native' else None,
+                        session_store=store_view,
+                        env={**options.env, 'CLAUDE_CONFIG_DIR': str(config_dir),
+                             'AHS_NATIVE_CLAUDE_SESSION_ENABLED': '1'})
                 client = ClaudeSDKClient(options=options)
                 await client.connect()
                 process = _capture_process(client)
@@ -395,6 +412,8 @@ class NativeClaudeWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and not confirmed:
             status, reason = "worker_lost", "worker_lost"
+        if self.session_store is not None:
+            session_id = await store_view.retained_ref(session_id or observation_session_id) if store_view is not None else None
         return NativeAgentResult(
             status,
             reason,

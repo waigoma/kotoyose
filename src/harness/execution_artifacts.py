@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Mapping
 
@@ -12,9 +14,11 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from .execution_contract import ContractModel
 from .artifact_media import validate_artifact_media_type
+from .artifact_file import ArtifactFile, ArtifactFileError
 
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_DISK_BYTES = 50_000_000_000
 _CHUNK_SIZE = 1024 * 1024
 
 
@@ -37,7 +41,7 @@ class ArtifactSpecEntry(ContractModel):
         return validate_artifact_media_type(value)
 
     required: bool = False
-    max_bytes: int = Field(ge=1, le=MAX_ARTIFACT_BYTES)
+    max_bytes: int = Field(ge=1, le=MAX_DISK_BYTES)
 
     @field_validator("path")
     @classmethod
@@ -58,8 +62,8 @@ class ArtifactCaptureSpec(ContractModel):
 
     schema_version: Literal["1"]
     kind: Literal["artifact_spec"]
-    entries: list[ArtifactSpecEntry] = Field(min_length=1)
-    max_total_bytes: int = Field(ge=1, le=MAX_TOTAL_BYTES)
+    entries: list[ArtifactSpecEntry] = Field(min_length=1, max_length=128)
+    max_total_bytes: int = Field(ge=1, le=MAX_DISK_BYTES)
 
     @model_validator(mode="after")
     def validate_unique_entries(self) -> "ArtifactCaptureSpec":
@@ -77,7 +81,7 @@ class ArtifactCaptureSpec(ContractModel):
 class CapturedArtifact:
     """収集済み artifact の immutable payload。"""
 
-    content: bytes
+    content: bytes | ArtifactFile
     media_type: str
 
 
@@ -105,6 +109,8 @@ def collect_execution_artifacts(
     expected_dev: int,
     expected_inode: int,
     spec: ArtifactCaptureSpec,
+    *,
+    reader: Callable[[int, str, int], bytes | ArtifactFile] | None = None,
 ) -> ArtifactCaptureResult:
     """root fd を基準に artifact を bounded read し、欠落・異常を manifest に残す。
 
@@ -116,6 +122,7 @@ def collect_execution_artifacts(
     if not isinstance(expected_dev, int) or not isinstance(expected_inode, int):
         raise ArtifactCaptureError("workspace identity is required")
     root_fd = _open_root(workspace, expected_dev, expected_inode)
+    read_entry = reader or _read_entry
     artifacts: dict[str, CapturedArtifact] = {}
     manifest: list[CaptureManifestEntry] = []
     total_bytes = 0
@@ -128,21 +135,26 @@ def collect_execution_artifacts(
                 )
                 continue
             try:
-                content = _read_entry(root_fd, entry.path, min(entry.max_bytes, remaining))
+                content = read_entry(root_fd, entry.path, min(entry.max_bytes, remaining))
             except FileNotFoundError:
                 state: Literal["missing", "error"] = "missing"
                 manifest.append(CaptureManifestEntry(entry.name, state, "artifact is absent"))
                 continue
-            except (ArtifactCaptureError, OSError) as exc:
+            except (ArtifactCaptureError, ArtifactFileError, OSError) as exc:
                 manifest.append(
                     CaptureManifestEntry(entry.name, "error", _safe_reason(exc))
                 )
                 continue
-            digest = hashlib.sha256(content).hexdigest()
+            digest = content.digest if isinstance(content, ArtifactFile) else hashlib.sha256(content).hexdigest()
             artifacts[entry.name] = CapturedArtifact(content, entry.media_type)
             manifest.append(CaptureManifestEntry(entry.name, "captured", digest=digest))
-            total_bytes += len(content)
+            total_bytes += content.size if isinstance(content, ArtifactFile) else len(content)
         _verify_root_identity(root_fd, expected_dev, expected_inode)
+    except BaseException:
+        for artifact in artifacts.values():
+            if isinstance(artifact.content, ArtifactFile):
+                artifact.content.close()
+        raise
     finally:
         os.close(root_fd)
     contract_valid = all(
@@ -175,7 +187,9 @@ def _verify_root_identity(fd: int, expected_dev: int, expected_inode: int) -> No
         raise ArtifactCaptureError("workspace identity changed")
 
 
-def _read_entry(root_fd: int, relative_path: str, max_bytes: int) -> bytes:
+@contextmanager
+def open_artifact_entry(root_fd: int, relative_path: str, max_bytes: int):
+    """既存の root fd 境界を保ち、通常ファイルだけを開く。fd は scope 終了で閉じる。"""
     parts = relative_path.split("/")
     parent_fd = root_fd
     opened: list[int] = []
@@ -203,31 +217,28 @@ def _read_entry(root_fd: int, relative_path: str, max_bytes: int) -> bytes:
                 raise ArtifactCaptureError("hardlinked artifacts are not allowed")
             if before.st_size > max_bytes:
                 raise ArtifactCaptureError("artifact exceeds byte limit")
-            chunks: list[bytes] = []
-            remaining = max_bytes + 1
-            while remaining > 0:
-                chunk = os.read(fd, min(_CHUNK_SIZE, remaining))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            content = b"".join(chunks)
-            after = os.fstat(fd)
-            if len(content) > max_bytes:
-                raise ArtifactCaptureError("artifact exceeds byte limit")
-            if (
-                before.st_dev != after.st_dev
-                or before.st_ino != after.st_ino
-                or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns
-            ):
-                raise ArtifactCaptureError("artifact changed while being read")
-            return content
+            yield fd
         finally:
             os.close(fd)
     finally:
         for fd in reversed(opened):
             os.close(fd)
+
+
+def read_artifact_file(root_fd: int, relative_path: str, max_bytes: int) -> ArtifactFile:
+    """stream保存用の検証済みfdを返す。呼出元がcloseする。"""
+    with open_artifact_entry(root_fd, relative_path, max_bytes) as fd:
+        return ArtifactFile.capture(fd, max_bytes)
+
+
+def _read_entry(root_fd: int, relative_path: str, max_bytes: int) -> bytes:
+    if max_bytes > MAX_ARTIFACT_BYTES:
+        raise ArtifactCaptureError("large artifacts require streaming storage")
+    item = read_artifact_file(root_fd, relative_path, max_bytes)
+    try:
+        return b"".join(item.chunks())
+    finally:
+        item.close()
 
 
 def _safe_reason(exc: BaseException) -> str:

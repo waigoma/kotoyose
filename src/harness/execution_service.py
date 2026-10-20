@@ -18,7 +18,7 @@ from .capabilities import CapabilitySupport, capability_manifest, safe_resume_ca
 from .command_worker import CommandWorker
 from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
-from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts
+from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
 from .artifact_blob_store import ArtifactStorageError
 from .execution_agent import AgentExecutor
 from .agent_interactions import AgentInteraction
@@ -61,6 +61,9 @@ class ExecutionService:
                  *, native_worker: CommandWorker | None = None):
         self.config = config
         self.store = store
+        self.store.artifact_minimum_free_bytes = (
+            config.artifact_disk_limits.minimum_free_bytes if config.artifact_disk_limits else 0
+        )
         self.store.artifact_retention.limits = config.output_artifact_limits
         self.store.workspace_retention.limits = config.workspace_limits
         self.worker = worker
@@ -240,6 +243,8 @@ class ExecutionService:
         if not all((*local_ready, *remote_ready)):
             raise RuntimeError("Native execution worker is unavailable; no fallback is permitted")
         await self.store.initialize()
+        if self.agent_executor.session_store is not None:
+            await self.agent_executor.session_store.create_schema()
         self._lease = await self.store.pool.acquire()
         acquired = await self._lease.fetchval("SELECT pg_try_advisory_lock(hashtextextended('ahs-local-worker',0))")
         if not acquired:
@@ -510,27 +515,41 @@ class ExecutionService:
             raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from None
         return {"schema_version": "1", "runtime_authentication": authentication}
 
-    def resume_support(self) -> ResumeSupport:
+    def resume_support(self, provider: str | None = None) -> ResumeSupport:
         """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
-        runtime = self.agent_executor.runtime
+        runtimes = ([self.agent_executor.runtime_for(provider)] if provider is not None else
+                    [self.agent_executor.runtime, self.agent_executor.codex_runtime])
         support = ResumeSupport((), "adapter_unsupported")
         native_available = False
+        native_providers = set()
         for profile in self.config.runtime_profiles.values():
             try:
-                native_available |= resolve_runtime_profile(profile).backend == "native"
+                resolved = resolve_runtime_profile(profile)
+                native_available |= resolved.backend == 'native'
+                if resolved.backend == 'native':
+                    native_providers.add(resolved.provider)
             except ValueError:
                 continue
         from .config import get_config
         for alias in get_config().models:
             try:
-                native_available |= resolve_agent_model(alias, self.config, resolve_prompts=False).backend == "native"
+                resolved = resolve_agent_model(alias, self.config, resolve_prompts=False)
+                native_available |= resolved.backend == 'native'
+                if resolved.backend == 'native':
+                    native_providers.add(resolved.provider)
             except (OSError, ValueError):
                 continue
-        if (native_available and isinstance(runtime, ResumeAdapter)
+        if (native_available
                 and any(worker.workspace_locality == "local" for worker in self.config.worker_capabilities.values())):
-            support = runtime.resume_support()
-        self.manifest.capabilities["safe_resume"] = safe_resume_capability(support.modes)
-        self.manifest.safe_resume_modes = support.modes
+            if provider is None:
+                runtimes = [self.agent_executor.runtime_for(name) for name in native_providers if name in {'claude', 'codex'}]
+            modes = {mode for runtime in runtimes if isinstance(runtime, ResumeAdapter)
+                     for mode in runtime.resume_support().modes}
+            support = ResumeSupport(tuple(mode for mode in ('native', 'durable_state') if mode in modes),
+                                    'provider_session_state_not_retained')
+        if provider is None:
+            self.manifest.capabilities["safe_resume"] = safe_resume_capability(support.modes)
+            self.manifest.safe_resume_modes = support.modes
         return support
 
     async def resume(self, principal: str, policy: CallerPolicy, attempt_id: str, request: ResumeRequest) -> str:
@@ -552,7 +571,14 @@ class ExecutionService:
                 raise unsafe("runtime_mismatch") from exc
             if current.backend != "native":
                 raise unsafe("provider_mismatch")
-        support = self.resume_support()
+        provider = previous['snapshot'].get('provider', 'claude')
+        support = self.resume_support(provider)
+        runtime = self.agent_executor.runtime_for(provider)
+        available = getattr(runtime, 'can_resume_session', None)
+        if previous.get('provider_session_ref') and available is not None:
+            from .native_sessions import session_scope
+            if not await available(session_scope(principal, previous['workspace_id'], provider), previous['provider_session_ref']):
+                previous = {**previous, 'provider_session_ref': None}
         if not support.modes:
             raise unsafe("adapter_unsupported")
         try:
@@ -665,6 +691,7 @@ class ExecutionService:
         observed_stop = None
         interaction: AgentInteraction | None = None
         terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
+        artifacts = {}
         try:
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
@@ -710,9 +737,9 @@ class ExecutionService:
                     result.usage, manifest,
                     required_action=result.required_action,
                     provider_session_ref=(
-                        self.agent_executor.runtime.resume_session_ref(result.provider_session_id)
-                        if isinstance(self.agent_executor.runtime, ResumeAdapter)
-                        and "native" in self.agent_executor.runtime.resume_support().modes else None
+                        self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_session_ref(result.provider_session_id)
+                        if isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
+                        and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
                 )
                 if finished is not None:
@@ -759,6 +786,10 @@ class ExecutionService:
             terminal = (status, reason, stop, b"", {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:
+            from .artifact_file import ArtifactFile
+            for artifact in artifacts.values():
+                if isinstance(artifact, CapturedArtifact) and isinstance(artifact.content, ArtifactFile):
+                    artifact.content.close()
             if interaction is not None:
                 interaction.finish(*terminal)
             if warning:
@@ -784,10 +815,15 @@ class ExecutionService:
                 snapshot["workspace_device"],
                 snapshot["workspace_inode"],
                 spec,
+                reader=read_artifact_file if self.config.artifact_disk_limits else None,
             )
         except Exception:
             return artifacts, [{"name": "__capture__", "state": "error", "reason": "artifact capture failed"}], False
         if set(result.artifacts).intersection(artifacts):
+            from .artifact_file import ArtifactFile
+            for value in result.artifacts.values():
+                if isinstance(value.content, ArtifactFile):
+                    value.content.close()
             return artifacts, [
                 {"name": "__capture__", "state": "error", "reason": "artifact name conflicts with execution output"}
             ], False
@@ -797,6 +833,11 @@ class ExecutionService:
     async def _warn(self, attempt_id: str, seconds: float) -> None:
         await asyncio.sleep(seconds)
         await self.store.append_event(attempt_id, "soft_threshold_exceeded", {"seconds": seconds})
+        # 稼働中 workspace の一貫した snapshot を偽装しない。progress journal は継続保存し、
+        # ファイル回収は既存の実停止確認後に行う。追加のモデル turn は発行しない。
+        await self.store.append_event(attempt_id, "progress_save_requested", {
+            "checkpoint": "deferred_until_stopped", "action": "continue",
+        })
 
     async def _stop_attempt(self, attempt: dict) -> str:
         try:
