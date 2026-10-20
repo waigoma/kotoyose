@@ -5,9 +5,13 @@ from typing import Literal
 
 
 CodexEffort = Literal["low", "medium", "high", "xhigh", "max"]
-# Codex rust-v0.160.0, commit a956835d020762cb2b570053af06f643a11c0ecc:
+# Luna metadata: Codex rust-v0.160.0, commit a956835d020762cb2b570053af06f643a11c0ecc:
 # codex-rs/models-manager/models.json:527,563-585. This pins metadata, not entitlement.
-_REVIEWED_EFFORTS = {"gpt-6-luna": ("low", "medium", "high", "xhigh", "max")}
+_REVIEWED_EFFORTS = {
+    "gpt-6-luna": ("low", "medium", "high", "xhigh", "max"),
+    # Sol review is deliberately limited to an explicitly saved xhigh selection.
+    "gpt-6.1-sol": ("xhigh",),
+}
 # Omitted alias effort retains the existing native default; it is not the upstream medium default.
 _ALIAS_DEFAULT_EFFORT = {"gpt-6-luna": "low"}
 
