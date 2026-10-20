@@ -20,11 +20,11 @@ def session_scope(principal: str, workspace_id: str, provider: str) -> str:
 
 def retention_binding(config, provider: str) -> dict | None:
     """新規admissionへ固定する保存方式。未設定時は何も補完しない。"""
-    if provider == 'claude' and config.native_claude_session_store == 'postgres':
+    if provider == 'claude' and getattr(config, 'native_claude_session_store', None) == 'postgres':
         return {'version': 1, 'provider': 'claude', 'kind': 'scoped_postgres', 'max_session_bytes': 32*1024*1024}
-    if provider == 'codex' and config.native_codex_session_root is not None:
+    if provider == 'codex' and (root := getattr(config, 'native_codex_session_root', None)) is not None:
         return {'version': 1, 'provider': 'codex', 'kind': 'sessions_directory',
-                'root': str(config.native_codex_session_root)}
+                'root': str(root)}
     return None
 
 

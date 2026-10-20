@@ -107,7 +107,7 @@ class AgentExecutor:
 
     def runtime_for(self, provider: str):
         """実行と再開で同じprovider adapterを選ぶ。未知providerへfallbackしない。"""
-        return {'claude': self.runtime, 'codex': self.codex_runtime}[provider]
+        return getattr(self, {'claude': 'runtime', 'codex': 'codex_runtime'}[provider])
 
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None,
                       interaction: AgentInteraction | None = None):
