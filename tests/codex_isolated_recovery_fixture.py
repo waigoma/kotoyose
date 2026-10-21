@@ -243,7 +243,6 @@ class RecoveryProjection:
         asynchronous(NativeLocalWorker, '_control', 'control')
         asynchronous(NativeLocalWorker, '_stop_unit_with_events', 'stop_with_events')
         asynchronous(NativeLocalWorker, '_finish_cgroup_watch', 'finish_watch')
-        asynchronous(NativeLocalWorker, '_confirm_scope_inactive', 'inactive')
 
     def save(self, path):
         # Diagnostic failure cannot replace the underlying return or exception.

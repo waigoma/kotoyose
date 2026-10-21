@@ -526,7 +526,7 @@ class NativeLocalWorker:
 
     async def _confirm_cgroup_events_fd(self, events_fd: int | None, cgroup: str | None) -> StopConfirmation:
         if events_fd is None:
-            return await self._confirm_cgroup_empty(cgroup)
+            return "unconfirmed"
         try:
             data = os.pread(events_fd, 4096, 0)
         except OSError:

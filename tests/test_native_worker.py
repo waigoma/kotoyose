@@ -200,6 +200,14 @@ def test_stop_without_cgroup_inode_requests_kill_but_keeps_unknown():
     inactive.assert_not_awaited()
 
 
+def test_missing_retained_fd_never_reopens_a_positive_cgroup_path():
+    worker = NativeLocalWorker()
+    with patch.object(worker, "_confirm_cgroup_empty", new=AsyncMock(return_value="confirmed")) as reopened:
+        result = asyncio.run(worker._confirm_cgroup_events_fd(None, "/reused.scope"))
+    assert result == "unconfirmed"
+    reopened.assert_not_awaited()
+
+
 def test_status_reader_cancellation_does_not_leave_a_blocking_thread():
     worker = NativeLocalWorker()
     read_fd, write_fd = os.pipe()

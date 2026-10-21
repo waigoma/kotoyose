@@ -475,7 +475,7 @@ def process_running(pid):
     """An orphan zombie is already terminated; containers may defer its reaping."""
     try:
         stat = Path(f'/proc/{pid}/stat').read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return stat.rsplit(')', 1)[1].split()[0] != 'Z'
 
