@@ -53,6 +53,8 @@ async def seal_admission_quarantine(pool, principal: str, attempt_id: str, *, re
         raise ExecutionError("request_conflict", "Quarantine must have a future expiry", 409)
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-caller:" + principal)
+        if await conn.fetchval("SELECT clock_timestamp()") >= expires_at:
+            raise ExecutionError("request_conflict", "Quarantine expired while waiting for caller lock", 409)
         row = await conn.fetchrow("""
             SELECT a.id,a.generation,a.request_digest,a.finished_at,a.stop_confirmation,a.side_effect_resolution,
               a.workspace_id,w.writer_attempt,w.generation AS live_generation,
@@ -100,6 +102,8 @@ async def seal_admission_quarantine(pool, principal: str, attempt_id: str, *, re
         if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_attempts "
                                "WHERE principal=$1 AND finished_at IS NULL)", principal):
             raise ExecutionError("request_conflict", "Quarantine requires an idle caller", 409)
+        if await conn.fetchval("SELECT clock_timestamp()") >= expires_at:
+            raise ExecutionError('request_conflict','Quarantine expired before sealing',409)
         record = AdministrativeAdmissionQuarantine(
             attempt_id=attempt_id, request_digest=request_digest, snapshot_digest=snapshot_digest,
             proof_digest=proof_digest, workspace_id=row['workspace_id'], generation=row['generation'],
@@ -128,9 +132,11 @@ async def count_admission_reservations(conn, principal: str) -> int:
               AND q.payload->>'proof_digest'=o.result->'codex_stop_evidence'->>'digest'
               AND q.payload->>'workspace_id'=a.workspace_id
               AND (q.payload->>'generation')::bigint=a.generation
-              AND (q.payload->>'expires_at')::timestamptz > now()
+              AND (q.payload->>'expires_at')::timestamptz > clock_timestamp()
               AND a.finished_at IS NOT NULL AND a.stop_confirmation='unconfirmed'
               AND a.side_effect_resolution='unresolved'
               AND w.writer_attempt=a.id AND w.generation=a.generation
+              AND NOT EXISTS (SELECT 1 FROM harness.execution_operations e WHERE e.attempt_id=a.id
+                AND e.kind NOT IN ('provider_process','local_execution') AND e.state<>'confirmed')
           )
         """, principal)

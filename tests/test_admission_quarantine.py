@@ -119,3 +119,58 @@ async def test_rechecking_unknown_does_not_rewrite_historical_operation_timestam
     await store.resolve_operation(operation,'unconfirmed')
     after = await store.pool.fetchrow('SELECT * FROM harness.execution_operations WHERE id=$1',operation)
     assert before == after
+
+
+async def wait_past_expiry_while_caller_locked(store, expires_at, operation):
+    task = None
+    async with store.pool.acquire() as blocker:
+        await blocker.execute("SELECT pg_advisory_lock(hashtextextended($1,0))",'ahs-caller:caller-a')
+        try:
+            task = asyncio.create_task(operation())
+            async with asyncio.timeout(3):
+                while not await blocker.fetchval("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid "
+                                                   "WHERE l.locktype='advisory' AND NOT l.granted AND a.datname=current_database())"):
+                    await asyncio.sleep(.005)
+            assert await blocker.fetchval('SELECT clock_timestamp()') < expires_at
+            await asyncio.sleep(max(0,(expires_at-datetime.now(timezone.utc)).total_seconds())+.03)
+            assert await blocker.fetchval('SELECT clock_timestamp()') > expires_at
+        finally:
+            await blocker.execute("SELECT pg_advisory_unlock(hashtextextended($1,0))",'ahs-caller:caller-a')
+    assert task is not None
+    return await task
+
+
+async def test_admission_waiting_across_expiry_counts_the_original_reservation(journal,tmp_path):
+    store, attempt, _, args = await terminal(journal)
+    args['expires_at'] = datetime.now(timezone.utc)+timedelta(seconds=1)
+    await seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args)
+    path = tmp_path/'expiry-fresh';path.mkdir()
+    ws = await store.register_workspace('caller-a','expiry-fresh',path)
+    original = await store.attempt('caller-a',attempt['id'])
+    request = {**original['request'],'idempotency_key':'after-expiry','workspace_ref':f"workspace:{ws['id']}:0"}
+    snapshot = {**original['snapshot'],'workspace_id':ws['id'],'generation':0,'workspace_path':str(path)}
+    with pytest.raises(ExecutionError,match='concurrency reservation'):
+        await wait_past_expiry_while_caller_locked(store,args['expires_at'],
+            lambda:store.admit('caller-a',request,snapshot,1))
+    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts WHERE idempotency_key='after-expiry'") == 0
+
+
+async def test_sealing_waiting_across_expiry_does_not_write_an_audit(journal):
+    store, attempt, _, args = await terminal(journal)
+    args['expires_at'] = datetime.now(timezone.utc)+timedelta(seconds=1)
+    with pytest.raises(ExecutionError,match='expired'):
+        await wait_past_expiry_while_caller_locked(store,args['expires_at'],
+            lambda:seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args))
+    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_admission_quarantines') == 0
+
+
+@pytest.mark.parametrize('kind',['client_tool','mcp_tool','sandbox_command'])
+async def test_external_operation_downgrade_after_sealing_restores_reservation(journal,kind):
+    store, attempt, _, args = await terminal(journal)
+    external = str(uuid4())
+    await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,$3,'confirmed')",
+                             external,attempt['id'],kind)
+    await seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args)
+    assert await count_admission_reservations(store.pool,'caller-a') == 0
+    await store.resolve_operation(external,'unconfirmed')
+    assert await count_admission_reservations(store.pool,'caller-a') == 1

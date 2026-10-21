@@ -192,7 +192,7 @@ def test_stop_without_cgroup_inode_requests_kill_but_keeps_unknown():
     with (
         patch.object(worker, "_open_cgroup_events", return_value=None),
         patch.object(worker, "_control", new=AsyncMock(return_value=(0, b"", b""))) as control,
-        patch.object(worker, "_confirm_scope_inactive", new=AsyncMock(return_value="confirmed")) as inactive,
+        patch.object(worker, "_confirm_scope_inactive", new=AsyncMock(return_value="confirmed"), create=True) as inactive,
     ):
         result = asyncio.run(worker._stop_unit("ahs-native-test.scope", 0.01, "/known"))
     assert result == "unconfirmed"
