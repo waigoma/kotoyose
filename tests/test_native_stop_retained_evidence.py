@@ -187,7 +187,7 @@ def test_read_error_requires_actual_retained_fd_hup(monkeypatch, error_read, not
 
     assert result is expected
     poller.register.assert_called_once_with(
-        _EVENTS_FD, select.POLLIN | select.POLLPRI | select.POLLERR | select.POLLHUP
+        _EVENTS_FD, select.POLLPRI | select.POLLERR | select.POLLHUP
     )
     loop.call_soon_threadsafe.assert_called_once_with(started.set)
     assert pread.call_args_list == [call(_EVENTS_FD, 4096, 0)] * (error_read + 1)
@@ -222,4 +222,34 @@ def test_watch_populated_scope_respects_zero_deadline(monkeypatch):
     assert NativeLocalWorker._watch_cgroup_events_blocking(_EVENTS_FD, Mock(), None, wait_seconds=0) is False
     assert 1 <= pread.call_count <= 2
     poller.poll.assert_not_called()
+    close.assert_called_once_with(_EVENTS_FD)
+
+
+@pytest.mark.parametrize("live,code,mask,fd_offset,expected", [
+    (True, errno.ENODEV, select.POLLPRI | select.POLLERR, 0, True),
+    (False, errno.ENODEV, select.POLLPRI | select.POLLERR, 0, False),
+    (True, errno.EIO, select.POLLPRI | select.POLLERR, 0, False),
+    (True, errno.EBADF, select.POLLPRI | select.POLLERR, 0, False),
+    (True, errno.ENOENT, select.POLLPRI | select.POLLERR, 0, False),
+    (True, errno.ENODEV, select.POLLPRI, 0, False),
+    (True, errno.ENODEV, select.POLLERR, 0, False),
+    (True, errno.ENODEV, select.POLLIN, 0, False),
+    (True, errno.ENODEV, select.POLLPRI | select.POLLERR | select.POLLNVAL, 0, False),
+    (True, errno.ENODEV, select.POLLPRI | select.POLLERR, 1, False),
+    (True, errno.ENODEV, 0, 0, False),
+])
+def test_deactivation_requires_live_retained_inode_and_exact_kernel_signals(
+    monkeypatch, live, code, mask, fd_offset, expected,
+):
+    reads = ([b"populated 1\nfrozen 0\n"] if live else []) + [OSError(code, "fixture")]
+    pread = Mock(side_effect=reads)
+    notifications = [(_EVENTS_FD + fd_offset, mask)] if mask else []
+    polls = ([[]] if live else []) + [notifications]
+    poller = SimpleNamespace(register=Mock(), poll=Mock(side_effect=polls))
+    close = Mock()
+    monkeypatch.setattr(native_worker.os, "pread", pread)
+    monkeypatch.setattr(native_worker.os, "close", close)
+    monkeypatch.setattr(native_worker.select, "poll", Mock(return_value=poller))
+    assert NativeLocalWorker._watch_cgroup_events_blocking(_EVENTS_FD, Mock(), None, 1) is expected
+    poller.register.assert_called_once_with(_EVENTS_FD, select.POLLPRI | select.POLLERR | select.POLLHUP)
     close.assert_called_once_with(_EVENTS_FD)
