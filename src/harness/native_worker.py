@@ -554,6 +554,10 @@ class NativeLocalWorker:
         task = asyncio.create_task(self._watch_cgroup_events_ready(events_fd, started, wait_seconds))
         try:
             await asyncio.wait_for(started.wait(), 1.0)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         except (asyncio.TimeoutError, RuntimeError):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -662,15 +666,17 @@ class NativeLocalWorker:
             _MAX_REAP_SECONDS,
             grace_seconds + _SUPERVISOR_RELEASE_WAIT_SECONDS + 1.0,
         )
-        events_watch = await self._create_cgroup_watch(events_fd, watch_seconds)
+        events_watch = None
         try:
+            events_watch = await self._create_cgroup_watch(events_fd, watch_seconds)
             return await self._stop_unit_with_events(unit, grace_seconds, cgroup, events_fd, events_watch)
         finally:
-            if events_watch is not None and not events_watch.done():
-                events_watch.cancel()
-            if events_watch is not None:
-                await asyncio.gather(events_watch, return_exceptions=True)
-            if events_fd is not None:
+            try:
+                if events_watch is not None and not events_watch.done():
+                    events_watch.cancel()
+                if events_watch is not None:
+                    await asyncio.gather(events_watch, return_exceptions=True)
+            finally:
                 os.close(events_fd)
 
     async def _stop_unit_with_events(
