@@ -393,10 +393,6 @@ class NativeLocalWorker:
                         confirmation = "unconfirmed"
             else:
                 confirmation = await self._finish_cgroup_watch(events_watch, events_fd, cgroup)
-                if confirmation != "confirmed" and events_fd is not None and wait_task.done():
-                    # 既知の cgroup inode が先に ENODEV になった場合だけ、child 終了と
-                    # controller 完了に systemd の明示的な終了状態を合わせて照合する。
-                    confirmation = await self._confirm_scope_inactive(unit)
             if confirmation != "confirmed" and status == "succeeded":
                 status, reason = "worker_lost", "native scope termination was not confirmed"
             return WorkerResult(
@@ -530,33 +526,13 @@ class NativeLocalWorker:
 
     async def _confirm_cgroup_events_fd(self, events_fd: int | None, cgroup: str | None) -> StopConfirmation:
         if events_fd is None:
-            return await self._confirm_cgroup_empty(cgroup)
+            return "unconfirmed"
         try:
             data = os.pread(events_fd, 4096, 0)
         except OSError:
             return "unconfirmed"
         values = data.decode("ascii", errors="strict").splitlines()
         return "confirmed" if "populated 0" in values else "unconfirmed"
-
-    async def _confirm_scope_inactive(
-        self, unit: str, wait_seconds: float = _MAX_REAP_SECONDS
-    ) -> StopConfirmation:
-        """systemd の terminal state を cgroup 証跡の補助証拠として確認する。"""
-        deadline = asyncio.get_running_loop().time() + max(0.0, wait_seconds)
-        while True:
-            result = await self._control("show", unit, "-p", "ActiveState", "-p", "ControlGroup")
-            if result is not None and result[0] == 0:
-                values = dict(
-                    line.split("=", 1)
-                    for line in result[1].decode(errors="replace").splitlines()
-                    if "=" in line
-                )
-                if values.get("ActiveState") == "inactive" and values.get("ControlGroup") == "":
-                    return "confirmed"
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return "unconfirmed"
-            await asyncio.sleep(min(0.02, remaining))
 
     async def _watch_cgroup_events(self, events_fd: int, wait_seconds: float = _MAX_REAP_SECONDS) -> bool:
         """cgroup 削除前の populated=0 通知を poll で観測する。"""
@@ -578,6 +554,10 @@ class NativeLocalWorker:
         task = asyncio.create_task(self._watch_cgroup_events_ready(events_fd, started, wait_seconds))
         try:
             await asyncio.wait_for(started.wait(), 1.0)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         except (asyncio.TimeoutError, RuntimeError):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -686,15 +666,17 @@ class NativeLocalWorker:
             _MAX_REAP_SECONDS,
             grace_seconds + _SUPERVISOR_RELEASE_WAIT_SECONDS + 1.0,
         )
-        events_watch = await self._create_cgroup_watch(events_fd, watch_seconds)
+        events_watch = None
         try:
+            events_watch = await self._create_cgroup_watch(events_fd, watch_seconds)
             return await self._stop_unit_with_events(unit, grace_seconds, cgroup, events_fd, events_watch)
         finally:
-            if events_watch is not None and not events_watch.done():
-                events_watch.cancel()
-            if events_watch is not None:
-                await asyncio.gather(events_watch, return_exceptions=True)
-            if events_fd is not None:
+            try:
+                if events_watch is not None and not events_watch.done():
+                    events_watch.cancel()
+                if events_watch is not None:
+                    await asyncio.gather(events_watch, return_exceptions=True)
+            finally:
                 os.close(events_fd)
 
     async def _stop_unit_with_events(
@@ -713,7 +695,7 @@ class NativeLocalWorker:
             confirmation = await self._finish_cgroup_watch(events_watch, events_fd, cgroup)
             if confirmation == "confirmed":
                 return confirmation
-            return await self._confirm_scope_inactive(unit)
+            return "unconfirmed"
         await asyncio.sleep(grace_seconds)
         if await self._finish_cgroup_watch(events_watch, events_fd, cgroup, wait_seconds=0) == "confirmed":
             return "confirmed"
@@ -725,8 +707,6 @@ class NativeLocalWorker:
                 wait_seconds=_SUPERVISOR_RELEASE_WAIT_SECONDS,
             ) == "confirmed":
                 return "confirmed"
-            if await self._confirm_scope_inactive(unit, _SUPERVISOR_RELEASE_WAIT_SECONDS) == "confirmed":
-                return "confirmed"
         kill = await self._control("kill", "--kill-whom=all", "--signal=KILL", unit)
         if kill is None or kill[0] != 0:
             # TERM による終了と unit の unload が先行しても、既に開いた events
@@ -736,7 +716,7 @@ class NativeLocalWorker:
             confirmation = await self._finish_cgroup_watch(events_watch, events_fd, cgroup)
         if confirmation == "confirmed":
             return confirmation
-        return await self._confirm_scope_inactive(unit)
+        return "unconfirmed"
 
     def _release_scope(self, unit: str) -> bool:
         fd = self._release_fds.pop(unit, None)

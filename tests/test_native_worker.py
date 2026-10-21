@@ -192,12 +192,60 @@ def test_stop_without_cgroup_inode_requests_kill_but_keeps_unknown():
     with (
         patch.object(worker, "_open_cgroup_events", return_value=None),
         patch.object(worker, "_control", new=AsyncMock(return_value=(0, b"", b""))) as control,
-        patch.object(worker, "_confirm_scope_inactive", new=AsyncMock(return_value="confirmed")) as inactive,
+        patch.object(worker, "_confirm_scope_inactive", new=AsyncMock(return_value="confirmed"), create=True) as inactive,
     ):
         result = asyncio.run(worker._stop_unit("ahs-native-test.scope", 0.01, "/known"))
     assert result == "unconfirmed"
     control.assert_awaited_once_with("kill", "--kill-whom=all", "--signal=KILL", "ahs-native-test.scope")
     inactive.assert_not_awaited()
+
+
+def test_missing_retained_fd_never_reopens_a_positive_cgroup_path():
+    worker = NativeLocalWorker()
+    with patch.object(worker, "_confirm_cgroup_empty", new=AsyncMock(return_value="confirmed")) as reopened:
+        result = asyncio.run(worker._confirm_cgroup_events_fd(None, "/reused.scope"))
+    assert result == "unconfirmed"
+    reopened.assert_not_awaited()
+
+
+def test_cancel_during_stop_watch_setup_closes_original_fd_and_watch():
+    worker = NativeLocalWorker()
+    read_fd, write_fd = os.pipe()
+
+    async def check():
+        entered, cleaned = asyncio.Event(), asyncio.Event()
+        watches = []
+
+        async def blocked_watch(*_args):
+            watches.append(asyncio.current_task())
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaned.set()
+
+        with (
+            patch.object(worker, "_open_cgroup_events", return_value=read_fd),
+            patch.object(worker, "_watch_cgroup_events_ready", new=blocked_watch),
+        ):
+            stop = asyncio.create_task(worker._stop_unit("owned.scope", .01, "/owned.scope"))
+            await asyncio.wait_for(entered.wait(), 1)
+            stop.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await stop
+        assert cleaned.is_set()
+        assert len(watches) == 1 and watches[0].done()
+        with pytest.raises(OSError):
+            os.fstat(read_fd)
+
+    try:
+        asyncio.run(check())
+    finally:
+        os.close(write_fd)
+        try:
+            os.close(read_fd)
+        except OSError:
+            pass
 
 
 def test_status_reader_cancellation_does_not_leave_a_blocking_thread():

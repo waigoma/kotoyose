@@ -67,10 +67,10 @@ def _failed_term_case(monkeypatch, *, term, watch_result, events, show=None):
 
     async def inactive(unit, *_args, **_kwargs):
         assert unit == _UNIT
-        return await NativeLocalWorker._confirm_scope_inactive(worker, unit, wait_seconds=0)
+        return "confirmed"
 
     inactive_mock = AsyncMock(side_effect=inactive)
-    monkeypatch.setattr(worker, "_confirm_scope_inactive", inactive_mock)
+    monkeypatch.setattr(worker, "_confirm_scope_inactive", inactive_mock, raising=False)
     pread = Mock(side_effect=events) if isinstance(events, OSError) else Mock(return_value=events)
     monkeypatch.setattr(native_worker.os, "pread", pread)
     path_fallback = AsyncMock(side_effect=AssertionError("Use the retained FD, not a reopened path"))
@@ -107,7 +107,7 @@ async def test_failed_term_preserves_positive_retained_evidence(monkeypatch, ter
 
 
 @pytest.mark.parametrize("term", _TERM_FAILURES)
-async def test_failed_term_can_use_explicit_inactive_empty_control_group(monkeypatch, term):
+async def test_failed_term_inactive_metadata_is_not_stop_proof(monkeypatch, term):
     case = _failed_term_case(
         monkeypatch,
         term=term,
@@ -118,10 +118,10 @@ async def test_failed_term_can_use_explicit_inactive_empty_control_group(monkeyp
 
     result = await case.worker._stop_unit_with_events(_UNIT, 0, _CGROUP, _EVENTS_FD, case.watch)
 
-    assert result == "confirmed"
-    assert case.order == [_TERM, "finish_watch", _SHOW]
+    assert result == "unconfirmed"
+    assert case.order == [_TERM, "finish_watch"]
     case.finish.assert_awaited_once()
-    case.inactive.assert_awaited_once()
+    case.inactive.assert_not_awaited()
     case.pread.assert_called_once_with(_EVENTS_FD, 4096, 0)
     case.release.assert_not_called()
     case.path_fallback.assert_not_awaited()
@@ -135,6 +135,7 @@ async def test_failed_term_can_use_explicit_inactive_empty_control_group(monkeyp
         pytest.param((1, b"ActiveState=inactive\nControlGroup=\n", b"failure"), id="failed-show-with-text"),
         pytest.param((0, b"", b""), id="empty-show"),
         pytest.param((0, b"LoadState=not-found\n", b""), id="not-found-text"),
+        pytest.param((0,b"LoadState=not-found\nActiveState=inactive\nControlGroup=\n",b""),id="zero-exit-not-found-inactive-empty"),
         pytest.param((0, b"ActiveState=inactive\n", b""), id="missing-control-group"),
         pytest.param((0, b"ControlGroup=\n", b""), id="missing-active-state"),
         pytest.param((0, b"ActiveState=active\nControlGroup=\n", b""), id="active-scope"),
@@ -149,11 +150,11 @@ async def test_failed_term_without_positive_evidence_stays_unconfirmed(monkeypat
     result = await case.worker._stop_unit_with_events(_UNIT, 0, _CGROUP, _EVENTS_FD, case.watch)
 
     assert result == "unconfirmed"
-    assert case.order == [_TERM, "finish_watch", _SHOW]
+    assert case.order == [_TERM, "finish_watch"]
     case.finish.assert_awaited_once()
-    case.inactive.assert_awaited_once()
-    case.control.assert_has_awaits([call(*_TERM), call(*_SHOW)])
-    assert case.control.await_count == 2
+    case.inactive.assert_not_awaited()
+    case.control.assert_awaited_once_with(*_TERM)
+    assert case.control.await_count == 1
     case.pread.assert_called_once_with(_EVENTS_FD, 4096, 0)
     case.release.assert_not_called()
     case.path_fallback.assert_not_awaited()
