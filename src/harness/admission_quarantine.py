@@ -16,6 +16,11 @@ CREATE TABLE IF NOT EXISTS harness.execution_admission_quarantines (
     id text PRIMARY KEY, principal text NOT NULL UNIQUE, attempt_id text NOT NULL UNIQUE,
     payload jsonb NOT NULL, revoked_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS harness.execution_admission_quarantine_extensions (
+    id text PRIMARY KEY, quarantine_ref text NOT NULL REFERENCES harness.execution_admission_quarantines(id),
+    principal text NOT NULL, predecessor_ref text NOT NULL, payload jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(quarantine_ref, predecessor_ref)
+);
 """
 
 
@@ -41,6 +46,45 @@ class AdministrativeAdmissionQuarantine(ContractModel):
     expires_at: AwareDatetime
 
 
+async def locked_quarantine_target(conn, principal: str, attempt_id: str, *, request_digest: str,
+                                   snapshot_digest: str, proof_digest: str):
+    """Caller lock の内側で封印対象の原証拠と writer を再検査する。"""
+    row = await conn.fetchrow("""
+        SELECT a.id,a.generation,a.request_digest,a.finished_at,a.stop_confirmation,a.side_effect_resolution,
+          a.workspace_id,w.writer_attempt,w.generation AS live_generation,
+          encode(sha256(convert_to(a.snapshot::text,'UTF8')),'hex') AS snapshot_digest,
+          jsonb_build_object('workspace_device',a.snapshot->'workspace_device',
+            'workspace_inode',a.snapshot->'workspace_inode') AS context_snapshot
+        FROM harness.execution_attempts a JOIN harness.execution_workspaces w ON w.id=a.workspace_id
+        WHERE a.id=$1 AND a.principal=$2 AND a.snapshot->>'kind'='agent'
+          AND a.snapshot->>'provider'='codex' AND a.snapshot->>'backend'='native'
+          AND a.snapshot->>'codex_execution_mode'='host_native_coding_v1' FOR UPDATE OF a,w
+        """, attempt_id, principal)
+    if (row is None or row['finished_at'] is None or row['stop_confirmation'] != 'unconfirmed'
+            or row['side_effect_resolution'] != 'unresolved' or row['writer_attempt'] != attempt_id
+            or row['generation'] != row['live_generation'] or row['request_digest'] != request_digest
+            or row['snapshot_digest'] != snapshot_digest):
+        raise ExecutionError("request_conflict", "Quarantine target or sealed identity changed", 409)
+    result = await conn.fetchval("SELECT result FROM harness.execution_operations WHERE attempt_id=$1 "
+                                 "AND kind='provider_process'", attempt_id)
+    ownership = json.loads(result) if isinstance(result, str) else dict(result or {})
+    raw = ownership.pop('codex_stop_evidence', None)
+    context = {'id': row['id'], 'generation': row['generation'],
+               'snapshot': json.loads(row['context_snapshot'])}
+    try:
+        proof = validate_stop_evidence(raw, stop_evidence_context(context), ownership)
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ExecutionError("request_conflict", "Quarantine requires valid saved partial proof", 409) from exc
+    if (proof.digest != proof_digest or proof.pending_tasks != 0 or proof.model_dump()['components'] != {
+            'provider': 'confirmed', 'scope': 'unconfirmed', 'tasks': 'confirmed',
+            'pipes': 'confirmed', 'egress': 'confirmed'}):
+        raise ExecutionError("request_conflict", "Quarantine requires scope-only uncertainty", 409)
+    if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 "
+                           "AND kind NOT IN ('provider_process','local_execution') AND state<>'confirmed')", attempt_id):
+        raise ExecutionError("request_conflict", "Quarantine cannot exclude unresolved external operations", 409)
+    return row
+
+
 async def seal_admission_quarantine(pool, principal: str, attempt_id: str, *, request_digest: str,
                                     snapshot_digest: str, proof_digest: str,
                                     authorization_ref: str, expires_at: datetime) -> str:
@@ -55,39 +99,8 @@ async def seal_admission_quarantine(pool, principal: str, attempt_id: str, *, re
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-caller:" + principal)
         if await conn.fetchval("SELECT clock_timestamp()") >= expires_at:
             raise ExecutionError("request_conflict", "Quarantine expired while waiting for caller lock", 409)
-        row = await conn.fetchrow("""
-            SELECT a.id,a.generation,a.request_digest,a.finished_at,a.stop_confirmation,a.side_effect_resolution,
-              a.workspace_id,w.writer_attempt,w.generation AS live_generation,
-              encode(sha256(convert_to(a.snapshot::text,'UTF8')),'hex') AS snapshot_digest,
-              jsonb_build_object('workspace_device',a.snapshot->'workspace_device',
-                'workspace_inode',a.snapshot->'workspace_inode') AS context_snapshot
-            FROM harness.execution_attempts a JOIN harness.execution_workspaces w ON w.id=a.workspace_id
-            WHERE a.id=$1 AND a.principal=$2 AND a.snapshot->>'kind'='agent'
-              AND a.snapshot->>'provider'='codex' AND a.snapshot->>'backend'='native'
-              AND a.snapshot->>'codex_execution_mode'='host_native_coding_v1' FOR UPDATE OF a,w
-            """, attempt_id, principal)
-        if (row is None or row['finished_at'] is None or row['stop_confirmation'] != 'unconfirmed'
-                or row['side_effect_resolution'] != 'unresolved' or row['writer_attempt'] != attempt_id
-                or row['generation'] != row['live_generation'] or row['request_digest'] != request_digest
-                or row['snapshot_digest'] != snapshot_digest):
-            raise ExecutionError("request_conflict", "Quarantine target or sealed identity changed", 409)
-        result = await conn.fetchval("SELECT result FROM harness.execution_operations WHERE attempt_id=$1 "
-                                     "AND kind='provider_process'", attempt_id)
-        ownership = json.loads(result) if isinstance(result, str) else dict(result or {})
-        raw = ownership.pop('codex_stop_evidence', None)
-        context = {'id': row['id'], 'generation': row['generation'],
-                   'snapshot': json.loads(row['context_snapshot'])}
-        try:
-            proof = validate_stop_evidence(raw, stop_evidence_context(context), ownership)
-        except (TypeError, KeyError, ValueError) as exc:
-            raise ExecutionError("request_conflict", "Quarantine requires valid saved partial proof", 409) from exc
-        if (proof.digest != proof_digest or proof.pending_tasks != 0 or proof.model_dump()['components'] != {
-                'provider': 'confirmed', 'scope': 'unconfirmed', 'tasks': 'confirmed',
-                'pipes': 'confirmed', 'egress': 'confirmed'}):
-            raise ExecutionError("request_conflict", "Quarantine requires scope-only uncertainty", 409)
-        if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_operations WHERE attempt_id=$1 "
-                               "AND kind NOT IN ('provider_process','local_execution') AND state<>'confirmed')", attempt_id):
-            raise ExecutionError("request_conflict", "Quarantine cannot exclude unresolved external operations", 409)
+        row = await locked_quarantine_target(conn, principal, attempt_id, request_digest=request_digest,
+                                             snapshot_digest=snapshot_digest, proof_digest=proof_digest)
         existing = await conn.fetchrow("SELECT id AS ref,payload,revoked_at FROM harness.execution_admission_quarantines WHERE principal=$1 "
                                       "AND payload->>'kind'=$2", principal, _KIND)
         if existing:
@@ -132,7 +145,17 @@ async def count_admission_reservations(conn, principal: str) -> int:
               AND q.payload->>'proof_digest'=o.result->'codex_stop_evidence'->>'digest'
               AND q.payload->>'workspace_id'=a.workspace_id
               AND (q.payload->>'generation')::bigint=a.generation
-              AND (q.payload->>'expires_at')::timestamptz > clock_timestamp()
+              AND COALESCE((SELECT max((e.payload->>'expires_at')::timestamptz)
+                FROM harness.execution_admission_quarantine_extensions e
+                WHERE e.quarantine_ref=q.id AND e.principal=q.principal
+                  AND e.payload->>'kind'='administrative_admission_quarantine_extension'
+                  AND e.payload->>'schema_version'='1' AND e.payload->>'quarantine_ref'=q.id
+                  AND e.payload->>'attempt_id'=q.attempt_id
+                  AND e.payload->>'request_digest'=q.payload->>'request_digest'
+                  AND e.payload->>'snapshot_digest'=q.payload->>'snapshot_digest'
+                  AND e.payload->>'proof_digest'=q.payload->>'proof_digest'
+                  AND (e.payload->>'original_expires_at')::timestamptz=(q.payload->>'expires_at')::timestamptz),
+                (q.payload->>'expires_at')::timestamptz) > clock_timestamp()
               AND a.finished_at IS NOT NULL AND a.stop_confirmation='unconfirmed'
               AND a.side_effect_resolution='unresolved'
               AND w.writer_attempt=a.id AND w.generation=a.generation
