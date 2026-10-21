@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import math
 import os
@@ -602,10 +603,11 @@ class NativeLocalWorker:
     ) -> bool:
         try:
             poller = select.poll()
-            poller.register(events_fd, select.POLLIN | select.POLLPRI | select.POLLERR | select.POLLHUP)
+            poller.register(events_fd, select.POLLPRI | select.POLLERR | select.POLLHUP)
             if started is not None:
                 loop.call_soon_threadsafe(started.set)
             deadline = time.monotonic() + wait_seconds
+            observed_live = False
 
             def removed(notifications: list[tuple[int, int]]) -> bool:
                 return any(
@@ -616,16 +618,25 @@ class NativeLocalWorker:
             while True:
                 try:
                     data = os.pread(events_fd, 4096, 0)
-                except OSError:
-                    # Removal can make pread fail before poll observes HUP. The
-                    # read error itself is not proof; require the kernel's HUP
-                    # on this retained events inode (never an invalid FD).
+                except OSError as exc:
                     try:
-                        return removed(poller.poll(0))
+                        notifications = poller.poll(0)
                     except (OSError, ValueError):
                         return False
+                    if removed(notifications):
+                        return True
+                    # Linux kernfs は削除した inode を ENODEV と PRI|ERR で通知する。
+                    # 生存中に読んだ同じ保持 FD だけを使い、一般の読取エラーや
+                    # unit/path の不在から停止を補完しない。
+                    return observed_live and exc.errno == errno.ENODEV and any(
+                        fd == events_fd and not mask & select.POLLNVAL
+                        and mask & (select.POLLPRI | select.POLLERR) == (select.POLLPRI | select.POLLERR)
+                        for fd, mask in notifications
+                    )
                 try:
-                    empty = "populated 0" in data.decode("ascii", errors="strict").splitlines()
+                    values = data.decode("ascii", errors="strict").splitlines()
+                    empty = "populated 0" in values
+                    observed_live = observed_live or "populated 1" in values
                 except UnicodeError:
                     return False
                 if empty:

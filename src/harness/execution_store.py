@@ -34,6 +34,7 @@ from .execution_contract import ResumeManifest
 from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
 from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
+from .admission_quarantine import count_admission_reservations, initialize_admission_quarantine
 
 
 _SCHEMA = """
@@ -150,6 +151,7 @@ class ExecutionStore:
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
+        await initialize_admission_quarantine(self.pool)
         self.runtime_store_id = await initialize_runtime_identity(self.pool)
         await self.client_tools.initialize()
         await self.artifact_retention.initialize()
@@ -315,10 +317,7 @@ class ExecutionStore:
                 raise ExecutionError("request_conflict", "Workspace writer or generation changed", 409)
             if resume:
                 await verify_workspace(conn, resume, workspace)
-            active = await conn.fetchval(
-                "SELECT count(*) FROM harness.execution_attempts WHERE principal=$1 "
-                "AND (finished_at IS NULL OR stop_confirmation='unconfirmed')", principal,
-            )
+            active = await count_admission_reservations(conn, principal)
             if active >= max_concurrent:
                 raise ExecutionError("request_conflict", "Caller concurrency reservation is full", 409)
             attempt_id = str(uuid4())
@@ -544,7 +543,7 @@ class ExecutionStore:
             )
             if row is not None and row["resumed_by"] is None:
                 await conn.execute(
-                    "UPDATE harness.execution_operations SET state=$2,updated_at=now() WHERE id=$1",
+                    "UPDATE harness.execution_operations SET state=$2,updated_at=now() WHERE id=$1 AND state IS DISTINCT FROM $2",
                     operation_id, "confirmed" if stop == "confirmed" else "unknown",
                 )
 
