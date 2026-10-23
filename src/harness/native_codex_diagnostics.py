@@ -2,6 +2,7 @@
 
 from .runtime.base import RuntimeEvent
 from .runtime.codex import CodexTurnError
+from .codex_broker_diagnostics import BrokerFailureDiagnostic
 
 
 _STAGES = frozenset({"rpc_response", "thread_start", "turn_completed", "error_notification", "broker"})
@@ -40,11 +41,14 @@ class NativeCodexProviderError(ValueError):
     この例外は再試行、認可、停止、会計の判断を変更しない。
     """
 
-    def __init__(self, stage: str, error: object = None, *, turn_status: object = None, http_status: object = None):
+    def __init__(self, stage: str, error: object = None, *, turn_status: object = None, http_status: object = None,
+                 broker_diagnostic: BrokerFailureDiagnostic | None = None):
         super().__init__("provider_error")
         self.stage = stage if isinstance(stage, str) and stage in _STAGES else "unknown"
         self.classification = (CodexTurnError.from_turn_error(error, status=turn_status) if error is not None
                                else CodexTurnError(status=turn_status, http_status_code=http_status))
+        self.broker_diagnostic = (broker_diagnostic if self.stage == "broker"
+                                  and isinstance(broker_diagnostic, BrokerFailureDiagnostic) else None)
 
     def as_event(self) -> RuntimeEvent:
         """既存の Attempt ID と時刻で相関する、固定キーの診断を一件返す。"""
@@ -54,4 +58,6 @@ class NativeCodexProviderError(ValueError):
             "provider_code": self.classification.code,
             "http_status": self.classification.http_status_code,
             "turn_status": self.classification.status,
+            **({"broker_phase": self.broker_diagnostic.phase, "broker_error": self.broker_diagnostic.category}
+               if self.broker_diagnostic is not None else {}),
         })

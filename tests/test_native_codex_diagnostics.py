@@ -12,6 +12,7 @@ from harness.execution_agent import _ProgressWriter
 from harness.native_codex import NativeCodexWorker
 from harness.native_codex_diagnostics import NativeCodexProviderError
 from harness.codex_egress import CodexEgress
+from harness.codex_broker_diagnostics import BrokerFailureDiagnostic
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.test_native_claude import _job
 
@@ -164,6 +165,26 @@ async def test_subscription_http_error_does_not_retain_headers_or_body():
         assert CANARY not in repr(broker.__dict__)
     finally:
         await broker.close(.1)
+
+
+async def test_broker_category_reaches_journal_without_changing_stop_or_terminal_reason(fixture_worker, tmp_path, monkeypatch):
+    start = CodexEgress.start
+
+    async def fail(broker):
+        path = await start(broker)
+        broker.failure_reason = "provider_error"
+        broker.failure_diagnostic = BrokerFailureDiagnostic("upstream_response_body", "connection_reset")
+        broker.failure_event.set()
+        return path
+
+    monkeypatch.setattr(CodexEgress, "start", fail)
+    result, records, activity = await execute(fixture_worker, tmp_path, {})
+    assert (result.status, result.reason, result.stop_confirmation) == ("failed", "provider_error", "confirmed")
+    assert len(records) == len(activity) == 1
+    payload = records[0]["payload"]["payload"]
+    assert set(payload) == KEYS | {"broker_phase", "broker_error"}
+    assert payload["broker_phase"] == "upstream_response_body" and payload["broker_error"] == "connection_reset"
+    assert CANARY not in repr(records) + repr(activity) + repr(result)
 
 
 @pytest.mark.parametrize("retry_notice", [False, True])
