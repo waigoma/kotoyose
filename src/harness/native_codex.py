@@ -546,7 +546,8 @@ class NativeCodexWorker:
             if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
                 status, reason = "failed", egress.failure_reason
                 if reason == "provider_error":
-                    diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status)
+                    diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status,
+                                                          broker_diagnostic=egress.failure_diagnostic)
             elif status == "succeeded" and job.image_inputs and (egress.image_requests_completed == 0
                     or egress.image_requests_completed != egress.connections):
                 # 接続開始は最初の await 前に記録される。cleanup の取消も未完要求を消せない。

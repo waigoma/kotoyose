@@ -13,6 +13,7 @@ import h11
 from collections.abc import Awaitable, Callable
 
 from .codex_model_policy import validate_reasoning_effort
+from .codex_broker_diagnostics import BrokerObservation
 from .codex_request_policy import parse_json, validate_input
 from .codex_subscription import read_subscription
 from .execution_resources import codex_execution_failure, CodexEgressLimits
@@ -143,6 +144,7 @@ class CodexEgress:
         self.auth_identity = auth_identity
         self.failure_reason = None
         self.failure_http_status = None
+        self.failure_diagnostic = None
         self.failure_event = asyncio.Event()
         self.secrets = {credential.encode()}
         self.authorize = authorize
@@ -242,12 +244,14 @@ class CodexEgress:
         lines.insert(-2, b"chatgpt-account-id: " + auth.account_id.encode())
         return b"\r\n".join(lines)
 
-    async def subscription_response(self, remote, writer):
+    async def subscription_response(self, remote, writer, observation=None):
         """bounded HTTP body を解釈し、失効・枠切れと secret の反射を越境させない。
 
         SSE は一要求分を検証後に渡す。chunked framing を解釈してから redact するため、
         chunk 境界による credential 漏洩も length 不一致も起こさない。
         """
+        observation = observation or BrokerObservation()
+        observation.phase = "upstream_response_headers"
         parser = h11.Connection(h11.CLIENT, max_incomplete_event_size=_MAX_HEADER)
         parser.send(h11.Request(method="POST", target="/", headers=[("host", "chatgpt.com")]))
         parser.send(h11.EndOfMessage())
@@ -267,9 +271,11 @@ class CodexEgress:
                         self.failure_http_status = status
                     raise ValueError({401: "authentication_failed", 403: "subscription_denied",
                                       429: "subscription_limit_reached"}.get(status, "provider_error"))
+                observation.phase = "upstream_response_body"
             elif isinstance(event, h11.Data):
                 content.extend(event.data)
             elif isinstance(event, h11.EndOfMessage):
+                observation.phase = "response_validation"
                 if status != 200:
                     raise ValueError("provider_error")
                 if self.image_uris:
@@ -278,6 +284,7 @@ class CodexEgress:
                 del content
                 header = (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "
                           + str(len(body)).encode() + b"\r\n\r\n")
+                observation.phase = "downstream_response"
                 if self.limits is None:
                     writer.write(header + body)
                 else:
@@ -347,6 +354,7 @@ class CodexEgress:
         self.writers.add(writer)
         self.connections += 1
         upstream = None
+        observation = BrokerObservation()
         try:
             if self.closed:
                 raise ValueError("egress_denied")
@@ -359,7 +367,9 @@ class CodexEgress:
                 raise ValueError("egress_denied")
             self.peak_concurrent = max(self.peak_concurrent, len(self.tasks))
             async with asyncio.timeout(self.timeout):
+                observation.phase = "request_header"
                 raw = await self._read_header(reader)
+                observation.phase = "request_validation"
                 try:
                     request, length = parse_request(raw, image_bytes=self.image_bytes if self.limits is None else 0,
                         request_bytes=self.limits.request_bytes if self.limits is not None else _MAX_BODY)
@@ -367,9 +377,11 @@ class CodexEgress:
                     self._cap(3, "egress_denied" if self.limits is None else "egress_limit_exceeded")
                 if not self.image_uris:
                     self._account_request(len(raw) + length)
+                observation.phase = "request_body"
                 body = await self._read_body(reader, length)
                 if self.failure_reason is not None:
                     raise ValueError("egress_denied")
+                observation.phase = "request_validation"
                 body = self.validate_request(request, body)
                 if self.image_uris:
                     self.image_input_bytes += self.image_bytes
@@ -377,9 +389,11 @@ class CodexEgress:
                         raise ValueError("egress_limit_exceeded")
                     self._account_request(len(raw) + length - self.image_bytes)
                 if self.authorize is not None:
+                    observation.phase = "authorization"
                     await self.authorize()
                 request = b"\r\n".join(b"content-length: " + str(len(body)).encode()
                     if line.startswith(b"content-length:") else line for line in request.split(b"\r\n"))
+                observation.phase = "upstream_connect"
                 if self.auth_file is not None:
                     remote, upstream = await connect_subscription_endpoint()
                 else:
@@ -387,19 +401,23 @@ class CodexEgress:
                 self.writers.add(upstream)
                 # DNS/TLS の await 中の失効・profile 切替も、認証 header/body を送る前に拒む。
                 if self.authorize is not None:
+                    observation.phase = "authorization"
                     await self.authorize()
                 if self.closed or self.failure_reason is not None:
                     raise ValueError("egress_denied")
                 if self.auth_file is not None:
+                    observation.phase = "request_validation"
                     request = self.subscription_request(request)
+                observation.phase = "upstream_write"
                 upstream.write(request + body)
                 await upstream.drain()
                 if self.auth_file is not None or self.image_uris:
-                    await self.subscription_response(remote, writer)
+                    await self.subscription_response(remote, writer, observation)
                     if self.image_uris:
                         self.image_requests_completed += 1
                     return
                 response_bytes = 0
+                observation.phase = "upstream_response_body"
                 while True:
                     chunk, response_bytes = await self._read_response(remote, response_bytes)
                     if not chunk:
@@ -412,6 +430,8 @@ class CodexEgress:
                     "authentication_failed", "subscription_denied", "subscription_limit_reached",
                     "egress_denied", "egress_limit_exceeded", "reasoning_effort_mismatch",
                 } else "provider_error")
+                if self.failure_reason is None:
+                    self.failure_diagnostic = observation.failure(exc)
                 self.failure_reason = self.failure_reason or failure
                 self.failure_event.set()
             # 例外、headers、TLS 本文、credential はログに残さない。
