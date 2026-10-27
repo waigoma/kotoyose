@@ -120,3 +120,50 @@ class CleanupObservation:
     def components(self) -> StopComponents:
         """保存時に未知の stage/reason や本文が混入しない型へ変換する。"""
         return StopComponents(**{stage: getattr(self, stage) for stage in STAGES})
+
+
+class NamespaceStopEvidence(BaseModel):
+    """保存済み private init の終了確認を、元の部分証拠へ追加で束縛する。
+
+    cgroup の観測結果は書き換えない。PID namespace の init が終了すると kernel が
+    子孫を終了させる保証を、起動時に観測した所有 identity に対してだけ使用する。
+    根拠: https://man7.org/linux/man-pages/man7/pid_namespaces.7.html
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    schema_version: Literal["1"]
+    kind: Literal["private_pid_namespace_exit"]
+    attempt_id: str = Field(min_length=1, max_length=128)
+    generation: int = Field(ge=0)
+    workspace_device: int = Field(ge=0)
+    workspace_inode: int = Field(gt=0)
+    ownership_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_stop_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def namespace_recovery_source(context: dict, ownership: dict, raw: object) -> StopEvidence:
+    """scope 以外が肯定された部分証拠だけを復旧元とする。不備は ValueError。"""
+    proof = validate_stop_evidence(raw, context, ownership)
+    other_stages = (stage for stage in STAGES if stage != "scope")
+    if (proof.pending_tasks != 0 or proof.components.scope == "confirmed"
+            or any(getattr(proof.components, stage) != "confirmed" for stage in other_stages)):
+        raise ValueError("namespace_recovery_requires_scope_only_uncertainty")
+    return proof
+
+
+def make_namespace_stop_evidence(context: dict, ownership: dict, raw_source: object) -> NamespaceStopEvidence:
+    """controller が init と provider の終了を確認した後に記録する観測を作る。"""
+    proof = namespace_recovery_source(context, ownership, raw_source)
+    value = {"schema_version": "1", "kind": "private_pid_namespace_exit", **context,
+             "ownership_digest": content_digest(ownership), "source_stop_digest": proof.digest}
+    return NamespaceStopEvidence.model_validate({**value, "digest": content_digest(value)})
+
+
+def validate_namespace_stop_evidence(raw: object, context: dict, ownership: dict,
+                                     raw_source: object) -> NamespaceStopEvidence:
+    """復旧観測の版・元証拠・所有・workspace を照合し、破損や流用を拒否する。"""
+    proof = NamespaceStopEvidence.model_validate(raw)
+    if proof != make_namespace_stop_evidence(context, ownership, raw_source):
+        raise ValueError("invalid_namespace_stop_evidence")
+    return proof

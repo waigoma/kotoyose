@@ -504,22 +504,12 @@ class ExecutionStore:
         """観測中の停止証拠と安全な診断を原子的に保存する。既存の異なる証拠は上書きしない。"""
         from .codex_stop_evidence import stop_evidence_context, validate_stop_evidence
         async with self.pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT a.*,o.result,o.kind AS operation_kind,w.generation AS workspace_generation,w.writer_attempt "
-                "FROM harness.execution_attempts a JOIN harness.execution_operations o ON o.attempt_id=a.id "
-                "JOIN harness.execution_workspaces w ON w.id=a.workspace_id WHERE o.id=$1 FOR UPDATE OF a,o,w",
-                operation_id,
-            )
-            if row is None:
-                raise ExecutionError("request_conflict", "Provider operation is unavailable", 409)
-            attempt = _decoded(row)
-            if (attempt["operation_kind"] != "provider_process" or attempt["resumed_by"] is not None
-                    or attempt["snapshot"].get("codex_execution_mode") != "host_native_coding_v1"
-                    or attempt["writer_attempt"] != attempt["id"]
-                    or attempt["workspace_generation"] != attempt["generation"]):
-                raise ExecutionError("request_conflict", "Provider stop ownership changed", 409)
+            attempt = await self._lock_codex_provider_stop(conn, operation_id)
             ownership = dict(attempt["result"] or {})
             previous = ownership.pop("codex_stop_evidence", None)
+            recovered = ownership.pop("codex_namespace_stop_evidence", None)
+            if recovered is not None and previous is None:
+                raise ExecutionError("request_conflict", "Provider stop source is missing", 409)
             try:
                 proof = validate_stop_evidence(evidence, stop_evidence_context(attempt), ownership)
             except (ValueError, TypeError, KeyError) as exc:
@@ -533,6 +523,50 @@ class ExecutionStore:
                 operation_id, canonical_json({**ownership, "codex_stop_evidence": proof.model_dump()}),
             )
             await self._event(conn, attempt["id"], "codex_stop_diagnostic", proof.diagnostic())
+
+    async def record_codex_namespace_stop(self, operation_id: str, evidence: dict) -> None:
+        """終端の namespace 終了観測を追記する。元の部分証拠と verdict は保持する。"""
+        from .codex_stop_evidence import stop_evidence_context, validate_namespace_stop_evidence
+        async with self.pool.acquire() as conn, conn.transaction():
+            attempt = await self._lock_codex_provider_stop(conn, operation_id)
+            if attempt["finished_at"] is None:
+                raise ExecutionError("request_conflict", "Namespace recovery requires a terminal attempt", 409)
+            result = dict(attempt["result"] or {})
+            ownership = dict(result)
+            source = ownership.pop("codex_stop_evidence", None)
+            previous = ownership.pop("codex_namespace_stop_evidence", None)
+            try:
+                proof = validate_namespace_stop_evidence(evidence, stop_evidence_context(attempt), ownership, source)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ExecutionError("request_conflict", "Namespace stop evidence is invalid", 409) from exc
+            if previous is not None:
+                if previous != proof.model_dump():
+                    raise ExecutionError("request_conflict", "Namespace stop evidence is immutable", 409)
+                return
+            await conn.execute(
+                "UPDATE harness.execution_operations SET result=$2::jsonb,updated_at=now() WHERE id=$1",
+                operation_id, canonical_json({**result, "codex_namespace_stop_evidence": proof.model_dump()}),
+            )
+            await self._event(conn, attempt["id"], "codex_stop_diagnostic", {
+                "schema_version": "1", "stage": "complete", "reason": "confirmed", "pending_tasks": 0,
+            })
+
+    async def _lock_codex_provider_stop(self, conn, operation_id: str) -> dict:
+        row = await conn.fetchrow(
+            "SELECT a.*,o.result,o.kind AS operation_kind,w.generation AS workspace_generation,w.writer_attempt "
+            "FROM harness.execution_attempts a JOIN harness.execution_operations o ON o.attempt_id=a.id "
+            "JOIN harness.execution_workspaces w ON w.id=a.workspace_id WHERE o.id=$1 FOR UPDATE OF a,o,w",
+            operation_id,
+        )
+        if row is None:
+            raise ExecutionError("request_conflict", "Provider operation is unavailable", 409)
+        attempt = _decoded(row)
+        if (attempt["operation_kind"] != "provider_process" or attempt["resumed_by"] is not None
+                or attempt["snapshot"].get("codex_execution_mode") != "host_native_coding_v1"
+                or attempt["writer_attempt"] != attempt["id"]
+                or attempt["workspace_generation"] != attempt["generation"]):
+            raise ExecutionError("request_conflict", "Provider stop ownership changed", 409)
+        return attempt
 
     async def resolve_operation(self, operation_id: str, stop: str) -> None:
         """操作の停止確認を記録し、unknown のまま次の tool が始まることを防ぐ。"""

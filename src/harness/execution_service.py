@@ -840,18 +840,22 @@ class ExecutionService:
         })
 
     async def _stop_attempt(self, attempt: dict) -> str:
-        try:
-            worker = None if attempt["snapshot"].get("backend") == "legacy" else self._worker_for(attempt["snapshot"])
-        except ExecutionError:
-            return "unconfirmed"
         if attempt["snapshot"]["kind"] == "command":
+            try:
+                worker = self._worker_for(attempt["snapshot"])
+            except ExecutionError:
+                return "unconfirmed"
             return await worker.stop(attempt["id"], attempt["generation"], 5)
         confirmations = []
         for operation in await self.store.operations(attempt["id"]):
             if operation["kind"] in {"local_execution", "client_tool", "mcp_tool"} or operation["state"] == "confirmed":
                 continue
             if operation["kind"] == "sandbox_command":
-                stop = await worker.stop(operation["id"], attempt["generation"], 5)
+                try:
+                    worker = self._worker_for(attempt["snapshot"])
+                    stop = await worker.stop(operation["id"], attempt["generation"], 5)
+                except ExecutionError:
+                    stop = "unconfirmed"
             elif operation["kind"] == "provider_process" and operation["result"]:
                 if attempt["snapshot"].get("backend") == "legacy":
                     from .legacy_agent import stop_recovered_group
@@ -860,7 +864,8 @@ class ExecutionService:
                     from .codex_process_stop import stop_codex_process
                     if attempt["snapshot"].get("codex_execution_mode") == "host_native_coding_v1":
                         from .codex_stop_recovery import recover_codex_stop
-                        stop = await recover_codex_stop(attempt, operation["result"])
+                        stop = await recover_codex_stop(attempt, operation["result"],
+                            record_namespace_stop=lambda evidence: self.store.record_codex_namespace_stop(operation["id"], evidence))
                     else:
                         stop = await stop_codex_process(ProcessIdentity(**operation["result"]), 5)
                 else:

@@ -72,7 +72,8 @@ async def stop_codex_process(identity: ProcessIdentity, grace: float,
     group への signal は使わない。採取数を制限し、停止部分を bounded timeout 内で
     並行する。production は private namespace init の identity と退出も要求する。
     init は入力送信前に scope 内で固定した identity も使用できる。この場合も
-    呼出側には保持中の cgroup empty/HUP 証明が別途必要。PID 不在だけでは不十分。
+    戻り値だけでは task / pipe / egress の終了は証明せず、呼出側で別途照合する。
+    namespace 証拠を伴わない親 PID の不在だけでは不十分。
     init の退出により採取後 fork/reparent した未知の子も kernel が終了させる。
     fixture_process は明示された偽 launcher のモデルなしテストだけで使う。
     """

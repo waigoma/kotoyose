@@ -82,13 +82,13 @@ class CodexProviderScope:
         if self.cgroup is None or self.events_fd is None:
             await self.worker._control("kill", "--kill-whom=all", "--signal=KILL", self.unit)
             return "unconfirmed"
-        if await self.worker._finish_cgroup_watch(
-                self.events_watch, self.events_fd, self.cgroup, wait_seconds=0) != "confirmed":
-            await self.worker._stop_unit_with_events(
-                self.unit, grace, self.cgroup, self.events_fd, self.events_watch)
-        # unit の不存在は永続証拠にしない。起動時から保持した inode の empty/HUP が必要。
-        return await self.worker._finish_cgroup_watch(
+        confirmation = await self.worker._finish_cgroup_watch(
             self.events_watch, self.events_fd, self.cgroup, wait_seconds=0)
+        if confirmation != "confirmed":
+            confirmation = await self.worker._stop_unit_with_events(
+                self.unit, grace, self.cgroup, self.events_fd, self.events_watch)
+        # 同じ保持 FD で得た empty/HUP を保存する。再照会すると GC 後に証拠を失う。
+        return confirmation
 
     async def aclose(self) -> None:
         """保存の成功・失敗にかかわらず、保持している監視と FD を一度だけ解放する。"""
@@ -164,8 +164,7 @@ async def stop_recovered_provider_scope(attempt_id: str, generation: int, eviden
         # Do not reopen cgroup.events after identity validation. Its retained
         # inode, rather than a replacement path, owns the recovered stop proof.
         watch = await worker._create_cgroup_watch(events_fd, 6.0)
-        await worker._stop_unit_with_events(unit, 0, group, events_fd, watch)
-        return await worker._finish_cgroup_watch(watch, events_fd, group, wait_seconds=0)
+        return await worker._stop_unit_with_events(unit, 0, group, events_fd, watch)
     except (OSError, ValueError, RuntimeError):
         return "unconfirmed"
     finally:

@@ -172,16 +172,16 @@ async def test_recovery_keeps_validated_events_inode_across_replacement(tmp_path
     monkeypatch.setattr(native_worker.NativeLocalWorker, "_capture_cgroup", AsyncMock(return_value="/fixture"))
     monkeypatch.setattr(native_worker, "_safe_cgroup_path", lambda group: tmp_path)
     async def watch(self, fd, wait):
+        assert os.fstat(fd).st_ino == original.st_ino
         events.unlink()
         events.write_text("populated 0\n")
-        return None
-    async def stop(self, unit, grace, group, fd, watch):
-        assert os.fstat(fd).st_ino == original.st_ino
         assert events.stat().st_ino != original.st_ino
         assert os.pread(fd, 4096, 0) == b"populated 1\n"
-        return control_result
+        return None
     monkeypatch.setattr(native_worker.NativeLocalWorker, "_create_cgroup_watch", watch)
-    monkeypatch.setattr(native_worker.NativeLocalWorker, "_stop_unit_with_events", stop)
+    # 制御応答だけを置換し、保持 FD から停止を証明する処理は実物を通す。
+    monkeypatch.setattr(native_worker.NativeLocalWorker, "_control",
+                        AsyncMock(return_value=(0 if control_result == "confirmed" else 1, b"", b"")))
     evidence = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture",
                 "device": original.st_dev, "inode": original.st_ino}
     assert await stop_recovered_provider_scope("attempt-1", 7, evidence) == "unconfirmed"
