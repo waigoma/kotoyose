@@ -35,6 +35,7 @@ from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
 from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
 from .admission_quarantine import count_admission_reservations, initialize_admission_quarantine
+from .admission_release import initialize_admission_releases
 
 
 _SCHEMA = """
@@ -152,6 +153,7 @@ class ExecutionStore:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
         await initialize_admission_quarantine(self.pool)
+        await initialize_admission_releases(self.pool)
         self.runtime_store_id = await initialize_runtime_identity(self.pool)
         await self.client_tools.initialize()
         await self.artifact_retention.initialize()

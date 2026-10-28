@@ -129,10 +129,22 @@ async def seal_admission_quarantine(pool, principal: str, attempt_id: str, *, re
 
 
 async def count_admission_reservations(conn, principal: str) -> int:
-    """封印・期限・所有が現在も一致する管理隔離だけを予約の計上から除く。"""
+    """所有が一致する管理隔離、または人が明示解放した終端を計上から除く。"""
     return await conn.fetchval("""
         SELECT count(*) FROM harness.execution_attempts a
         WHERE a.principal=$1 AND (a.finished_at IS NULL OR a.stop_confirmation='unconfirmed')
+          AND NOT EXISTS (
+            SELECT 1 FROM harness.execution_admission_releases r
+            WHERE r.principal=a.principal AND r.attempt_id=a.id AND r.revoked_at IS NULL
+              AND r.payload->>'kind'='administrative_admission_release'
+              AND r.payload->>'schema_version'='1' AND r.payload->>'principal'=a.principal
+              AND r.payload->>'reason'='human_accepts_unknown_stop'
+              AND r.payload->>'attempt_id'=a.id AND r.payload->>'request_digest'=a.request_digest
+              AND r.payload->>'snapshot_digest'=encode(sha256(convert_to(a.snapshot::text,'UTF8')),'hex')
+              AND r.payload->>'workspace_id'=a.workspace_id
+              AND (r.payload->>'generation')::bigint=a.generation
+              AND a.finished_at IS NOT NULL AND a.stop_confirmation='unconfirmed'
+          )
           AND NOT EXISTS (
             SELECT 1 FROM harness.execution_admission_quarantines q
             JOIN harness.execution_workspaces w ON w.id=a.workspace_id
