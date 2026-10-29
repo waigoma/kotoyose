@@ -31,6 +31,7 @@ from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
 from .execution_contract import ResumeManifest
+from .execution_limits import LimitsRepository
 from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
 from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
@@ -140,6 +141,7 @@ class ExecutionStore:
 
     def __init__(self, pool: asyncpg.Pool, artifacts: ArtifactBlobRegistry | None = None):
         self.pool = pool
+        self.limits = LimitsRepository(pool)
         self.runtime_store_id: str | None = None
         self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
         self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
@@ -152,6 +154,7 @@ class ExecutionStore:
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
+        await self.limits.initialize()
         await initialize_admission_quarantine(self.pool)
         await initialize_admission_releases(self.pool)
         self.runtime_store_id = await initialize_runtime_identity(self.pool)
@@ -329,6 +332,11 @@ class ExecutionStore:
                 attempt_id, principal, request["idempotency_key"], digest, canonical_json(request),
                 canonical_json(snapshot), workspace["id"], workspace["generation"], operation,
             )
+            if request.get("limits_mode") == "agent_work_v1":
+                await conn.execute(
+                    "UPDATE harness.execution_attempts SET limits_state='not_started',limits_active_ms=0,"
+                    "limits_observed_at=now(),limits_sequence=1 WHERE id=$1", attempt_id,
+                )
             if resume:
                 await conn.execute("UPDATE harness.execution_attempts SET resumed_by=$2 WHERE id=$1", resume.predecessor_attempt_id, attempt_id)
                 await conn.execute("UPDATE harness.execution_client_connections SET state='revoked' WHERE attempt_id=$1 AND state='active'", resume.predecessor_attempt_id)
@@ -445,7 +453,13 @@ class ExecutionStore:
             )
             if row is None:
                 return False
-            await conn.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt_id)
+            await conn.execute(
+                "UPDATE harness.execution_attempts SET status='running', "
+                "limits_state=CASE WHEN limits_state='not_started' THEN 'unknown' ELSE limits_state END, "
+                "limits_observed_at=CASE WHEN limits_state='not_started' THEN now() ELSE limits_observed_at END, "
+                "limits_sequence=limits_sequence + CASE WHEN limits_state='not_started' THEN 1 ELSE 0 END WHERE id=$1",
+                attempt_id,
+            )
             await conn.execute(
                 "UPDATE harness.execution_operations SET state='sent',updated_at=now() WHERE attempt_id=$1", attempt_id,
             )

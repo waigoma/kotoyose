@@ -690,6 +690,11 @@ class ExecutionService:
             await self.store.confirm_stop(attempt_id)
         return await self.describe(principal, attempt_id)
 
+    async def describe_limits(self, principal: str, attempt_id: str) -> dict:
+        """所有者の Attempt から追加観測だけを返す。存在しない場合は 404。"""
+        from .execution_limits import project_limits
+        return project_limits(await self.store.attempt(principal, attempt_id)).model_dump(mode="json")
+
     async def describe(self, principal: str, attempt_id: str) -> dict:
         """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
         row = await self.store.attempt(principal, attempt_id)

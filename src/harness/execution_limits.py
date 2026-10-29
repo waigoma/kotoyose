@@ -1,0 +1,136 @@
+"""Attempt の追加観測契約と、旧 event cursor と独立した保存。"""
+
+from typing import Literal
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from .execution_contract import ContractModel
+from .execution_resources import ExecutionError
+
+
+class ExecutionTime(ContractModel):
+    """既知の稼働時間の下限。旧 Attempt のみ active_ms が null になる。"""
+    state: Literal['not_started', 'running', 'ended', 'legacy_unmeasured', 'unknown']
+    active_ms: int | None = Field(ge=0, strict=True)
+    started_at: AwareDatetime | None
+    observed_at: AwareDatetime
+    finished_at: AwareDatetime | None
+
+    @model_validator(mode='after')
+    def validate_measurement(self):
+        if (self.active_ms is None) != (self.state == 'legacy_unmeasured'):
+            raise ValueError('active_ms is null only for legacy_unmeasured')
+        return self
+
+
+class ProviderUsageLimit(ContractModel):
+    """Provider の利用枠と、その観測時に利用可能な再開経路。"""
+    provider: Literal['codex', 'claude']
+    limit_window: Literal['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'overage', 'rate', 'unknown']
+    reset_at: AwareDatetime | None
+    detected_at: AwareDatetime
+    resume: Literal['native', 'unavailable']
+    unavailable_reason: Literal['no_session', 'not_retained', 'adapter_unsupported'] | None
+
+class AgentResourceUsage(ContractModel):
+    """観測できない出力量と turn 数は null。"""
+    output_bytes: int | None = Field(ge=0, strict=True)
+    turns: int | None = Field(ge=0, strict=True)
+
+
+class AttemptLimits(ContractModel):
+    """独立した sequence を持つ Attempt 単位の観測。"""
+    schema_version: Literal['1']
+    attempt_id: str
+    sequence: int = Field(ge=0, strict=True)
+    execution_time: ExecutionTime
+    resource_usage: AgentResourceUsage
+    provider_limit: ProviderUsageLimit | None
+
+
+_SCHEMA = """
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_state text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_active_ms bigint;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_started_at timestamptz;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_observed_at timestamptz;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_finished_at timestamptz;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_output_bytes bigint;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_turns bigint;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_provider text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_window text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_reset_at timestamptz;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_detected_at timestamptz;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_resume text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_unavailable_reason text;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_sequence bigint NOT NULL DEFAULT 0;
+DO $$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid') THEN
+    ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid CHECK (
+        limits_sequence >= 0 AND
+        (limits_output_bytes IS NULL OR limits_output_bytes >= 0) AND
+        (limits_turns IS NULL OR limits_turns >= 0) AND
+        ((limits_state IS NULL AND limits_active_ms IS NULL AND limits_observed_at IS NULL
+          AND limits_started_at IS NULL AND limits_finished_at IS NULL)
+         OR (limits_state IS NOT NULL AND limits_state IN ('not_started','running','ended','legacy_unmeasured','unknown')
+             AND limits_observed_at IS NOT NULL AND
+             ((limits_state = 'legacy_unmeasured' AND limits_active_ms IS NULL)
+              OR (limits_state <> 'legacy_unmeasured' AND limits_active_ms IS NOT NULL AND limits_active_ms >= 0)))) AND
+        ((limits_provider IS NULL AND limits_window IS NULL AND limits_reset_at IS NULL AND limits_detected_at IS NULL
+          AND limits_resume IS NULL AND limits_unavailable_reason IS NULL)
+         OR (limits_provider IS NOT NULL AND limits_provider IN ('codex','claude')
+             AND limits_window IS NOT NULL AND limits_window IN ('five_hour','seven_day','seven_day_opus','seven_day_sonnet','overage','rate','unknown')
+             AND limits_detected_at IS NOT NULL AND limits_resume IS NOT NULL
+             AND limits_resume IN ('native','unavailable')
+             AND (limits_unavailable_reason IS NULL OR
+                  limits_unavailable_reason IN ('no_session','not_retained','adapter_unsupported'))))
+    );
+END IF;
+END $$;
+"""
+
+
+def project_limits(row: dict) -> AttemptLimits:
+    """認可済み row から内部情報を含まない観測だけを組み立てる。"""
+    provider = None
+    if row['limits_provider'] is not None:
+        provider = ProviderUsageLimit(provider=row['limits_provider'], limit_window=row['limits_window'],
+            reset_at=row['limits_reset_at'], detected_at=row['limits_detected_at'],
+            resume=row['limits_resume'], unavailable_reason=row['limits_unavailable_reason'])
+    return AttemptLimits(schema_version='1', attempt_id=row['id'], sequence=row['limits_sequence'],
+        execution_time=ExecutionTime(state=row['limits_state'] or 'legacy_unmeasured',
+            active_ms=row['limits_active_ms'], started_at=row['limits_started_at'],
+            observed_at=row['limits_observed_at'] or row['created_at'], finished_at=row['limits_finished_at']),
+        resource_usage=AgentResourceUsage(output_bytes=row['limits_output_bytes'], turns=row['limits_turns']),
+        provider_limit=provider)
+
+
+class LimitsRepository:
+    """完全な観測を原子的に保存し、専用 sequence を増やす。"""
+    def __init__(self, pool):
+        self.pool = pool
+
+    async def initialize(self):
+        """既存行を計測済みと見なさずに nullable 列を追加する。"""
+        await self.pool.execute(_SCHEMA)
+
+    async def save(self, principal: str, observation: AttemptLimits) -> int:
+        """所有者の観測を保存し、新しい sequence を返す。対象外は 404。"""
+        # Pydantic の model_construct や後からの代入を含め、書込境界で再検証する。
+        observation = AttemptLimits.model_validate(observation.model_dump())
+        time = observation.execution_time
+        usage = observation.resource_usage
+        provider = observation.provider_limit
+        sequence = await self.pool.fetchval('''UPDATE harness.execution_attempts SET
+            limits_state=$3, limits_active_ms=$4, limits_started_at=$5, limits_observed_at=$6,
+            limits_finished_at=$7, limits_output_bytes=$8, limits_turns=$9,
+            limits_provider=$10, limits_window=$11, limits_reset_at=$12, limits_detected_at=$13,
+            limits_resume=$14, limits_unavailable_reason=$15, limits_sequence=limits_sequence+1
+            WHERE principal=$1 AND id=$2 RETURNING limits_sequence''',
+            principal, observation.attempt_id, time.state, time.active_ms, time.started_at, time.observed_at,
+            time.finished_at, usage.output_bytes, usage.turns, provider.provider if provider else None,
+            provider.limit_window if provider else None, provider.reset_at if provider else None,
+            provider.detected_at if provider else None, provider.resume if provider else None,
+            provider.unavailable_reason if provider else None)
+        if sequence is None:
+            raise ExecutionError('invalid_request', 'Unknown attempt', 404)
+        return sequence
