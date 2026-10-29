@@ -291,21 +291,47 @@ def lifecycle(tmp_path, monkeypatch):
 
 
 async def test_hard_deadline_starts_zero_grace_cleanup(tmp_path, monkeypatch, lifecycle):
+    from harness.agent_work_clock import AgentWorkClock
+    from tests.test_agent_work_clock import FakeTime
+
     process = FakeProcess()
     monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     worker = NativeCodexWorker(Path("/fixture"))
+    now = FakeTime()
+    clock = AgentWorkClock(monotonic=now)
+    stopped = asyncio.Event()
+    async def start(pid, **kwargs):
+        clock.start()
+        now.advance(2)
+    def stopped_hook():
+        assert process.returncode is not None
+        assert ("pid_stop", 0) in lifecycle.events and ("scope_stop", 0) in lifecycle.events
+        clock.stop()
+        stopped.set()
+    async def stop(identity, grace, policy, **kwargs):
+        lifecycle.events.append(("pid_stop", grace))
+        process.returncode = -9
+        return "confirmed"
+    monkeypatch.setattr(native_codex, "stop_codex_process", stop)
+    async def delayed_close(self, grace):
+        await stopped.wait()
+        now.advance(60)
+        lifecycle.events.append(("broker_stop", grace))
+        return "confirmed"
+    monkeypatch.setattr(lifecycle.broker, "close", delayed_close)
     async def hang(*args):
         try:
             await asyncio.Future()
         finally:
-            await asyncio.sleep(.01)
-            assert any(name == "pid_stop" for name, _ in lifecycle.events)
-            assert any(name == "scope_stop" for name, _ in lifecycle.events)
+            await stopped.wait()
+            now.advance(60)
     monkeypatch.setattr(worker, "_run", hang)
-    result = await worker.execute(job(tmp_path, timeout_seconds=.03), asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-    assert (result.status, result.reason) == ("timeout", "timeout")
+    result = await worker.execute(job(tmp_path, timeout_seconds=.03, grace_seconds=.3,
+        on_runtime_stopped=stopped_hook), asyncio.Event(), AsyncMock(), on_process_started=start)
+    assert (result.status, result.reason, result.stop_confirmation) == ("timeout", "timeout", "confirmed")
+    assert stopped.is_set() and clock.sample().active_ms == 2000 and now.value == 122
     assert ("pid_stop", 0) in lifecycle.events and ("scope_stop", 0) in lifecycle.events
-    assert ("broker_stop", 0) in lifecycle.events and process.killed
+    assert ("broker_stop", 0) in lifecycle.events
 
 
 async def test_cancel_during_broker_start_is_immediate_and_never_launches(tmp_path, monkeypatch, lifecycle):

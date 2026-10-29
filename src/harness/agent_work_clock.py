@@ -71,18 +71,20 @@ class WorkClockTracker:
         self.attempt_id = attempt_id
         self._lock = asyncio.Lock()
         self._task = None
+        self._final_observation = None
 
     async def start(self):
         import asyncio
         self.clock.start()
-        await self.checkpoint()
+        try:
+            await self.checkpoint()
+        except Exception as exc:
+            logging.getLogger(__name__).warning('work clock checkpoint failed: %s', type(exc).__name__)
         self._task = asyncio.create_task(self._periodic())
 
-    async def checkpoint(self, *, unknown=False):
+    async def checkpoint(self):
         async with self._lock:
-            sample = self.clock.sample()
-            if unknown:
-                sample = sample.model_copy(update={'state': 'unknown', 'finished_at': None})
+            sample = self._final_observation or self.clock.sample()
             await self.repository.save_time(self.principal, self.attempt_id, sample)
 
     async def _periodic(self):
@@ -97,9 +99,13 @@ class WorkClockTracker:
     async def finish(self, *, confirmed):
         import asyncio
         import contextlib
-        self.clock.stop()
+        final = self.clock.stop()
+        if not confirmed and final.started_at is not None:
+            final = final.model_copy(update={'state': 'unknown', 'finished_at': None})
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-        await self.checkpoint(unknown=not confirmed and self.clock.sample().started_at is not None)
+        async with self._lock:
+            self._final_observation = final
+            await self.repository.save_time(self.principal, self.attempt_id, final)

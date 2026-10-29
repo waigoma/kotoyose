@@ -242,6 +242,16 @@ class NativeCodexWorker:
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         diagnostic = None
+        tool_idle = asyncio.Event()
+        tool_idle.set()
+
+        async def tracked_tool(argv, cwd):
+            tool_idle.clear()
+            try:
+                return await execute_tool(argv, cwd)
+            finally:
+                tool_idle.set()
+
         try:
             coding = validate_mode(job.codex_execution_mode)
             limits = (CodexEgressLimits.model_validate(job.codex_egress_limits)
@@ -391,7 +401,7 @@ class NativeCodexWorker:
                     await on_process_started(process.pid)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
                 stderr = asyncio.create_task(rpc.drain_stderr())
-                operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
+                operation = asyncio.create_task(self._run(rpc, job, cancel, tracked_tool if job.on_runtime_stopped else execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
                 awaited = {operation, cancellation, stderr}
                 if coding or image_uris or job.reasoning_effort is not None:
@@ -425,15 +435,31 @@ class NativeCodexWorker:
             elif reason == "output_limit_exceeded":
                 diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
         finally:
+            stop_observer = None
             try:
                 # Coding effects belong to the provider tree. Start hard cleanup now,
                 # before waiting on cooperative Python tasks; grace is not more work time.
-                process_stop = (asyncio.create_task(stop_codex_process(identity, 0, self._namespace_policy,
-                                    namespace_init=scope.namespace_init if scope is not None else None))
-                                if coding and identity is not None else None)
+                process_stop = (asyncio.create_task(stop_codex_process(identity, 0 if coding else job.grace_seconds,
+                                    self._namespace_policy, **({'namespace_init': scope.namespace_init}
+                                    if scope is not None else {})))
+                                if identity is not None and (coding or job.on_runtime_stopped is not None) else None)
                 scope_stop = (asyncio.create_task(scope.stop_retaining_evidence(0))
                               if coding and scope is not None and scope_launch_attempted else None)
                 egress_stop = asyncio.create_task(egress.close(0)) if coding and egress is not None else None
+                async def observe_runtime_stop():
+                    # Provider tree と通常 tool の停止が確定した時点を、
+                    # coroutine や broker の後処理より先に時計へ通知する。
+                    try:
+                        provider_stop = await asyncio.shield(process_stop)
+                        scope_result = await asyncio.shield(scope_stop) if scope_stop is not None else "confirmed"
+                        await tool_idle.wait()
+                        if provider_stop == "confirmed" and scope_result == "confirmed":
+                            job.on_runtime_stopped()
+                    except Exception:
+                        pass  # 最終の停止証拠は既存の cleanup 経路で評価する。
+
+                stop_observer = (asyncio.create_task(observe_runtime_stop())
+                                 if process_stop is not None and job.on_runtime_stopped is not None else None)
                 if launch_task is not None and process is None:
                     launch_task.cancel()
                     # Keep ownership of a cancelled launch even when its coroutine
@@ -496,10 +522,12 @@ class NativeCodexWorker:
                     except Exception:
                         confirmation = "unconfirmed"
                         cleanup.scope = "exception"
-                if (process is not None and process.returncode is not None
-                        and (scope_stop is None or cleanup.scope == "confirmed")
-                        and job.on_runtime_stopped is not None):
-                    job.on_runtime_stopped()
+                if stop_observer is not None:
+                    await asyncio.wait({stop_observer}, timeout=0.01)
+                    if not stop_observer.done():
+                        stop_observer.cancel()
+                    await asyncio.gather(stop_observer, return_exceptions=True)
+                    stop_observer = None
                 cleanup.pending_tasks = len(pending)
                 if pending:
                     cleanup.tasks = "pending"
@@ -537,6 +565,9 @@ class NativeCodexWorker:
                                     "pending_tasks": cleanup.pending_tasks,
                                 }))
             finally:
+                if stop_observer is not None:
+                    stop_observer.cancel()
+                    await asyncio.gather(stop_observer, return_exceptions=True)
                 if scope is not None:
                     await scope.aclose()
         if not content and messages:

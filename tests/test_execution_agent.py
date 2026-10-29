@@ -358,6 +358,9 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
     workspace = root / "workspace"
     workspace.mkdir()
     config = _config(root)
+    def no_clock(*args, **kwargs):
+        raise AssertionError("legacy attempt must not create a clock")
+    monkeypatch.setattr("harness.execution_agent.WorkClockTracker", no_clock)
     service = ExecutionService(config, store, _NoopWorker())
     service.agent_executor.runtime = _FakeAgentRuntime(stop_confirmation="unconfirmed")
     await service.start()
@@ -368,6 +371,11 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
             while (await store.attempt("caller-a", attempt_id))["finished_at"] is None:
                 await asyncio.sleep(0.05)
         before = await store.attempt("caller-a", attempt_id)
+        assert "limits_mode" not in before["snapshot"]
+        assert not service.agent_executor.work_clocks
+        assert (await service.describe_limits("caller-a", attempt_id))["execution_time"]["state"] == "legacy_unmeasured"
+        assert not any("clock" in event["type"] or "limits" in event["type"]
+                       for event in await store.events("caller-a", attempt_id, 0, 100))
         assert before["status"] == "succeeded"
         assert before["stop_confirmation"] == "unconfirmed"
         assert (await store.pool.fetchval("SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", before["workspace_id"])) == attempt_id
