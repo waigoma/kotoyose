@@ -16,6 +16,9 @@ import structlog
 
 from .capabilities import CapabilitySupport, capability_manifest, safe_resume_capability
 from .command_worker import CommandWorker
+from .coordinator_lease import CoordinatorLease
+from .execution_shutdown import CloseTiming, NORMAL_CLOSE_TIMING
+from .execution_replay import admission_closed_error, replay_execution
 from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
@@ -159,14 +162,38 @@ class ExecutionService:
         self.resume_support()
         self._tasks: dict[str, asyncio.Task] = {}
         self._cancels: dict[str, asyncio.Event] = {}
-        self._lease: asyncpg.Connection | None = None
-        self._watchdog: asyncio.Task | None = None
+        self._coordinator: CoordinatorLease | None = None
+        self._close_task: asyncio.Task | None = None
+        self._cleanup_timed_out = False
         self._input_artifact_gc: asyncio.Task | None = None
         self._output_artifact_gc: asyncio.Task | None = None
         self._workspace_gc: asyncio.Task | None = None
         self._container_gc: asyncio.Task | None = None
         self._container_cursor = 0
         self._accepting = False
+
+    @property
+    def _lease(self) -> asyncpg.Connection | None:
+        return self._coordinator.connection if self._coordinator is not None else None
+
+    @property
+    def _watchdog(self) -> asyncio.Task | None:
+        return self._coordinator.watchdog if self._coordinator is not None else None
+
+    def readiness_reason(self) -> str | None:
+        """検証済み lease・受付・監視・heartbeat 鮮度から不成立理由を返す。DB 操作はしない。"""
+        if self._coordinator is None:
+            return "native_execution_disabled" if getattr(self.store, "pool", None) is None else "coordinator_starting"
+        return self._coordinator.readiness_reason(self._accepting)
+
+    def _close_admission(self) -> None:
+        self._accepting = False
+        for cancel in self._cancels.values():
+            cancel.set()
+
+    def _require_accepting(self) -> None:
+        if not self._accepting:
+            raise admission_closed_error(self._coordinator)
 
     def _native_alias_available(self, alias: str) -> bool:
         try:
@@ -242,15 +269,14 @@ class ExecutionService:
             ))
         if not all((*local_ready, *remote_ready)):
             raise RuntimeError("Native execution worker is unavailable; no fallback is permitted")
+        pool = getattr(self.store, "pool", None)
+        if pool is None:
+            raise RuntimeError("Native execution requires a durable Postgres store")
         await self.store.initialize()
         if self.agent_executor.session_store is not None:
             await self.agent_executor.session_store.create_schema()
-        self._lease = await self.store.pool.acquire()
-        acquired = await self._lease.fetchval("SELECT pg_try_advisory_lock(hashtextextended('ahs-local-worker',0))")
-        if not acquired:
-            await self.store.pool.release(self._lease)
-            self._lease = None
-            raise RuntimeError("Another AHS coordinator owns the LocalWorker")
+        self._coordinator = CoordinatorLease(pool, self._close_admission, self.close)
+        await self._coordinator.acquire()
         try:
             for attempt in await self.store.active():
                 # 新しい operation の受付を先に閉じ、照合中に古い世代が起動しないようにする。
@@ -261,8 +287,8 @@ class ExecutionService:
                 )
                 if stop == "confirmed":
                     await self.store.confirm_stop(attempt["id"])
+            await self._coordinator.start()
             self._accepting = True
-            self._watchdog = asyncio.create_task(self._lease_watchdog())
             interval = self.config.input_artifact_limits.gc_interval_seconds
             if interval is not None:
                 self._input_artifact_gc = asyncio.create_task(self._input_artifact_maintenance(interval))
@@ -280,28 +306,51 @@ class ExecutionService:
             await self.close()
             raise
 
-    async def close(self) -> None:
-        """受付を止め、実処理の停止記録を終えてから coordinator lease を返す。"""
-        self._accepting = False
-        if self._watchdog is not None and self._watchdog is not asyncio.current_task():
-            self._watchdog.cancel()
-            await asyncio.gather(self._watchdog, return_exceptions=True)
-        if self._input_artifact_gc is not None and self._input_artifact_gc is not asyncio.current_task():
-            self._input_artifact_gc.cancel()
-            await asyncio.gather(self._input_artifact_gc, return_exceptions=True)
-            self._input_artifact_gc = None
-        if self._output_artifact_gc is not None and self._output_artifact_gc is not asyncio.current_task():
-            self._output_artifact_gc.cancel()
-            await asyncio.gather(self._output_artifact_gc, return_exceptions=True)
-            self._output_artifact_gc = None
-        if self._workspace_gc is not None and self._workspace_gc is not asyncio.current_task():
-            self._workspace_gc.cancel()
-            await asyncio.gather(self._workspace_gc, return_exceptions=True)
-            self._workspace_gc = None
-        if self._container_gc is not None and self._container_gc is not asyncio.current_task():
-            self._container_gc.cancel()
-            await asyncio.gather(self._container_gc, return_exceptions=True)
-            self._container_gc = None
+    async def close(self, timing: CloseTiming = NORMAL_CLOSE_TIMING) -> None:
+        """即座に受付を閉じて取消通知し、指定した待機時間で共有 cleanup を待つ。
+
+        通常は worker を 90 秒、取消後を 30 秒待ち、全体期限は設けない。
+        lease 喪失の呼出元は、先行する通常 cleanup があっても自身の期限で待機を打ち切る。
+        """
+        self._close_admission()
+        if self._coordinator is not None:
+            self._coordinator.begin_close()
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close_resources(timing))
+            self._close_task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        # wait_for/timeout は取消に抵抗する依存の完了待ちで期限を超え得る。
+        done, _ = await asyncio.wait({self._close_task}, timeout=timing.deadline_seconds)
+        if not done:
+            self._close_task.cancel()
+            for task in self._tasks.values():
+                task.cancel()
+            if self._coordinator is not None:
+                self._coordinator.abort()
+            if not self._cleanup_timed_out:
+                self._cleanup_timed_out = True
+                log.error("execution.cleanup_timed_out", error_type="TimeoutError",
+                          last_heartbeat_age_seconds=self._coordinator.heartbeat_age() if self._coordinator is not None else None)
+        elif not self._close_task.cancelled():
+            self._close_task.result()
+
+    async def _close_resources(self, timing: CloseTiming) -> None:
+        try:
+            await self._stop_workers(timing)
+        finally:
+            if self._coordinator is not None:
+                await self._coordinator.stop_watchdog()
+                await self._coordinator.release()
+            for journal in self._remote_journals.values():
+                journal.close()
+            self._remote_journals.clear()
+
+    async def _stop_workers(self, timing: CloseTiming) -> None:
+        for name in ("_input_artifact_gc", "_output_artifact_gc", "_workspace_gc", "_container_gc"):
+            task = getattr(self, name)
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                setattr(self, name, None)
         pending = list(self._cancels.items())
         for _, cancel in pending:
             cancel.set()
@@ -317,38 +366,13 @@ class ExecutionService:
 
         await asyncio.gather(*(record_shutdown(attempt_id) for attempt_id, _ in pending))
         if self._tasks:
-            _, unfinished = await asyncio.wait(list(self._tasks.values()), timeout=90)
+            _, unfinished = await asyncio.wait(list(self._tasks.values()), timeout=timing.worker_wait_seconds)
             for task in unfinished:
                 task.cancel()
             if unfinished:
-                _, unsettled = await asyncio.wait(unfinished, timeout=30)
+                _, unsettled = await asyncio.wait(unfinished, timeout=timing.settle_wait_seconds)
                 if unsettled:
                     log.error("execution.shutdown_stop_unconfirmed", count=len(unsettled))
-        if self._lease is not None:
-            lease, self._lease = self._lease, None
-            try:
-                async with asyncio.timeout(5):
-                    await lease.execute("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
-            except Exception:
-                log.warning("execution.shutdown_lease_release_failed")
-            finally:
-                await self.store.pool.release(lease, timeout=5)
-        for journal in self._remote_journals.values():
-            journal.close()
-        self._remote_journals.clear()
-
-    async def _lease_watchdog(self) -> None:
-        while True:
-            await asyncio.sleep(5)
-            try:
-                async with asyncio.timeout(5):
-                    await self._lease.fetchval("SELECT 1")
-            except Exception:
-                self._accepting = False
-                for cancel in self._cancels.values():
-                    cancel.set()
-                log.exception("execution.lease_lost")
-                return
 
     async def _input_artifact_maintenance(self, interval: int) -> None:
         """管理者が明示した場合だけ input の recovery と bounded GC を実行する。"""
@@ -483,13 +507,22 @@ class ExecutionService:
     async def dispatch(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> str:
         """受理済み key は再実行せず、初回だけ永続 admission の後に worker へ渡す。"""
         payload = request.model_dump(mode="json")
-        prior = await self.store.replay(principal, request.idempotency_key, content_digest(payload))
+        prior = await replay_execution(self.store, principal, request.idempotency_key, content_digest(payload),
+                                       coordinator=getattr(self, "_coordinator", None))
         if prior:
             return prior["id"]
-        if not self._accepting:
-            raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
-        snapshot = await self.admission.resolve(principal, policy, request)
-        await self._prepare_remote(snapshot)
+        self._require_accepting()
+        try:
+            snapshot = await self.admission.resolve(principal, policy, request)
+            await self._prepare_remote(snapshot)
+            self._require_accepting()
+        except ExecutionError:
+            # 解決中の喪失でも、同時に受理済みとなった key を未受理と報告しない。
+            prior = await replay_execution(self.store, principal, request.idempotency_key, content_digest(payload),
+                                           coordinator=getattr(self, "_coordinator", None))
+            if prior:
+                return prior["id"]
+            raise
         attempt, created = await self.store.admit(principal, payload, snapshot, policy.max_concurrent)
         if created:
             self._schedule(attempt)
@@ -554,12 +587,12 @@ class ExecutionService:
 
     async def resume(self, principal: str, policy: CallerPolicy, attempt_id: str, request: ResumeRequest) -> str:
         """受理済み再送を先に返し、初回だけ安全条件と fencing を原子的に固定する。"""
-        prior = await self.store.replay(principal, request.execution.idempotency_key,
-                                        resume_request_digest(attempt_id, request), operation="resume")
+        prior = await replay_execution(self.store, principal, request.execution.idempotency_key,
+                                       resume_request_digest(attempt_id, request), operation="resume",
+                                       coordinator=getattr(self, "_coordinator", None))
         if prior:
             return prior["id"]
-        if not self._accepting:
-            raise ExecutionError("provider_failure", "Execution coordinator is not accepting work", 503)
+        self._require_accepting()
         profile = self.config.runtime_profiles.get(getattr(request.execution, "runtime_profile", None))
         if profile is not None and profile.backend == "legacy":
             raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
@@ -583,13 +616,15 @@ class ExecutionService:
             raise unsafe("adapter_unsupported")
         try:
             snapshot = await self.admission.resolve_resume(principal, policy, previous, request, support)
+            self._require_accepting()
             attempt, created = await self.store.admit(
                 principal, request.execution.model_dump(mode="json"), snapshot, policy.max_concurrent,
             )
         except ExecutionError:
             # 並行する同一 POST が先に受理した場合、世代変化による拒否より受理証を優先する。
-            prior = await self.store.replay(principal, request.execution.idempotency_key,
-                                            resume_request_digest(attempt_id, request), operation="resume")
+            prior = await replay_execution(self.store, principal, request.execution.idempotency_key,
+                                           resume_request_digest(attempt_id, request), operation="resume",
+                                           coordinator=getattr(self, "_coordinator", None))
             if prior:
                 return prior["id"]
             raise

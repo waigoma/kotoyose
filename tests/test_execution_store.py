@@ -292,6 +292,44 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
         await second.close()
 
 
+@pytest.mark.parametrize("loss", ["released_lock", "terminated_session"])
+async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeypatch, loss):
+    """F1/F3: 自分の test session だけを対象に、再入取得せず喪失を検出する。"""
+    from harness.config import HarnessConfig
+    from harness.execution_resources import CallerPolicy, NativeExecutionConfig
+    from harness.execution_service import ExecutionService
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig(models={}))
+    monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "fixture-only")
+    policy = CallerPolicy(token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
+                          max_seconds=60, max_memory_bytes=64 * 1024 * 1024,
+                          max_pids=16, max_cpus=1, max_concurrent=1)
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller": policy})
+    service = ExecutionService(config, store, type("Worker", (), {"probe": AsyncMock(return_value=True)})())
+    exited = asyncio.Event()
+    if hasattr(service, "_coordinator"):
+        monkeypatch.setattr("harness.coordinator_lease.HEARTBEAT_INTERVAL_SECONDS", 0.01)
+        monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exited.set)
+    await service.start()
+    try:
+        # 正常 heartbeat が複数回走っても unlock は 1 回だけで所有を失う。
+        await asyncio.sleep(0.05)
+        if loss == "released_lock":
+            assert await service._lease.fetchval("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
+            assert await service._lease.fetchval("SELECT 1") == 1
+        else:
+            # fixture の専用 test DB に作った、この coordinator 自身の PID だけを終了する。
+            pid = await service._lease.fetchval("SELECT pg_backend_pid()")
+            assert await store.pool.fetchval("SELECT pg_terminate_backend($1)", pid)
+        async with asyncio.timeout(0.5):
+            while service._accepting:
+                await asyncio.sleep(0.001)
+        await asyncio.wait_for(exited.wait(), timeout=0.5)
+    finally:
+        await service.close()
+
+
 @pytest.mark.asyncio
 async def test_same_key_race_creates_one_attempt_one_event_and_one_writer(store, tmp_path):
     """同一 caller / key の同時 admission は一つの dispatch intent に直列化される。"""

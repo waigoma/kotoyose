@@ -13,7 +13,8 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 | POST | `/v1/conversations/executions` | Caller / 共有 token | 隔離された明示履歴会話 (SSE) |
 | POST | `/v1/conversations/executions/{id}/tool-results` | 同じ主体 | 現在の tool round へ新しい結果を追加 |
 | POST | `/v1/conversations/executions/{id}/cancel` | 同じ主体 | 会話の local cancel |
-| GET | `/health` | 不要 | ヘルスチェック |
+| GET | `/health` | 不要 | HTTP process の liveness |
+| GET | `/ready` | 不要 | Native execution の受付可否 (未設定時は 503) |
 | GET | `/admin/ui` | Basic | 管理 Web UI (ブラウザに認証ダイアログを表示) |
 | GET | `/admin/config` | Basic | 現在の設定を確認 |
 | POST | `/admin/reload` | Basic | `config.yml` を再読み込み |
@@ -38,6 +39,14 @@ Phase 1A の execution API は `/v1/capabilities`、`/v1/resources`、`/v1/works
 
 `HARNESS_EXECUTION_CONFIG` を指定した起動時だけ、Caller の Bearer token、immutable resource、Execution Grant、workspace generation、Postgres の durable Attempt を使う execution 経路が有効になります。
 設定がない場合は既存の legacy API を維持し、v2 の native dispatch は開始前に `501 unsupported_capability` として拒否されます。
+
+`/health` は liveness 専用で、DB や execution の受付可否を保証しません。
+`/ready` は Native execution が設定され、同じ DB session の coordinator lease 所有が検証済みで、受付と watchdog が有効、最後の成功 heartbeat が 10 秒未満の場合だけ 200 を返します。
+応答は `{"execution_ready": true, "reason": "ready"}` です。
+それ以外は 503 と安定した `reason` を返し、Native execution 未設定時は `native_execution_disabled` になります。
+DB pool を持たない store も Native execution 無効として同じ 503 を返し、coordinator を作成しません。
+HTTP 取得で DB 接続や lock の再取得は行いません。
+理由コードと再起動手順は [systemd runbook](docs/runbooks/systemd-deploy.md#coordinator-lease-と-readiness) を参照してください。
 
 通常の command は immutable image の Docker sandbox で実行します。
 Native command は管理者が `native_worker: "systemd-bwrap-v1"` を明示した場合だけ有効になり、systemd cgroup と bubblewrap、network none、workspace-only write、allowlist environment を適用します。
