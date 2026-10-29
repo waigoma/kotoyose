@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from contextlib import asynccontextmanager
 import json
 import shutil
 from pathlib import Path
@@ -41,6 +42,9 @@ def request_response():
  while s.recv(4096):pass
  s.close()
 def emit(value):
+ if globals().get('mode') in ['resume-first','resume-next']:
+  params=value.get('params',{})
+  if params.get('threadId')=='thread':params['threadId']='00000000-0000-4000-8000-000000000001'
  if value.get('method')=='item/tool/call':value['params'].setdefault('callId',str(value['id']))
  if value.get('method')=='item/tool/call' and mode=='missing-callid':value['params'].pop('callId')
  if value.get('method')=='item/tool/call' and mode=='namespace':value['params']['namespace']='unadmitted'
@@ -53,12 +57,19 @@ if '--version' in sys.argv:
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{'userAgent':'fake'}})
- elif method=='thread/start':
+ elif method in ['thread/start','thread/resume']:
   mode=p['developerInstructions'].splitlines()[0]
-  assert p['sandbox']=='read-only' and p['ephemeral'] and p['approvalPolicy']=='never'
-  assert p['config']['features.shell_tool'] is False
-  assert p['environments']==[] and p['modelProvider']=='ahs_native'
-  emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
+  assert p['sandbox']=='read-only' and p['approvalPolicy']=='never'
+  assert p['config']['features.shell_tool'] is False and p['modelProvider']=='ahs_native'
+  if mode in ['resume-first','resume-next']:
+   thread='00000000-0000-4000-8000-000000000001'
+   assert (method=='thread/start') == (mode=='resume-first')
+   assert (p.get('ephemeral') is False if mode=='resume-first' else p.get('threadId')==thread and p.get('excludeTurns') is True)
+   thread_info={'id':thread,'path':'/home/ahs/.codex/sessions/'+thread+'.jsonl'}
+  else:
+   assert p['ephemeral'] and p['environments']==[]
+   thread_info={'id':'thread'}
+  emit({'id':m['id'],'result':{'thread':thread_info,'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   if mode in ['quota','quota-direct']:
@@ -68,6 +79,15 @@ for line in sys.stdin:
    request_response()
    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
    emit({'id':'call','method':'item/tool/call','params':{'threadId':'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['true'],'cwd':'.'}}})
+  elif mode in ['resume-first','resume-next']:
+   texts=['aaaaa','bbbbbb','cccccc'] if mode=='resume-first' else ['x'*21,'y'*21]
+   for n,text in enumerate(texts):
+    request_response()
+    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':str(n),'text':text}})
+   if mode=='resume-first':
+    request_response()
+    notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed','error':{'codexErrorInfo':'usageLimitExceeded'}}})
+   else:notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
   elif mode=='multi-complete':
    for item in ['a','b','c']:
     request_response()
@@ -127,6 +147,48 @@ async def run(provider, tmp_path, mode="answer", **values):
     result = await provider.execute(job(tmp_path, mode, **values), asyncio.Event(), callback,
                                     on_process_started=AsyncMock())
     return result, callback
+
+
+@asynccontextmanager
+async def attempt_counter_fixture(provider, tmp_path, monkeypatch):
+    """Two fake provider executions on one retained session, with distinct responses."""
+    from harness import codex_egress
+    from harness.native_sessions import CodexSessionDirectory
+    provider.sessions = CodexSessionDirectory(tmp_path / 'retained-sessions')
+    scope = 'a' * 64
+    thread = '00000000-0000-4000-8000-000000000001'
+    path = provider.sessions.directory(scope) / (thread + '.jsonl')
+    path.write_text('fixture')
+    ref = provider.sessions.reference(thread, '/home/ahs/.codex/sessions/' + path.name)
+    statuses = [200, 200, 200, 429, 200, 200]
+    calls = []
+    async def respond(reader, writer):
+        headers = await reader.readuntil(b'\r\n\r\n')
+        length = next(int(line.split(b':', 1)[1]) for line in headers.split(b'\r\n')
+                      if line.lower().startswith(b'content-length:'))
+        await reader.readexactly(length)
+        status = statuses[len(calls)]
+        calls.append(status)
+        record = {'type': 'response.completed', 'response': {'id': str(len(calls)), 'status': 'completed'}}
+        body = b'data: ' + json.dumps(record).encode() + b'\n\n' if status == 200 else b''
+        writer.write(f'HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+    server = await asyncio.start_server(respond, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(codex_egress, 'connect_endpoint', lambda: asyncio.open_connection('127.0.0.1', port))
+    async def execute(mode, attempt_id):
+        options = {'attempt_id': attempt_id, 'session_scope': scope, 'limits_mode': 'agent_work_v1', 'max_turns': 10}
+        if mode == 'resume-next':
+            options.update(resume_mode='native', provider_session_ref=ref)
+        result, _ = await run(provider, tmp_path, mode, **options)
+        return result
+    try:
+        yield execute, ref, calls
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.parametrize("instructions", ["", "  Preset instructions.\n\n作業範囲を守る。  \n"])
@@ -528,6 +590,12 @@ async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, 
     await worker._run(rpc, job(tmp_path, limits_mode='agent_work_v1', resume_mode='native',
         provider_session_ref='scope:thread:rollout', session_scope='scope'), asyncio.Event(), AsyncMock(), {}, {}, {})
     assert rpc.output_bytes == 2
+    async with attempt_counter_fixture(provider, tmp_path, monkeypatch) as (execute, ref, calls):
+        first = await execute('resume-first', 'first-attempt')
+        assert (first.reason, first.output_bytes, first.turns, first.provider_session_id) == ('provider_usage_limit', 17, 3, ref)
+        second = await execute('resume-next', 'second-attempt')
+        assert (second.status, second.output_bytes, second.turns, second.provider_session_id) == ('succeeded', 42, 2, ref)
+        assert calls == [200, 200, 200, 429, 200, 200]
     from harness import codex_egress
     from contextlib import asynccontextmanager
     @asynccontextmanager

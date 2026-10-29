@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 import re
 from typing import Literal
 
@@ -11,10 +10,14 @@ from .execution_limits import ProviderUsageLimit
 _WINDOWS = frozenset({'five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'overage'})
 _CODEX_CODES = {'usageLimitExceeded': 'unknown', 'rateLimitExceeded': 'rate'}
 _WEEKDAYS = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
+_MONTHS = {name: index for index, name in enumerate(
+    ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'), 1)}
+_MONTH = r'(?P<month>Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+_TIME = r'(?P<hour>[0-9]{2}):(?P<minute>[0-9]{2}):(?P<second>[0-9]{2})'
 _HTTP_DATES = tuple(re.compile(pattern, re.ASCII) for pattern in (
-    r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT',
-    r'(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [0-9]{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-([0-9]{2}) [0-9]{2}:[0-9]{2}:[0-9]{2} GMT',
-    r'(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: [1-9]|[0-9]{2}) [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}',
+    rf'(?P<weekday>Mon|Tue|Wed|Thu|Fri|Sat|Sun), (?P<day>[0-9]{{2}}) {_MONTH} (?P<year>[0-9]{{4}}) {_TIME} GMT',
+    rf'(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?P<day>[0-9]{{2}})-{_MONTH}-(?P<year>[0-9]{{2}}) {_TIME} GMT',
+    rf'(?P<weekday>Mon|Tue|Wed|Thu|Fri|Sat|Sun) {_MONTH} (?P<day> [1-9]|[0-9]{{2}}) {_TIME} (?P<year>[0-9]{{4}})',
 ))
 
 
@@ -29,19 +32,18 @@ def _retry_after(value: object, now: datetime) -> datetime | None:
         if match is None:
             return None
         index, parts = match
-        date = parsedate_to_datetime(value)
+        fields = parts.groupdict()
+        year = int(fields['year'])
+        month, day = _MONTHS[fields['month']], int(fields['day'])
+        hour, minute, second = (int(fields[name]) for name in ('hour', 'minute', 'second'))
         if index == 1:
-            year = now.year // 100 * 100 + int(parts.group(3))
-            date = date.replace(year=year)
-            try:
-                threshold = now.replace(year=now.year + 50)
-            except ValueError:
-                threshold = now.replace(year=now.year + 50, day=28)
-            if date > threshold:
-                date = date.replace(year=year - 100)
-        date = date.replace(tzinfo=timezone.utc) if date.tzinfo is None else date.astimezone(timezone.utc)
+            year += now.year // 100 * 100
+            if (year, month, day, hour, minute, second) > (
+                    now.year + 50, now.month, now.day, now.hour, now.minute, now.second):
+                year -= 100
+        date = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
         weekday = _WEEKDAYS[date.weekday()]
-        if (weekday if index == 1 else weekday[:3]) != parts.group(1):
+        if (weekday if index == 1 else weekday[:3]) != fields['weekday']:
             return None
         return date
     except (ValueError, TypeError, OverflowError):
