@@ -47,6 +47,7 @@ from .client_tool_bridge import ClientToolCallOutcome
 from .native_compression import NativeCompressionObserver
 from .execution_contract import ResumeMode
 from .execution_limits import ProviderUsageLimit
+from .agent_deadlines import AgentStartRejected
 from .provider_usage_limits import normalize_provider_usage_limit
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
@@ -143,6 +144,8 @@ class NativeAgentJob:
     codex_egress_limits: CodexEgressLimits | None = None
     session_scope: str | None = None
     limits_mode: Literal["agent_work_v1"] | None = None
+    validate_start: Callable[[], Awaitable[None]] | None = None
+    work_remaining: Callable[[], float] | None = None
     on_runtime_stopped: Callable[[], None] | None = None
     # Codex の通常 tool は、停止確認を journal 保存より前に通知する。
     tool_stop_idle: asyncio.Event | None = None
@@ -172,6 +175,7 @@ class _Invocation:
     output_limit: int
     lock: asyncio.Lock
     idle: asyncio.Event
+    work_remaining: Callable[[], float] | None = None
     callbacks: int = 0
     terminal: bool = False
     tool_overflow: bool = False
@@ -233,6 +237,7 @@ class NativeClaudeWorker:
             output_limit=job.output_limit_bytes,
             lock=asyncio.Lock(),
             idle=asyncio.Event(),
+            work_remaining=job.work_remaining,
         )
         invocation.owner = asyncio.current_task()
         invocation.idle.set()
@@ -272,6 +277,8 @@ class NativeClaudeWorker:
                         session_store=store_view,
                         env={**options.env, 'CLAUDE_CONFIG_DIR': str(config_dir),
                              'AHS_NATIVE_CLAUDE_SESSION_ENABLED': '1'})
+                if job.validate_start is not None:
+                    await job.validate_start()
                 client = ClaudeSDKClient(options=options)
                 await client.connect()
                 process = _capture_process(client)
@@ -403,7 +410,9 @@ class NativeClaudeWorker:
                         else:
                             reason = "completed"
                             status = "succeeded"
-                await compression.sample(client, invocation.deadline)
+                compression_deadline = (asyncio.get_running_loop().time() + invocation.work_remaining()
+                                        if invocation.work_remaining is not None else invocation.deadline)
+                await compression.sample(client, compression_deadline)
                 if invocation.tool_overflow:
                     reason = "tool_output_limit_exceeded"
                     status = "failed"
@@ -414,6 +423,8 @@ class NativeClaudeWorker:
                         status = "failed"
                     else:
                         content = bytearray(extracted)
+        except AgentStartRejected:
+            raise
         except _OutputLimit:
             invocation.terminal = True
         except _ProcessIdentityError:
@@ -474,17 +485,20 @@ class NativeClaudeWorker:
                     invocation.interruption = "cancelled"
                     owner.cancel()
                     return
-                remaining = invocation.deadline - asyncio.get_running_loop().time()
+                remaining = (invocation.work_remaining() if invocation.work_remaining is not None
+                             else invocation.deadline - asyncio.get_running_loop().time())
                 if remaining <= 0:
                     invocation.interruption = "timeout"
                     owner.cancel()
                     return
                 try:
-                    await asyncio.wait_for(invocation.cancel.wait(), timeout=remaining)
+                    await asyncio.wait_for(invocation.cancel.wait(), timeout=min(remaining, 0.25) if invocation.work_remaining else remaining)
                 except TimeoutError:
-                    invocation.interruption = "timeout"
-                    owner.cancel()
-                    return
+                    if invocation.work_remaining is None:
+                        invocation.interruption = "timeout"
+                        owner.cancel()
+                        return
+                    continue
                 if invocation.cancel.is_set():
                     invocation.interruption = "cancelled"
                     owner.cancel()
@@ -894,7 +908,9 @@ def _valid_cwd(value: Any) -> bool:
 
 
 def _expired(invocation: _Invocation) -> bool:
-    return asyncio.get_running_loop().time() >= invocation.deadline
+    remaining = getattr(invocation, "work_remaining", None)
+    return (remaining() <= 0 if remaining is not None
+            else asyncio.get_running_loop().time() >= invocation.deadline)
 
 
 def _capture_process(client: Any) -> Any:

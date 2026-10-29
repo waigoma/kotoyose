@@ -103,7 +103,7 @@ class ExecutionService:
                 )
             ) for policy in config.callers.values()
         )
-        self.manifest = capability_manifest(legacy_profiles=host_access)
+        self.manifest = capability_manifest(legacy_profiles=host_access, limits_contract=True)
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
@@ -609,6 +609,8 @@ class ExecutionService:
         support = self.resume_support(provider)
         runtime = self.agent_executor.runtime_for(provider)
         available = getattr(runtime, 'can_resume_session', None)
+        if request.required_resume_mode == "native" and available is None:
+            raise unsafe("adapter_unsupported")
         if previous.get('provider_session_ref') and available is not None:
             from .native_sessions import session_scope
             if not await available(session_scope(principal, previous['workspace_id'], provider), previous['provider_session_ref']):
@@ -741,6 +743,9 @@ class ExecutionService:
                 await self.store.finish(attempt_id, "failed", "grant_expired_before_start", "confirmed", None, {},
                     limits_result=(AgentResourceUsage(output_bytes=0, turns=0), None))
                 return
+            if snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
+                from .agent_deadlines import validate_agent_start
+                validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
                 await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
@@ -827,13 +832,18 @@ class ExecutionService:
             terminal = ("cancelled", "execution_cancelled", "unconfirmed", b"", {})
             raise
         except Exception as exc:
+            from .agent_deadlines import AgentStartRejected
             # Artifact 保存後処理の障害で、既に得た停止証拠を GC 済み unit の再照会で失わない。
-            stop = ("confirmed" if observed_stop == "confirmed" or not launched
+            stop = ("confirmed" if observed_stop == "confirmed" or not launched or isinstance(exc, AgentStartRejected)
                     else await self._stop_attempt(attempt))
             reason = (exc.code if isinstance(exc, ExecutionError) else
                       "artifact_storage_error" if isinstance(exc, ArtifactStorageError) else "worker_failure")
             status = "failed"
-            finished = await self.store.finish(attempt_id, status, reason, stop, None, {})
+            limits_result = {}
+            if isinstance(exc, AgentStartRejected):
+                from .execution_limits import AgentResourceUsage
+                limits_result = {"limits_result": (AgentResourceUsage(output_bytes=0, turns=0), None)}
+            finished = await self.store.finish(attempt_id, status, reason, stop, None, {}, **limits_result)
             # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
             if finished is not None:
                 status, reason, stop = finished

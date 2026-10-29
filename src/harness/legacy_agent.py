@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 import structlog
 
 from .native_claude import NativeAgentResult
+from .agent_deadlines import AgentStartRejected
 from .process_identity import ProcessIdentity, capture_process_identity
 
 
@@ -38,6 +39,8 @@ class LegacyAgentJob:
     memory_bytes: int
     pids_limit: int
     cpus: float
+    validate_start: Callable[[], Awaitable[None]] | None = None
+    work_remaining: Callable[[], float] | None = None
 
 
 class LegacyAgentWorker:
@@ -64,6 +67,8 @@ class LegacyAgentWorker:
                 raise asyncio.CancelledError
             if asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError
+            if job.validate_start is not None:
+                await job.validate_start()
             # 子は親の検証済み設定を stdin から受け取る。再度の設定ファイル探索はしない。
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
                 *self.runner_command, cwd=job.workspace, start_new_session=True,
@@ -78,7 +83,8 @@ class LegacyAgentWorker:
                 await on_process_started(process.pid)
                 if cancel.is_set():
                     raise asyncio.CancelledError
-                if asyncio.get_running_loop().time() >= deadline:
+                if (job.work_remaining() <= 0 if job.work_remaining is not None
+                        else asyncio.get_running_loop().time() >= deadline):
                     raise TimeoutError
                 payload = {
                     "config": job.config, "legacy_model": job.legacy_model,
@@ -116,11 +122,14 @@ class LegacyAgentWorker:
             cancelled = asyncio.create_task(cancel.wait())
             limits = asyncio.create_task(_watch_limits(process.pid, job))
             tasks = [response, cancelled, limits]
-            done, _ = await asyncio.wait(tasks, timeout=max(0, deadline - asyncio.get_running_loop().time()),
+            if job.work_remaining is not None:
+                tasks.append(asyncio.create_task(_watch_work_timeout(job.work_remaining)))
+            done, _ = await asyncio.wait(tasks, timeout=None if job.work_remaining is not None
+                                         else max(0, deadline - asyncio.get_running_loop().time()),
                                          return_when=asyncio.FIRST_COMPLETED)
             if cancel.is_set():
                 status, reason = "cancelled", "cancelled"
-            elif not done:
+            elif not done or (job.work_remaining is not None and tasks[-1] in done):
                 status, reason = "timeout", "timeout"
             elif limits in done:
                 status, reason = "failed", limits.result()
@@ -130,6 +139,8 @@ class LegacyAgentWorker:
             status, reason = "cancelled", "cancelled"
         except TimeoutError:
             status, reason = "timeout", "timeout"
+        except AgentStartRejected as exc:
+            status, reason = "failed", exc.code
         except Exception:
             status, reason = "failed", "provider_error"
         finally:
@@ -165,7 +176,17 @@ class LegacyAgentWorker:
                                                  "stop_confirmation": stop})
         except Exception as exc:
             log.warning("legacy_agent.finished_event_failed", error_type=type(exc).__name__, stop_confirmation=stop)
-        return NativeAgentResult(status=status, reason=reason, content=content, stop_confirmation=stop, usage=usage)
+        return NativeAgentResult(status=status, reason=reason, content=content, stop_confirmation=stop, usage=usage,
+                                 output_bytes=0 if process is None and job.work_remaining is not None else None,
+                                 turns=0 if process is None and job.work_remaining is not None else None)
+
+
+async def _watch_work_timeout(remaining: Callable[[], float]) -> None:
+    while True:
+        seconds = remaining()
+        if seconds <= 0:
+            return
+        await asyncio.sleep(min(seconds, 0.25))
 
 
 async def _shutdown(process: asyncio.subprocess.Process, grace: float) -> str:

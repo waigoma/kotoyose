@@ -13,6 +13,7 @@ from pathlib import Path
 import structlog
 
 from .agent_work_clock import WorkClockTracker
+from .agent_deadlines import AgentStartRejected, validate_agent_start
 from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_image_artifact
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
                                   codex_authentication_binding, codex_profile_authentication)
@@ -246,6 +247,8 @@ class AgentExecutor:
         if not credential and credential_mode != "chatgpt_subscription":
             raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
         timeout, budget = snapshot["timeout"], snapshot["budget"]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         remaining = self._remaining(snapshot)
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
@@ -255,13 +258,29 @@ class AgentExecutor:
             hard_seconds = min(hard_seconds, preferences.timeout_seconds)
         deadline_monotonic = started + min(remaining, hard_seconds)
         soft_deadline_monotonic = None
-        if snapshot.get("codex_execution_mode") == HOST_MODE:
+        if tracker is not None:
+            deadline_monotonic = started + remaining
+        elif snapshot.get("codex_execution_mode") == HOST_MODE:
             from .agent_deadlines import coding_deadlines
             deadline_monotonic, soft_deadline_monotonic = coding_deadlines(started, remaining, timeout, hard_seconds)
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
 
         def remaining_seconds():
+            if tracker is not None:
+                sample = tracker.clock.sample()
+                return min(self._remaining(snapshot), hard_seconds - sample.active_ms / 1000)
             return min(self._remaining(snapshot), deadline_monotonic - asyncio.get_running_loop().time())
+
+        async def validate_start():
+            if snapshot.get("required_resume_mode") == "native":
+                available = getattr(runtime, "can_resume_session", None)
+                if available is None or not await available(
+                    session_scope(attempt["principal"], attempt["workspace_id"], snapshot.get("provider", "claude")),
+                    snapshot["resume_manifest"]["provider_session_ref"],
+                ):
+                    raise AgentStartRejected("resume_unsafe", "Native session is no longer retained", 409,
+                                         reason_code="adapter_unsupported")
+            await self._validate_start(attempt, cancel)
 
         async def on_process_started(pid: int, *, scope_identity: dict | None = None) -> None:
             if tracker is not None:
@@ -372,6 +391,8 @@ class AgentExecutor:
              'max_payload_bytes': item['tool']['ceiling']['max_argument_bytes'],
              'timeout_seconds': item['tool']['ceiling']['timeout_seconds']} for item in snapshot.get('mcp_tools', [])
         ]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         remaining = remaining_seconds()
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
@@ -379,6 +400,8 @@ class AgentExecutor:
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
             limits_mode=snapshot.get("limits_mode"),
+            validate_start=validate_start if tracker is not None or snapshot.get("required_resume_mode") == "native" else None,
+            work_remaining=remaining_seconds if tracker is not None else None,
             on_runtime_stopped=tracker.clock.stop if tracker else None,
             tool_stop_idle=tool_stop_idle,
             credential_name=credential_name, credential_value=credential,
@@ -386,7 +409,7 @@ class AgentExecutor:
             instructions=instructions,
             prompt=prompt,
             output_contract=definition["output_contract"], max_turns=definition["max_turns"],
-            timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
+            timeout_seconds=hard_seconds if tracker is not None else remaining, grace_seconds=timeout["grace_seconds"],
             deadline_monotonic=deadline_monotonic,
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
             codex_egress_limits=egress_limits,
@@ -423,6 +446,10 @@ class AgentExecutor:
         )
         try:
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
+        except AgentStartRejected:
+            if tracker is None or tracker.clock.sample().started_at is None:
+                await self.store.resolve_operation(operation_id, "confirmed")
+            raise
         finally:
             await progress.finish()
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
@@ -447,7 +474,15 @@ class AgentExecutor:
             raise ExecutionError("request_conflict", "Legacy runtime configuration changed after admission", 409)
         instructions, prompt, _ = await self._render_inputs(attempt)
         timeout, budget = snapshot["timeout"], snapshot["budget"]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
+
+        async def validate_start():
+            await self._validate_start(attempt, cancel)
+
+        def remaining_seconds():
+            return min(self._remaining(snapshot), timeout["hard_seconds"] - tracker.clock.sample().active_ms / 1000)
 
         async def on_process_started(pid):
             if tracker is not None:
@@ -467,9 +502,12 @@ class AgentExecutor:
             workspace=Path(snapshot["workspace_path"]), config=config.model_dump(mode="json"),
             legacy_model=snapshot["legacy_model"], instructions=instructions, prompt=prompt,
             output_contract=snapshot["definition"]["output_contract"], max_turns=snapshot["definition"]["max_turns"],
-            timeout_seconds=max(0, min(self._remaining(snapshot), timeout["hard_seconds"])),
+            timeout_seconds=(timeout["hard_seconds"] if tracker is not None
+                             else max(0, min(self._remaining(snapshot), timeout["hard_seconds"]))),
             grace_seconds=timeout["grace_seconds"], output_limit_bytes=budget["output_limit_bytes"],
             memory_bytes=budget["memory_bytes"], pids_limit=budget["pids_limit"], cpus=budget["cpus"],
+            validate_start=validate_start if tracker is not None else None,
+            work_remaining=remaining_seconds if tracker is not None else None,
         ), cancel, on_process_started=on_process_started, on_event=on_event,
             on_runtime_stopped=tracker.clock.stop if tracker else None)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
@@ -534,3 +572,16 @@ class AgentExecutor:
 
     def _remaining(self, snapshot: dict) -> float:
         return (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
+
+    async def _validate_start(self, attempt: dict, cancel: asyncio.Event) -> None:
+        snapshot = attempt["snapshot"]
+        current = await self.store.attempt(attempt["principal"], attempt["id"])
+        if current["status"] != "running" or cancel.is_set():
+            raise AgentStartRejected("permission_denied", "Attempt was fenced before start", 403)
+        try:
+            grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+        except ExecutionError as exc:
+            raise AgentStartRejected(exc.code, str(exc), exc.status) from exc
+        validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
+        if cancel.is_set():
+            raise AgentStartRejected("permission_denied", "Attempt was fenced before start", 403)

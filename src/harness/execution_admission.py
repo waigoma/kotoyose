@@ -271,6 +271,8 @@ class ExecutionAdmission:
         snapshot["resume_manifest"] = manifest.model_dump(mode="json")
         snapshot["resume_manifest_digest"] = content_digest(snapshot["resume_manifest"])
         snapshot["resume_mode"] = manifest.mode
+        if request.required_resume_mode is not None:
+            snapshot["required_resume_mode"] = request.required_resume_mode
         return snapshot
 
     def _shared_binding(self, worker: WorkerCapabilityConfig, caller_ref: str, path: Path):

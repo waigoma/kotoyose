@@ -21,7 +21,7 @@ from tests.test_execution_agent import _FakeAgentRuntime, store
 from tests.test_client_tools import client_attempt, connect, create, delivery, result
 
 
-pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedicated Native test PG and image required")
+pytestmark = pytest.mark.skipif(not IMAGE_ID, reason="Native test Docker image required")
 
 
 class _ResumeRuntime(_FakeAgentRuntime):
@@ -127,6 +127,11 @@ async def test_missing_retained_state_falls_back_before_acceptance_without_clear
     old = await h.store.attempt(h.principal, h.old_id)
     assert old['provider_session_ref']
     h.runtime.can_resume_session = AsyncMock(return_value=False)
+    required = {**h.body, 'required_resume_mode': 'native'}
+    rejection = await _post(h, required)
+    assert rejection.status_code == 409
+    assert rejection.json()['error']['reason_code'] == 'adapter_unsupported'
+    assert await h.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
     response = await _post(h)
     assert response.status_code == 202, response.text
     assert response.json()['resume_mode'] == 'durable_state'
@@ -177,7 +182,10 @@ async def test_safe_resume_pins_manifest_and_continues_durable_workspace(native,
     ("budget", "admission_rejected"), ("run", "grant_mismatch"),
 ])
 async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatch, case, reason):
-    h = await _source(native, monkeypatch)
+    h = await _source(native, monkeypatch, modes=('native', 'durable_state') if case == 'effects' else ('durable_state',))
+    if case == 'effects':
+        h.runtime.can_resume_session = AsyncMock(return_value=True)
+        h.body['required_resume_mode'] = 'native'
     changes = {"terminal": "status='running',finished_at=NULL", "stop": "stop_confirmation='unconfirmed'",
                "effects": "side_effect_resolution='unresolved'"}
     if case in changes:
@@ -208,6 +216,28 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
     ResumeError.model_validate(response.json()["error"])
     assert len(h.runtime.jobs) == 1
     assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+
+
+@pytest.mark.parametrize('native', ['sandbox'], indirect=True)
+async def test_native_required_lost_response_reuses_one_successor(native, monkeypatch):
+    h = await _source(native, monkeypatch, modes=('native', 'durable_state'))
+    h.runtime.can_resume_session = AsyncMock(return_value=True)
+    execute = h.runtime.execute
+    async def checked_execute(job, *args, **kwargs):
+        await job.validate_start()
+        return await execute(job, *args, **kwargs)
+    h.runtime.execute = checked_execute
+    h.body['required_resume_mode'] = 'native'
+    first = await _post(h)
+    assert first.status_code == 202, first.text
+    receipt = first.json()
+    assert receipt['resume_mode'] == 'native'
+    await _terminal(h.client, receipt['attempt_id'])
+    replay = await _post(h)
+    assert replay.status_code == 202 and replay.json()['attempt_id'] == receipt['attempt_id']
+    assert await h.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 2
+    assert h.runtime.jobs[-1].resume_mode == 'native'
+    assert h.runtime.can_resume_session.await_count == 2
 
 
 async def test_resume_replay_is_durable_scoped_and_conflicting_manifest_is_rejected(native, monkeypatch):

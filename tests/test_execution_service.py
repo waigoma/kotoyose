@@ -31,6 +31,7 @@ pytestmark = pytest.mark.skipif(
 async def native(tmp_path: Path, monkeypatch, request):
     """専用 DB だけを初期化し、公開サービスや provider を呼ばない。"""
     isolation = request.param
+    assert DATABASE_URL is not None, "Dedicated test database connection is required"
     if isolation == "native" and os.environ.get("HARNESS_NATIVE_WORKER_TESTS") != "1":
         pytest.skip("Native systemd conformance requires explicit opt-in")
     monkeypatch.setenv("AHS_CONFORMANCE_TOKEN", "native-conformance-only")
