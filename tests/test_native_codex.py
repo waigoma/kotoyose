@@ -52,7 +52,8 @@ for line in sys.stdin:
   emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
-  if mode=='hang':time.sleep(60)
+  if mode=='quota':notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed','error':{'codexErrorInfo':'usageLimitExceeded'}}})
+  elif mode=='hang':time.sleep(60)
   elif mode=='missing':sys.exit(0)
   elif mode=='approval':emit({'id':'call','method':'item/commandExecution/requestApproval','params':{'threadId':'thread','turnId':'turn'}})
   elif mode in ['tool-method','tool-mutated']:
@@ -479,3 +480,26 @@ def test_codex_profile_rejects_implicit_auth_and_endpoint(values):
         NativeRuntimeProfile(**{"provider": "codex", "model": "gpt-6-luna", "cli_binary": "/usr/bin/sh",
                                "credential_mode": "environment", "credential_env": "FIXTURE_CODEX_TOKEN",
                                "credential_name": "OPENAI_API_KEY", **values})
+
+@pytest.mark.asyncio
+async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, tmp_path):
+    result, _ = await run(provider, tmp_path, 'quota', limits_mode='agent_work_v1')
+    assert result.reason == 'provider_usage_limit' and result.turns == 0 and result.output_bytes == 0
+    assert result.provider_limit.limit_window == 'unknown'
+    legacy, _ = await run(provider, tmp_path, 'quota')
+    assert legacy.reason == 'provider_error' and legacy.provider_limit is None
+    success, _ = await run(provider, tmp_path, limits_mode='agent_work_v1')
+    assert success.turns == 1 and success.output_bytes == len(b'answer')
+    rpc = Mock(image_uris=(), turn_id=None, session_ref=None)
+    rpc.send = AsyncMock()
+    rpc.request = AsyncMock(side_effect=[{}, {'thread': {'id': 'thread'}, 'model': 'gpt-6-luna', 'modelProvider': 'ahs_native'}, {'turn': {'id': 'turn'}}])
+    rpc.next = AsyncMock(side_effect=[
+        {'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'thread', 'turnId': 'turn', 'tokenUsage': {'total': {'inputTokens': 10000}}}},
+        {'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn', 'item': {'type': 'agentMessage', 'id': 'new', 'text': 'ok'}}},
+        {'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'turn', 'status': 'completed'}}},
+    ])
+    worker = NativeCodexWorker()
+    worker.can_resume_session = AsyncMock(return_value=True)
+    await worker._run(rpc, job(tmp_path, limits_mode='agent_work_v1', resume_mode='native',
+        provider_session_ref='scope:thread:rollout', session_scope='scope'), asyncio.Event(), AsyncMock(), {}, {}, {})
+    assert rpc.completed_turns == 1 and rpc.output_bytes == 2

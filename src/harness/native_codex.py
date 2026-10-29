@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from .provider_usage_limits import normalize_provider_usage_limit
+
 import asyncio
 from collections import deque
 from dataclasses import asdict
@@ -242,6 +245,8 @@ class NativeCodexWorker:
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         diagnostic = None
+        provider_limit = None
+        rpc = None
         tool_idle = job.tool_stop_idle or asyncio.Event()
         tool_idle.set()
 
@@ -435,6 +440,11 @@ class NativeCodexWorker:
             } else "provider_error")
             if reason == "provider_error":
                 diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
+                if job.limits_mode:
+                    provider_limit = normalize_provider_usage_limit("codex", {"code": diagnostic.classification.code,
+                        "http_status": diagnostic.classification.http_status_code}, datetime.now(timezone.utc))
+                    if provider_limit:
+                        reason = "provider_usage_limit"
             elif reason == "output_limit_exceeded":
                 diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
         finally:
@@ -583,6 +593,9 @@ class NativeCodexWorker:
                 status, reason = "failed", "output_limit_exceeded"
             if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
                 status, reason = "failed", egress.failure_reason
+                if job.limits_mode and egress.failure_limit is not None:
+                    provider_limit = egress.failure_limit
+                    reason = "provider_usage_limit"
                 if reason == "provider_error":
                     diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status,
                                                           broker_diagnostic=egress.failure_diagnostic)
@@ -603,10 +616,17 @@ class NativeCodexWorker:
             # 診断の観測先が壊れても、既に得た終端結果や停止証拠を変更しない。
             with contextlib.suppress(Exception):
                 self._emit(job, diagnostic.as_event())
-        retained = getattr(rpc, 'session_ref', None) if 'rpc' in locals() else None
+        retained = getattr(rpc, 'session_ref', None)
         if retained and not await self.can_resume_session(job.session_scope, retained):
             retained = None
+        if provider_limit is not None:
+            provider_limit = provider_limit.model_copy(update={"resume": "native" if retained else "unavailable",
+                "unavailable_reason": None if retained else ("not_retained" if getattr(rpc, "session_ref", None) else "no_session")})
+        if job.limits_mode and reason == "output_limit_exceeded" and isinstance(diagnostic, NativeCodexLimitError) and diagnostic.stage == "tool_result_bytes":
+            reason = "tool_output_limit_exceeded"
         return NativeAgentResult(status, reason, content, confirmation, usage, provider_session_id=retained,
+                                 provider_limit=provider_limit, output_bytes=getattr(rpc, "output_bytes", 0),
+                                 turns=getattr(rpc, "completed_turns", 0),
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
 
@@ -722,6 +742,8 @@ class NativeCodexWorker:
         if rpc.turn_id is not None and rpc.turn_id != turn_id:
             raise ValueError("invalid_protocol")
         rpc.turn_id = turn_id
+        rpc.output_bytes = 0
+        rpc.completed_turns = 0
         assistant_items = set()
         tool_calls = {}
         semantic_calls = {}
@@ -801,6 +823,7 @@ class NativeCodexWorker:
                                                "stdout": result.stdout.decode("utf-8", errors="replace"),
                                                "stderr": result.stderr.decode("utf-8", errors="replace")})
                             tool_bytes += len(text.encode())
+                            rpc.output_bytes = tool_bytes + sum(len(value.encode()) for value in messages.values())
                             if tool_bytes > job.output_limit_bytes:
                                 raise NativeCodexLimitError("tool_result_bytes", tool_bytes, job.output_limit_bytes)
                             response = {"contentItems": [{"type": "inputText", "text": text}],
@@ -834,6 +857,7 @@ class NativeCodexWorker:
                                 raise ValueError("invalid_protocol")
                             response_body.add_item(AgentMessageThreadItem.model_validate(item), completed=True)
                             messages[item["id"]] = value
+                            rpc.output_bytes = tool_bytes + sum(len(value.encode()) for value in messages.values())
                             retained = sum(len(text.encode()) for text in messages.values()) + tool_bytes
                             if retained > job.output_limit_bytes:
                                 raise NativeCodexLimitError("agent_message_bytes", retained, job.output_limit_bytes)
@@ -866,6 +890,7 @@ class NativeCodexWorker:
                     if params.get("turn", {}).get("status") != "completed":
                         turn = params.get("turn", {})
                         raise NativeCodexProviderError("turn_completed", turn.get("error"), turn_status=turn.get("status"))
+                    rpc.completed_turns += 1
                     final, _ = response_body.final_response()
                     if not final:
                         raise ValueError("missing_completion")

@@ -735,7 +735,12 @@ class ExecutionService:
         terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
         artifacts = {}
         try:
-            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            if (snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
+                from .execution_limits import AgentResourceUsage
+                await self.store.finish(attempt_id, "failed", "grant_expired_before_start", "confirmed", None, {},
+                    limits_result=(AgentResourceUsage(output_bytes=0, turns=0), None))
+                return
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
                 await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
@@ -774,6 +779,11 @@ class ExecutionService:
                 status, reason = result.status, result.reason
                 if status == "succeeded" and stop == "confirmed" and not contract_valid:
                     status, reason = "failed", "output_contract_error"
+                limits_result = {}
+                if snapshot.get("limits_mode") == "agent_work_v1":
+                    from .execution_limits import AgentResourceUsage
+                    limits_result = {"limits_result": (AgentResourceUsage(output_bytes=result.output_bytes,
+                        turns=result.turns), result.provider_limit)}
                 finished = await self.store.finish(
                     attempt_id, status, reason, stop, None, artifacts,
                     result.usage, manifest,
@@ -784,6 +794,7 @@ class ExecutionService:
                         and isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
                         and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
+                    **limits_result,
                 )
                 if finished is not None:
                     status, reason, stop = finished

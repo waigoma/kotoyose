@@ -576,9 +576,18 @@ async def test_prestart_failure_records_zero(tmp_path):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'agent'
+        snapshot['limits_mode'] = 'agent_work_v1'
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
-        await store.mark_running(attempt['id'])
-        await store.finish(attempt['id'], 'failed', 'worker_failure', 'confirmed', None, {})
-        measured = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
-        assert measured['state'] == 'ended'
-        assert measured['started_at'] is None and measured['active_ms'] == 0
+        from datetime import timedelta
+        expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        await store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload, '{expires_at}', to_jsonb($3::text)) WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'], expired)
+        grant = await store.resource('caller-a', request['execution_grant_ref'])
+        assert grant.expires_at < datetime.now(timezone.utc)
+        import asyncio
+        await service._execute(attempt, asyncio.Event())
+        measured = await service.describe_limits('caller-a', attempt['id'])
+        assert measured['execution_time']['state'] == 'ended'
+        assert measured['execution_time']['started_at'] is None and measured['execution_time']['active_ms'] == 0
+        assert measured['resource_usage'] == {'output_bytes': 0, 'turns': 0}
+        row = await store.attempt('caller-a', attempt['id'])
+        assert row['reason'] == 'grant_expired_before_start' and row['stop_confirmation'] == 'confirmed'

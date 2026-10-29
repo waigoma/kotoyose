@@ -615,6 +615,7 @@ class ExecutionStore:
         artifact_manifest: Sequence[dict] = (),
         required_action: dict | None = None,
         provider_session_ref: str | None = None,
+        limits_result: tuple | None = None,
     ) -> tuple[str, str | None, str | None] | None:
         """Evidence 保存・停止確認・writer 解放・終端 event の部分確定を防ぐ。"""
         identity = await self.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
@@ -638,6 +639,10 @@ class ExecutionStore:
                 status, reason = "worker_lost", row["reason"]
             elif row["status"] == "cancelling" and stop == "confirmed":
                 status, reason = "cancelled", row["reason"]
+            if limits_result is not None:
+                usage_limits, provider_limit = limits_result
+                await self.limits.save_result(row['principal'], attempt_id, usage_limits,
+                    provider_limit if reason == 'provider_usage_limit' else None, connection=conn)
             execution_outcome = {"status": status, "reason": reason, "exit_code": exit_code}
             manifest = {item['name']: dict(item) for item in artifact_manifest}
             for name, value in artifacts.items():

@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Literal, TypedDict, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -45,6 +46,8 @@ from .execution_images import (
 from .client_tool_bridge import ClientToolCallOutcome
 from .native_compression import NativeCompressionObserver
 from .execution_contract import ResumeMode
+from .execution_limits import ProviderUsageLimit
+from .provider_usage_limits import normalize_provider_usage_limit
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
 from .runtime.claude import _summarize, _truncate
@@ -157,6 +160,9 @@ class NativeAgentResult:
     required_action: dict[str, str] | None = None
     provider_session_id: str | None = None
     codex_egress_metrics: dict[str, int] | None = None
+    provider_limit: ProviderUsageLimit | None = None
+    output_bytes: int | None = None
+    turns: int | None = None
 
 
 @dataclass(slots=True)
@@ -169,6 +175,7 @@ class _Invocation:
     callbacks: int = 0
     terminal: bool = False
     tool_overflow: bool = False
+    tool_output_bytes: int = 0
     interruption: Literal["cancelled", "timeout", "approval_required"] | None = None
     interruption_reason: str | None = None
     required_action: dict[str, str] | None = None
@@ -237,6 +244,8 @@ class NativeClaudeWorker:
         store_view = None
         observation_session_id = None
         turn = 1
+        provider_limit = None
+        output_bytes = 0
         tool_names: dict[str, str] = {}
         compression = NativeCompressionObserver(job.compression_event)
         reason = "sdk_error"
@@ -303,21 +312,33 @@ class NativeClaudeWorker:
                             if observation.kind == "session_store_warning":
                                 log.warning("claude.session_store_mirror_error")
                             _emit_progress(job, observation)
+                            if job.limits_mode and observation.kind == "rate_limit":
+                                limit = normalize_provider_usage_limit("claude", observation.payload, datetime.now(timezone.utc))
+                                if limit is not None:
+                                    provider_limit = limit
+                                    status, reason = "failed", "provider_usage_limit"
                             if job.activity_event is not None:
                                 try:
                                     job.activity_event(observation)
                                 except Exception as exc:
                                     log.warning("native.activity_callback_failed", error_type=type(exc).__name__)
+                            if provider_limit is not None:
+                                break
                         continue
                     if isinstance(message, SystemMessage) and message.subtype == 'compact_boundary':
                         await compression.boundary(message.data)
                     elif isinstance(message, AssistantMessage):
+                        if job.limits_mode and getattr(message, "error", None) == "rate_limit":
+                            provider_limit = normalize_provider_usage_limit("claude", {"subtype": "error_rate_limit"}, datetime.now(timezone.utc))
+                            status, reason = "failed", "provider_usage_limit"
+                            continue
                         if message.session_id:
                             observation_session_id = message.session_id
                         _emit_progress(job, RuntimeEvent(
                             kind="turn", summary=f"Assistant turn {turn}", payload={"turn": turn},
                         ))
-                        turn += 1
+                        if not getattr(message, "error", None):
+                            turn += 1
                         for block in message.content:
                             if isinstance(block, TextBlock):
                                 redacted = _redact_text(block.text, job)
@@ -328,6 +349,7 @@ class NativeClaudeWorker:
                                 if job.activity_event is not None:
                                     job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
                                 encoded = redacted.encode("utf-8")
+                                output_bytes += len(encoded)
                                 content.extend(encoded)
                                 if len(content) > job.output_limit_bytes:
                                     content = content[: job.output_limit_bytes]
@@ -363,15 +385,20 @@ class NativeClaudeWorker:
                         if isinstance(observed_id, str) and observed_id:
                             session_id = observed_id
                         usage = _extract_usage(message)
-                        if message.is_error:
-                            reason = "provider_error"
+                        if provider_limit is not None:
+                            reason, status = "provider_usage_limit", "failed"
+                        elif message.is_error:
+                            subtype = getattr(message, "subtype", None)
+                            provider_limit = (normalize_provider_usage_limit("claude", {"subtype": subtype}, datetime.now(timezone.utc))
+                                              if job.limits_mode else None)
+                            reason = ("provider_usage_limit" if provider_limit else
+                                      "turn_limit_exceeded" if job.limits_mode and subtype == "error_max_turns" else "provider_error")
                             status = "failed"
                             # 失敗の種別 (max turns / execution error) は provider の result にしか無い。
                             log.warning(
                                 "native.provider_error",
                                 subtype=getattr(message, "subtype", None),
                                 num_turns=getattr(message, "num_turns", None),
-                                errors=getattr(message, "errors", None),
                             )
                         else:
                             reason = "completed"
@@ -420,6 +447,9 @@ class NativeClaudeWorker:
             status, reason = "worker_lost", "worker_lost"
         if self.session_store is not None:
             session_id = await store_view.retained_ref(session_id or observation_session_id) if store_view is not None else None
+        if provider_limit is not None:
+            provider_limit = provider_limit.model_copy(update={"resume": "native" if session_id else "unavailable",
+                "unavailable_reason": None if session_id else ("not_retained" if observation_session_id else "no_session")})
         return NativeAgentResult(
             status,
             reason,
@@ -428,6 +458,7 @@ class NativeClaudeWorker:
             usage,
             invocation.required_action,
             session_id,
+            provider_limit=provider_limit, output_bytes=output_bytes + invocation.tool_output_bytes, turns=turn - 1,
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
@@ -618,6 +649,7 @@ class NativeClaudeWorker:
                 output = bytes(getattr(result, "stdout", b"")) + bytes(
                     getattr(result, "stderr", b"")
                 )
+                invocation.tool_output_bytes = getattr(invocation, "tool_output_bytes", 0) + len(output)
                 if len(output) > invocation.output_limit:
                     invocation.tool_overflow = True
                     return _tool_error("tool_output_limit_exceeded")

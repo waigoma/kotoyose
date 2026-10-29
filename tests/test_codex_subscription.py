@@ -204,8 +204,24 @@ async def test_broker_auth_and_quota_errors_stop_without_api_fallback(tmp_path, 
             writer.close()
             await writer.wait_closed()
             assert broker.failure_reason == reason
+            if status == 429:
+                assert broker.failure_limit.limit_window == "rate" and broker.failure_limit.reset_at is None
+            else:
+                assert broker.failure_limit is None
         assert len(calls) == 1
     assert await broker.close(1) == "confirmed"
+    if status == 429:
+        from datetime import datetime, timedelta, timezone
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\n\r\n")
+        reader.feed_eof()
+        quota = CodexEgress(2, 65536, "fixed", "capability", None)
+        before = datetime.now(timezone.utc)
+        with pytest.raises(ValueError, match="subscription_limit_reached"):
+            await quota.subscription_response(reader, AsyncMock())
+        assert before + timedelta(seconds=60) <= quota.failure_limit.reset_at <= datetime.now(timezone.utc) + timedelta(seconds=60)
+        assert 'retry_after' not in quota.failure_limit.model_dump_json()
+        await quota.close(1)
     paid.assert_not_awaited()
     assert "false-refresh-secret" not in caplog.text
 

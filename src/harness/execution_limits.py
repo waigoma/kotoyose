@@ -142,6 +142,19 @@ class LimitsRepository:
             limits_sequence=COALESCE(limits_sequence, 0)+1
             WHERE id=$1 AND limits_state='running'""", attempt_id)
 
+    async def save_result(self, principal: str, attempt_id: str, usage: AgentResourceUsage,
+                          provider: ProviderUsageLimit | None, *, connection=None) -> None:
+        """Persist terminal details without overwriting the independent work clock."""
+        await (connection or self.pool).execute("""UPDATE harness.execution_attempts SET
+            limits_output_bytes=$3, limits_turns=$4, limits_provider=$5, limits_window=$6,
+            limits_reset_at=$7, limits_detected_at=$8, limits_resume=$9,
+            limits_unavailable_reason=$10, limits_sequence=COALESCE(limits_sequence, 0)+1
+            WHERE principal=$1 AND id=$2 AND limits_state IS NOT NULL""",
+            principal, attempt_id, usage.output_bytes, usage.turns, provider.provider if provider else None,
+            provider.limit_window if provider else None, provider.reset_at if provider else None,
+            provider.detected_at if provider else None, provider.resume if provider else None,
+            provider.unavailable_reason if provider else None)
+
     async def save(self, principal: str, observation: AttemptLimits) -> int:
         """所有者の観測を保存し、新しい sequence を返す。対象外は 404。"""
         # Pydantic の model_construct や後からの代入を含め、書込境界で再検証する。

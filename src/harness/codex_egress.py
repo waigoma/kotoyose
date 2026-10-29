@@ -144,6 +144,7 @@ class CodexEgress:
         self.auth_identity = auth_identity
         self.failure_reason = None
         self.failure_http_status = None
+        self.failure_limit = None
         self.failure_diagnostic = None
         self.failure_event = asyncio.Event()
         self.secrets = {credential.encode()}
@@ -269,6 +270,13 @@ class CodexEgress:
                     # 最初の失敗に対応する数値だけを保持し、本文や headers は診断に渡さない。
                     if self.failure_reason is None:
                         self.failure_http_status = status
+                        if status == 429:
+                            from datetime import datetime, timezone
+                            from .provider_usage_limits import normalize_provider_usage_limit
+                            values = [v for k, v in event.headers if k.lower() == b"retry-after"]
+                            value = values[0].decode("latin-1") if len(values) == 1 else None
+                            self.failure_limit = normalize_provider_usage_limit("codex", {"http_status": 429,
+                                "retry_after": value}, datetime.now(timezone.utc))
                     raise ValueError({401: "authentication_failed", 403: "subscription_denied",
                                       429: "subscription_limit_reached"}.get(status, "provider_error"))
                 observation.phase = "upstream_response_body"
