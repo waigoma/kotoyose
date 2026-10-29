@@ -732,6 +732,7 @@ class ExecutionService:
         attempt_id, snapshot = attempt["id"], attempt["snapshot"]
         warning = None
         launched = False
+        agent_launch_outcome = None
         observed_stop = None
         interaction: AgentInteraction | None = None
         terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
@@ -774,6 +775,7 @@ class ExecutionService:
                 launched = True
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker,
                                                            interaction=interaction)
+                agent_launch_outcome = result.launch_outcome
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
                 if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool", "mcp_tool"}):
@@ -799,6 +801,7 @@ class ExecutionService:
                         and isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
                         and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
+                    launch_outcome=agent_launch_outcome,
                     **limits_result,
                 )
                 if finished is not None:
@@ -843,7 +846,10 @@ class ExecutionService:
             if isinstance(exc, AgentStartRejected):
                 from .execution_limits import AgentResourceUsage
                 limits_result = {"limits_result": (AgentResourceUsage(output_bytes=0, turns=0), None)}
-            finished = await self.store.finish(attempt_id, status, reason, stop, None, {}, **limits_result)
+            if isinstance(exc, AgentStartRejected) or not launched:
+                agent_launch_outcome = 'not_started'
+            finished = await self.store.finish(attempt_id, status, reason, stop, None, {},
+                                               launch_outcome=agent_launch_outcome, **limits_result)
             # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
             if finished is not None:
                 status, reason, stop = finished

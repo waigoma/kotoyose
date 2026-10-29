@@ -169,7 +169,7 @@ class LegacyAgentWorker:
                 if stop == "confirmed" and on_runtime_stopped is not None:
                     on_runtime_stopped()
             else:
-                stop = "confirmed"
+                stop = "unconfirmed" if spawn is not None else "confirmed"
             await asyncio.gather(*tasks, return_exceptions=True)
         try:
             await on_event("provider_finished", {"backend": "legacy", "status": status, "reason": reason,
@@ -178,7 +178,8 @@ class LegacyAgentWorker:
             log.warning("legacy_agent.finished_event_failed", error_type=type(exc).__name__, stop_confirmation=stop)
         return NativeAgentResult(status=status, reason=reason, content=content, stop_confirmation=stop, usage=usage,
                                  output_bytes=0 if process is None and job.work_remaining is not None else None,
-                                 turns=0 if process is None and job.work_remaining is not None else None)
+                                 turns=0 if process is None and job.work_remaining is not None else None,
+                                 launch_outcome="started" if process is not None else "unknown" if spawn is not None else "not_started")
 
 
 async def _watch_work_timeout(remaining: Callable[[], float]) -> None:

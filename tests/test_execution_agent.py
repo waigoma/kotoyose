@@ -42,8 +42,8 @@ from harness.runtime.base import RuntimeEvent
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL")
 IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(
-    not DATABASE_URL or not IMAGE_ID,
-    reason="Agent conformance requires an isolated Postgres DB and Docker image ID",
+    not IMAGE_ID,
+    reason="Agent conformance requires a Docker test image ID",
 )
 
 
@@ -54,7 +54,7 @@ def _database_name(url: str) -> str:
 @pytest_asyncio.fixture
 async def store() -> ExecutionStore:
     """test 専用 DB だけを harness schema ごと初期化し、終了時に破棄する。"""
-    assert DATABASE_URL is not None
+    assert DATABASE_URL is not None, "Dedicated test database connection is required"
     if not _database_name(DATABASE_URL).startswith("ahs_execution_test_agent"):
         pytest.fail("refusing to connect: database name must start with ahs_execution_test_agent")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=8, command_timeout=15)

@@ -1,6 +1,7 @@
 """重複する承認待ちを除いた単調増加の agent 実行時間。"""
 
 from datetime import datetime, timezone
+from typing import Literal
 import time
 import logging
 
@@ -100,11 +101,13 @@ class WorkClockTracker:
             except Exception as exc:
                 logging.getLogger(__name__).warning('work clock checkpoint failed: %s', type(exc).__name__)
 
-    async def finish(self, *, confirmed):
+    async def finish(self, *, confirmed: bool, launch_outcome: Literal['not_started', 'started', 'unknown'] = 'unknown'):
+        """停止と起動の証拠を保存し、起動不明なら既知の下限を unknown のまま残す。"""
         import asyncio
         import contextlib
         final = self.clock.stop()
-        if not confirmed and final.started_at is not None:
+        if ((final.started_at is None and launch_outcome != 'not_started')
+                or (final.started_at is not None and not confirmed)):
             final = final.model_copy(update={'state': 'unknown', 'finished_at': None})
         # 同一 event loop 内で停止と最終状態の公開を中断せず行う。
         self._final_observation = final

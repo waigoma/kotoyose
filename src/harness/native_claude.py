@@ -153,7 +153,11 @@ class NativeAgentJob:
 
 @dataclass(frozen=True, slots=True)
 class NativeAgentResult:
-    """例外詳細と secret を越境させない安定した結果 envelope。"""
+    """起動と停止の証拠を別々に保持し、例外詳細や secret を返さない。
+
+    launch_outcome の not_started は起動を試みていない証拠、started は
+    process を取得した証拠、unknown は起動結果を証明できない状態を表す。
+    """
 
     status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"]
     reason: str
@@ -166,6 +170,7 @@ class NativeAgentResult:
     provider_limit: ProviderUsageLimit | None = None
     output_bytes: int | None = None
     turns: int | None = None
+    launch_outcome: Literal["not_started", "started", "unknown"] = "unknown"
 
 
 @dataclass(slots=True)
@@ -243,6 +248,7 @@ class NativeClaudeWorker:
         invocation.idle.set()
         client: ClaudeSDKClient | None = None
         process: Any = None
+        launch_attempted = False
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
@@ -280,6 +286,7 @@ class NativeClaudeWorker:
                 if job.validate_start is not None:
                     await job.validate_start()
                 client = ClaudeSDKClient(options=options)
+                launch_attempted = True
                 await client.connect()
                 process = _capture_process(client)
                 pid = getattr(process, "pid", None)
@@ -473,6 +480,7 @@ class NativeClaudeWorker:
             invocation.required_action,
             session_id,
             provider_limit=provider_limit, output_bytes=output_bytes + invocation.tool_output_bytes, turns=turn - 1,
+            launch_outcome="started" if process is not None else "unknown" if launch_attempted else "not_started",
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
@@ -1048,4 +1056,5 @@ def _result(
     usage: NativeUsage | None = None,
     required_action: dict[str, str] | None = None,
 ) -> NativeAgentResult:
-    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage(), required_action)
+    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage(), required_action,
+                             launch_outcome="not_started")

@@ -229,43 +229,42 @@ def test_capabilities_advertise_complete_contract():
         assert capability_manifest().capabilities[name].status == 'unsupported'
 
 
-async def test_hard_clock_starts_at_agent_start(tmp_path, monkeypatch):
+async def test_hard_clock_starts_at_agent_start(tmp_path):
     import asyncio
     import sys
+    from dataclasses import replace
     from unittest.mock import AsyncMock
     from harness.agent_work_clock import AgentWorkClock
     from harness.agent_deadlines import AgentStartRejected
     from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker
 
-    now = [0.0]
-    clock = AgentWorkClock(monotonic=lambda: now[0])
-    spawn = asyncio.create_subprocess_exec
-    async def delayed_spawn(*args, **kwargs):
-        now[0] += 300
-        return await spawn(*args, **kwargs)
-    monkeypatch.setattr('harness.legacy_agent.asyncio.create_subprocess_exec', delayed_spawn)
-    validate = AsyncMock()
+    hard = 0.3
+    clock = AgentWorkClock()
+    async def delayed_validation():
+        await asyncio.sleep(0.4)
     job = LegacyAgentJob(workspace=tmp_path, config={}, legacy_model='fixture', instructions='', prompt='',
-        output_contract='text', max_turns=1, timeout_seconds=10, grace_seconds=1, output_limit_bytes=1024,
-        memory_bytes=1024 * 1024 * 1024, pids_limit=128, cpus=10, validate_start=validate,
-        work_remaining=lambda: 10 - clock.sample().active_ms / 1000)
-    worker = LegacyAgentWorker((sys.executable, '-c',
-        "import sys,json; sys.stdin.readline(); print(json.dumps({'type':'error','reason':'fixture'}), flush=True)"))
+        output_contract='text', max_turns=1, timeout_seconds=hard, grace_seconds=0.1, output_limit_bytes=1024,
+        memory_bytes=1024 * 1024 * 1024, pids_limit=128, cpus=10, validate_start=delayed_validation,
+        work_remaining=lambda: hard - clock.sample().active_ms / 1000)
+    fast = LegacyAgentWorker((sys.executable, '-c',
+        "import sys,json; sys.stdin.readline(); print(json.dumps({'type':'result','text':'','usage':{}}), flush=True)"))
     async def started(_pid):
-        assert now[0] == 300
         clock.start()
-    result = await worker.execute(job, asyncio.Event(), on_process_started=started, on_event=AsyncMock())
-    assert (result.status, result.reason, result.stop_confirmation) == ('failed', 'fixture', 'confirmed')
-    assert clock.sample().active_ms == 0
-    now[0] += 9
-    assert job.work_remaining() == 1
-    now[0] += 1
-    assert job.work_remaining() == 0
-    validate.assert_awaited_once()
+    result = await asyncio.wait_for(fast.execute(job, asyncio.Event(), on_process_started=started,
+                                                  on_event=AsyncMock()), 2)
+    assert (result.status, result.reason, result.stop_confirmation) == ('succeeded', 'completed', 'confirmed')
+    assert clock.sample().active_ms < hard * 1000
+
+    clock = AgentWorkClock()
+    slow = LegacyAgentWorker((sys.executable, '-c', 'import sys,time; sys.stdin.readline(); time.sleep(1)'))
+    result = await asyncio.wait_for(slow.execute(replace(job, validate_start=AsyncMock()), asyncio.Event(),
+                                                 on_process_started=started, on_event=AsyncMock()), 0.9)
+    assert (result.status, result.reason, result.stop_confirmation) == ('timeout', 'timeout', 'confirmed')
+    assert clock.sample().active_ms >= hard * 1000
+
     async def reject():
         raise AgentStartRejected('grant_expired_before_start', 'fixture')
-    from dataclasses import replace
-    rejected = await worker.execute(replace(job, validate_start=reject), asyncio.Event(),
-                                    on_process_started=AsyncMock(), on_event=AsyncMock())
+    rejected = await fast.execute(replace(job, validate_start=reject), asyncio.Event(),
+                                  on_process_started=AsyncMock(), on_event=AsyncMock())
     assert (rejected.reason, rejected.stop_confirmation, rejected.output_bytes, rejected.turns) == (
         'grant_expired_before_start', 'confirmed', 0, 0)

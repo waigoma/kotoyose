@@ -373,7 +373,7 @@ class NativeCodexWorker:
             if deadline <= asyncio.get_running_loop().time():
                 raise TimeoutError
             if cancel.is_set():
-                return NativeAgentResult("cancelled", "cancelled", b"", "confirmed", usage)
+                raise asyncio.CancelledError
             argv = [str(self.launcher_path), "app-server", "--listen", "stdio://",
                     "--config", 'model_catalog_json="/runtime/models.json"',
                     *(argument for key, value in config.items() if isinstance(value, bool)
@@ -660,7 +660,8 @@ class NativeCodexWorker:
         counter = getattr(egress, "response_counter", None)
         return NativeAgentResult(status, reason, content, confirmation, usage, provider_session_id=retained,
                                  provider_limit=provider_limit, output_bytes=getattr(rpc, "output_bytes", 0),
-                                 turns=0 if prestart_rejection is not None else counter.value() if counter is not None else None,
+                                 turns=0 if job.limits_mode and not launch_attempted else counter.value() if counter is not None else None,
+                                 launch_outcome="started" if process is not None else "unknown" if launch_attempted else "not_started",
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
 

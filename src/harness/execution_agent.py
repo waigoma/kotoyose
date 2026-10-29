@@ -124,14 +124,19 @@ class AgentExecutor:
                 tracker.tool_stop_idle.set()
             self.work_clocks[attempt["id"]] = tracker
         result = None
+        launch_outcome = "unknown"
         try:
             result = await self._execute(attempt, cancel, worker=worker, interaction=interaction, tracker=tracker)
             return result
+        except AgentStartRejected:
+            launch_outcome = "not_started"
+            raise
         finally:
             if tracker is not None:
                 try:
                     await tracker.finish(confirmed=(result is not None and result.stop_confirmation == "confirmed"
-                        and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())))
+                        and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())),
+                        launch_outcome=result.launch_outcome if result is not None else launch_outcome)
                 except Exception as exc:
                     log.warning("native.work_clock_save_failed", error_type=type(exc).__name__)
                 finally:
