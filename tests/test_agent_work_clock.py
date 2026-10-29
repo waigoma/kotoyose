@@ -265,6 +265,7 @@ async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_pat
     now = FakeTime()
     monkeypatch.setattr(agent_work_clock, 'AgentWorkClock', lambda: AgentWorkClock(monotonic=now))
     periodic_started, cancelling, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    hook_called, cleanup_release = asyncio.Event(), asyncio.Event()
     async def periodic(self):
         periodic_started.set()
         try:
@@ -300,16 +301,26 @@ async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_pat
                 await periodic_started.wait()
                 now.advance(3)
                 await tracker.checkpoint()
+                job.on_runtime_stopped()
+                hook_called.set()
+                await cleanup_release.wait()
+                now.advance(60)
                 return NativeAgentResult('succeeded', 'completed', b'ok', 'unconfirmed',
                     {'source': 'unknown', 'cost': None, 'input_tokens': None, 'output_tokens': None})
         service.agent_executor.runtime = Runtime()
         execution = asyncio.create_task(service._execute(attempt, asyncio.Event()))
         try:
+            await asyncio.wait_for(hook_called.wait(), 2)
+            now.advance(3600)
+            after_hook = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+            cleanup_release.set()
             await asyncio.wait_for(cancelling.wait(), 2)
-            read = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+            during_finish = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
             fail_final = True
-            assert (read['state'], read['active_ms'], read['finished_at']) == ('unknown', 3000, None)
+            assert (after_hook['state'], after_hook['active_ms'], after_hook['finished_at']) == ('unknown', 3000, None)
+            assert (during_finish['state'], during_finish['active_ms'], during_finish['finished_at']) == ('unknown', 3000, None)
         finally:
+            cleanup_release.set()
             release.set()
             await asyncio.wait_for(execution, 3)
         row = await store.attempt('caller-a', attempt['id'])
@@ -509,6 +520,8 @@ async def test_runtime_persists_work_and_excludes_approval_and_cleanup(tmp_path,
                     {'approval_id': approval_id, 'subject_digest': 'a' * 64})
                 assert outcome.result['outcome'] == 'approval_required'
                 job.on_runtime_stopped()
+                frozen = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+                assert (frozen['state'], frozen['active_ms'], frozen['finished_at']) == ('unknown', 3000, None)
                 now.advance(60)
                 return NativeAgentResult('approval_required', 'approval_required', b'', 'confirmed',
                                          {'source': 'unknown', 'cost': None, 'input_tokens': None, 'output_tokens': None})
@@ -520,6 +533,7 @@ async def test_runtime_persists_work_and_excludes_approval_and_cleanup(tmp_path,
         assert first['execution_time']['active_ms'] == 3000
         assert second['execution_time'] == first['execution_time']
         assert first['execution_time']['state'] == 'ended'
+        assert first['execution_time']['finished_at'] is not None
 
 
 async def test_running_checkpoint_is_persisted_every_second(tmp_path):

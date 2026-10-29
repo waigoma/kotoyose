@@ -100,9 +100,10 @@ def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | No
 class _NoopWorker:
     """admission / provider recovery test 用の process 起動なし worker。"""
 
-    probe = AsyncMock(return_value=True)
-    execute = AsyncMock()
-    stop = AsyncMock(return_value="confirmed")
+    def __init__(self):
+        self.probe = AsyncMock(return_value=True)
+        self.execute = AsyncMock()
+        self.stop = AsyncMock(return_value="confirmed")
 
 
 class _FakeAgentRuntime:

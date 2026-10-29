@@ -86,6 +86,9 @@ class WorkClockTracker:
     async def checkpoint(self):
         async with self._lock:
             sample = self._final_observation or self.clock.sample()
+            if self._final_observation is None and sample.state == 'ended':
+                # 実停止で時間だけ固定し、最終確認までは完了を断定しない。
+                sample = sample.model_copy(update={'state': 'unknown', 'finished_at': None})
             await self.repository.save_time(self.principal, self.attempt_id, sample)
 
     async def _periodic(self):
