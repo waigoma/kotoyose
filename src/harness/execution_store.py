@@ -457,7 +457,7 @@ class ExecutionStore:
                 "UPDATE harness.execution_attempts SET status='running', "
                 "limits_state=CASE WHEN limits_state='not_started' THEN 'unknown' ELSE limits_state END, "
                 "limits_observed_at=CASE WHEN limits_state='not_started' THEN now() ELSE limits_observed_at END, "
-                "limits_sequence=limits_sequence + CASE WHEN limits_state='not_started' THEN 1 ELSE 0 END WHERE id=$1",
+                "limits_sequence=CASE WHEN limits_state='not_started' THEN COALESCE(limits_sequence, 0) + 1 ELSE limits_sequence END WHERE id=$1",
                 attempt_id,
             )
             await conn.execute(

@@ -62,11 +62,13 @@ ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_reset_at 
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_detected_at timestamptz;
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_resume text;
 ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_unavailable_reason text;
-ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_sequence bigint NOT NULL DEFAULT 0;
+ALTER TABLE harness.execution_attempts ADD COLUMN IF NOT EXISTS limits_sequence bigint;
+ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence DROP NOT NULL;
+ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence DROP DEFAULT;
 DO $$ BEGIN
 IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid') THEN
     ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid CHECK (
-        limits_sequence >= 0 AND
+        (limits_sequence IS NULL OR limits_sequence >= 0) AND
         (limits_output_bytes IS NULL OR limits_output_bytes >= 0) AND
         (limits_turns IS NULL OR limits_turns >= 0) AND
         ((limits_state IS NULL AND limits_active_ms IS NULL AND limits_observed_at IS NULL
@@ -96,7 +98,7 @@ def project_limits(row: dict) -> AttemptLimits:
         provider = ProviderUsageLimit(provider=row['limits_provider'], limit_window=row['limits_window'],
             reset_at=row['limits_reset_at'], detected_at=row['limits_detected_at'],
             resume=row['limits_resume'], unavailable_reason=row['limits_unavailable_reason'])
-    return AttemptLimits(schema_version='1', attempt_id=row['id'], sequence=row['limits_sequence'],
+    return AttemptLimits(schema_version='1', attempt_id=row['id'], sequence=row['limits_sequence'] if row['limits_sequence'] is not None else 0,
         execution_time=ExecutionTime(state=row['limits_state'] or 'legacy_unmeasured',
             active_ms=row['limits_active_ms'], started_at=row['limits_started_at'],
             observed_at=row['limits_observed_at'] or row['created_at'], finished_at=row['limits_finished_at']),
@@ -124,7 +126,7 @@ class LimitsRepository:
             limits_state=$3, limits_active_ms=$4, limits_started_at=$5, limits_observed_at=$6,
             limits_finished_at=$7, limits_output_bytes=$8, limits_turns=$9,
             limits_provider=$10, limits_window=$11, limits_reset_at=$12, limits_detected_at=$13,
-            limits_resume=$14, limits_unavailable_reason=$15, limits_sequence=limits_sequence+1
+            limits_resume=$14, limits_unavailable_reason=$15, limits_sequence=COALESCE(limits_sequence, 0)+1
             WHERE principal=$1 AND id=$2 RETURNING limits_sequence''',
             principal, observation.attempt_id, time.state, time.active_ms, time.started_at, time.observed_at,
             time.finished_at, usage.output_bytes, usage.turns, provider.provider if provider else None,

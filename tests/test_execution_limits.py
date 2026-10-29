@@ -37,6 +37,15 @@ async def test_limits_endpoint_is_principal_scoped(limits):
 
 async def test_legacy_attempt_is_unmeasured(limits):
     store, service, _, attempt = limits
+    # 先行実装済みの列も nullable / default なしに戻せることを確認する。
+    await store.pool.execute('UPDATE harness.execution_attempts SET limits_sequence=0 WHERE id=$1', attempt['id'])
+    await store.pool.execute('ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence SET DEFAULT 0')
+    await store.pool.execute('ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence SET NOT NULL')
+    await store.initialize()
+    column = await store.pool.fetchrow("SELECT is_nullable, column_default FROM information_schema.columns "
+                                       "WHERE table_schema='harness' AND table_name='execution_attempts' "
+                                       "AND column_name='limits_sequence'")
+    assert column['is_nullable'] == 'YES' and column['column_default'] is None
     # 既存 row を残したまま旧 schema を再現し、列追加時に値を補完しないことを確認する。
     await store.pool.execute('ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
     columns = ('state', 'active_ms', 'started_at', 'observed_at', 'finished_at', 'output_bytes', 'turns',
@@ -44,6 +53,13 @@ async def test_legacy_attempt_is_unmeasured(limits):
     await store.pool.execute('ALTER TABLE harness.execution_attempts ' +
                              ', '.join('DROP COLUMN limits_' + column for column in columns))
     await store.initialize()
+    row = await store.pool.fetchrow('SELECT ' + ', '.join('limits_' + column for column in columns) +
+                                    ' FROM harness.execution_attempts WHERE id=$1', attempt['id'])
+    assert all(value is None for value in row.values())
+    assert await store.mark_running(attempt['id'])
+    row = await store.pool.fetchrow('SELECT ' + ', '.join('limits_' + column for column in columns) +
+                                    ' FROM harness.execution_attempts WHERE id=$1', attempt['id'])
+    assert all(value is None for value in row.values())
     result = await service.describe_limits('caller-a', attempt['id'])
     assert result['execution_time']['state'] == 'legacy_unmeasured'
     assert result['execution_time']['active_ms'] is None
@@ -52,11 +68,26 @@ async def test_legacy_attempt_is_unmeasured(limits):
 
 
 async def test_v1_attempt_shape_is_unchanged(limits):
-    store, service, _, attempt = limits
-    before = await service.describe('caller-a', attempt['id'])
-    await store.pool.execute('UPDATE harness.execution_attempts SET limits_sequence=1 WHERE id=$1', attempt['id'])
-    assert await service.describe('caller-a', attempt['id']) == before
-    assert 'execution_time' not in before and 'provider_limit' not in before
+    store, _, app, attempt = limits
+    expected_keys = {
+        'schema_version', 'attempt_id', 'caller_run_ref', 'status', 'reason', 'stop_confirmation',
+        'side_effect_resolution', 'exit_code', 'sequence', 'workspace_ref', 'workspace_generation',
+        'usage', 'artifacts', 'artifact_manifest', 'required_action', 'created_at', 'finished_at',
+    }
+    statuses = ('accepted', 'dispatched', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled',
+                'timeout', 'worker_lost', 'budget_exceeded', 'approval_required')
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        initial = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+        assert initial.status_code == 200 and initial.json()['status'] == 'dispatched'
+        assert await store.mark_running(attempt['id'])
+        running = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+        assert running.status_code == 200 and running.json()['status'] == 'running'
+        for status in statuses:
+            await store.pool.execute('UPDATE harness.execution_attempts SET status=$2 WHERE id=$1', attempt['id'], status)
+            response = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+            assert response.status_code == 200
+            assert set(response.json()) == expected_keys
+            assert response.json()['status'] == status
 
 
 def test_invalid_time_and_reset_are_rejected():
