@@ -140,7 +140,7 @@ class LegacyAgentWorker:
         except TimeoutError:
             status, reason = "timeout", "timeout"
         except AgentStartRejected as exc:
-            status, reason = "failed", exc.code
+            status, reason = "failed", exc.code if spawn is None else "provider_error"
         except Exception:
             status, reason = "failed", "provider_error"
         finally:
@@ -167,7 +167,10 @@ class LegacyAgentWorker:
                         continue
                 stop = cleanup.result()
                 if stop == "confirmed" and on_runtime_stopped is not None:
-                    on_runtime_stopped()
+                    try:
+                        on_runtime_stopped()
+                    except AgentStartRejected:
+                        status, reason = "failed", "provider_error"
             else:
                 stop = "unconfirmed" if spawn is not None else "confirmed"
             await asyncio.gather(*tasks, return_exceptions=True)

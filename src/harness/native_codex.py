@@ -452,7 +452,7 @@ class NativeCodexWorker:
                 status, reason = "failed", exc.code
             else:
                 # provider の例外本文には secret や project text が入り得るため保存しない。
-                reason = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
+                reason = (None if isinstance(exc, AgentStartRejected) else codex_execution_failure(exc)) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
                     "invalid_job", "invalid_protocol", "provider_error", "missing_completion",
                     "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
                     "builtin_tool_failed", "soft_timeout", "provider_scope_unavailable",

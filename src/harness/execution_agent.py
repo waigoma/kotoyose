@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import contextlib
 import hashlib
@@ -38,6 +38,13 @@ from .native_sessions import session_scope, retention_binding
 
 log = structlog.get_logger()
 _PROGRESS_EVENT_LIMIT = 5_000
+
+
+@dataclass
+class RuntimeEntry:
+    """Runtime 結果がない場合の起動証拠として、委譲開始を記録する。"""
+
+    entered: bool = False
 
 
 class _ProgressWriter:
@@ -113,9 +120,10 @@ class AgentExecutor:
         return getattr(self, {'claude': 'runtime', 'codex': 'codex_runtime'}[provider])
 
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None,
-                      interaction: AgentInteraction | None = None):
-        """実行時計を runtime の寿命に結び付ける。"""
+                      interaction: AgentInteraction | None = None, runtime_entry: RuntimeEntry | None = None):
+        """実行時計を runtime の寿命に結び付け、委譲境界を runtime_entry に記録する。"""
         snapshot = attempt["snapshot"]
+        runtime_entry = runtime_entry if runtime_entry is not None else RuntimeEntry()
         tracker = (WorkClockTracker(self.store.limits, attempt["principal"], attempt["id"])
                    if snapshot.get("limits_mode") == "agent_work_v1" else None)
         if tracker is not None:
@@ -124,25 +132,27 @@ class AgentExecutor:
                 tracker.tool_stop_idle.set()
             self.work_clocks[attempt["id"]] = tracker
         result = None
-        launch_outcome = "unknown"
+        prestart_rejected = False
         try:
-            result = await self._execute(attempt, cancel, worker=worker, interaction=interaction, tracker=tracker)
+            result = await self._execute(attempt, cancel, worker=worker, interaction=interaction, tracker=tracker,
+                                         runtime_entry=runtime_entry)
             return result
         except AgentStartRejected:
-            launch_outcome = "not_started"
+            prestart_rejected = True
             raise
         finally:
             if tracker is not None:
                 try:
                     await tracker.finish(confirmed=(result is not None and result.stop_confirmation == "confirmed"
                         and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())),
-                        launch_outcome=result.launch_outcome if result is not None else launch_outcome)
+                        launch_outcome=(result.launch_outcome if result is not None else
+                                        "not_started" if prestart_rejected or not runtime_entry.entered else "unknown"))
                 except Exception as exc:
                     log.warning("native.work_clock_save_failed", error_type=type(exc).__name__)
                 finally:
                     self.work_clocks.pop(attempt["id"], None)
 
-    async def _execute(self, attempt, cancel, *, worker, interaction, tracker):
+    async def _execute(self, attempt, cancel, *, worker, interaction, tracker, runtime_entry):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
         if ('provider_session_storage' in snapshot
@@ -156,7 +166,8 @@ class AgentExecutor:
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc
         if snapshot.get("backend") == "legacy":
-            return await self._execute_legacy(attempt, cancel, interaction=interaction, tracker=tracker)
+            return await self._execute_legacy(attempt, cancel, interaction=interaction, tracker=tracker,
+                                              runtime_entry=runtime_entry)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
                        if "codex_preferences" in snapshot else None)
         runtime = self.runtime_for(snapshot.get('provider', 'claude'))
@@ -450,6 +461,7 @@ class AgentExecutor:
                            if 'provider_session_storage' in snapshot else None),
         )
         try:
+            runtime_entry.entered = True
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
         except AgentStartRejected:
             if tracker is None or tracker.clock.sample().started_at is None:
@@ -463,7 +475,7 @@ class AgentExecutor:
         return result
 
     async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event, *,
-                              interaction: AgentInteraction | None = None, tracker=None):
+                              interaction: AgentInteraction | None = None, tracker=None, runtime_entry: RuntimeEntry):
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
         profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
@@ -503,7 +515,7 @@ class AgentExecutor:
                 interaction.legacy_progress(kind, payload)
             await self.store.append_event(attempt["id"], kind, payload)
 
-        result = await self.legacy_runtime.execute(LegacyAgentJob(
+        job = LegacyAgentJob(
             workspace=Path(snapshot["workspace_path"]), config=config.model_dump(mode="json"),
             legacy_model=snapshot["legacy_model"], instructions=instructions, prompt=prompt,
             output_contract=snapshot["definition"]["output_contract"], max_turns=snapshot["definition"]["max_turns"],
@@ -513,7 +525,9 @@ class AgentExecutor:
             memory_bytes=budget["memory_bytes"], pids_limit=budget["pids_limit"], cpus=budget["cpus"],
             validate_start=validate_start if tracker is not None else None,
             work_remaining=remaining_seconds if tracker is not None else None,
-        ), cancel, on_process_started=on_process_started, on_event=on_event,
+        )
+        runtime_entry.entered = True
+        result = await self.legacy_runtime.execute(job, cancel, on_process_started=on_process_started, on_event=on_event,
             on_runtime_stopped=tracker.clock.stop if tracker else None)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result

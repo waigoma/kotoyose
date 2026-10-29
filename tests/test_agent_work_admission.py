@@ -104,7 +104,7 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
     from harness.agent_deadlines import AgentStartRejected
     from harness.native_claude import NativeClaudeWorker
     from tests.test_native_claude import _Client, _job, _result_message, _successful_tool
-    from unittest.mock import Mock
+    from unittest.mock import AsyncMock, Mock
     import asyncio
 
     class SlowConnect(_Client):
@@ -136,6 +136,32 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
     with pytest.raises(AgentStartRejected):
         await NativeClaudeWorker().execute(job, asyncio.Event(), _successful_tool, on_process_started=lambda _: None)
     client.assert_not_called()
+
+    class FailsAfterLaunchAttempt(_Client):
+        async def connect(self):
+            await asyncio.sleep(0)
+            raise AgentStartRejected('grant_expired_before_start', 'fixture')
+    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', FailsAfterLaunchAttempt)
+    async def pending_action(_worker, invocation, _owner):
+        invocation.required_action = {'fixture': 'pending'}
+        await asyncio.Future()
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeClaudeWorker, '_watchdog', pending_action)
+        result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(),
+                                                     _successful_tool, on_process_started=AsyncMock())
+    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'sdk_error', 'unknown')
+    assert result.required_action is None
+    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', _Client)
+    result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(),
+        _successful_tool, on_process_started=AsyncMock(
+            side_effect=AgentStartRejected('grant_expired_before_start', 'fixture')))
+    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'sdk_error', 'unknown')
+    monkeypatch.setattr(_Client, 'messages', [_result_message()])
+    def late_stop():
+        raise AgentStartRejected('grant_expired_before_start', 'fixture')
+    result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1', on_runtime_stopped=late_stop),
+        asyncio.Event(), _successful_tool, on_process_started=AsyncMock())
+    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'sdk_error', 'unknown')
 
 
 @pytest.mark.parametrize('cleanup', ['confirmed', 'unconfirmed'])
@@ -201,6 +227,12 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
     assert active.status == 'succeeded' and active.stop_confirmation == 'confirmed'
     assert clock.sample().active_ms == 0
     validate.assert_awaited_once()
+    attempted = await runtime.execute(job(tmp_path, limits_mode='agent_work_v1',
+        codex_rootfs=rootfs[0], codex_rootfs_digest=rootfs[1], timeout_seconds=2,
+        deadline_monotonic=asyncio.get_running_loop().time() + 60,
+        work_remaining=lambda: 2, validate_start=AsyncMock()), asyncio.Event(), AsyncMock(),
+        on_process_started=AsyncMock(side_effect=AgentStartRejected('permission_denied', 'fixture')))
+    assert (attempted.status, attempted.reason, attempted.launch_outcome) == ('failed', 'provider_error', 'started')
     not_started = AsyncMock()
     rejected = await runtime.execute(job(tmp_path, limits_mode='agent_work_v1',
         codex_rootfs=rootfs[0], codex_rootfs_digest=rootfs[1],

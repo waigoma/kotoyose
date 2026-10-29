@@ -23,7 +23,7 @@ from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
 from .artifact_blob_store import ArtifactStorageError
-from .execution_agent import AgentExecutor
+from .execution_agent import AgentExecutor, RuntimeEntry
 from .agent_interactions import AgentInteraction
 from .execution_contract import ExecutionRequest, ResumeRequest, RuntimeAuthenticationResolution
 from .execution_resume import resume_request_digest, unsafe
@@ -733,6 +733,7 @@ class ExecutionService:
         warning = None
         launched = False
         agent_launch_outcome = None
+        runtime_entry = RuntimeEntry()
         observed_stop = None
         interaction: AgentInteraction | None = None
         terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
@@ -774,7 +775,7 @@ class ExecutionService:
                 interaction = AgentInteraction(attempt)
                 launched = True
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker,
-                                                           interaction=interaction)
+                                                           interaction=interaction, runtime_entry=runtime_entry)
                 agent_launch_outcome = result.launch_outcome
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
@@ -846,8 +847,10 @@ class ExecutionService:
             if isinstance(exc, AgentStartRejected):
                 from .execution_limits import AgentResourceUsage
                 limits_result = {"limits_result": (AgentResourceUsage(output_bytes=0, turns=0), None)}
-            if isinstance(exc, AgentStartRejected) or not launched:
+            if isinstance(exc, AgentStartRejected) or not launched or (snapshot["kind"] == "agent" and not runtime_entry.entered):
                 agent_launch_outcome = 'not_started'
+            elif snapshot["kind"] == "agent" and agent_launch_outcome is None:
+                agent_launch_outcome = 'unknown'
             finished = await self.store.finish(attempt_id, status, reason, stop, None, {},
                                                launch_outcome=agent_launch_outcome, **limits_result)
             # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。

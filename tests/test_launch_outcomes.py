@@ -46,10 +46,11 @@ async def test_launch_outcome_reaches_limits_and_stop_evidence(tmp_path, monkeyp
         snapshot = await service.admission.resolve('caller-a', policy, request)
         attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
         results = []
-        async def run_runtime(attempt, cancellation, *, worker, interaction, tracker):
+        async def run_runtime(attempt, cancellation, *, worker, interaction, tracker, runtime_entry):
             operation = await store.prepare_operation(attempt['id'], 'provider_process')
             async def started(_pid):
                 await tracker.start()
+            runtime_entry.entered = True
             result = await NativeCodexWorker().execute(job(tmp_path, limits_mode='agent_work_v1',
                 codex_rootfs=codex_rootfs[0], codex_rootfs_digest=codex_rootfs[1],
                 deadline_monotonic=asyncio.get_running_loop().time() + 60,
@@ -100,10 +101,10 @@ def test_docker_suite_missing_database_fails_instead_of_skipping():
 
 
 @pytest.mark.parametrize(('state', 'known_ms'), [('not_started', 0), ('unknown', 7)])
-async def test_store_preserves_unknown_launch_lower_bound(tmp_path, state, known_ms):
+async def test_store_preserves_unknown_launch_lower_bound(tmp_path, monkeypatch, state, known_ms):
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, app):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot.update(kind='agent', limits_mode='agent_work_v1')
@@ -115,10 +116,130 @@ async def test_store_preserves_unknown_launch_lower_bound(tmp_path, state, known
         observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
         assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == (
             'unknown', known_ms, None, None)
+        await _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state)
+
+
+async def _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state):
+    from types import SimpleNamespace
+    from harness.execution_resources import ExecutionError
+
+    runner, _ = await _service_for_admission(store, tmp_path)
+    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'preflight', tool_refs=[])
+    request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
+    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
+    runtime = SimpleNamespace(execute=AsyncMock())
+    runner.agent_executor.runtime = runtime
+    runner._stop_attempt = AsyncMock(return_value='confirmed')
+    finish_calls = []
+    finish = store.finish
+    async def capture_finish(*args, **kwargs):
+        finish_calls.append(kwargs.get('launch_outcome'))
+        return await finish(*args, **kwargs)
+    monkeypatch.setattr(store, 'finish', capture_finish)
+    if state == 'not_started':
+        profile = runner.config.runtime_profiles['profile-agent']
+        runner.config.runtime_profiles['profile-agent'] = profile.model_copy(update={'model': 'fixture-other'})
+        expected = ('request_conflict', 409, 'Runtime profile changed after admission')
+    else:
+        monkeypatch.delenv('AHS_AGENT_PROVIDER_TOKEN', raising=False)
+        expected = ('authentication_failed', 401, 'Runtime credential is unavailable')
+    errors = []
+    execute = runner.agent_executor.execute
+    async def capture(*args, **kwargs):
+        try:
+            return await execute(*args, **kwargs)
+        except Exception as exc:
+            errors.append(exc)
+            raise
+    runner.agent_executor.execute = capture
+    await runner._execute(attempt, asyncio.Event())
+    assert len(errors) == 1 and type(errors[0]) is ExecutionError
+    assert (errors[0].code, errors[0].status, str(errors[0])) == expected
+    runtime.execute.assert_not_awaited()
+    assert finish_calls[-1] == 'not_started'
+    row = await store.attempt('caller-a', attempt['id'])
+    assert (row['status'], row['reason']) == ('failed', expected[0])
+    assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at']) == ('ended', 0, None)
+    assert row['limits_finished_at'] is not None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
+    observed = response.json()['execution_time']
+    assert response.status_code == 200
+    assert (observed['state'], observed['active_ms'], observed['started_at']) == ('ended', 0, None)
+    assert observed['finished_at'] is not None
+    if state == 'unknown':
+        await _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypatch, errors, finish_calls)
+
+
+async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypatch, errors, finish_calls):
+    from harness.agent_deadlines import AgentStartRejected
+    from harness.execution_resources import ExecutionError
+    from harness.native_claude import NativeClaudeWorker
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'fixture-token')
+    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'typed', tool_refs=[])
+    request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
+    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
+    runner.agent_executor.runtime = NativeClaudeWorker()
+    client = Mock()
+    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', client)
+    original_validate = runner.agent_executor._validate_start
+    runner.agent_executor._validate_start = AsyncMock(side_effect=AgentStartRejected(
+        'grant_expired_before_start', 'fixture grant expired', 409))
+    errors.clear()
+    await runner._execute(attempt, asyncio.Event())
+    assert finish_calls[-1] == 'not_started'
+    runner.agent_executor._validate_start.assert_awaited_once()
+    client.assert_not_called()
+    assert len(errors) == 1 and type(errors[0]) is AgentStartRejected
+    assert (errors[0].code, errors[0].status, str(errors[0])) == (
+        'grant_expired_before_start', 409, 'fixture grant expired')
+    row = await store.attempt('caller-a', attempt['id'])
+    assert (row['status'], row['reason']) == ('failed', 'grant_expired_before_start')
+    assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at']) == ('ended', 0, None)
+    assert row['limits_finished_at'] is not None
+    assert (row['limits_output_bytes'], row['limits_turns']) == (0, 0)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
+    observed = response.json()['execution_time']
+    assert response.status_code == 200
+    assert (observed['state'], observed['active_ms'], observed['started_at']) == ('ended', 0, None)
+    assert observed['finished_at'] is not None
+    assert response.json()['resource_usage'] == {'output_bytes': 0, 'turns': 0}
+
+    runner.agent_executor._validate_start = original_validate
+    runtime = SimpleNamespace(execute=AsyncMock(side_effect=ExecutionError('request_conflict', 'fixture runtime failure', 409)))
+    runner.agent_executor.runtime = runtime
+    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'entered', tool_refs=[])
+    request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
+    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
+    errors.clear()
+    await runner._execute(attempt, asyncio.Event())
+    assert finish_calls[-1] == 'unknown'
+    runtime.execute.assert_awaited_once()
+    assert len(errors) == 1 and type(errors[0]) is ExecutionError
+    assert (errors[0].code, errors[0].status, str(errors[0])) == ('request_conflict', 409, 'fixture runtime failure')
+    row = await store.attempt('caller-a', attempt['id'])
+    assert (row['status'], row['reason']) == ('failed', 'request_conflict')
+    assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at'], row['limits_finished_at']) == (
+        'unknown', 0, None, None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
+    observed = response.json()['execution_time']
+    assert response.status_code == 200
+    assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == (
+        'unknown', 0, None, None)
 
 
 async def test_legacy_failed_launch_is_unconfirmed_and_unknown(tmp_path, monkeypatch):
     from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker
+    from harness.agent_deadlines import AgentStartRejected
+    import sys
 
     async def uncertain_spawn(*args, **kwargs):
         raise OSError('fixture launch failure')
@@ -128,3 +249,17 @@ async def test_legacy_failed_launch_is_unconfirmed_and_unknown(tmp_path, monkeyp
         memory_bytes=1024 * 1024, pids_limit=8, cpus=1)
     result = await LegacyAgentWorker().execute(job, asyncio.Event(), on_process_started=AsyncMock(), on_event=AsyncMock())
     assert (result.launch_outcome, result.stop_confirmation) == ('unknown', 'unconfirmed')
+    monkeypatch.undo()
+    from dataclasses import replace
+    worker = LegacyAgentWorker((sys.executable, '-c', 'import time; time.sleep(1)'))
+    result = await worker.execute(replace(job, memory_bytes=512 * 1024 * 1024, pids_limit=64),
+        asyncio.Event(), on_process_started=AsyncMock(
+        side_effect=AgentStartRejected('grant_expired_before_start', 'fixture')), on_event=AsyncMock())
+    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'provider_error', 'started')
+    worker = LegacyAgentWorker((sys.executable, '-c',
+        "import sys,json; sys.stdin.readline(); print(json.dumps({'type':'result','text':'','usage':{}}), flush=True)"))
+    def late_stop():
+        raise AgentStartRejected('grant_expired_before_start', 'fixture')
+    result = await worker.execute(replace(job, memory_bytes=512 * 1024 * 1024, pids_limit=64),
+        asyncio.Event(), on_process_started=AsyncMock(), on_event=AsyncMock(), on_runtime_stopped=late_stop)
+    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'provider_error', 'started')

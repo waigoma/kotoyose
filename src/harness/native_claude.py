@@ -249,6 +249,7 @@ class NativeClaudeWorker:
         client: ClaudeSDKClient | None = None
         process: Any = None
         launch_attempted = False
+        late_start_rejection = False
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
@@ -303,6 +304,8 @@ class NativeClaudeWorker:
                 try:
                     await on_process_started(pid)
                 except asyncio.CancelledError:
+                    raise
+                except AgentStartRejected:
                     raise
                 except Exception:
                     invocation.terminal = True
@@ -431,7 +434,13 @@ class NativeClaudeWorker:
                     else:
                         content = bytearray(extracted)
         except AgentStartRejected:
-            raise
+            if not launch_attempted:
+                raise
+            # 型付き拒否は未起動の証拠なので、起動試行後には伝播させない。
+            late_start_rejection = True
+            invocation.terminal = True
+            invocation.required_action = None
+            status, reason = "failed", "sdk_error"
         except _OutputLimit:
             invocation.terminal = True
         except _ProcessIdentityError:
@@ -454,10 +463,16 @@ class NativeClaudeWorker:
             else:
                 confirmed = False
             if confirmed and job.on_runtime_stopped is not None:
-                job.on_runtime_stopped()
+                try:
+                    job.on_runtime_stopped()
+                except AgentStartRejected:
+                    # 停止通知も起動試行後なので、未起動の証拠として返さない。
+                    late_start_rejection = True
+                    invocation.required_action = None
+                    status, reason = "failed", "sdk_error"
             if empty_dir is not None:
                 shutil.rmtree(empty_dir, ignore_errors=True)
-        if invocation.required_action is not None and not cancel.is_set():
+        if invocation.required_action is not None and not cancel.is_set() and not late_start_rejection:
             status, reason = "approval_required", "approval_required"
         if cancel.is_set() and status == "succeeded":
             status, reason = "cancelled", "cancelled"
@@ -480,7 +495,8 @@ class NativeClaudeWorker:
             invocation.required_action,
             session_id,
             provider_limit=provider_limit, output_bytes=output_bytes + invocation.tool_output_bytes, turns=turn - 1,
-            launch_outcome="started" if process is not None else "unknown" if launch_attempted else "not_started",
+            launch_outcome=("unknown" if late_start_rejection else
+                            "started" if process is not None else "unknown" if launch_attempted else "not_started"),
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
