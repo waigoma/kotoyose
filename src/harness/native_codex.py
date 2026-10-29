@@ -242,7 +242,7 @@ class NativeCodexWorker:
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
         diagnostic = None
-        tool_idle = asyncio.Event()
+        tool_idle = job.tool_stop_idle or asyncio.Event()
         tool_idle.set()
 
         async def tracked_tool(argv, cwd):
@@ -250,7 +250,10 @@ class NativeCodexWorker:
             try:
                 return await execute_tool(argv, cwd)
             finally:
-                tool_idle.set()
+                # Executor は実停止を journal 保存より前に通知する。
+                # 旧 callback には通知口がないため、完了を保守的に待つ。
+                if job.tool_stop_idle is None:
+                    tool_idle.set()
 
         try:
             coding = validate_mode(job.codex_execution_mode)

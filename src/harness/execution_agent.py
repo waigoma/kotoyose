@@ -118,6 +118,9 @@ class AgentExecutor:
         tracker = (WorkClockTracker(self.store.limits, attempt["principal"], attempt["id"])
                    if snapshot.get("limits_mode") == "agent_work_v1" else None)
         if tracker is not None:
+            if snapshot.get("provider") == "codex":
+                tracker.tool_stop_idle = asyncio.Event()
+                tracker.tool_stop_idle.set()
             self.work_clocks[attempt["id"]] = tracker
         result = None
         try:
@@ -126,7 +129,8 @@ class AgentExecutor:
         finally:
             if tracker is not None:
                 try:
-                    await tracker.finish(confirmed=result is not None and result.stop_confirmation == "confirmed")
+                    await tracker.finish(confirmed=(result is not None and result.stop_confirmation == "confirmed"
+                        and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())))
                 except Exception as exc:
                     log.warning("native.work_clock_save_failed", error_type=type(exc).__name__)
                 finally:
@@ -305,38 +309,51 @@ class AgentExecutor:
                 raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
                                      reason_code="authentication_binding_mismatch")
 
+        tool_stop_idle = tracker.tool_stop_idle if tracker is not None else None
+
         async def execute_tool(argv: tuple[str, ...], cwd: str) -> WorkerResult:
-            if cancel.is_set():
-                raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
-            remaining = remaining_seconds()
-            if remaining <= 0:
-                raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
-            tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
-            job = CommandJob(
-                attempt_id=tool_operation, generation=attempt["generation"], workspace=Path(snapshot["workspace_path"]),
-                argv=argv, cwd=cwd, env={}, timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
-                output_limit_bytes=budget["output_limit_bytes"], memory_bytes=budget["memory_bytes"],
-                pids_limit=budget["pids_limit"], cpus=budget["cpus"],
-            )
+            worker_started = False
             try:
-                result = await command_worker.execute(job, cancel)
-            except BaseException as exc:
-                # ID の一致だけで別呼出しの証拠を流用しない。worker が返した
-                # 同じ job の一次停止確認は、削除後の再 stop で失わない。
-                if isinstance(exc, CommandCancelledError) and exc.job is job and exc.stop_confirmation == "confirmed":
-                    stop = "confirmed"
-                else:
-                    stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
-                await self.store.resolve_operation(tool_operation, stop)
-                raise
-            await self.store.resolve_operation(tool_operation, result.stop_confirmation)
-            if result.stop_confirmation != "confirmed":
-                cancel.set()
-            await self.store.append_event(attempt["id"], "operation_completed", {
-                "operation_id": tool_operation, "status": result.status,
-                "stop_confirmation": result.stop_confirmation, "exit_code": result.exit_code,
-            })
-            return result
+                if cancel.is_set():
+                    raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
+                remaining = remaining_seconds()
+                if remaining <= 0:
+                    raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
+                tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
+                job = CommandJob(
+                    attempt_id=tool_operation, generation=attempt["generation"], workspace=Path(snapshot["workspace_path"]),
+                    argv=argv, cwd=cwd, env={}, timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
+                    output_limit_bytes=budget["output_limit_bytes"], memory_bytes=budget["memory_bytes"],
+                    pids_limit=budget["pids_limit"], cpus=budget["cpus"],
+                )
+                try:
+                    worker_started = True
+                    result = await command_worker.execute(job, cancel)
+                except BaseException as exc:
+                    # ID の一致だけで別呼出しの証拠を流用しない。worker が返した
+                    # 同じ job の一次停止確認は、削除後の再 stop で失わない。
+                    if isinstance(exc, CommandCancelledError) and exc.job is job and exc.stop_confirmation == "confirmed":
+                        stop = "confirmed"
+                    else:
+                        stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
+                    if stop == "confirmed" and tool_stop_idle is not None:
+                        tool_stop_idle.set()
+                    await self.store.resolve_operation(tool_operation, stop)
+                    raise
+                if result.stop_confirmation == "confirmed" and tool_stop_idle is not None:
+                    tool_stop_idle.set()
+                await self.store.resolve_operation(tool_operation, result.stop_confirmation)
+                if result.stop_confirmation != "confirmed":
+                    cancel.set()
+                await self.store.append_event(attempt["id"], "operation_completed", {
+                    "operation_id": tool_operation, "status": result.status,
+                    "stop_confirmation": result.stop_confirmation, "exit_code": result.exit_code,
+                })
+                return result
+
+            finally:
+                if not worker_started and tool_stop_idle is not None:
+                    tool_stop_idle.set()
 
         definition = snapshot["definition"]
         instructions, prompt, images = await self._render_inputs(attempt)
@@ -363,6 +380,7 @@ class AgentExecutor:
             attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
             limits_mode=snapshot.get("limits_mode"),
             on_runtime_stopped=tracker.clock.stop if tracker else None,
+            tool_stop_idle=tool_stop_idle,
             credential_name=credential_name, credential_value=credential,
             base_url=snapshot.get("base_url"),
             instructions=instructions,

@@ -300,6 +300,7 @@ async def test_hard_deadline_starts_zero_grace_cleanup(tmp_path, monkeypatch, li
     now = FakeTime()
     clock = AgentWorkClock(monotonic=now)
     stopped = asyncio.Event()
+    release_cleanup = asyncio.Event()
     async def start(pid, **kwargs):
         clock.start()
         now.advance(2)
@@ -314,7 +315,7 @@ async def test_hard_deadline_starts_zero_grace_cleanup(tmp_path, monkeypatch, li
         return "confirmed"
     monkeypatch.setattr(native_codex, "stop_codex_process", stop)
     async def delayed_close(self, grace):
-        await stopped.wait()
+        await release_cleanup.wait()
         now.advance(60)
         lifecycle.events.append(("broker_stop", grace))
         return "confirmed"
@@ -323,11 +324,17 @@ async def test_hard_deadline_starts_zero_grace_cleanup(tmp_path, monkeypatch, li
         try:
             await asyncio.Future()
         finally:
-            await stopped.wait()
+            await release_cleanup.wait()
             now.advance(60)
     monkeypatch.setattr(worker, "_run", hang)
-    result = await worker.execute(job(tmp_path, timeout_seconds=.03, grace_seconds=.3,
-        on_runtime_stopped=stopped_hook), asyncio.Event(), AsyncMock(), on_process_started=start)
+    execution = asyncio.create_task(worker.execute(job(tmp_path, timeout_seconds=.03, grace_seconds=.8,
+        on_runtime_stopped=stopped_hook), asyncio.Event(), AsyncMock(), on_process_started=start))
+    try:
+        await asyncio.wait_for(stopped.wait(), .4)
+        assert clock.sample().active_ms == 2000
+    finally:
+        release_cleanup.set()
+        result = await asyncio.wait_for(execution, 2)
     assert (result.status, result.reason, result.stop_confirmation) == ("timeout", "timeout", "confirmed")
     assert stopped.is_set() and clock.sample().active_ms == 2000 and now.value == 122
     assert ("pid_stop", 0) in lifecycle.events and ("scope_stop", 0) in lifecycle.events

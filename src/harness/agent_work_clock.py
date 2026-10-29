@@ -72,6 +72,7 @@ class WorkClockTracker:
         self._lock = asyncio.Lock()
         self._task = None
         self._final_observation = None
+        self.tool_stop_idle = None
 
     async def start(self):
         import asyncio
@@ -102,10 +103,11 @@ class WorkClockTracker:
         final = self.clock.stop()
         if not confirmed and final.started_at is not None:
             final = final.model_copy(update={'state': 'unknown', 'finished_at': None})
+        # 同一 event loop 内で停止と最終状態の公開を中断せず行う。
+        self._final_observation = final
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
         async with self._lock:
-            self._final_observation = final
             await self.repository.save_time(self.principal, self.attempt_id, final)

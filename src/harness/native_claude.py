@@ -141,6 +141,8 @@ class NativeAgentJob:
     session_scope: str | None = None
     limits_mode: Literal["agent_work_v1"] | None = None
     on_runtime_stopped: Callable[[], None] | None = None
+    # Codex の通常 tool は、停止確認を journal 保存より前に通知する。
+    tool_stop_idle: asyncio.Event | None = None
 
 
 @dataclass(frozen=True, slots=True)
