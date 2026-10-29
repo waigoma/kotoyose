@@ -320,7 +320,7 @@ async def test_first_auth_failure_fences_another_request_waiting_for_tls(tmp_pat
     paid.assert_not_awaited()
 
 
-async def test_chunked_response_redacts_secret_across_arbitrary_chunks(tmp_path):
+async def test_chunked_response_redacts_secret_across_arbitrary_chunks(tmp_path, monkeypatch):
     path, token = subscription_auth(tmp_path)
     broker = CodexEgress(2, 65536, "fixed", "capability", None, auth_file=path, auth_identity=read_subscription(path).identity)
     request, _ = parse_request(header())
@@ -343,3 +343,52 @@ async def test_chunked_response_redacts_secret_across_arbitrary_chunks(tmp_path)
         assert f"Content-Length: {len(body)}".encode() in headers
     finally:
         broker.directory.cleanup()
+
+    # Exercise both actual forwarding paths against synthetic loopback responses.
+    for subscription in (False, True):
+        options = {'auth_file': path, 'auth_identity': read_subscription(path).identity} if subscription else {}
+        broker = CodexEgress(2, 65536, 'fixed', 'capability', None, **options)
+        socket_path = await broker.start()
+        async def send():
+            incoming, outgoing = await asyncio.open_unix_connection(socket_path)
+            request_body = b'{"model":"fixed","stream":true,"store":false}'
+            outgoing.write(header(length=len(request_body), fields={'Authorization': 'Bearer capability'}) + request_body)
+            await outgoing.drain()
+            wire = await incoming.read()
+            outgoing.close()
+            await outgoing.wait_closed()
+            return wire
+        from contextlib import asynccontextmanager
+        @asynccontextmanager
+        async def evidence_server(status):
+            calls = []
+            async def respond(reader, writer):
+                headers = await reader.readuntil(b'\r\n\r\n')
+                length = next(int(line.split(b':', 1)[1]) for line in headers.split(b'\r\n') if line.lower().startswith(b'content-length:'))
+                await reader.readexactly(length)
+                calls.append(None)
+                body = (b'data: ' + json.dumps({'type': 'response.completed', 'response': {'id': str(len(calls)), 'status': 'completed'}}).encode() + b'\n\n') if status == 200 else b''
+                writer.write(f'HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+            server = await asyncio.start_server(respond, '127.0.0.1', 0)
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(codex_egress, 'connect_endpoint', lambda: asyncio.open_connection('127.0.0.1', port))
+            monkeypatch.setattr(codex_egress, 'connect_subscription_endpoint', lambda: asyncio.open_connection('127.0.0.1', port))
+            try:
+                yield calls
+            finally:
+                server.close()
+                await server.wait_closed()
+        try:
+            async with evidence_server(200) as calls:
+                assert b'HTTP/1.1 200 ' in await send()
+                assert b'HTTP/1.1 200 ' in await send()
+                assert len(calls) == 2
+            assert broker.response_counter.value() == 2
+            async with evidence_server(429):
+                await send()
+            assert broker.response_counter.value() == 2
+        finally:
+            await broker.close(1)

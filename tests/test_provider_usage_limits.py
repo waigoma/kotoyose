@@ -28,11 +28,11 @@ def test_broker_429_without_reset_is_rate_wait():
 
 
 def test_retry_after_is_normalized_without_header_leak():
-    for value in ('60', 'Thu, 01 Jan 2026 00:01:00 GMT'):
+    for value in ('60', 'Thu, 01 Jan 2026 00:01:00 GMT', 'Thursday, 01-Jan-26 00:01:00 GMT', 'Thu Jan  1 00:01:00 2026'):
         result = normalize_provider_usage_limit('codex', {'http_status': 429, 'retry_after': value, 'body': 'private'}, NOW)
         assert result.reset_at == NOW + timedelta(seconds=60)
         assert 'private' not in result.model_dump_json() and 'retry_after' not in result.model_dump_json()
-    for value in ('-1', '1.5', 'bogus'):
+    for value in ('-1', '1.5', 'bogus', 'Thu, 01 Jan 2026 00:01:00 GMT garbage', 'Thu, 01 Jan 2026 00:01 GMT'):
         assert normalize_provider_usage_limit('codex', {'http_status': 429, 'retry_after': value}, NOW).reset_at is None
 
 
@@ -64,4 +64,35 @@ async def test_resume_resource_counters_are_attempt_local(tmp_path):
         assert observed['provider_limit']['limit_window'] == 'unknown'
         assert observed['sequence'] > initial['sequence']
         assert observed['execution_time']['active_ms'] == 0
-        assert (await store.attempt('caller-a', first['id']))['reason'] == 'provider_usage_limit'
+        predecessor = await store.attempt('caller-a', first['id'])
+        assert predecessor['reason'] == 'provider_usage_limit'
+        from harness.execution_resources import content_digest
+        from harness.execution_resume import operations_digest
+        import json
+        grant = await store.pool.fetchval("SELECT payload FROM harness.execution_resources WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'])
+        generation = predecessor['generation'] + 1
+        manifest = {
+            'schema_version': '1', 'predecessor_attempt_id': first['id'],
+            'predecessor_generation': predecessor['generation'], 'predecessor_status': predecessor['status'],
+            'predecessor_sequence': predecessor['sequence'], 'stop_confirmation': 'confirmed',
+            'side_effect_resolution': 'resolved', 'operations_digest': operations_digest(await store.operations(first['id'])),
+            'predecessor_snapshot_digest': content_digest(predecessor['snapshot']),
+            'provider_session_ref': None, 'provider_session_reason': 'fixture', 'provider': 'codex',
+            'runtime_profile': None, 'model': None, 'mode': 'durable_state',
+            'workspace_ref': f"workspace:{first['workspace_id']}:{generation}", 'workspace_generation': generation,
+            'checkpoint_ref': None, 'checkpoint_digest': None, 'execution_grant_ref': request['execution_grant_ref'],
+            'grant_version': 1, 'grant_digest': content_digest(json.loads(grant)), 'principal': 'caller-a',
+            'caller_run_ref': request['caller_run_ref'], 'resume_request_key': 'resume-1', 'request_digest': 'a' * 64,
+        }
+        resumed_request = {**request, 'idempotency_key': 'resume-1', 'workspace_ref': manifest['workspace_ref']}
+        resumed_snapshot = {**snapshot, 'generation': generation, 'deadline': (NOW + timedelta(days=10000)).isoformat(),
+                            'resume_manifest': manifest, 'resume_manifest_digest': content_digest(manifest), 'resume_mode': 'durable_state'}
+        second, created = await store.admit('caller-a', resumed_request, resumed_snapshot, 1)
+        assert created and second['api_operation'] == 'resume'
+        before = await service.describe_limits('caller-a', second['id'])
+        assert before['resource_usage'] == {'output_bytes': None, 'turns': None}
+        await store.finish(second['id'], 'succeeded', 'completed', 'confirmed', None, {},
+            limits_result=(AgentResourceUsage(output_bytes=42, turns=2), None))
+        after = await service.describe_limits('caller-a', second['id'])
+        assert after['resource_usage'] == {'output_bytes': 42, 'turns': 2}
+        assert (await service.describe_limits('caller-a', first['id']))['resource_usage'] == {'output_bytes': 0, 'turns': 0}

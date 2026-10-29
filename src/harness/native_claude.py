@@ -389,7 +389,7 @@ class NativeClaudeWorker:
                             reason, status = "provider_usage_limit", "failed"
                         elif message.is_error:
                             subtype = getattr(message, "subtype", None)
-                            provider_limit = (normalize_provider_usage_limit("claude", {"subtype": subtype}, datetime.now(timezone.utc))
+                            provider_limit = (normalize_provider_usage_limit("claude", {"subtype": subtype, "http_status": getattr(message, "api_error_status", None)}, datetime.now(timezone.utc))
                                               if job.limits_mode else None)
                             reason = ("provider_usage_limit" if provider_limit else
                                       "turn_limit_exceeded" if job.limits_mode and subtype == "error_max_turns" else "provider_error")
@@ -445,11 +445,14 @@ class NativeClaudeWorker:
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and not confirmed:
             status, reason = "worker_lost", "worker_lost"
+        observed_session_id = session_id or observation_session_id
+        retained = (await store_view.retained_ref(observed_session_id) if store_view is not None else None)
         if self.session_store is not None:
-            session_id = await store_view.retained_ref(session_id or observation_session_id) if store_view is not None else None
+            session_id = retained
         if provider_limit is not None:
-            provider_limit = provider_limit.model_copy(update={"resume": "native" if session_id else "unavailable",
-                "unavailable_reason": None if session_id else ("not_retained" if observation_session_id else "no_session")})
+            native = bool(retained and "native" in self.resume_support().modes)
+            provider_limit = provider_limit.model_copy(update={"resume": "native" if native else "unavailable",
+                "unavailable_reason": None if native else ("not_retained" if observed_session_id else "no_session")})
         return NativeAgentResult(
             status,
             reason,

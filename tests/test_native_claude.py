@@ -694,7 +694,21 @@ async def test_claude_rejected_limit_and_legacy_request(tmp_path):
     assert result.reason == 'provider_usage_limit' and result.turns == 0
     assert result.provider_limit.limit_window == 'five_hour'
     assert result.provider_limit.reset_at.isoformat() == '2026-01-01T01:00:00+00:00'
-    assert legacy.reason != 'provider_usage_limit' and legacy.provider_limit is None
+    assert legacy.reason == 'sdk_error' and legacy.provider_limit is None
+    for status in (429, 401, 403, 500, True, '429'):
+        message = _result_message(error=True)
+        message.api_error_status = status
+        message.terminal_reason = 'api_error'
+        _Client.messages = [message]
+        with patch('harness.native_claude.ClaudeSDKClient', _Client):
+            current = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+            old = await NativeClaudeWorker().execute(_job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+        assert old.reason == 'provider_error'
+        assert current.reason == ('provider_usage_limit' if status == 429 and type(status) is int else 'provider_error')
+        if status == 429 and type(status) is int:
+            assert current.provider_limit.limit_window == 'rate' and current.provider_limit.reset_at is None
+            assert current.provider_limit.resume == 'unavailable' and current.provider_limit.unavailable_reason == 'not_retained'
+
 
 
 @pytest.mark.asyncio

@@ -624,9 +624,10 @@ class NativeCodexWorker:
                 "unavailable_reason": None if retained else ("not_retained" if getattr(rpc, "session_ref", None) else "no_session")})
         if job.limits_mode and reason == "output_limit_exceeded" and isinstance(diagnostic, NativeCodexLimitError) and diagnostic.stage == "tool_result_bytes":
             reason = "tool_output_limit_exceeded"
+        counter = getattr(egress, "response_counter", None)
         return NativeAgentResult(status, reason, content, confirmation, usage, provider_session_id=retained,
                                  provider_limit=provider_limit, output_bytes=getattr(rpc, "output_bytes", 0),
-                                 turns=getattr(rpc, "completed_turns", 0),
+                                 turns=counter.value() if counter is not None else None,
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
 
@@ -743,7 +744,6 @@ class NativeCodexWorker:
             raise ValueError("invalid_protocol")
         rpc.turn_id = turn_id
         rpc.output_bytes = 0
-        rpc.completed_turns = 0
         assistant_items = set()
         tool_calls = {}
         semantic_calls = {}
@@ -890,7 +890,6 @@ class NativeCodexWorker:
                     if params.get("turn", {}).get("status") != "completed":
                         turn = params.get("turn", {})
                         raise NativeCodexProviderError("turn_completed", turn.get("error"), turn_status=turn.get("status"))
-                    rpc.completed_turns += 1
                     final, _ = response_body.final_response()
                     if not final:
                         raise ValueError("missing_completion")
