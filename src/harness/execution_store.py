@@ -455,9 +455,9 @@ class ExecutionStore:
                 return False
             await conn.execute(
                 "UPDATE harness.execution_attempts SET status='running', "
-                "limits_state=CASE WHEN limits_state='not_started' THEN 'unknown' ELSE limits_state END, "
-                "limits_observed_at=CASE WHEN limits_state='not_started' THEN now() ELSE limits_observed_at END, "
-                "limits_sequence=CASE WHEN limits_state='not_started' THEN COALESCE(limits_sequence, 0) + 1 ELSE limits_sequence END WHERE id=$1",
+                "limits_state=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN 'unknown' ELSE limits_state END, "
+                "limits_observed_at=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN now() ELSE limits_observed_at END, "
+                "limits_sequence=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN COALESCE(limits_sequence, 0) + 1 ELSE limits_sequence END WHERE id=$1",
                 attempt_id,
             )
             await conn.execute(
@@ -626,6 +626,13 @@ class ExecutionStore:
                 return None
             if row["finished_at"] is not None:
                 return row["status"], row["reason"], row["stop_confirmation"]
+            if row['limits_state'] == 'running':
+                await conn.execute("UPDATE harness.execution_attempts SET limits_state='unknown', "
+                    "limits_observed_at=now(),limits_finished_at=NULL,limits_sequence=COALESCE(limits_sequence,0)+1 WHERE id=$1", attempt_id)
+            if (row['limits_state'] in ('not_started', 'unknown') and row['limits_started_at'] is None
+                    and reason != 'coordinator_restarted' and json.loads(row['snapshot']).get('kind') == 'agent'):
+                await conn.execute("UPDATE harness.execution_attempts SET limits_state='ended', limits_active_ms=0, "
+                    "limits_observed_at=now(),limits_finished_at=now(),limits_sequence=COALESCE(limits_sequence,0)+1 WHERE id=$1", attempt_id)
             await self.mcp_calls.cancel_in_transaction(conn, row['principal'], attempt_id)
             if row["status"] == "cancelling" and row["reason"] == "coordinator_restarted":
                 status, reason = "worker_lost", row["reason"]

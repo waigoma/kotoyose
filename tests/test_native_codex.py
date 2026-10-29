@@ -325,11 +325,13 @@ async def test_cancel_and_deadline_stop_the_provider(provider, tmp_path):
     async def observe(pid):
         started.set()
 
-    task = asyncio.create_task(provider.execute(job(tmp_path, "hang"), cancel, AsyncMock(), on_process_started=observe))
+    stopped = []
+    task = asyncio.create_task(provider.execute(job(tmp_path, "hang", on_runtime_stopped=lambda: stopped.append(True)), cancel, AsyncMock(), on_process_started=observe))
     await started.wait()
     cancel.set()
     result = await task
     assert (result.status, result.stop_confirmation) == ("cancelled", "confirmed")
+    assert stopped == [True]
     result, _ = await run(provider, tmp_path, "hang", timeout_seconds=0.05)
     assert (result.status, result.stop_confirmation) == ("timeout", "confirmed")
 

@@ -168,6 +168,7 @@ class ExecutionAdmission:
             "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
             "workspace_path": str(path), "workspace_device": info.st_dev, "workspace_inode": info.st_ino,
             **plan,
+            **({"limits_mode": request.limits_mode} if request.limits_mode is not None else {}),
             "timeout": timeout.model_dump(mode="json"), "budget": budget.model_dump(mode="json"),
             "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},

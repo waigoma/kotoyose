@@ -496,6 +496,10 @@ class NativeCodexWorker:
                     except Exception:
                         confirmation = "unconfirmed"
                         cleanup.scope = "exception"
+                if (process is not None and process.returncode is not None
+                        and (scope_stop is None or cleanup.scope == "confirmed")
+                        and job.on_runtime_stopped is not None):
+                    job.on_runtime_stopped()
                 cleanup.pending_tasks = len(pending)
                 if pending:
                     cleanup.tasks = "pending"

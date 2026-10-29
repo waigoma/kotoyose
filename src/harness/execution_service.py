@@ -281,6 +281,7 @@ class ExecutionService:
             for attempt in await self.store.active():
                 # 新しい operation の受付を先に閉じ、照合中に古い世代が起動しないようにする。
                 await self.store.cancel(attempt["principal"], attempt["id"], "coordinator_restarted")
+                await self.store.limits.mark_unknown(attempt["id"])
                 stop = await self._stop_attempt(attempt)
                 await self.store.finish(
                     attempt["id"], "worker_lost", "coordinator_restarted", stop, None, {},
@@ -692,8 +693,9 @@ class ExecutionService:
 
     async def describe_limits(self, principal: str, attempt_id: str) -> dict:
         """所有者の Attempt から追加観測だけを返す。存在しない場合は 404。"""
-        from .execution_limits import project_limits
-        return project_limits(await self.store.attempt(principal, attempt_id)).model_dump(mode="json")
+        from .execution_limits import live_attempt_limits
+        observation = await live_attempt_limits(self.store, getattr(self, "agent_executor", None), principal, attempt_id)
+        return observation.model_dump(mode="json")
 
     async def describe(self, principal: str, attempt_id: str) -> dict:
         """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
@@ -778,7 +780,8 @@ class ExecutionService:
                     required_action=result.required_action,
                     provider_session_ref=(
                         self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_session_ref(result.provider_session_id)
-                        if isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
+                        if snapshot.get('backend') != 'legacy'
+                        and isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
                         and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
                 )

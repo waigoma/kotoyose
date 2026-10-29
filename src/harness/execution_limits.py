@@ -106,6 +106,16 @@ def project_limits(row: dict) -> AttemptLimits:
         provider_limit=provider)
 
 
+async def live_attempt_limits(store, executor, principal: str, attempt_id: str) -> AttemptLimits:
+    """所有確認の後、同一プロセス内の時計を更新して観測を返す。"""
+    row = await store.attempt(principal, attempt_id)
+    tracker = executor.work_clocks.get(attempt_id) if executor is not None else None
+    if tracker is not None and tracker.principal == principal:
+        await tracker.checkpoint()
+        row = await store.attempt(principal, attempt_id)
+    return project_limits(row)
+
+
 class LimitsRepository:
     """完全な観測を原子的に保存し、専用 sequence を増やす。"""
     def __init__(self, pool):
@@ -114,6 +124,23 @@ class LimitsRepository:
     async def initialize(self):
         """既存行を計測済みと見なさずに nullable 列を追加する。"""
         await self.pool.execute(_SCHEMA)
+
+    async def save_time(self, principal: str, attempt_id: str, observation: ExecutionTime) -> None:
+        """時間だけ更新し、別の観測フィールドを上書きしない。"""
+        await self.pool.execute("""UPDATE harness.execution_attempts SET
+            limits_state=$3, limits_active_ms=$4, limits_started_at=$5,
+            limits_observed_at=$6, limits_finished_at=$7,
+            limits_sequence=COALESCE(limits_sequence, 0)+1
+            WHERE principal=$1 AND id=$2 AND limits_state IS NOT NULL
+            AND reason IS DISTINCT FROM 'coordinator_restarted'""",
+            principal, attempt_id, observation.state, observation.active_ms,
+            observation.started_at, observation.observed_at, observation.finished_at)
+
+    async def mark_unknown(self, attempt_id: str) -> None:
+        await self.pool.execute("""UPDATE harness.execution_attempts SET
+            limits_state='unknown', limits_finished_at=NULL, limits_observed_at=now(),
+            limits_sequence=COALESCE(limits_sequence, 0)+1
+            WHERE id=$1 AND limits_state='running'""", attempt_id)
 
     async def save(self, principal: str, observation: AttemptLimits) -> int:
         """所有者の観測を保存し、新しい sequence を返す。対象外は 404。"""

@@ -1,0 +1,105 @@
+"""重複する承認待ちを除いた単調増加の agent 実行時間。"""
+
+from datetime import datetime, timezone
+import time
+import logging
+
+from .execution_limits import ExecutionTime
+
+
+class AgentWorkClock:
+    """起動から停止までの時間を保持し、承認 bridge の重複待機を除外する。"""
+
+    def __init__(self, *, monotonic=None, wall_time=None):
+        self._monotonic = monotonic or time.monotonic
+        self._wall_time = wall_time or (lambda: datetime.now(timezone.utc))
+        self._started_at = None
+        self._finished_at = None
+        self._segment = None
+        self._elapsed = 0.0
+        self._waits = 0
+
+    def start(self) -> None:
+        """process 起動時に開始する。同じ時計の再開始は拒否する。"""
+        if self._started_at is not None:
+            raise RuntimeError('clock already started')
+        self._started_at = self._wall_time()
+        self._segment = self._monotonic()
+
+    def approval_wait_started(self) -> None:
+        """承認応答待ちの間だけ計測を停止する。待機は重複できる。"""
+        if self._segment is not None and self._waits == 0:
+            self._elapsed += self._monotonic() - self._segment
+            self._segment = None
+        self._waits += 1
+
+    def approval_wait_finished(self) -> None:
+        """最後の承認待ちが終わったとき計測を再開する。"""
+        if self._waits <= 0:
+            raise RuntimeError('approval wait was not started')
+        self._waits -= 1
+        if self._waits == 0 and self._started_at is not None and self._finished_at is None:
+            self._segment = self._monotonic()
+
+    def sample(self) -> ExecutionTime:
+        """現在の観測をミリ秒未満切り捨てで返す。"""
+        elapsed = self._elapsed
+        if self._segment is not None:
+            elapsed += self._monotonic() - self._segment
+        state = 'ended' if self._finished_at is not None else 'running' if self._started_at else 'not_started'
+        return ExecutionTime(state=state, active_ms=max(0, int(elapsed * 1000)),
+                             started_at=self._started_at, observed_at=self._wall_time(), finished_at=self._finished_at)
+
+    def stop(self) -> ExecutionTime:
+        """停止時刻を固定する。繰り返しても稼働時間は変わらない。"""
+        if self._finished_at is None:
+            if self._segment is not None:
+                self._elapsed += self._monotonic() - self._segment
+                self._segment = None
+            self._finished_at = self._wall_time()
+        return self.sample()
+
+
+class WorkClockTracker:
+    """Persist time fields independently from provider and resource observations."""
+
+    def __init__(self, repository, principal, attempt_id):
+        import asyncio
+        self.clock = AgentWorkClock()
+        self.repository = repository
+        self.principal = principal
+        self.attempt_id = attempt_id
+        self._lock = asyncio.Lock()
+        self._task = None
+
+    async def start(self):
+        import asyncio
+        self.clock.start()
+        await self.checkpoint()
+        self._task = asyncio.create_task(self._periodic())
+
+    async def checkpoint(self, *, unknown=False):
+        async with self._lock:
+            sample = self.clock.sample()
+            if unknown:
+                sample = sample.model_copy(update={'state': 'unknown', 'finished_at': None})
+            await self.repository.save_time(self.principal, self.attempt_id, sample)
+
+    async def _periodic(self):
+        import asyncio
+        while True:
+            await asyncio.sleep(1)
+            try:
+                await self.checkpoint()
+            except Exception as exc:
+                logging.getLogger(__name__).warning('work clock checkpoint failed: %s', type(exc).__name__)
+
+    async def finish(self, *, confirmed):
+        import asyncio
+        import contextlib
+        self.clock.stop()
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+        await self.checkpoint(unknown=not confirmed and self.clock.sample().started_at is not None)

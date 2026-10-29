@@ -139,6 +139,8 @@ class NativeAgentJob:
     soft_deadline_monotonic: float | None = None
     codex_egress_limits: CodexEgressLimits | None = None
     session_scope: str | None = None
+    limits_mode: Literal["agent_work_v1"] | None = None
+    on_runtime_stopped: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,6 +406,8 @@ class NativeClaudeWorker:
                 confirmed = await self._shutdown(client, process, invocation, job.grace_seconds)
             else:
                 confirmed = False
+            if confirmed and job.on_runtime_stopped is not None:
+                job.on_runtime_stopped()
             if empty_dir is not None:
                 shutil.rmtree(empty_dir, ignore_errors=True)
         if invocation.required_action is not None and not cancel.is_set():

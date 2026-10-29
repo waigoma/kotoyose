@@ -50,6 +50,7 @@ class LegacyAgentWorker:
         self, job: LegacyAgentJob, cancel: asyncio.Event, *,
         on_process_started: Callable[[int], Awaitable[None]],
         on_event: Callable[[str, dict], Awaitable[None]],
+        on_runtime_stopped: Callable[[], None] | None = None,
     ) -> NativeAgentResult:
         process = None
         tasks = []
@@ -154,6 +155,8 @@ class LegacyAgentWorker:
                     except asyncio.CancelledError:
                         continue
                 stop = cleanup.result()
+                if stop == "confirmed" and on_runtime_stopped is not None:
+                    on_runtime_stopped()
             else:
                 stop = "confirmed"
             await asyncio.gather(*tasks, return_exceptions=True)
