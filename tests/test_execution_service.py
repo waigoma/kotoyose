@@ -22,8 +22,8 @@ from harness.local_worker import DockerLocalWorker
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_SERVICE_TEST_DATABASE_URL")
 IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(
-    not DATABASE_URL or not IMAGE_ID,
-    reason="Native conformance requires an explicitly isolated Postgres test DB and Docker image ID",
+    not IMAGE_ID,
+    reason="Native conformance requires a Docker test image ID",
 )
 
 
@@ -33,6 +33,7 @@ async def native(tmp_path: Path, monkeypatch, request):
     isolation = request.param
     if isolation == "native" and os.environ.get("HARNESS_NATIVE_WORKER_TESTS") != "1":
         pytest.skip("Native systemd conformance requires explicit opt-in")
+    assert DATABASE_URL is not None, "Dedicated test database connection is required"
     monkeypatch.setenv("AHS_CONFORMANCE_TOKEN", "native-conformance-only")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=6, command_timeout=10)
     database = await pool.fetchval("SELECT current_database()")

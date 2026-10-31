@@ -23,7 +23,7 @@ from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
 from .artifact_blob_store import ArtifactStorageError
-from .execution_agent import AgentExecutor
+from .execution_agent import AgentExecutor, RuntimeEntry
 from .agent_interactions import AgentInteraction
 from .execution_contract import ExecutionRequest, ResumeRequest, RuntimeAuthenticationResolution
 from .execution_resume import resume_request_digest, unsafe
@@ -103,7 +103,7 @@ class ExecutionService:
                 )
             ) for policy in config.callers.values()
         )
-        self.manifest = capability_manifest(legacy_profiles=host_access)
+        self.manifest = capability_manifest(legacy_profiles=host_access, limits_contract=True)
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
@@ -281,6 +281,7 @@ class ExecutionService:
             for attempt in await self.store.active():
                 # 新しい operation の受付を先に閉じ、照合中に古い世代が起動しないようにする。
                 await self.store.cancel(attempt["principal"], attempt["id"], "coordinator_restarted")
+                await self.store.limits.mark_unknown(attempt["id"])
                 stop = await self._stop_attempt(attempt)
                 await self.store.finish(
                     attempt["id"], "worker_lost", "coordinator_restarted", stop, None, {},
@@ -608,6 +609,8 @@ class ExecutionService:
         support = self.resume_support(provider)
         runtime = self.agent_executor.runtime_for(provider)
         available = getattr(runtime, 'can_resume_session', None)
+        if request.required_resume_mode == "native" and available is None:
+            raise unsafe("adapter_unsupported")
         if previous.get('provider_session_ref') and available is not None:
             from .native_sessions import session_scope
             if not await available(session_scope(principal, previous['workspace_id'], provider), previous['provider_session_ref']):
@@ -690,6 +693,12 @@ class ExecutionService:
             await self.store.confirm_stop(attempt_id)
         return await self.describe(principal, attempt_id)
 
+    async def describe_limits(self, principal: str, attempt_id: str) -> dict:
+        """所有者の Attempt から追加観測だけを返す。存在しない場合は 404。"""
+        from .execution_limits import live_attempt_limits
+        observation = await live_attempt_limits(self.store, getattr(self, "agent_executor", None), principal, attempt_id)
+        return observation.model_dump(mode="json")
+
     async def describe(self, principal: str, attempt_id: str) -> dict:
         """内部の host path/env を wire に出さず、結果と安全状態を返す。"""
         row = await self.store.attempt(principal, attempt_id)
@@ -723,12 +732,22 @@ class ExecutionService:
         attempt_id, snapshot = attempt["id"], attempt["snapshot"]
         warning = None
         launched = False
+        agent_launch_outcome = None
+        runtime_entry = RuntimeEntry()
         observed_stop = None
         interaction: AgentInteraction | None = None
         terminal = ("failed", "worker_failure", "unconfirmed", b"", {})
         artifacts = {}
         try:
-            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            if (snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
+                from .execution_limits import AgentResourceUsage
+                await self.store.finish(attempt_id, "failed", "grant_expired_before_start", "confirmed", None, {},
+                    limits_result=(AgentResourceUsage(output_bytes=0, turns=0), None))
+                return
+            if snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
+                from .agent_deadlines import validate_agent_start
+                validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
             remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
                 await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
@@ -756,7 +775,8 @@ class ExecutionService:
                 interaction = AgentInteraction(attempt)
                 launched = True
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker,
-                                                           interaction=interaction)
+                                                           interaction=interaction, runtime_entry=runtime_entry)
+                agent_launch_outcome = result.launch_outcome
                 operations = await self.store.operations(attempt_id)
                 stop = result.stop_confirmation
                 if any(operation["state"] != "confirmed" for operation in operations if operation["kind"] not in {"local_execution", "client_tool", "mcp_tool"}):
@@ -767,15 +787,23 @@ class ExecutionService:
                 status, reason = result.status, result.reason
                 if status == "succeeded" and stop == "confirmed" and not contract_valid:
                     status, reason = "failed", "output_contract_error"
+                limits_result = {}
+                if snapshot.get("limits_mode") == "agent_work_v1":
+                    from .execution_limits import AgentResourceUsage
+                    limits_result = {"limits_result": (AgentResourceUsage(output_bytes=result.output_bytes,
+                        turns=result.turns), result.provider_limit)}
                 finished = await self.store.finish(
                     attempt_id, status, reason, stop, None, artifacts,
                     result.usage, manifest,
                     required_action=result.required_action,
                     provider_session_ref=(
                         self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_session_ref(result.provider_session_id)
-                        if isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
+                        if snapshot.get('backend') != 'legacy'
+                        and isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
                         and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
+                    launch_outcome=agent_launch_outcome,
+                    **limits_result,
                 )
                 if finished is not None:
                     status, reason, stop = finished
@@ -808,13 +836,23 @@ class ExecutionService:
             terminal = ("cancelled", "execution_cancelled", "unconfirmed", b"", {})
             raise
         except Exception as exc:
+            from .agent_deadlines import AgentStartRejected
             # Artifact 保存後処理の障害で、既に得た停止証拠を GC 済み unit の再照会で失わない。
-            stop = ("confirmed" if observed_stop == "confirmed" or not launched
+            stop = ("confirmed" if observed_stop == "confirmed" or not launched or isinstance(exc, AgentStartRejected)
                     else await self._stop_attempt(attempt))
             reason = (exc.code if isinstance(exc, ExecutionError) else
                       "artifact_storage_error" if isinstance(exc, ArtifactStorageError) else "worker_failure")
             status = "failed"
-            finished = await self.store.finish(attempt_id, status, reason, stop, None, {})
+            limits_result = {}
+            if isinstance(exc, AgentStartRejected):
+                from .execution_limits import AgentResourceUsage
+                limits_result = {"limits_result": (AgentResourceUsage(output_bytes=0, turns=0), None)}
+            if isinstance(exc, AgentStartRejected) or not launched or (snapshot["kind"] == "agent" and not runtime_entry.entered):
+                agent_launch_outcome = 'not_started'
+            elif snapshot["kind"] == "agent" and agent_launch_outcome is None:
+                agent_launch_outcome = 'unknown'
+            finished = await self.store.finish(attempt_id, status, reason, stop, None, {},
+                                               launch_outcome=agent_launch_outcome, **limits_result)
             # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
             if finished is not None:
                 status, reason, stop = finished

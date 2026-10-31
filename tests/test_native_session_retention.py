@@ -173,6 +173,11 @@ async def test_claude_connects_existing_sdk_resume_and_scoped_store(tmp_path, mo
     assert options.resume == session_id and isinstance(options.session_store, ScopedSessionStore)
     assert options.env['AHS_NATIVE_CLAUDE_SESSION_ENABLED'] == '1'
     assert result.provider_session_id == session_id
+    _Client.messages = [ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=True,
+        num_turns=0, session_id=session_id, api_error_status=429, terminal_reason='api_error')]
+    limited = await worker.execute(_job(tmp_path, session_scope=scope, limits_mode='agent_work_v1'),
+                                   asyncio.Event(), _successful_tool, on_process_started=AsyncMock())
+    assert limited.provider_limit.resume == 'native' and limited.provider_session_id == session_id
 
 
 async def test_claude_mirror_failure_does_not_publish_a_prefix_as_resumable(tmp_path, monkeypatch):
@@ -197,3 +202,9 @@ async def test_claude_mirror_failure_does_not_publish_a_prefix_as_resumable(tmp_
                                   on_process_started=AsyncMock())
     assert result.provider_session_id is None
     assert result.status == 'succeeded'
+    Client.messages = [ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=True,
+        num_turns=0, session_id=session_id, api_error_status=429, terminal_reason='api_error')]
+    limited = await worker.execute(_job(tmp_path, session_scope=scope, limits_mode='agent_work_v1'),
+                                   asyncio.Event(), _successful_tool, on_process_started=AsyncMock())
+    assert limited.provider_limit.resume == 'unavailable'
+    assert limited.provider_limit.unavailable_reason == 'not_retained' and limited.provider_session_id is None

@@ -84,6 +84,7 @@ class ExecutionBase(ContractModel):
     budgets_ref: Ref
     requirements: ExecutionRequirements = Field(default_factory=ExecutionRequirements)
     preferences: ExecutionPreferences = Field(default_factory=ExecutionPreferences)
+    limits_mode: Literal["agent_work_v1"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AgentExecution(ExecutionBase):
@@ -175,6 +176,7 @@ class ResumeRequest(ContractModel):
     schema_version: Literal["1"]
     execution: ExecutionRequest
     predecessor_snapshot_digest: SnapshotDigest
+    required_resume_mode: Literal["native"] | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_ref: Ref | None = None
     checkpoint_digest: SnapshotDigest | None = None
 

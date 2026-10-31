@@ -199,13 +199,14 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
     ]
     started: list[int] = []
     activity = []
+    stopped = []
 
     async def on_started(pid: int) -> None:
         started.append(pid)
 
     with patch("harness.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
-            _job(tmp_path, activity_event=activity.append), asyncio.Event(), _successful_tool,
+            _job(tmp_path, activity_event=activity.append, on_runtime_stopped=lambda: stopped.append(True)), asyncio.Event(), _successful_tool,
             on_process_started=on_started,
         )
 
@@ -219,6 +220,7 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
     }
     assert result.stop_confirmation == "confirmed"
     assert started == [1234]
+    assert stopped == [True]
     assert [(event.kind, event.summary) for event in activity] == [("text", "hello")]
     options = _Client.instances[0].options
     assert options.model == "claude-test"
@@ -682,3 +684,46 @@ async def test_custom_route_failure_has_no_alternate_credential_or_model(tmp_pat
     assert environment["ANTHROPIC_BASE_URL"] == job.base_url
     assert environment["ANTHROPIC_AUTH_TOKEN"] == "synthetic-route-token"
     assert "ANTHROPIC_API_KEY" not in environment and "CLAUDE_CODE_OAUTH_TOKEN" not in environment
+
+@pytest.mark.asyncio
+async def test_claude_rejected_limit_and_legacy_request(tmp_path):
+    _Client.messages = [RateLimitEvent(RateLimitInfo('rejected', rate_limit_type='five_hour', resets_at=1767229200), 'event', 'session')]
+    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+        result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+        legacy = await NativeClaudeWorker().execute(_job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+    assert result.reason == 'provider_usage_limit' and result.turns == 0
+    assert result.provider_limit.limit_window == 'five_hour'
+    assert result.provider_limit.reset_at.isoformat() == '2026-01-01T01:00:00+00:00'
+    assert legacy.reason == 'sdk_error' and legacy.provider_limit is None
+    for status in (429, 401, 403, 500, True, '429'):
+        message = _result_message(error=True)
+        message.api_error_status = status
+        message.terminal_reason = 'api_error'
+        _Client.messages = [message]
+        with patch('harness.native_claude.ClaudeSDKClient', _Client):
+            current = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+            old = await NativeClaudeWorker().execute(_job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+        assert old.reason == 'provider_error'
+        assert current.reason == ('provider_usage_limit' if status == 429 and type(status) is int else 'provider_error')
+        if status == 429 and type(status) is int:
+            assert current.provider_limit.limit_window == 'rate' and current.provider_limit.reset_at is None
+            assert current.provider_limit.resume == 'unavailable' and current.provider_limit.unavailable_reason == 'not_retained'
+
+
+
+@pytest.mark.asyncio
+async def test_claude_turn_limit_is_not_provider_error(tmp_path):
+    message = _result_message(error=True)
+    message.subtype = 'error_max_turns'
+    _Client.messages = [message]
+    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+        result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+    assert result.reason == 'turn_limit_exceeded' and result.provider_limit is None and result.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_claude_output_limit_is_not_quota(tmp_path):
+    _Client.messages = [AssistantMessage([TextBlock('abcdef')], 'fixture')]
+    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+        result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1', output_limit_bytes=3), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
+    assert result.reason == 'output_limit_exceeded' and result.provider_limit is None and result.output_bytes == 6

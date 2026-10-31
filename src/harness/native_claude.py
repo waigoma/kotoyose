@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Literal, TypedDict, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -45,6 +46,9 @@ from .execution_images import (
 from .client_tool_bridge import ClientToolCallOutcome
 from .native_compression import NativeCompressionObserver
 from .execution_contract import ResumeMode
+from .execution_limits import ProviderUsageLimit
+from .agent_deadlines import AgentStartRejected
+from .provider_usage_limits import normalize_provider_usage_limit
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
 from .runtime.claude import _summarize, _truncate
@@ -139,11 +143,21 @@ class NativeAgentJob:
     soft_deadline_monotonic: float | None = None
     codex_egress_limits: CodexEgressLimits | None = None
     session_scope: str | None = None
+    limits_mode: Literal["agent_work_v1"] | None = None
+    validate_start: Callable[[], Awaitable[None]] | None = None
+    work_remaining: Callable[[], float] | None = None
+    on_runtime_stopped: Callable[[], None] | None = None
+    # Codex の通常 tool は、停止確認を journal 保存より前に通知する。
+    tool_stop_idle: asyncio.Event | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class NativeAgentResult:
-    """例外詳細と secret を越境させない安定した結果 envelope。"""
+    """起動と停止の証拠を別々に保持し、例外詳細や secret を返さない。
+
+    launch_outcome の not_started は起動を試みていない証拠、started は
+    process を取得した証拠、unknown は起動結果を証明できない状態を表す。
+    """
 
     status: Literal["succeeded", "failed", "cancelled", "timeout", "worker_lost", "approval_required"]
     reason: str
@@ -153,6 +167,10 @@ class NativeAgentResult:
     required_action: dict[str, str] | None = None
     provider_session_id: str | None = None
     codex_egress_metrics: dict[str, int] | None = None
+    provider_limit: ProviderUsageLimit | None = None
+    output_bytes: int | None = None
+    turns: int | None = None
+    launch_outcome: Literal["not_started", "started", "unknown"] = "unknown"
 
 
 @dataclass(slots=True)
@@ -162,9 +180,11 @@ class _Invocation:
     output_limit: int
     lock: asyncio.Lock
     idle: asyncio.Event
+    work_remaining: Callable[[], float] | None = None
     callbacks: int = 0
     terminal: bool = False
     tool_overflow: bool = False
+    tool_output_bytes: int = 0
     interruption: Literal["cancelled", "timeout", "approval_required"] | None = None
     interruption_reason: str | None = None
     required_action: dict[str, str] | None = None
@@ -222,17 +242,22 @@ class NativeClaudeWorker:
             output_limit=job.output_limit_bytes,
             lock=asyncio.Lock(),
             idle=asyncio.Event(),
+            work_remaining=job.work_remaining,
         )
         invocation.owner = asyncio.current_task()
         invocation.idle.set()
         client: ClaudeSDKClient | None = None
         process: Any = None
+        launch_attempted = False
+        late_start_rejection = False
         content = bytearray()
         usage = _unknown_usage()
         session_id = None
         store_view = None
         observation_session_id = None
         turn = 1
+        provider_limit = None
+        output_bytes = 0
         tool_names: dict[str, str] = {}
         compression = NativeCompressionObserver(job.compression_event)
         reason = "sdk_error"
@@ -259,7 +284,10 @@ class NativeClaudeWorker:
                         session_store=store_view,
                         env={**options.env, 'CLAUDE_CONFIG_DIR': str(config_dir),
                              'AHS_NATIVE_CLAUDE_SESSION_ENABLED': '1'})
+                if job.validate_start is not None:
+                    await job.validate_start()
                 client = ClaudeSDKClient(options=options)
+                launch_attempted = True
                 await client.connect()
                 process = _capture_process(client)
                 pid = getattr(process, "pid", None)
@@ -276,6 +304,8 @@ class NativeClaudeWorker:
                 try:
                     await on_process_started(pid)
                 except asyncio.CancelledError:
+                    raise
+                except AgentStartRejected:
                     raise
                 except Exception:
                     invocation.terminal = True
@@ -299,21 +329,33 @@ class NativeClaudeWorker:
                             if observation.kind == "session_store_warning":
                                 log.warning("claude.session_store_mirror_error")
                             _emit_progress(job, observation)
+                            if job.limits_mode and observation.kind == "rate_limit":
+                                limit = normalize_provider_usage_limit("claude", observation.payload, datetime.now(timezone.utc))
+                                if limit is not None:
+                                    provider_limit = limit
+                                    status, reason = "failed", "provider_usage_limit"
                             if job.activity_event is not None:
                                 try:
                                     job.activity_event(observation)
                                 except Exception as exc:
                                     log.warning("native.activity_callback_failed", error_type=type(exc).__name__)
+                            if provider_limit is not None:
+                                break
                         continue
                     if isinstance(message, SystemMessage) and message.subtype == 'compact_boundary':
                         await compression.boundary(message.data)
                     elif isinstance(message, AssistantMessage):
+                        if job.limits_mode and getattr(message, "error", None) == "rate_limit":
+                            provider_limit = normalize_provider_usage_limit("claude", {"subtype": "error_rate_limit"}, datetime.now(timezone.utc))
+                            status, reason = "failed", "provider_usage_limit"
+                            continue
                         if message.session_id:
                             observation_session_id = message.session_id
                         _emit_progress(job, RuntimeEvent(
                             kind="turn", summary=f"Assistant turn {turn}", payload={"turn": turn},
                         ))
-                        turn += 1
+                        if not getattr(message, "error", None):
+                            turn += 1
                         for block in message.content:
                             if isinstance(block, TextBlock):
                                 redacted = _redact_text(block.text, job)
@@ -324,6 +366,7 @@ class NativeClaudeWorker:
                                 if job.activity_event is not None:
                                     job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
                                 encoded = redacted.encode("utf-8")
+                                output_bytes += len(encoded)
                                 content.extend(encoded)
                                 if len(content) > job.output_limit_bytes:
                                     content = content[: job.output_limit_bytes]
@@ -359,20 +402,27 @@ class NativeClaudeWorker:
                         if isinstance(observed_id, str) and observed_id:
                             session_id = observed_id
                         usage = _extract_usage(message)
-                        if message.is_error:
-                            reason = "provider_error"
+                        if provider_limit is not None:
+                            reason, status = "provider_usage_limit", "failed"
+                        elif message.is_error:
+                            subtype = getattr(message, "subtype", None)
+                            provider_limit = (normalize_provider_usage_limit("claude", {"subtype": subtype, "http_status": getattr(message, "api_error_status", None)}, datetime.now(timezone.utc))
+                                              if job.limits_mode else None)
+                            reason = ("provider_usage_limit" if provider_limit else
+                                      "turn_limit_exceeded" if job.limits_mode and subtype == "error_max_turns" else "provider_error")
                             status = "failed"
                             # 失敗の種別 (max turns / execution error) は provider の result にしか無い。
                             log.warning(
                                 "native.provider_error",
                                 subtype=getattr(message, "subtype", None),
                                 num_turns=getattr(message, "num_turns", None),
-                                errors=getattr(message, "errors", None),
                             )
                         else:
                             reason = "completed"
                             status = "succeeded"
-                await compression.sample(client, invocation.deadline)
+                compression_deadline = (asyncio.get_running_loop().time() + invocation.work_remaining()
+                                        if invocation.work_remaining is not None else invocation.deadline)
+                await compression.sample(client, compression_deadline)
                 if invocation.tool_overflow:
                     reason = "tool_output_limit_exceeded"
                     status = "failed"
@@ -383,6 +433,14 @@ class NativeClaudeWorker:
                         status = "failed"
                     else:
                         content = bytearray(extracted)
+        except AgentStartRejected:
+            if not launch_attempted:
+                raise
+            # 型付き拒否は未起動の証拠なので、起動試行後には伝播させない。
+            late_start_rejection = True
+            invocation.terminal = True
+            invocation.required_action = None
+            status, reason = "failed", "sdk_error"
         except _OutputLimit:
             invocation.terminal = True
         except _ProcessIdentityError:
@@ -404,16 +462,30 @@ class NativeClaudeWorker:
                 confirmed = await self._shutdown(client, process, invocation, job.grace_seconds)
             else:
                 confirmed = False
+            if confirmed and job.on_runtime_stopped is not None:
+                try:
+                    job.on_runtime_stopped()
+                except AgentStartRejected:
+                    # 停止通知も起動試行後なので、未起動の証拠として返さない。
+                    late_start_rejection = True
+                    invocation.required_action = None
+                    status, reason = "failed", "sdk_error"
             if empty_dir is not None:
                 shutil.rmtree(empty_dir, ignore_errors=True)
-        if invocation.required_action is not None and not cancel.is_set():
+        if invocation.required_action is not None and not cancel.is_set() and not late_start_rejection:
             status, reason = "approval_required", "approval_required"
         if cancel.is_set() and status == "succeeded":
             status, reason = "cancelled", "cancelled"
         if status == "succeeded" and not confirmed:
             status, reason = "worker_lost", "worker_lost"
+        observed_session_id = session_id or observation_session_id
+        retained = (await store_view.retained_ref(observed_session_id) if store_view is not None else None)
         if self.session_store is not None:
-            session_id = await store_view.retained_ref(session_id or observation_session_id) if store_view is not None else None
+            session_id = retained
+        if provider_limit is not None:
+            native = bool(retained and "native" in self.resume_support().modes)
+            provider_limit = provider_limit.model_copy(update={"resume": "native" if native else "unavailable",
+                "unavailable_reason": None if native else ("not_retained" if observed_session_id else "no_session")})
         return NativeAgentResult(
             status,
             reason,
@@ -422,6 +494,9 @@ class NativeClaudeWorker:
             usage,
             invocation.required_action,
             session_id,
+            provider_limit=provider_limit, output_bytes=output_bytes + invocation.tool_output_bytes, turns=turn - 1,
+            launch_outcome=("unknown" if late_start_rejection else
+                            "started" if process is not None else "unknown" if launch_attempted else "not_started"),
         )
 
     async def _watchdog(self, invocation: _Invocation, owner: asyncio.Task[Any] | None) -> None:
@@ -434,17 +509,20 @@ class NativeClaudeWorker:
                     invocation.interruption = "cancelled"
                     owner.cancel()
                     return
-                remaining = invocation.deadline - asyncio.get_running_loop().time()
+                remaining = (invocation.work_remaining() if invocation.work_remaining is not None
+                             else invocation.deadline - asyncio.get_running_loop().time())
                 if remaining <= 0:
                     invocation.interruption = "timeout"
                     owner.cancel()
                     return
                 try:
-                    await asyncio.wait_for(invocation.cancel.wait(), timeout=remaining)
+                    await asyncio.wait_for(invocation.cancel.wait(), timeout=min(remaining, 0.25) if invocation.work_remaining else remaining)
                 except TimeoutError:
-                    invocation.interruption = "timeout"
-                    owner.cancel()
-                    return
+                    if invocation.work_remaining is None:
+                        invocation.interruption = "timeout"
+                        owner.cancel()
+                        return
+                    continue
                 if invocation.cancel.is_set():
                     invocation.interruption = "cancelled"
                     owner.cancel()
@@ -612,6 +690,7 @@ class NativeClaudeWorker:
                 output = bytes(getattr(result, "stdout", b"")) + bytes(
                     getattr(result, "stderr", b"")
                 )
+                invocation.tool_output_bytes = getattr(invocation, "tool_output_bytes", 0) + len(output)
                 if len(output) > invocation.output_limit:
                     invocation.tool_overflow = True
                     return _tool_error("tool_output_limit_exceeded")
@@ -853,7 +932,9 @@ def _valid_cwd(value: Any) -> bool:
 
 
 def _expired(invocation: _Invocation) -> bool:
-    return asyncio.get_running_loop().time() >= invocation.deadline
+    remaining = getattr(invocation, "work_remaining", None)
+    return (remaining() <= 0 if remaining is not None
+            else asyncio.get_running_loop().time() >= invocation.deadline)
 
 
 def _capture_process(client: Any) -> Any:
@@ -991,4 +1072,5 @@ def _result(
     usage: NativeUsage | None = None,
     required_action: dict[str, str] | None = None,
 ) -> NativeAgentResult:
-    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage(), required_action)
+    return NativeAgentResult(status, reason, content, confirmation, usage or _unknown_usage(), required_action,
+                             launch_outcome="not_started")

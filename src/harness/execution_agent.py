@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import contextlib
 import hashlib
@@ -12,6 +12,8 @@ from pathlib import Path
 
 import structlog
 
+from .agent_work_clock import WorkClockTracker
+from .agent_deadlines import AgentStartRejected, validate_agent_start
 from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_image_artifact
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
                                   codex_authentication_binding, codex_profile_authentication)
@@ -36,6 +38,13 @@ from .native_sessions import session_scope, retention_binding
 
 log = structlog.get_logger()
 _PROGRESS_EVENT_LIMIT = 5_000
+
+
+@dataclass
+class RuntimeEntry:
+    """Runtime 結果がない場合の起動証拠として、委譲開始を記録する。"""
+
+    entered: bool = False
 
 
 class _ProgressWriter:
@@ -92,6 +101,7 @@ class AgentExecutor:
     def __init__(self, config: NativeExecutionConfig, store: ExecutionStore, worker: CommandWorker):
         self.config = config
         self.store = store
+        self.work_clocks = {}
         self.worker = worker
         from .session_store import PostgresSessionStore
         self.session_store = PostgresSessionStore(store.pool, max_session_bytes=32*1024*1024) if config.native_claude_session_store == 'postgres' else None
@@ -110,7 +120,39 @@ class AgentExecutor:
         return getattr(self, {'claude': 'runtime', 'codex': 'codex_runtime'}[provider])
 
     async def execute(self, attempt: dict, cancel: asyncio.Event, *, worker: CommandWorker | None = None,
-                      interaction: AgentInteraction | None = None):
+                      interaction: AgentInteraction | None = None, runtime_entry: RuntimeEntry | None = None):
+        """実行時計を runtime の寿命に結び付け、委譲境界を runtime_entry に記録する。"""
+        snapshot = attempt["snapshot"]
+        runtime_entry = runtime_entry if runtime_entry is not None else RuntimeEntry()
+        tracker = (WorkClockTracker(self.store.limits, attempt["principal"], attempt["id"])
+                   if snapshot.get("limits_mode") == "agent_work_v1" else None)
+        if tracker is not None:
+            if snapshot.get("provider") == "codex":
+                tracker.tool_stop_idle = asyncio.Event()
+                tracker.tool_stop_idle.set()
+            self.work_clocks[attempt["id"]] = tracker
+        result = None
+        prestart_rejected = False
+        try:
+            result = await self._execute(attempt, cancel, worker=worker, interaction=interaction, tracker=tracker,
+                                         runtime_entry=runtime_entry)
+            return result
+        except AgentStartRejected:
+            prestart_rejected = True
+            raise
+        finally:
+            if tracker is not None:
+                try:
+                    await tracker.finish(confirmed=(result is not None and result.stop_confirmation == "confirmed"
+                        and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())),
+                        launch_outcome=(result.launch_outcome if result is not None else
+                                        "not_started" if prestart_rejected or not runtime_entry.entered else "unknown"))
+                except Exception as exc:
+                    log.warning("native.work_clock_save_failed", error_type=type(exc).__name__)
+                finally:
+                    self.work_clocks.pop(attempt["id"], None)
+
+    async def _execute(self, attempt, cancel, *, worker, interaction, tracker, runtime_entry):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
         if ('provider_session_storage' in snapshot
@@ -124,7 +166,8 @@ class AgentExecutor:
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc
         if snapshot.get("backend") == "legacy":
-            return await self._execute_legacy(attempt, cancel, interaction=interaction)
+            return await self._execute_legacy(attempt, cancel, interaction=interaction, tracker=tracker,
+                                              runtime_entry=runtime_entry)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
                        if "codex_preferences" in snapshot else None)
         runtime = self.runtime_for(snapshot.get('provider', 'claude'))
@@ -220,6 +263,8 @@ class AgentExecutor:
         if not credential and credential_mode != "chatgpt_subscription":
             raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
         timeout, budget = snapshot["timeout"], snapshot["budget"]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         remaining = self._remaining(snapshot)
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
@@ -229,15 +274,33 @@ class AgentExecutor:
             hard_seconds = min(hard_seconds, preferences.timeout_seconds)
         deadline_monotonic = started + min(remaining, hard_seconds)
         soft_deadline_monotonic = None
-        if snapshot.get("codex_execution_mode") == HOST_MODE:
+        if tracker is not None:
+            deadline_monotonic = started + remaining
+        elif snapshot.get("codex_execution_mode") == HOST_MODE:
             from .agent_deadlines import coding_deadlines
             deadline_monotonic, soft_deadline_monotonic = coding_deadlines(started, remaining, timeout, hard_seconds)
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
 
         def remaining_seconds():
+            if tracker is not None:
+                sample = tracker.clock.sample()
+                return min(self._remaining(snapshot), hard_seconds - sample.active_ms / 1000)
             return min(self._remaining(snapshot), deadline_monotonic - asyncio.get_running_loop().time())
 
+        async def validate_start():
+            if snapshot.get("required_resume_mode") == "native":
+                available = getattr(runtime, "can_resume_session", None)
+                if available is None or not await available(
+                    session_scope(attempt["principal"], attempt["workspace_id"], snapshot.get("provider", "claude")),
+                    snapshot["resume_manifest"]["provider_session_ref"],
+                ):
+                    raise AgentStartRejected("resume_unsafe", "Native session is no longer retained", 409,
+                                         reason_code="adapter_unsupported")
+            await self._validate_start(attempt, cancel)
+
         async def on_process_started(pid: int, *, scope_identity: dict | None = None) -> None:
+            if tracker is not None:
+                await tracker.start()
             identity = asdict(capture_process_identity(pid))
             if snapshot.get("codex_execution_mode") == HOST_MODE:
                 if scope_identity is None:
@@ -281,38 +344,51 @@ class AgentExecutor:
                 raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
                                      reason_code="authentication_binding_mismatch")
 
+        tool_stop_idle = tracker.tool_stop_idle if tracker is not None else None
+
         async def execute_tool(argv: tuple[str, ...], cwd: str) -> WorkerResult:
-            if cancel.is_set():
-                raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
-            remaining = remaining_seconds()
-            if remaining <= 0:
-                raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
-            tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
-            job = CommandJob(
-                attempt_id=tool_operation, generation=attempt["generation"], workspace=Path(snapshot["workspace_path"]),
-                argv=argv, cwd=cwd, env={}, timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
-                output_limit_bytes=budget["output_limit_bytes"], memory_bytes=budget["memory_bytes"],
-                pids_limit=budget["pids_limit"], cpus=budget["cpus"],
-            )
+            worker_started = False
             try:
-                result = await command_worker.execute(job, cancel)
-            except BaseException as exc:
-                # ID の一致だけで別呼出しの証拠を流用しない。worker が返した
-                # 同じ job の一次停止確認は、削除後の再 stop で失わない。
-                if isinstance(exc, CommandCancelledError) and exc.job is job and exc.stop_confirmation == "confirmed":
-                    stop = "confirmed"
-                else:
-                    stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
-                await self.store.resolve_operation(tool_operation, stop)
-                raise
-            await self.store.resolve_operation(tool_operation, result.stop_confirmation)
-            if result.stop_confirmation != "confirmed":
-                cancel.set()
-            await self.store.append_event(attempt["id"], "operation_completed", {
-                "operation_id": tool_operation, "status": result.status,
-                "stop_confirmation": result.stop_confirmation, "exit_code": result.exit_code,
-            })
-            return result
+                if cancel.is_set():
+                    raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
+                remaining = remaining_seconds()
+                if remaining <= 0:
+                    raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
+                tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
+                job = CommandJob(
+                    attempt_id=tool_operation, generation=attempt["generation"], workspace=Path(snapshot["workspace_path"]),
+                    argv=argv, cwd=cwd, env={}, timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
+                    output_limit_bytes=budget["output_limit_bytes"], memory_bytes=budget["memory_bytes"],
+                    pids_limit=budget["pids_limit"], cpus=budget["cpus"],
+                )
+                try:
+                    worker_started = True
+                    result = await command_worker.execute(job, cancel)
+                except BaseException as exc:
+                    # ID の一致だけで別呼出しの証拠を流用しない。worker が返した
+                    # 同じ job の一次停止確認は、削除後の再 stop で失わない。
+                    if isinstance(exc, CommandCancelledError) and exc.job is job and exc.stop_confirmation == "confirmed":
+                        stop = "confirmed"
+                    else:
+                        stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
+                    if stop == "confirmed" and tool_stop_idle is not None:
+                        tool_stop_idle.set()
+                    await self.store.resolve_operation(tool_operation, stop)
+                    raise
+                if result.stop_confirmation == "confirmed" and tool_stop_idle is not None:
+                    tool_stop_idle.set()
+                await self.store.resolve_operation(tool_operation, result.stop_confirmation)
+                if result.stop_confirmation != "confirmed":
+                    cancel.set()
+                await self.store.append_event(attempt["id"], "operation_completed", {
+                    "operation_id": tool_operation, "status": result.status,
+                    "stop_confirmation": result.stop_confirmation, "exit_code": result.exit_code,
+                })
+                return result
+
+            finally:
+                if not worker_started and tool_stop_idle is not None:
+                    tool_stop_idle.set()
 
         definition = snapshot["definition"]
         instructions, prompt, images = await self._render_inputs(attempt)
@@ -320,7 +396,7 @@ class AgentExecutor:
             if any(item['tool_ref'] == tool_ref for item in snapshot.get('mcp_tools', [])):
                 return await self.mcp_broker.call(attempt['principal'], attempt['id'], tool_ref, dict(arguments), cancel)
             return await self.store.client_tools.call(attempt['principal'], attempt['id'], tool_ref, arguments,
-                                                     datetime.fromisoformat(snapshot['deadline']), cancel)
+                                                     datetime.fromisoformat(snapshot['deadline']), cancel, approval_clock=tracker.clock if tracker else None)
 
         async def compression_event(kind: str, payload: dict) -> None:
             await self.store.append_event(attempt['id'], kind, payload)
@@ -331,18 +407,25 @@ class AgentExecutor:
              'max_payload_bytes': item['tool']['ceiling']['max_argument_bytes'],
              'timeout_seconds': item['tool']['ceiling']['timeout_seconds']} for item in snapshot.get('mcp_tools', [])
         ]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         remaining = remaining_seconds()
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
         progress = _ProgressWriter(self.store, attempt["id"])
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
+            limits_mode=snapshot.get("limits_mode"),
+            validate_start=validate_start if tracker is not None or snapshot.get("required_resume_mode") == "native" else None,
+            work_remaining=remaining_seconds if tracker is not None else None,
+            on_runtime_stopped=tracker.clock.stop if tracker else None,
+            tool_stop_idle=tool_stop_idle,
             credential_name=credential_name, credential_value=credential,
             base_url=snapshot.get("base_url"),
             instructions=instructions,
             prompt=prompt,
             output_contract=definition["output_contract"], max_turns=definition["max_turns"],
-            timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
+            timeout_seconds=hard_seconds if tracker is not None else remaining, grace_seconds=timeout["grace_seconds"],
             deadline_monotonic=deadline_monotonic,
             output_limit_bytes=budget["output_limit_bytes"], tool_refs=tuple(snapshot["tool_refs"]),
             codex_egress_limits=egress_limits,
@@ -378,7 +461,12 @@ class AgentExecutor:
                            if 'provider_session_storage' in snapshot else None),
         )
         try:
+            runtime_entry.entered = True
             result = await runtime.execute(job, cancel, execute_tool, on_process_started=on_process_started)
+        except AgentStartRejected:
+            if tracker is None or tracker.clock.sample().started_at is None:
+                await self.store.resolve_operation(operation_id, "confirmed")
+            raise
         finally:
             await progress.finish()
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
@@ -387,7 +475,7 @@ class AgentExecutor:
         return result
 
     async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event, *,
-                              interaction: AgentInteraction | None = None):
+                              interaction: AgentInteraction | None = None, tracker=None, runtime_entry: RuntimeEntry):
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
         profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
@@ -403,9 +491,19 @@ class AgentExecutor:
             raise ExecutionError("request_conflict", "Legacy runtime configuration changed after admission", 409)
         instructions, prompt, _ = await self._render_inputs(attempt)
         timeout, budget = snapshot["timeout"], snapshot["budget"]
+        if tracker is not None:
+            validate_agent_start(snapshot, datetime.now(timezone.utc))
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
 
+        async def validate_start():
+            await self._validate_start(attempt, cancel)
+
+        def remaining_seconds():
+            return min(self._remaining(snapshot), timeout["hard_seconds"] - tracker.clock.sample().active_ms / 1000)
+
         async def on_process_started(pid):
+            if tracker is not None:
+                await tracker.start()
             await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             current_attempt = await self.store.attempt(attempt["principal"], attempt["id"])
@@ -417,14 +515,20 @@ class AgentExecutor:
                 interaction.legacy_progress(kind, payload)
             await self.store.append_event(attempt["id"], kind, payload)
 
-        result = await self.legacy_runtime.execute(LegacyAgentJob(
+        job = LegacyAgentJob(
             workspace=Path(snapshot["workspace_path"]), config=config.model_dump(mode="json"),
             legacy_model=snapshot["legacy_model"], instructions=instructions, prompt=prompt,
             output_contract=snapshot["definition"]["output_contract"], max_turns=snapshot["definition"]["max_turns"],
-            timeout_seconds=max(0, min(self._remaining(snapshot), timeout["hard_seconds"])),
+            timeout_seconds=(timeout["hard_seconds"] if tracker is not None
+                             else max(0, min(self._remaining(snapshot), timeout["hard_seconds"]))),
             grace_seconds=timeout["grace_seconds"], output_limit_bytes=budget["output_limit_bytes"],
             memory_bytes=budget["memory_bytes"], pids_limit=budget["pids_limit"], cpus=budget["cpus"],
-        ), cancel, on_process_started=on_process_started, on_event=on_event)
+            validate_start=validate_start if tracker is not None else None,
+            work_remaining=remaining_seconds if tracker is not None else None,
+        )
+        runtime_entry.entered = True
+        result = await self.legacy_runtime.execute(job, cancel, on_process_started=on_process_started, on_event=on_event,
+            on_runtime_stopped=tracker.clock.stop if tracker else None)
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result
 
@@ -487,3 +591,16 @@ class AgentExecutor:
 
     def _remaining(self, snapshot: dict) -> float:
         return (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
+
+    async def _validate_start(self, attempt: dict, cancel: asyncio.Event) -> None:
+        snapshot = attempt["snapshot"]
+        current = await self.store.attempt(attempt["principal"], attempt["id"])
+        if current["status"] != "running" or cancel.is_set():
+            raise AgentStartRejected("permission_denied", "Attempt was fenced before start", 403)
+        try:
+            grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+        except ExecutionError as exc:
+            raise AgentStartRejected(exc.code, str(exc), exc.status) from exc
+        validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
+        if cancel.is_set():
+            raise AgentStartRejected("permission_denied", "Attempt was fenced before start", 403)

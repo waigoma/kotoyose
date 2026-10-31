@@ -168,6 +168,7 @@ class ExecutionAdmission:
             "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
             "workspace_path": str(path), "workspace_device": info.st_dev, "workspace_inode": info.st_ino,
             **plan,
+            **({"limits_mode": request.limits_mode} if request.limits_mode is not None else {}),
             "timeout": timeout.model_dump(mode="json"), "budget": budget.model_dump(mode="json"),
             "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
@@ -270,6 +271,8 @@ class ExecutionAdmission:
         snapshot["resume_manifest"] = manifest.model_dump(mode="json")
         snapshot["resume_manifest_digest"] = content_digest(snapshot["resume_manifest"])
         snapshot["resume_mode"] = manifest.mode
+        if request.required_resume_mode is not None:
+            snapshot["required_resume_mode"] = request.required_resume_mode
         return snapshot
 
     def _shared_binding(self, worker: WorkerCapabilityConfig, caller_ref: str, path: Path):

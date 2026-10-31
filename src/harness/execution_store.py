@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Literal, Mapping, Sequence
 from uuid import uuid4
 
 import asyncpg
@@ -31,6 +31,7 @@ from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
 from .execution_contract import ResumeManifest
+from .execution_limits import LimitsRepository
 from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
 from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
@@ -140,6 +141,7 @@ class ExecutionStore:
 
     def __init__(self, pool: asyncpg.Pool, artifacts: ArtifactBlobRegistry | None = None):
         self.pool = pool
+        self.limits = LimitsRepository(pool)
         self.runtime_store_id: str | None = None
         self.artifact_storage = artifacts or ArtifactBlobRegistry("postgres", {})
         self.input_artifacts = InputArtifactRepository(self.pool, self.artifact_storage)
@@ -152,6 +154,7 @@ class ExecutionStore:
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
         await self.pool.execute(_SCHEMA)
+        await self.limits.initialize()
         await initialize_admission_quarantine(self.pool)
         await initialize_admission_releases(self.pool)
         self.runtime_store_id = await initialize_runtime_identity(self.pool)
@@ -329,6 +332,11 @@ class ExecutionStore:
                 attempt_id, principal, request["idempotency_key"], digest, canonical_json(request),
                 canonical_json(snapshot), workspace["id"], workspace["generation"], operation,
             )
+            if request.get("limits_mode") == "agent_work_v1":
+                await conn.execute(
+                    "UPDATE harness.execution_attempts SET limits_state='not_started',limits_active_ms=0,"
+                    "limits_observed_at=now(),limits_sequence=1 WHERE id=$1", attempt_id,
+                )
             if resume:
                 await conn.execute("UPDATE harness.execution_attempts SET resumed_by=$2 WHERE id=$1", resume.predecessor_attempt_id, attempt_id)
                 await conn.execute("UPDATE harness.execution_client_connections SET state='revoked' WHERE attempt_id=$1 AND state='active'", resume.predecessor_attempt_id)
@@ -445,7 +453,13 @@ class ExecutionStore:
             )
             if row is None:
                 return False
-            await conn.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt_id)
+            await conn.execute(
+                "UPDATE harness.execution_attempts SET status='running', "
+                "limits_state=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN 'unknown' ELSE limits_state END, "
+                "limits_observed_at=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN now() ELSE limits_observed_at END, "
+                "limits_sequence=CASE WHEN limits_state='not_started' AND snapshot::jsonb->>'kind' IS DISTINCT FROM 'command' THEN COALESCE(limits_sequence, 0) + 1 ELSE limits_sequence END WHERE id=$1",
+                attempt_id,
+            )
             await conn.execute(
                 "UPDATE harness.execution_operations SET state='sent',updated_at=now() WHERE attempt_id=$1", attempt_id,
             )
@@ -601,8 +615,10 @@ class ExecutionStore:
         artifact_manifest: Sequence[dict] = (),
         required_action: dict | None = None,
         provider_session_ref: str | None = None,
+        limits_result: tuple | None = None,
+        launch_outcome: Literal['not_started', 'started', 'unknown'] | None = None,
     ) -> tuple[str, str | None, str | None] | None:
-        """Evidence 保存・停止確認・writer 解放・終端 event の部分確定を防ぐ。"""
+        """証拠と終端を原子的に保存し、未起動の証拠がない時間を unknown に保つ。"""
         identity = await self.pool.fetchrow("SELECT principal FROM harness.execution_attempts WHERE id=$1", attempt_id)
         if identity is not None:
             await self.client_tools.cancel_attempt(identity["principal"], attempt_id)
@@ -612,11 +628,26 @@ class ExecutionStore:
                 return None
             if row["finished_at"] is not None:
                 return row["status"], row["reason"], row["stop_confirmation"]
+            if row['limits_state'] == 'running':
+                await conn.execute("UPDATE harness.execution_attempts SET limits_state='unknown', "
+                    "limits_observed_at=now(),limits_finished_at=NULL,limits_sequence=COALESCE(limits_sequence,0)+1 WHERE id=$1", attempt_id)
+            if (row['limits_state'] in ('not_started', 'unknown') and row['limits_started_at'] is None
+                    and reason != 'coordinator_restarted' and json.loads(row['snapshot']).get('kind') == 'agent'):
+                if launch_outcome in ('started', 'unknown'):
+                    await conn.execute("UPDATE harness.execution_attempts SET limits_state='unknown', "
+                        "limits_observed_at=now(),limits_finished_at=NULL,limits_sequence=COALESCE(limits_sequence,0)+1 WHERE id=$1", attempt_id)
+                elif row['limits_state'] == 'not_started' or launch_outcome == 'not_started':
+                    await conn.execute("UPDATE harness.execution_attempts SET limits_state='ended', limits_active_ms=0, "
+                        "limits_observed_at=now(),limits_finished_at=now(),limits_sequence=COALESCE(limits_sequence,0)+1 WHERE id=$1", attempt_id)
             await self.mcp_calls.cancel_in_transaction(conn, row['principal'], attempt_id)
             if row["status"] == "cancelling" and row["reason"] == "coordinator_restarted":
                 status, reason = "worker_lost", row["reason"]
             elif row["status"] == "cancelling" and stop == "confirmed":
                 status, reason = "cancelled", row["reason"]
+            if limits_result is not None:
+                usage_limits, provider_limit = limits_result
+                await self.limits.save_result(row['principal'], attempt_id, usage_limits,
+                    provider_limit if reason == 'provider_usage_limit' else None, connection=conn)
             execution_outcome = {"status": status, "reason": reason, "exit_code": exit_code}
             manifest = {item['name']: dict(item) for item in artifact_manifest}
             for name, value in artifacts.items():

@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from contextlib import asynccontextmanager
 import json
 import shutil
 from pathlib import Path
@@ -31,7 +32,19 @@ def provider(tmp_path, codex_rootfs):
     launcher = tmp_path / "fake-provider"
     launcher.write_text('''#!/usr/bin/python3
 import json,sys,time
+import os,socket
+def request_response():
+ s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+ s.connect(os.environ['AHS_NATIVE_CODEX_EGRESS_SOCKET'])
+ body=json.dumps({'model':'gpt-6-luna','stream':True,'store':False,
+  'tools':([{'type':'function','name':'sandbox_exec','parameters':{'type':'object','additionalProperties':False,'required':['argv','cwd'],'properties':{'argv':{'type':'array','minItems':1,'items':{'type':'string'}},'cwd':{'type':'string'}}}}] if mode=='quota-after-model' else [])}).encode()
+ s.sendall(b'POST /v1/responses HTTP/1.1\\r\\nHost: 127.0.0.1:18080\\r\\nAuthorization: Bearer '+os.environ['OPENAI_API_KEY'].encode()+b'\\r\\nContent-Length: '+str(len(body)).encode()+b'\\r\\n\\r\\n'+body)
+ while s.recv(4096):pass
+ s.close()
 def emit(value):
+ if globals().get('mode') in ['resume-first','resume-next']:
+  params=value.get('params',{})
+  if params.get('threadId')=='thread':params['threadId']='00000000-0000-4000-8000-000000000001'
  if value.get('method')=='item/tool/call':value['params'].setdefault('callId',str(value['id']))
  if value.get('method')=='item/tool/call' and mode=='missing-callid':value['params'].pop('callId')
  if value.get('method')=='item/tool/call' and mode=='namespace':value['params']['namespace']='unadmitted'
@@ -44,15 +57,44 @@ if '--version' in sys.argv:
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{'userAgent':'fake'}})
- elif method=='thread/start':
+ elif method in ['thread/start','thread/resume']:
   mode=p['developerInstructions'].splitlines()[0]
-  assert p['sandbox']=='read-only' and p['ephemeral'] and p['approvalPolicy']=='never'
-  assert p['config']['features.shell_tool'] is False
-  assert p['environments']==[] and p['modelProvider']=='ahs_native'
-  emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
+  assert p['sandbox']=='read-only' and p['approvalPolicy']=='never'
+  assert p['config']['features.shell_tool'] is False and p['modelProvider']=='ahs_native'
+  if mode in ['resume-first','resume-next']:
+   thread='00000000-0000-4000-8000-000000000001'
+   assert (method=='thread/start') == (mode=='resume-first')
+   assert (p.get('ephemeral') is False if mode=='resume-first' else p.get('threadId')==thread and p.get('excludeTurns') is True)
+   thread_info={'id':thread,'path':'/home/ahs/.codex/sessions/'+thread+'.jsonl'}
+  else:
+   assert p['ephemeral'] and p['environments']==[]
+   thread_info={'id':'thread'}
+  emit({'id':m['id'],'result':{'thread':thread_info,'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
-  if mode=='hang':time.sleep(60)
+  if mode in ['quota','quota-direct']:
+   if mode=='quota-direct':request_response()
+   notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed','error':{'codexErrorInfo':'usageLimitExceeded'}}})
+  elif mode=='quota-after-model':
+   request_response()
+   notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
+   emit({'id':'call','method':'item/tool/call','params':{'threadId':'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['true'],'cwd':'.'}}})
+  elif mode in ['resume-first','resume-next']:
+   texts=['aaaaa','bbbbbb','cccccc'] if mode=='resume-first' else ['x'*21,'y'*21]
+   for n,text in enumerate(texts):
+    request_response()
+    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':str(n),'text':text}})
+   if mode=='resume-first':
+    request_response()
+    notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed','error':{'codexErrorInfo':'usageLimitExceeded'}}})
+   else:notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
+  elif mode=='multi-complete':
+   for item in ['a','b','c']:
+    request_response()
+    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':item,'text':'answer'}})
+    if item=='a':notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':item,'text':'answer'}})
+   notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
+  elif mode=='hang':time.sleep(60)
   elif mode=='missing':sys.exit(0)
   elif mode=='approval':emit({'id':'call','method':'item/commandExecution/requestApproval','params':{'threadId':'thread','turnId':'turn'}})
   elif mode in ['tool-method','tool-mutated']:
@@ -76,9 +118,13 @@ for line in sys.stdin:
    notify('thread/tokenUsage/updated',{'threadId':'thread','turnId':'turn','tokenUsage':{'total':{'inputTokens':7,'outputTokens':5}}})
    notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed' if mode=='failed' else 'completed'}})
  elif method is None and m.get('id')=='call' and mode not in ['tool-loop','tool-replay','tool-method','tool-mutated']:
-  assert ('error' in m) or m['result']['success'] == (mode=='tool')
-  notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
-  notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
+  assert ('error' in m) or m['result']['success'] == (mode in ['tool', 'quota-after-model'])
+  if mode=='quota-after-model':
+   request_response()
+   notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'failed','error':{'codexErrorInfo':'usageLimitExceeded'}}})
+  else:
+   notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
+   notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
 ''')
     launcher.chmod(0o700)
     worker = NativeCodexWorker(launcher)
@@ -101,6 +147,48 @@ async def run(provider, tmp_path, mode="answer", **values):
     result = await provider.execute(job(tmp_path, mode, **values), asyncio.Event(), callback,
                                     on_process_started=AsyncMock())
     return result, callback
+
+
+@asynccontextmanager
+async def attempt_counter_fixture(provider, tmp_path, monkeypatch):
+    """Two fake provider executions on one retained session, with distinct responses."""
+    from harness import codex_egress
+    from harness.native_sessions import CodexSessionDirectory
+    provider.sessions = CodexSessionDirectory(tmp_path / 'retained-sessions')
+    scope = 'a' * 64
+    thread = '00000000-0000-4000-8000-000000000001'
+    path = provider.sessions.directory(scope) / (thread + '.jsonl')
+    path.write_text('fixture')
+    ref = provider.sessions.reference(thread, '/home/ahs/.codex/sessions/' + path.name)
+    statuses = [200, 200, 200, 429, 200, 200]
+    calls = []
+    async def respond(reader, writer):
+        headers = await reader.readuntil(b'\r\n\r\n')
+        length = next(int(line.split(b':', 1)[1]) for line in headers.split(b'\r\n')
+                      if line.lower().startswith(b'content-length:'))
+        await reader.readexactly(length)
+        status = statuses[len(calls)]
+        calls.append(status)
+        record = {'type': 'response.completed', 'response': {'id': str(len(calls)), 'status': 'completed'}}
+        body = b'data: ' + json.dumps(record).encode() + b'\n\n' if status == 200 else b''
+        writer.write(f'HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+    server = await asyncio.start_server(respond, '127.0.0.1', 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(codex_egress, 'connect_endpoint', lambda: asyncio.open_connection('127.0.0.1', port))
+    async def execute(mode, attempt_id):
+        options = {'attempt_id': attempt_id, 'session_scope': scope, 'limits_mode': 'agent_work_v1', 'max_turns': 10}
+        if mode == 'resume-next':
+            options.update(resume_mode='native', provider_session_ref=ref)
+        result, _ = await run(provider, tmp_path, mode, **options)
+        return result
+    try:
+        yield execute, ref, calls
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 @pytest.mark.parametrize("instructions", ["", "  Preset instructions.\n\n作業範囲を守る。  \n"])
@@ -325,11 +413,13 @@ async def test_cancel_and_deadline_stop_the_provider(provider, tmp_path):
     async def observe(pid):
         started.set()
 
-    task = asyncio.create_task(provider.execute(job(tmp_path, "hang"), cancel, AsyncMock(), on_process_started=observe))
+    stopped = []
+    task = asyncio.create_task(provider.execute(job(tmp_path, "hang", on_runtime_stopped=lambda: stopped.append(True)), cancel, AsyncMock(), on_process_started=observe))
     await started.wait()
     cancel.set()
     result = await task
     assert (result.status, result.stop_confirmation) == ("cancelled", "confirmed")
+    assert stopped == [True]
     result, _ = await run(provider, tmp_path, "hang", timeout_seconds=0.05)
     assert (result.status, result.stop_confirmation) == ("timeout", "confirmed")
 
@@ -477,3 +567,79 @@ def test_codex_profile_rejects_implicit_auth_and_endpoint(values):
         NativeRuntimeProfile(**{"provider": "codex", "model": "gpt-6-luna", "cli_binary": "/usr/bin/sh",
                                "credential_mode": "environment", "credential_env": "FIXTURE_CODEX_TOKEN",
                                "credential_name": "OPENAI_API_KEY", **values})
+
+@pytest.mark.asyncio
+async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, tmp_path, monkeypatch):
+    result, _ = await run(provider, tmp_path, 'quota', limits_mode='agent_work_v1')
+    assert result.reason == 'provider_usage_limit' and result.turns is None and result.output_bytes == 0
+    assert result.provider_limit.limit_window == 'unknown'
+    legacy, _ = await run(provider, tmp_path, 'quota')
+    assert legacy.reason == 'provider_error' and legacy.provider_limit is None
+    success, _ = await run(provider, tmp_path, limits_mode='agent_work_v1')
+    assert success.turns is None and success.output_bytes == len(b'answer')
+    rpc = Mock(image_uris=(), turn_id=None, session_ref=None)
+    rpc.send = AsyncMock()
+    rpc.request = AsyncMock(side_effect=[{}, {'thread': {'id': 'thread'}, 'model': 'gpt-6-luna', 'modelProvider': 'ahs_native'}, {'turn': {'id': 'turn'}}])
+    rpc.next = AsyncMock(side_effect=[
+        {'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'thread', 'turnId': 'turn', 'tokenUsage': {'total': {'inputTokens': 10000}}}},
+        {'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn', 'item': {'type': 'agentMessage', 'id': 'new', 'text': 'ok'}}},
+        {'method': 'turn/completed', 'params': {'threadId': 'thread', 'turn': {'id': 'turn', 'status': 'completed'}}},
+    ])
+    worker = NativeCodexWorker()
+    worker.can_resume_session = AsyncMock(return_value=True)
+    await worker._run(rpc, job(tmp_path, limits_mode='agent_work_v1', resume_mode='native',
+        provider_session_ref='scope:thread:rollout', session_scope='scope'), asyncio.Event(), AsyncMock(), {}, {}, {})
+    assert rpc.output_bytes == 2
+    async with attempt_counter_fixture(provider, tmp_path, monkeypatch) as (execute, ref, calls):
+        first = await execute('resume-first', 'first-attempt')
+        assert (first.reason, first.output_bytes, first.turns, first.provider_session_id) == ('provider_usage_limit', 17, 3, ref)
+        second = await execute('resume-next', 'second-attempt')
+        assert (second.status, second.output_bytes, second.turns, second.provider_session_id) == ('succeeded', 42, 2, ref)
+        assert calls == [200, 200, 200, 429, 200, 200]
+    from harness import codex_egress
+    from contextlib import asynccontextmanager
+    @asynccontextmanager
+    async def upstream(statuses):
+        calls = []
+        async def respond(reader, writer):
+            headers = await reader.readuntil(b'\r\n\r\n')
+            length = next(int(line.split(b':', 1)[1]) for line in headers.split(b'\r\n') if line.lower().startswith(b'content-length:'))
+            await reader.readexactly(length)
+            status = statuses[len(calls)]
+            calls.append(status)
+            record = {'type': 'response.completed', 'response': {'id': str(len(calls)), 'status': 'completed'}}
+            body = (b'data: ' + json.dumps(record).encode() + b'\n\n') * 2 if status == 200 else b''
+            writer.write(f'HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server = await asyncio.start_server(respond, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(codex_egress, 'connect_endpoint', lambda: asyncio.open_connection('127.0.0.1', port))
+        try:
+            yield calls
+        finally:
+            server.close()
+            await server.wait_closed()
+    async with upstream([200, 429]) as calls:
+        after_tool, callback = await run(provider, tmp_path, 'quota-after-model', limits_mode='agent_work_v1',
+                                         tool_refs=('builtin:sandbox-exec@1',), max_turns=10)
+        assert after_tool.reason == 'provider_usage_limit' and after_tool.turns == 1
+        assert callback.await_count == 1 and calls == [200, 429]
+    async with upstream([429]) as calls:
+        zero, _ = await run(provider, tmp_path, 'quota-direct', limits_mode='agent_work_v1')
+        assert zero.reason == 'provider_usage_limit' and zero.turns == 0 and calls == [429]
+    async with upstream([200, 200, 200]) as calls:
+        multi, _ = await run(provider, tmp_path, 'multi-complete', limits_mode='agent_work_v1', max_turns=10)
+        assert multi.status == 'succeeded' and multi.turns == 3 and calls == [200, 200, 200]
+    from harness.codex_response_counter import ResponseCounter
+    incomplete = ResponseCounter()
+    pending = incomplete.begin()
+    pending.feed_http(b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n')
+    pending.finish()
+    assert incomplete.value() is None
+    server_error = ResponseCounter()
+    rejected = server_error.begin()
+    rejected.feed_http(b'HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n')
+    rejected.finish()
+    assert server_error.value() is None

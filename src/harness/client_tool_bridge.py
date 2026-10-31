@@ -255,7 +255,7 @@ class ClientToolRepository:
 
     async def call(
         self, principal: str, attempt_id: str, tool_ref: str, arguments: Mapping[str, Any],
-        deadline: datetime, cancel: asyncio.Event | None = None,
+        deadline: datetime, cancel: asyncio.Event | None = None, *, approval_clock=None,
     ) -> ClientToolCallOutcome:
         """provider callback 用の current connection 選択・永続化・bounded wait。"""
         attempt = await self.pool.fetchrow("SELECT snapshot FROM harness.execution_attempts WHERE id=$1 AND principal=$2", attempt_id, principal)
@@ -274,7 +274,13 @@ class ClientToolRepository:
             principal, attempt_id, connection["client_key"], connection["generation"],
             tool_ref, arguments, deadline,
         )
-        return await self.wait(principal, attempt_id, call["id"], cancel)
+        if tool_ref != "builtin:request-approval@1" or approval_clock is None:
+            return await self.wait(principal, attempt_id, call["id"], cancel)
+        approval_clock.approval_wait_started()
+        try:
+            return await self.wait(principal, attempt_id, call["id"], cancel)
+        finally:
+            approval_clock.approval_wait_finished()
 
     async def wait(self, principal: str, attempt_id: str, call_id: str, cancel: asyncio.Event | None = None) -> ClientToolCallOutcome:
         while True:

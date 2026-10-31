@@ -99,7 +99,7 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
             raise unsafe(reason)
     session_ref = previous.get("provider_session_ref") if "native" in support.modes else None
     mode = "native" if session_ref else "durable_state"
-    if mode not in support.modes:
+    if mode not in support.modes or (getattr(request, "required_resume_mode", None) == "native" and mode != "native"):
         raise unsafe("adapter_unsupported")
     grant = snapshot["grant"]
     return ResumeManifest(

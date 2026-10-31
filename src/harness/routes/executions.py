@@ -115,6 +115,12 @@ async def get_attempt(attempt_id: str, request: Request) -> dict:
     return await execution_service(request).describe(request.state.execution_principal, attempt_id)
 
 
+@router.get("/v1/attempts/{attempt_id}/limits")
+async def get_attempt_limits(attempt_id: str, request: Request) -> dict:
+    """認証された Caller が所有する Attempt の追加観測を返す。"""
+    return await execution_service(request).describe_limits(request.state.execution_principal, attempt_id)
+
+
 @router.post("/v1/attempts/{attempt_id}/client-connections", status_code=201)
 async def claim_client_connection(attempt_id: str, body: ClientConnectionRequest, request: Request) -> dict:
     """Attempt に束縛した client key / generation を durable に claim する。"""

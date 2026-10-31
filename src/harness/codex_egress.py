@@ -144,6 +144,9 @@ class CodexEgress:
         self.auth_identity = auth_identity
         self.failure_reason = None
         self.failure_http_status = None
+        self.failure_limit = None
+        from .codex_response_counter import ResponseCounter
+        self.response_counter = ResponseCounter()
         self.failure_diagnostic = None
         self.failure_event = asyncio.Event()
         self.secrets = {credential.encode()}
@@ -244,7 +247,7 @@ class CodexEgress:
         lines.insert(-2, b"chatgpt-account-id: " + auth.account_id.encode())
         return b"\r\n".join(lines)
 
-    async def subscription_response(self, remote, writer, observation=None):
+    async def subscription_response(self, remote, writer, observation=None, response_evidence=None):
         """bounded HTTP body を解釈し、失効・枠切れと secret の反射を越境させない。
 
         SSE は一要求分を検証後に渡す。chunked framing を解釈してから redact するため、
@@ -265,14 +268,25 @@ class CodexEgress:
                 parser.receive_data(data)
             elif isinstance(event, h11.Response):
                 status = event.status_code
+                if response_evidence is not None:
+                    response_evidence.status = status
                 if status != 200:
                     # 最初の失敗に対応する数値だけを保持し、本文や headers は診断に渡さない。
                     if self.failure_reason is None:
                         self.failure_http_status = status
+                        if status == 429:
+                            from datetime import datetime, timezone
+                            from .provider_usage_limits import normalize_provider_usage_limit
+                            values = [v for k, v in event.headers if k.lower() == b"retry-after"]
+                            value = values[0].decode("latin-1") if len(values) == 1 else None
+                            self.failure_limit = normalize_provider_usage_limit("codex", {"http_status": 429,
+                                "retry_after": value}, datetime.now(timezone.utc))
                     raise ValueError({401: "authentication_failed", 403: "subscription_denied",
                                       429: "subscription_limit_reached"}.get(status, "provider_error"))
                 observation.phase = "upstream_response_body"
             elif isinstance(event, h11.Data):
+                if response_evidence is not None:
+                    response_evidence.feed_body(event.data)
                 content.extend(event.data)
             elif isinstance(event, h11.EndOfMessage):
                 observation.phase = "response_validation"
@@ -354,6 +368,7 @@ class CodexEgress:
         self.writers.add(writer)
         self.connections += 1
         upstream = None
+        response_evidence = None
         observation = BrokerObservation()
         try:
             if self.closed:
@@ -409,10 +424,11 @@ class CodexEgress:
                     observation.phase = "request_validation"
                     request = self.subscription_request(request)
                 observation.phase = "upstream_write"
+                response_evidence = self.response_counter.begin()
                 upstream.write(request + body)
                 await upstream.drain()
                 if self.auth_file is not None or self.image_uris:
-                    await self.subscription_response(remote, writer, observation)
+                    await self.subscription_response(remote, writer, observation, response_evidence)
                     if self.image_uris:
                         self.image_requests_completed += 1
                     return
@@ -420,6 +436,7 @@ class CodexEgress:
                 observation.phase = "upstream_response_body"
                 while True:
                     chunk, response_bytes = await self._read_response(remote, response_bytes)
+                    response_evidence.feed_http(chunk)
                     if not chunk:
                         break
                     writer.write(chunk)
@@ -439,6 +456,8 @@ class CodexEgress:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
         finally:
+            if response_evidence is not None:
+                response_evidence.finish()
             for item in (writer, upstream):
                 if item is not None:
                     item.close()

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from .provider_usage_limits import normalize_provider_usage_limit
+
 import asyncio
 from collections import deque
 from dataclasses import asdict
@@ -31,6 +34,7 @@ from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .codex_images import image_data_uris
 from .codex_request_policy import parse_json
 from .execution_resources import codex_execution_failure
+from .agent_deadlines import AgentStartRejected
 from .runtime.base import RuntimeEvent
 from .runtime.codex import _AssistantResponse
 from openai_codex.generated.v2_all import AgentMessageThreadItem
@@ -235,13 +239,30 @@ class NativeCodexWorker:
         cleanup = CleanupObservation()
         coding = False
         scope_launch_attempted = False
+        launch_attempted = False
         startup_cancel = None
         launch_task = None
         egress_closed = False
         egress_confirmation = "confirmed"
         confirmation = "confirmed"
         status, reason = "failed", "invalid_job"
+        prestart_rejection = None
         diagnostic = None
+        provider_limit = None
+        rpc = None
+        tool_idle = job.tool_stop_idle or asyncio.Event()
+        tool_idle.set()
+
+        async def tracked_tool(argv, cwd):
+            tool_idle.clear()
+            try:
+                return await execute_tool(argv, cwd)
+            finally:
+                # Executor は実停止を journal 保存より前に通知する。
+                # 旧 callback には通知口がないため、完了を保守的に待つ。
+                if job.tool_stop_idle is None:
+                    tool_idle.set()
+
         try:
             coding = validate_mode(job.codex_execution_mode)
             limits = (CodexEgressLimits.model_validate(job.codex_egress_limits)
@@ -282,7 +303,8 @@ class NativeCodexWorker:
                 raise ValueError("invalid_job")
             if job.reasoning_effort is not None:
                 validate_reasoning_effort(job.model, job.reasoning_effort)
-            deadline = asyncio.get_running_loop().time() + job.timeout_seconds
+            deadline = (job.deadline_monotonic if job.work_remaining is not None and job.deadline_monotonic is not None
+                        else asyncio.get_running_loop().time() + job.timeout_seconds)
             if job.deadline_monotonic is not None:
                 if (isinstance(job.deadline_monotonic, bool)
                         or not isinstance(job.deadline_monotonic, (int, float))
@@ -329,7 +351,7 @@ class NativeCodexWorker:
                                  authorize=job.provider_authorize, image_uris=image_uris,
                                   image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort, coding=coding,
                                   limits=limits)
-            async with asyncio.timeout_at(deadline if coding else None):
+            async with asyncio.timeout_at(deadline if coding or job.limits_mode else None):
                 socket_path = await egress.start()
             catalog = Path(egress.directory.name) / "models.json"
             catalog.write_text(json.dumps(model_catalog(job.model, images=bool(image_uris), reasoning_effort=job.reasoning_effort, coding=coding)))
@@ -351,7 +373,7 @@ class NativeCodexWorker:
             if deadline <= asyncio.get_running_loop().time():
                 raise TimeoutError
             if cancel.is_set():
-                return NativeAgentResult("cancelled", "cancelled", b"", "confirmed", usage)
+                raise asyncio.CancelledError
             argv = [str(self.launcher_path), "app-server", "--listen", "stdio://",
                     "--config", 'model_catalog_json="/runtime/models.json"',
                     *(argument for key, value in config.items() if isinstance(value, bool)
@@ -359,10 +381,13 @@ class NativeCodexWorker:
             if scope is not None:
                 argv = scope.command(argv)
                 environment = scope.environment(environment)
+            if job.validate_start is not None:
+                await job.validate_start()
             if scope is not None:
                 scope_launch_attempted = True
                 confirmation = "unconfirmed"
             async with asyncio.timeout_at(deadline if coding else None):
+                launch_attempted = True
                 launch = asyncio.create_subprocess_exec(
                     *argv,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -380,7 +405,7 @@ class NativeCodexWorker:
                 raise TimeoutError
             confirmation = "unconfirmed"
             identity = capture_process_identity(process.pid)
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout_at(deadline) as runtime_timeout:
                 if scope is not None:
                     await scope.capture(process.pid)
                 if scope is not None:
@@ -389,9 +414,12 @@ class NativeCodexWorker:
                     await on_process_started(process.pid, scope_identity=scope_identity)
                 else:
                     await on_process_started(process.pid)
+                if job.work_remaining is not None:
+                    deadline = asyncio.get_running_loop().time() + job.work_remaining()
+                    runtime_timeout.reschedule(deadline)
                 rpc = _Protocol(process, job.output_limit_bytes + _PROTOCOL_OVERHEAD, image_uris, job.prompt)
                 stderr = asyncio.create_task(rpc.drain_stderr())
-                operation = asyncio.create_task(self._run(rpc, job, cancel, execute_tool, usage, messages, config))
+                operation = asyncio.create_task(self._run(rpc, job, cancel, tracked_tool if job.on_runtime_stopped else execute_tool, usage, messages, config))
                 cancellation = asyncio.create_task(cancel.wait())
                 awaited = {operation, cancellation, stderr}
                 if coding or image_uris or job.reasoning_effort is not None:
@@ -410,30 +438,63 @@ class NativeCodexWorker:
                     status, reason = "succeeded", "completed"
         except TimeoutError:
             status, reason = "timeout", "timeout"
+            if job.limits_mode and process is None and not launch_attempted and job.validate_start is not None:
+                try:
+                    await job.validate_start()
+                except AgentStartRejected as exc:
+                    prestart_rejection = exc
+                    status, reason = "failed", exc.code
         except asyncio.CancelledError:
             status, reason = "cancelled", "cancelled"
         except Exception as exc:
-            # provider の例外本文には secret や project text が入り得るため保存しない。
-            reason = codex_execution_failure(exc) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
-                "invalid_job", "invalid_protocol", "provider_error", "missing_completion",
-                "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
-                "builtin_tool_failed", "soft_timeout", "provider_scope_unavailable",
-                "sandbox_policy_mismatch",
-            } else "provider_error")
-            if reason == "provider_error":
-                diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
-            elif reason == "output_limit_exceeded":
-                diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
+            if isinstance(exc, AgentStartRejected) and process is None and not launch_attempted:
+                prestart_rejection = exc
+                status, reason = "failed", exc.code
+            else:
+                # provider の例外本文には secret や project text が入り得るため保存しない。
+                reason = (None if isinstance(exc, AgentStartRejected) else codex_execution_failure(exc)) or (str(exc) if isinstance(exc, ValueError) and str(exc) in {
+                    "invalid_job", "invalid_protocol", "provider_error", "missing_completion",
+                    "output_limit_exceeded", "turn_limit_exceeded", "tool_denied", "invalid_json_output",
+                    "builtin_tool_failed", "soft_timeout", "provider_scope_unavailable",
+                    "sandbox_policy_mismatch",
+                } else "provider_error")
+                if reason == "provider_error":
+                    diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
+                    if job.limits_mode:
+                        provider_limit = normalize_provider_usage_limit("codex", {"code": diagnostic.classification.code,
+                            "http_status": diagnostic.classification.http_status_code}, datetime.now(timezone.utc))
+                        if provider_limit:
+                            reason = "provider_usage_limit"
+                elif reason == "output_limit_exceeded":
+                    diagnostic = exc if isinstance(exc, NativeCodexLimitError) else NativeCodexLimitError("unknown")
         finally:
+            stop_observer = None
+            if job.limits_mode and launch_attempted and process is None:
+                confirmation = "unconfirmed"
             try:
                 # Coding effects belong to the provider tree. Start hard cleanup now,
                 # before waiting on cooperative Python tasks; grace is not more work time.
-                process_stop = (asyncio.create_task(stop_codex_process(identity, 0, self._namespace_policy,
-                                    namespace_init=scope.namespace_init if scope is not None else None))
-                                if coding and identity is not None else None)
+                process_stop = (asyncio.create_task(stop_codex_process(identity, 0 if coding else job.grace_seconds,
+                                    self._namespace_policy, **({'namespace_init': scope.namespace_init}
+                                    if scope is not None else {})))
+                                if identity is not None and (coding or job.on_runtime_stopped is not None) else None)
                 scope_stop = (asyncio.create_task(scope.stop_retaining_evidence(0))
                               if coding and scope is not None and scope_launch_attempted else None)
                 egress_stop = asyncio.create_task(egress.close(0)) if coding and egress is not None else None
+                async def observe_runtime_stop():
+                    # Provider tree と通常 tool の停止が確定した時点を、
+                    # coroutine や broker の後処理より先に時計へ通知する。
+                    try:
+                        provider_stop = await asyncio.shield(process_stop)
+                        scope_result = await asyncio.shield(scope_stop) if scope_stop is not None else "confirmed"
+                        await tool_idle.wait()
+                        if provider_stop == "confirmed" and scope_result == "confirmed":
+                            job.on_runtime_stopped()
+                    except Exception:
+                        pass  # 最終の停止証拠は既存の cleanup 経路で評価する。
+
+                stop_observer = (asyncio.create_task(observe_runtime_stop())
+                                 if process_stop is not None and job.on_runtime_stopped is not None else None)
                 if launch_task is not None and process is None:
                     launch_task.cancel()
                     # Keep ownership of a cancelled launch even when its coroutine
@@ -496,12 +557,24 @@ class NativeCodexWorker:
                     except Exception:
                         confirmation = "unconfirmed"
                         cleanup.scope = "exception"
+                if stop_observer is not None:
+                    await asyncio.wait({stop_observer}, timeout=0.01)
+                    if not stop_observer.done():
+                        stop_observer.cancel()
+                    await asyncio.gather(stop_observer, return_exceptions=True)
+                    stop_observer = None
                 cleanup.pending_tasks = len(pending)
                 if pending:
                     cleanup.tasks = "pending"
                     confirmation = "unconfirmed"
                 if egress is not None and not egress_closed:
-                    egress_confirmation = await egress.close(job.grace_seconds)
+                    try:
+                        egress_confirmation = await egress.close(job.grace_seconds)
+                    except Exception:
+                        if prestart_rejection is None:
+                            raise
+                        egress_confirmation = "unconfirmed"
+                        cleanup.egress = "exception"
                 if egress_confirmation != "confirmed":
                     confirmation = "unconfirmed"
                     if cleanup.egress == "confirmed":
@@ -533,8 +606,16 @@ class NativeCodexWorker:
                                     "pending_tasks": cleanup.pending_tasks,
                                 }))
             finally:
+                if stop_observer is not None:
+                    stop_observer.cancel()
+                    await asyncio.gather(stop_observer, return_exceptions=True)
                 if scope is not None:
-                    await scope.aclose()
+                    try:
+                        await scope.aclose()
+                    except Exception:
+                        if prestart_rejection is None:
+                            raise
+                        confirmation = "unconfirmed"
         if not content and messages:
             content = "\n".join(messages.values()).encode()[:job.output_limit_bytes]
         if egress is not None:
@@ -543,8 +624,11 @@ class NativeCodexWorker:
                 diagnostic = NativeCodexLimitError("redacted_output_bytes", len(content), job.output_limit_bytes)
                 content = content[:job.output_limit_bytes]
                 status, reason = "failed", "output_limit_exceeded"
-            if egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
+            if prestart_rejection is None and egress.failure_reason is not None and not (job.image_inputs and status in {"cancelled", "timeout"}):
                 status, reason = "failed", egress.failure_reason
+                if job.limits_mode and egress.failure_limit is not None:
+                    provider_limit = egress.failure_limit
+                    reason = "provider_usage_limit"
                 if reason == "provider_error":
                     diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status,
                                                           broker_diagnostic=egress.failure_diagnostic)
@@ -565,10 +649,19 @@ class NativeCodexWorker:
             # 診断の観測先が壊れても、既に得た終端結果や停止証拠を変更しない。
             with contextlib.suppress(Exception):
                 self._emit(job, diagnostic.as_event())
-        retained = getattr(rpc, 'session_ref', None) if 'rpc' in locals() else None
+        retained = getattr(rpc, 'session_ref', None)
         if retained and not await self.can_resume_session(job.session_scope, retained):
             retained = None
+        if provider_limit is not None:
+            provider_limit = provider_limit.model_copy(update={"resume": "native" if retained else "unavailable",
+                "unavailable_reason": None if retained else ("not_retained" if getattr(rpc, "session_ref", None) else "no_session")})
+        if job.limits_mode and reason == "output_limit_exceeded" and isinstance(diagnostic, NativeCodexLimitError) and diagnostic.stage == "tool_result_bytes":
+            reason = "tool_output_limit_exceeded"
+        counter = getattr(egress, "response_counter", None)
         return NativeAgentResult(status, reason, content, confirmation, usage, provider_session_id=retained,
+                                 provider_limit=provider_limit, output_bytes=getattr(rpc, "output_bytes", 0),
+                                 turns=0 if job.limits_mode and not launch_attempted else counter.value() if counter is not None else None,
+                                 launch_outcome="started" if process is not None else "unknown" if launch_attempted else "not_started",
                                  codex_egress_metrics=(egress.metrics() if egress is not None
                                                       and job.codex_egress_limits is not None else None))
 
@@ -684,6 +777,7 @@ class NativeCodexWorker:
         if rpc.turn_id is not None and rpc.turn_id != turn_id:
             raise ValueError("invalid_protocol")
         rpc.turn_id = turn_id
+        rpc.output_bytes = 0
         assistant_items = set()
         tool_calls = {}
         semantic_calls = {}
@@ -763,6 +857,7 @@ class NativeCodexWorker:
                                                "stdout": result.stdout.decode("utf-8", errors="replace"),
                                                "stderr": result.stderr.decode("utf-8", errors="replace")})
                             tool_bytes += len(text.encode())
+                            rpc.output_bytes = tool_bytes + sum(len(value.encode()) for value in messages.values())
                             if tool_bytes > job.output_limit_bytes:
                                 raise NativeCodexLimitError("tool_result_bytes", tool_bytes, job.output_limit_bytes)
                             response = {"contentItems": [{"type": "inputText", "text": text}],
@@ -796,6 +891,7 @@ class NativeCodexWorker:
                                 raise ValueError("invalid_protocol")
                             response_body.add_item(AgentMessageThreadItem.model_validate(item), completed=True)
                             messages[item["id"]] = value
+                            rpc.output_bytes = tool_bytes + sum(len(value.encode()) for value in messages.values())
                             retained = sum(len(text.encode()) for text in messages.values()) + tool_bytes
                             if retained > job.output_limit_bytes:
                                 raise NativeCodexLimitError("agent_message_bytes", retained, job.output_limit_bytes)
