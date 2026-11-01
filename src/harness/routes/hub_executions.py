@@ -1,0 +1,54 @@
+"""Unconfigured Hub execution route; mounted only by A1's isolated tests."""
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
+
+from ..execution_http import authorize_execution, execution_service
+from ..execution_resources import ExecutionError
+from ..hub_execution_contract import HubExecutionError
+from ..hub_execution_digest import read_hub_json
+
+
+def hub_error_response(exc: Exception) -> JSONResponse:
+    if isinstance(exc, HubExecutionError):
+        code, status, message, current = exc.code, exc.status, str(exc), exc.current
+    elif isinstance(exc, (ValidationError, RequestValidationError)):
+        code, status, message, current = 'invalid_request', 422, 'Invalid request', None
+    elif isinstance(exc, ExecutionError) and (exc.status < 500 or exc.status == 501):
+        code, status = {404: ('not_found', 404), 401: ('permission_denied', 403),
+            403: ('permission_denied', 403), 501: ('unsupported_capability', 501),
+            409: ('request_conflict', 409), 400: ('invalid_request', 422), 422: ('invalid_request', 422)}.get(exc.status, ('invalid_request', 422))
+        message, current = str(exc), None
+    else:
+        raise exc
+    return JSONResponse(status_code=status, content={'error': {'type': 'hub_execution_error', 'code': code, 'message': message, 'current': current}})
+
+
+class HubExecutionRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def wrapped(request):
+            try:
+                return await handler(request)
+            except (HubExecutionError, ExecutionError, ValidationError, RequestValidationError) as exc:
+                return hub_error_response(exc)
+        return wrapped
+
+
+router = APIRouter(route_class=HubExecutionRoute, dependencies=[Depends(authorize_execution)])
+
+
+@router.get('/v1/executions/by-key/{key}')
+async def hub_read(key: str, request: Request, after_receipt: int = Query(default=0, ge=0, le=2**53 - 1)):
+    return await execution_service(request).hub.read(request.state.execution_principal, key, after_receipt)
+
+
+async def hub_create(request: Request) -> JSONResponse:
+    try:
+        raw = read_hub_json(await request.body())
+        result = await execution_service(request).hub.create(request.state.execution_principal, request.state.execution_policy, raw)
+        return JSONResponse(status_code=202, content=result)
+    except (HubExecutionError, ExecutionError, ValidationError, RequestValidationError) as exc:
+        return hub_error_response(exc)

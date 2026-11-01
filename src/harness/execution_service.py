@@ -19,6 +19,7 @@ from .command_worker import CommandWorker
 from .coordinator_lease import CoordinatorLease
 from .execution_shutdown import CloseTiming, NORMAL_CLOSE_TIMING
 from .execution_replay import admission_closed_error, replay_execution
+from .hub_execution_service import HubExecutionService
 from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
@@ -171,6 +172,7 @@ class ExecutionService:
         self._container_gc: asyncio.Task | None = None
         self._container_cursor = 0
         self._accepting = False
+        self.hub = HubExecutionService(self)
 
     @property
     def _lease(self) -> asyncpg.Connection | None:

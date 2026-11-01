@@ -31,6 +31,7 @@ from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
 from .execution_contract import ResumeManifest
+from .hub_execution_schema import initialize_hub_execution_schema
 from .execution_limits import LimitsRepository
 from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
@@ -163,6 +164,7 @@ class ExecutionStore:
         await self.mcp_calls.initialize()
         await self.checkpoints.initialize()
         await self.workspace_retention.initialize()
+        await initialize_hub_execution_schema(self.pool)
 
     async def put_resource(self, principal: str, resource: Resource) -> str:
         """同内容は同じ ref に収束し、保存済み内容や取消状態を上書きしない。"""
