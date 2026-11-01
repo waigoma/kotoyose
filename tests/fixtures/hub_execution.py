@@ -15,7 +15,7 @@ import httpx
 from fastapi import Depends, FastAPI
 
 from harness.execution_http import authorize_execution
-from harness.execution_resources import NativeExecutionConfig
+from harness.execution_resources import ClientToolSpec, NativeExecutionConfig
 from harness.execution_limits import ProviderUsageLimit
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -58,6 +58,14 @@ class ScriptedRuntime:
         try:
             await on_process_started(process.pid)
             self.started.set()
+            if self.script == 'approval':
+                binding = job.approval_bindings[0]
+                outcome = await job.client_tool_call('builtin:request-approval@1',
+                    {'approval_id': binding['approval_id'], 'subject_digest': binding['subject_digest']})
+                self.script = 'success'
+                return NativeAgentResult('approval_required', 'approval_required', b'', self.stop_confirmation, {},
+                    required_action=outcome.required_action, provider_session_id=self.session_ref,
+                    output_bytes=0, turns=1, launch_outcome='started')
             if self.script == 'wait':
                 while not cancel.is_set() and not self.release.is_set() and job.work_remaining() > 0:
                     await asyncio.sleep(.02)
@@ -102,10 +110,23 @@ class HubHarness:
         self.store, self.service, self.hub, self.app = store, service, service.hub, app
         self.client, self.client_b, self.root = client, client_b, root
 
-    async def register_work(self, **overrides):
+    async def register_work(self, *, client_tool=False, approval=False, approval_mode='blocking', **overrides):
+        tool = None
+        if client_tool:
+            tool = await self.service.register_resource('caller-a', self.service.config.callers['caller-a'], ClientToolSpec(
+                schema_version='1', kind='client_tool', name='set_value', description='Set a value',
+                input_schema={'type': 'object', 'additionalProperties': False,
+                    'properties': {'value': {'type': 'string'}}, 'required': ['value']}, effect='set', timeout_seconds=10))
+        if client_tool or approval:
+            overrides['tool_refs'] = ([tool] if tool else []) + (['builtin:request-approval@1'] if approval else [])
         request, workspace, refs = await _resources(self.service, self.service.config.callers['caller-a'],
             self.root / str(uuid4()), **overrides)
-        return {'request': request, 'workspace': workspace, **refs}
+        if client_tool or approval:
+            request = request.model_copy(update={'client_key': 'client:fixture', 'approval_bindings': []})
+            if approval:
+                request = type(request).model_validate({**request.model_dump(mode='json'), 'approval_bindings': [
+                    {'approval_id': str(uuid4()), 'subject_digest': 'a' * 64, 'wait_seconds': 30, 'mode': approval_mode}]})
+        return {'request': request, 'workspace': workspace, 'tool': tool, **refs}
 
     def create_body(self, refs, **overrides):
         fixture = json.loads((Path(__file__).parent / 'hub_execution_v1.json').read_text())
@@ -118,7 +139,8 @@ class HubHarness:
             expected_authentication_binding_digest=None, required_provider=None, required_billing_mode=None,
             inputs=[{'kind': x.kind, 'provenance': x.provenance, 'content_ref': x.content_ref,
                      'expected_revocation_epoch': x.expected_revocation_epoch} for x in request.inputs],
-            tool_refs=request.tool_refs, requirements=request.requirements.model_dump(mode='json'))
+            tool_refs=request.tool_refs, requirements=request.requirements.model_dump(mode='json'),
+            client_key=request.client_key, approval_bindings=[item.model_dump(mode='json') for item in request.approval_bindings])
         body['time'] = {'run_hard_ms': 10000, 'grace_ms': 1000}
         body.update(overrides)
         body['work_digest'] = hub_work_digest(raw)

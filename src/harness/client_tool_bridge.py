@@ -15,6 +15,7 @@ import asyncpg
 from .client_tool_digest import client_tool_arguments_canonical, normalize_client_tool_arguments
 from .execution_resources import ExecutionError, canonical_json
 from .hub_execution_authority import hub_lease_guard
+from .hub_execution_contract import HubExecutionError
 from .execution_contract import ContractModel
 from pydantic import Field
 from jsonschema import Draft202012Validator, ValidationError
@@ -96,6 +97,7 @@ class ClientToolRepository:
     def __init__(self, pool: asyncpg.Pool, event_sink: Callable[..., Awaitable[None]] | None = None):
         self.pool = pool
         self.event_sink = event_sink
+        self.hub_policy = None
 
     async def initialize(self) -> None:
         await self.pool.execute(_CLIENT_SCHEMA)
@@ -104,7 +106,17 @@ class ClientToolRepository:
         self, principal: str, attempt_id: str, client_key: str, generation: int,
     ) -> dict:
         self._validate_key(client_key, generation)
+        is_hub = bool(self.hub_policy and await self.hub_policy.is_hub(attempt_id))
         async with self.pool.acquire() as conn, conn.transaction():
+            if is_hub:
+                current = await conn.fetchval('''SELECT a.attempt_id FROM harness.hub_executions e
+                    JOIN harness.hub_execution_activations a ON a.execution_id=e.id AND a.nonce=e.current_nonce
+                    WHERE e.principal=$1 AND a.attempt_id=$2 FOR SHARE OF e''', principal, attempt_id)
+                if current is None:
+                    raise ExecutionError("request_conflict", "Client activation changed", 409)
+                minimum = await self.hub_policy.min_generation_in_transaction(conn, attempt_id, client_key)
+                if generation < minimum:
+                    raise ExecutionError("request_conflict", "Client connection generation is stale", 409)
             attempt = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 AND principal=$2 FOR UPDATE", attempt_id, principal)
             if attempt is None:
                 raise ExecutionError("invalid_request", "Unknown attempt", 404)
@@ -124,7 +136,7 @@ class ClientToolRepository:
                     if prior["state"] != "active":
                         raise ExecutionError("request_conflict", "Client connection is revoked", 403)
                     return self._connection(prior)
-                if generation != prior["generation"] + 1:
+                if not is_hub and generation != prior["generation"] + 1:
                     raise ExecutionError("request_conflict", "Client connection generation skipped", 409)
                 await conn.execute(
                     "UPDATE harness.execution_client_connections SET state='revoked' "
@@ -190,7 +202,7 @@ class ClientToolRepository:
     async def create_call(
         self, principal: str, attempt_id: str, client_key: str, generation: int,
         tool_ref: str, arguments: Mapping[str, Any], deadline: datetime,
-    ) -> dict:
+    ) -> dict | ClientToolCallOutcome:
         self._validate_key(client_key, generation)
         if not isinstance(arguments, Mapping):
             raise ExecutionError("invalid_request", "Client tool arguments must be an object", 400)
@@ -235,6 +247,11 @@ class ClientToolRepository:
                                 if item.get("approval_id") == arguments["approval_id"]), None)
                 if binding is None or binding.get("subject_digest") != arguments["subject_digest"]:
                     raise ExecutionError("permission_denied", "Approval arguments are outside the pinned binding", 403)
+            is_hub = attempt['api_operation'] == 'hub_activation'
+            if is_hub and self.hub_policy:
+                prior = await self.hub_policy.replay_in_transaction(conn, attempt_id, tool_ref, digest)
+                if prior is not None:
+                    return prior
             call_id = str(uuid4())
             operation_id = "client-tool:" + call_id
             row = await conn.fetchrow(
@@ -247,6 +264,10 @@ class ClientToolRepository:
                 "INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'client_tool','prepared')",
                 operation_id, attempt_id,
             )
+            if is_hub and tool_ref == "builtin:request-approval@1":
+                result = {**arguments, "outcome": "approval_required", "reason": "new_grant_required"}
+                row = await conn.fetchrow("UPDATE harness.execution_client_calls SET state='failed',result=$2::jsonb,finished_at=now() WHERE id=$1 RETURNING *", call_id, canonical_json(result))
+                await conn.execute("UPDATE harness.execution_operations SET state='confirmed',result=$2::jsonb,updated_at=now() WHERE id=$1", operation_id, canonical_json(result))
             if self.event_sink:
                 await self.event_sink(conn, attempt_id, "operation_prepared", {
                     "operation_id": operation_id, "kind": "client_tool", "call_id": call_id,
@@ -270,11 +291,16 @@ class ClientToolRepository:
             "ORDER BY generation DESC LIMIT 1", attempt_id, principal, client_key,
         )
         if connection is None:
-            connection = await self.register_connection(principal, attempt_id, client_key, 0)
+            generation = await self.hub_policy.min_generation(attempt_id, client_key) if self.hub_policy and await self.hub_policy.is_hub(attempt_id) else 0
+            connection = await self.register_connection(principal, attempt_id, client_key, generation)
         call = await self.create_call(
             principal, attempt_id, connection["client_key"], connection["generation"],
             tool_ref, arguments, deadline,
         )
+        if isinstance(call, ClientToolCallOutcome):
+            return call
+        if call['state'] == 'failed':
+            return await self.wait(principal, attempt_id, call['id'], cancel)
         if tool_ref != "builtin:request-approval@1" or approval_clock is None:
             return await self.wait(principal, attempt_id, call["id"], cancel)
         approval_clock.approval_wait_started()
@@ -314,6 +340,7 @@ class ClientToolRepository:
         self, principal: str, attempt_id: str, call_id: str, client_key: str, generation: int,
         result: Mapping[str, Any],
         *, tool_ref: str, arguments_digest: str, disposition: str, reconciliation_ref: str | None = None,
+        hub_context: tuple | None = None,
     ) -> dict:
         self._validate_key(client_key, generation)
         try:
@@ -323,8 +350,19 @@ class ClientToolRepository:
         if len(encoded) > CLIENT_TOOL_MAX_ARGUMENT_BYTES:
             raise ExecutionError("invalid_request", "Client result exceeds the limit", 400)
         async with self.pool.acquire() as conn, conn.transaction():
+            connection_attempt = attempt_id
+            if hub_context is not None:
+                execution_id, nonce, current_attempt, reconciliation = hub_context
+                current = await conn.fetchrow('''SELECT e.current_nonce,a.attempt_id FROM harness.hub_executions e
+                    JOIN harness.hub_execution_activations a ON a.execution_id=e.id AND a.nonce=e.current_nonce
+                    WHERE e.id=$1 AND e.principal=$2 FOR UPDATE OF e''', execution_id, principal)
+                if not reconciliation and current and current['current_nonce'] != nonce:
+                    raise HubExecutionError("stale_activation", "Client activation changed", 409)
+                if not current or current['attempt_id'] != current_attempt:
+                    raise ExecutionError("request_conflict", "Client activation changed", 409)
+                connection_attempt = current_attempt
             attempt = await conn.fetchrow("SELECT snapshot,status FROM harness.execution_attempts WHERE id=$1 AND principal=$2 FOR UPDATE", attempt_id, principal)
-            await self._active_connection(conn, principal, attempt_id, client_key, generation)
+            await self._active_connection(conn, principal, connection_attempt, client_key, generation)
             row = await conn.fetchrow(
                 "SELECT * FROM harness.execution_client_calls WHERE id=$1 AND attempt_id=$2 AND principal=$3 FOR UPDATE",
                 call_id, attempt_id, principal,
@@ -369,6 +407,11 @@ class ClientToolRepository:
                 return self._call(row)
             if row["state"] not in {"sent", "unknown"}:
                 raise ExecutionError("request_conflict", "Client call was not sent", 409)
+            if hub_context is not None and reconciliation_ref is not None and row['state'] == 'unknown':
+                # settlement と照合が競合しても、元の不明な call を再開時に識別できるようにする。
+                await conn.execute('''INSERT INTO harness.hub_execution_client_replays
+                    (execution_id,call_id,tool_ref,arguments_digest) VALUES($1,$2,$3,$4)
+                    ON CONFLICT DO NOTHING''', hub_context[0], call_id, tool_ref, arguments_digest)
             if tool_ref == "builtin:request-approval@1" and result["outcome"] == "approved":
                 binding = next(item for item in snapshot["approval_bindings"] if item["approval_id"] == result["approval_id"])
                 wait_seconds = 0 if binding.get("mode") == "asynchronous" else binding["wait_seconds"]

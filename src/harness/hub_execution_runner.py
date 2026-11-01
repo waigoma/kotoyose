@@ -47,6 +47,8 @@ def classify_end(attempt_row: dict, facts: ActivationFacts, *, interruption: str
         return ActivationEnd('lease_interrupted')
     if attempt_row['reason'] == 'provider_usage_limit' and attempt_row['limits_provider'] is not None:
         return ActivationEnd('provider_limit')
+    if attempt_row['status'] == 'approval_required':
+        return ActivationEnd('approval_required')
     if attempt_row['status'] == 'timeout' and stop_point_reached:
         return ActivationEnd('stop_point')
     return ActivationEnd('fault')
@@ -121,7 +123,7 @@ class HubExecutionRunner:
             return False
         row = _row(raw)
         act = await self.hub.store.pool.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, row['current_nonce'])
-        if (not act or act['state'] != 'awaiting' or act['reason'] not in ('initial', 'provider_resume', 'lease_resume', 'fault_retry')):
+        if (not act or act['state'] != 'awaiting' or act['reason'] not in ('initial', 'provider_resume', 'lease_resume', 'fault_retry', 'approval_continue')):
             return False
         key = (str(eid), act['nonce'])
         try:
@@ -146,7 +148,8 @@ class HubExecutionRunner:
             idempotency_key=f"hub:{eid}:{act['nonce']}", workspace_ref=workspace_ref, budgets_ref=row['pinned_plan']['budgets_ref'])
         snapshot = copy.deepcopy(row['pinned_plan'])
         snapshot.update(workspace_ref=workspace_ref, generation=row['workspace_generation'], deadline=allow['expires_at'],
-            hub_activation={'execution_id': str(eid), 'nonce': act['nonce'], 'ordinal': act['ordinal'], 'reason': act['reason']})
+            hub_activation={'execution_id': str(eid), 'nonce': act['nonce'], 'ordinal': act['ordinal'], 'reason': act['reason'],
+                            'approval': _json(act['approval']) if act['approval'] else None})
         snapshot['timeout']['hard_seconds'] = body['time']['run_hard_ms'] / 1000
         snapshot['timeout']['grace_seconds'] = body['time']['grace_ms'] / 1000
         snapshot['definition']['max_turns'] = turns
@@ -155,7 +158,7 @@ class HubExecutionRunner:
             if act['reason'] == 'initial' and body['work']['continuation_mode'] == 'safe_resume':
                 previous = await check_predecessor_resume(self.hub.execution, row['principal'], row)
                 snapshot = await resume_snapshot(self.hub.execution, row['principal'], request, snapshot, previous, run_bound=True)
-            elif act['reason'] in ('provider_resume', 'lease_resume'):
+            elif act['reason'] in ('provider_resume', 'lease_resume', 'approval_continue'):
                 previous_id = await self.hub.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
                     WHERE execution_id=$1 AND ordinal<$2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1''', eid, act['ordinal'])
                 if previous_id is None:
@@ -223,7 +226,8 @@ class HubExecutionRunner:
         eid = UUID(attempt['snapshot']['hub_activation']['execution_id'])
         nonce = attempt['snapshot']['hub_activation']['nonce']
         current = await self.hub.execution.store.attempt(attempt['principal'], attempt['id'])
-        self._running.pop(str(eid), None)
+        if self._running.get(str(eid), (None,))[0] == (str(eid), nonce):
+            self._running.pop(str(eid), None)
         launch = ('started' if current['limits_started_at'] else 'not_started' if current['limits_state'] in ('ended', 'not_started') else 'unknown')
         facts = ActivationFacts(nonce, launch, 'complete' if current['limits_state'] == 'ended' else 'unknown',
             current['limits_active_ms'] or 0, current['limits_turns'], current['limits_output_bytes'],
@@ -256,6 +260,9 @@ class HubExecutionRunner:
                 WHERE execution_id=$1 AND nonce=$2''', eid, nonce, facts.launch, facts.measurement, facts.active_ms,
                 facts.turns, facts.output_bytes, facts.provider_rejected_only, current['limits_started_at'], current['limits_finished_at'])
             await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1', eid, now)
+            await conn.execute('''INSERT INTO harness.hub_execution_client_replays(execution_id,call_id,tool_ref,arguments_digest)
+                SELECT $1,id,tool_ref,arguments_digest FROM harness.execution_client_calls
+                WHERE attempt_id=$2 AND state='unknown' ON CONFLICT DO NOTHING''', eid, current['id'])
             if facts.turns is not None and facts.turns > 0:
                 await conn.execute('UPDATE harness.hub_executions SET probe_step=0 WHERE id=$1', eid)
             if facts.stop != 'confirmed' or facts.effects != 'resolved':
@@ -294,6 +301,19 @@ class HubExecutionRunner:
                     provider_limit=$2::jsonb,next_probe_at=$3,probe_step=$4,sequence=sequence+1,
                     state_revision=state_revision+1,updated_at=$5 WHERE id=$1''', eid, _encoded(limit), probe,
                     step if known else step + 1, now)
+            elif end.kind == 'approval_required':
+                action = _json(current['required_action'])
+                if not action or not action.get('call_id') or not action.get('subject_digest'):
+                    await self.hub.store.close_open_units(conn, eid, now)
+                    await self.hub.store.finish_terminal(conn, eid, {'kind': 'execution_fault', 'cause': 'agent_failure', 'code': 'invalid_approval_action'}, now)
+                else:
+                    await self.hub.store.close_open_units(conn, eid, now)
+                    unit = await conn.fetchval('SELECT COALESCE(MAX(unit_ordinal),0)+1 FROM harness.hub_execution_charge_units WHERE execution_id=$1', eid)
+                    nonce = 'act:' + uuid4().hex
+                    await conn.execute("INSERT INTO harness.hub_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,$2,'open')", eid, unit)
+                    await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'approval_continue',$4,'awaiting','not_started','none')", eid, nonce, act['ordinal'] + 1, unit)
+                    pause = {'kind': 'approval_required', 'call_id': action['call_id'], 'subject_digest': action['subject_digest']}
+                    await conn.execute("UPDATE harness.hub_executions SET state='queued',current_nonce=$2,authority_required=true,pause=$3::jsonb,sequence=sequence+1,state_revision=state_revision+1,updated_at=$4 WHERE id=$1", eid, nonce, _encoded(pause), now)
             else:
                 if end.kind == 'deny':
                     terminal = interruption['reason']

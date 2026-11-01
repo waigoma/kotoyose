@@ -125,9 +125,16 @@ async def apply_authorization(hub, principal, key, decision, now) -> dict:
             elif isinstance(parsed, HubExecutionAllow):
                 create = HubExecutionCreate.model_validate(row['request'])
                 validate_allow_bounds(create, parsed)
-                if parsed.approval is not None:
-                    error = ('request_conflict', 'Approval continuation is not available')
-                else:
+                approval = decision['approval']
+                previous_approval = _json(act['approval']) if act['approval'] else None
+                pause = row['pause']
+                if act['reason'] == 'approval_continue' and previous_approval is None:
+                    if (not approval or not pause or approval['call_id'] != pause['call_id']
+                            or approval['subject_digest'] != pause['subject_digest']):
+                        error = ('request_conflict', 'Approval does not match the pending call')
+                elif approval is not None and (act['reason'] != 'approval_continue' or approval != previous_approval):
+                    error = ('request_conflict', 'Approval does not match the activation')
+                if error is None:
                     unit = await conn.fetchrow('SELECT * FROM harness.hub_execution_charge_units WHERE execution_id=$1 AND unit_ordinal=$2', row['id'], act['unit_ordinal'])
                     charge = decision['charge']
                     existing_charge = ({k: unit[k] for k in ('charge_ref', 'reservation_ref', 'allocation_units')}
@@ -151,6 +158,9 @@ async def apply_authorization(hub, principal, key, decision, now) -> dict:
                         else:
                             await conn.execute('UPDATE harness.hub_execution_charge_units SET charge_ref=$3,reservation_ref=$4,allocation_units=$5 WHERE execution_id=$1 AND unit_ordinal=$2', row['id'], act['unit_ordinal'], charge['charge_ref'], charge['reservation_ref'], charge['allocation_units'])
                 if error is None:
+                    if act['reason'] == 'approval_continue' and previous_approval is None:
+                        await conn.execute('UPDATE harness.hub_execution_activations SET approval=$3::jsonb WHERE execution_id=$1 AND nonce=$2', row['id'], act['nonce'], _encoded(approval))
+                        await conn.execute('UPDATE harness.hub_executions SET pause=NULL WHERE id=$1', row['id'])
                     # A committed decision must never leave an older, looser cached lease usable.
                     base = int(await conn.fetchval('SELECT COALESCE(SUM(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce!=$2', row['id'], act['nonce']))
                     ceiling = parse_hub_utc(parsed.authority_ceiling_at) if parsed.authority_ceiling_at else None

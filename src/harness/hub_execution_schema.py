@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS harness.hub_execution_input_pins (
  execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), artifact_ref text NOT NULL,
  principal text NOT NULL, released_at timestamptz, PRIMARY KEY(execution_id,artifact_ref)
 );
+CREATE TABLE IF NOT EXISTS harness.hub_execution_client_replays (
+ execution_id uuid NOT NULL REFERENCES harness.hub_executions(id),
+ call_id text NOT NULL REFERENCES harness.execution_client_calls(id),
+ tool_ref text NOT NULL, arguments_digest text NOT NULL, consumed_by text,
+ PRIMARY KEY (execution_id,call_id)
+);
 CREATE OR REPLACE FUNCTION harness.reject_hub_immutable_mutation() RETURNS trigger AS $$
 BEGIN RAISE EXCEPTION 'hub execution record is immutable'; END; $$ LANGUAGE plpgsql;
 DO $$ DECLARE table_name text; trigger_name text; BEGIN

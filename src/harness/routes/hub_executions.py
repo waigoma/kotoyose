@@ -57,6 +57,30 @@ async def hub_try_now(key: str, request: Request):
     return await execution_service(request).hub.try_now(request.state.execution_principal, key, raw)
 
 
+@router.post('/v1/executions/by-key/{key}/client-connections')
+async def hub_client_connect(key: str, request: Request):
+    return await execution_service(request).hub.client_tools.connect(
+        request.state.execution_principal, key, read_hub_json(await request.body()))
+
+
+@router.get('/v1/executions/by-key/{key}/client-calls')
+async def hub_client_calls(key: str, request: Request, client_key: str, generation: int = Query(ge=0),
+                           limit: int = Query(default=32, ge=1, le=100)):
+    return await execution_service(request).hub.client_tools.calls(request.state.execution_principal, key, client_key, generation, limit)
+
+
+@router.post('/v1/executions/by-key/{key}/client-calls/{call_id}/results')
+async def hub_client_result(key: str, call_id: str, request: Request):
+    return await execution_service(request).hub.client_tools.result(
+        request.state.execution_principal, key, call_id, read_hub_json(await request.body()))
+
+
+@router.post('/v1/executions/by-key/{key}/client-calls/{call_id}/reconciliation')
+async def hub_client_reconcile(key: str, call_id: str, request: Request):
+    return await execution_service(request).hub.client_tools.reconcile(
+        request.state.execution_principal, key, call_id, read_hub_json(await request.body()))
+
+
 async def hub_create(request: Request) -> JSONResponse:
     try:
         raw = read_hub_json(await request.body())

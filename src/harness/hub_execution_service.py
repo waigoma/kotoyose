@@ -16,6 +16,7 @@ from .hub_execution_provider import TRY_NOW_DEDUP_MS
 from .hub_execution_resume import session_available
 from .hub_execution_output import validate_result_schema
 from .hub_execution_store import _row
+from .hub_execution_client_tools import HubClientPolicy, HubClientTools
 
 
 _accepted_decision = ContextVar('hub_accepted_decision', default=None)
@@ -42,6 +43,8 @@ class HubExecutionService:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.leases = _DecisionLeaseRegistry(self.clock)
         self.runner = HubExecutionRunner(self)
+        self.client_tools = HubClientTools(self)
+        execution.store.client_tools.hub_policy = HubClientPolicy(self)
         execution.agent_executor.hub_leases = self.leases
 
     async def _replay(self, principal, key, digest):

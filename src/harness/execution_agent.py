@@ -560,6 +560,9 @@ class AgentExecutor:
         definition = snapshot["definition"]
         instructions = definition["instructions"]
         data = []
+        approval = snapshot.get('hub_activation', {}).get('approval')
+        if approval is not None:
+            data.append({'kind': 'approval_decision', 'provenance': 'verified_fact', **approval})
         images: list[NativeImageInput] = []
         image_bytes = 0
         for item in snapshot["inputs"]:
