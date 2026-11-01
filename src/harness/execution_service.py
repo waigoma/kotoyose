@@ -291,8 +291,10 @@ class ExecutionService:
                 )
                 if stop == "confirmed":
                     await self.store.confirm_stop(attempt["id"])
+            await self.hub.recover()
             await self._coordinator.start()
             self._accepting = True
+            self.hub.start_background()
             interval = self.config.input_artifact_limits.gc_interval_seconds
             if interval is not None:
                 self._input_artifact_gc = asyncio.create_task(self._input_artifact_maintenance(interval))
@@ -316,6 +318,7 @@ class ExecutionService:
         通常は worker を 90 秒、取消後を 30 秒待ち、全体期限は設けない。
         lease 喪失の呼出元は、先行する通常 cleanup があっても自身の期限で待機を打ち切る。
         """
+        self.hub.runner.mark_shutdown()
         self._close_admission()
         if self._coordinator is not None:
             self._coordinator.begin_close()
@@ -349,6 +352,7 @@ class ExecutionService:
             self._remote_journals.clear()
 
     async def _stop_workers(self, timing: CloseTiming) -> None:
+        await self.hub.stop_background()
         for name in ("_input_artifact_gc", "_output_artifact_gc", "_workspace_gc", "_container_gc"):
             task = getattr(self, name)
             if task is not None and task is not asyncio.current_task():

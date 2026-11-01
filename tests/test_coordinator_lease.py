@@ -59,7 +59,7 @@ def make_service(root):
         initialize=AsyncMock(), active=AsyncMock(return_value=[]),
         replay=AsyncMock(return_value=None), admit=AsyncMock(), confirm_stop=AsyncMock(),
         pool=SimpleNamespace(acquire=AsyncMock(return_value=lease), release=AsyncMock(),
-                             fetchrow=AsyncMock(return_value=None)),
+                             fetchrow=AsyncMock(return_value=None), fetch=AsyncMock(return_value=[])),
     )
     worker = SimpleNamespace(probe=AsyncMock(return_value=True), execute=AsyncMock(), stop=AsyncMock())
     return ExecutionService(config, store, worker), lease

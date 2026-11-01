@@ -30,11 +30,17 @@ class HubAdmission(Protocol):
 @dataclass(frozen=True)
 class ActivationEnd:
     kind: Literal['succeeded', 'lease_interrupted', 'stop_point', 'turns_cap', 'output_cap',
-                  'provider_limit', 'approval_required', 'fault', 'deny']
+                  'provider_limit', 'approval_required', 'fault', 'deny', 'cancel', 'restart_fault']
 
 
 def classify_end(attempt_row: dict, facts: ActivationFacts, *, interruption: str | None,
-                 stop_point_reached: bool) -> ActivationEnd:
+                 stop_point_reached: bool, cancel_requested: bool = False) -> ActivationEnd:
+    if cancel_requested:
+        return ActivationEnd('cancel')
+    if (interruption == 'shutdown' and attempt_row['status'] == 'cancelled') or attempt_row['reason'] in ('system_shutdown', 'cancelled_before_start') or attempt_row['limits_state'] == 'not_started':
+        return ActivationEnd('lease_interrupted')
+    if attempt_row['reason'] == 'coordinator_restarted':
+        return ActivationEnd('restart_fault')
     if interruption == 'deny':
         return ActivationEnd('deny')
     if attempt_row['status'] == 'succeeded' and facts.stop == 'confirmed':
@@ -215,6 +221,10 @@ class HubExecutionRunner:
                 return
             await asyncio.sleep(min(delay, .05))
 
+    def mark_shutdown(self) -> None:
+        for execution_id in self._running:
+            self._interruptions.setdefault(execution_id, ('shutdown', self.hub.clock()))
+
     def interrupt(self, execution_id, reason: Literal['lease_expired', 'deny', 'cancel']) -> None:
         entry = self._running.get(str(execution_id))
         if entry:
@@ -257,7 +267,7 @@ class HubExecutionRunner:
             now = self.hub.clock()
             await conn.execute('''UPDATE harness.hub_execution_activations SET state='ended',launch=$3,measurement=$4,
                 active_ms=$5,turns=$6,output_bytes=$7,provider_rejected_only=$8,started_at=$9,finished_at=$10
-                WHERE execution_id=$1 AND nonce=$2''', eid, nonce, facts.launch, facts.measurement, facts.active_ms,
+                WHERE execution_id=$1 AND nonce=$2''', eid, nonce, facts.launch, facts.measurement, max(facts.active_ms, act['active_ms']),
                 facts.turns, facts.output_bytes, facts.provider_rejected_only, current['limits_started_at'], current['limits_finished_at'])
             await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1', eid, now)
             await conn.execute('''INSERT INTO harness.hub_execution_client_replays(execution_id,call_id,tool_ref,arguments_digest)
@@ -280,14 +290,23 @@ class HubExecutionRunner:
                     and current['finished_at'] >= parse_hub_utc(allow['expires_at'])):
                 reason = 'lease_expired'
             total = await conn.fetchval('SELECT COALESCE(sum(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1', eid)
-            end = classify_end(current, facts, interruption=reason, stop_point_reached=bool(allow and total >= allow['allowed_active_ms']))
-            if resume_cause:
+            end = classify_end(current, facts, interruption=reason, stop_point_reached=bool(allow and total >= allow['allowed_active_ms']), cancel_requested=row['cancel_requested'])
+            if end.kind == 'cancel':
+                await self.hub.store.close_open_units(conn, eid, now)
+                await self.hub.store.finish_terminal(conn, eid, {'kind': 'cancelled'}, now)
+            elif end.kind == 'restart_fault':
+                await self.hub.store.close_open_units(conn, eid, now)
+                await self.hub.store.finish_terminal(conn, eid, {'kind': 'execution_fault', 'cause': 'worker_lost', 'code': 'coordinator_restarted'}, now)
+            elif resume_cause:
                 refs = [item['ref'] for item in previous['artifacts']] if previous else []
                 await self.hub.store.close_open_units(conn, eid, now)
                 await self.hub.store.finish_terminal(conn, eid, {'kind': 'resume_unavailable', 'cause': resume_cause,
                     'handoff_refs': refs, 'workspace_ref': f"workspace:{row['workspace_id']}:{generation}",
                     'work_digest': row['work_digest']}, now)
             elif end.kind == 'lease_interrupted':
+                if ((reason == 'shutdown' or current['reason'] in ('system_shutdown', 'cancelled_before_start'))
+                        and facts.measurement != 'complete' and current['limits_state'] != 'not_started'):
+                    return
                 new_nonce = 'act:' + uuid4().hex
                 await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'lease_resume',$4,'awaiting','not_started','none')", eid, new_nonce, act['ordinal'] + 1, act['unit_ordinal'])
                 await conn.execute("UPDATE harness.hub_executions SET state='resuming',current_nonce=$2,authority_required=true,state_revision=state_revision+1 WHERE id=$1", eid, new_nonce)

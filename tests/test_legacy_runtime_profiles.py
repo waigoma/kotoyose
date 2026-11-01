@@ -496,6 +496,8 @@ async def test_legacy_capabilities_and_startup_need_no_claude_jail(legacy_config
     store.pool.acquire = AsyncMock(return_value=lease)
     store.pool.release = AsyncMock()
     service = ExecutionService(legacy_config, store, _worker())
+    service.hub.recover = AsyncMock()
+    service.hub.start_background = MagicMock()
     for name in ("agent_work_time_v1", "provider_usage_limit_v1", "native_resume_required_v1"):
         assert service.manifest.capabilities[name].status == "supported"
     native = service.manifest.capabilities["native"]
@@ -522,6 +524,8 @@ async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(
     error_log = MagicMock()
     monkeypatch.setattr("harness.execution_service.log.error", error_log)
     service = ExecutionService(config, store, _worker())
+    service.hub.recover = AsyncMock()
+    service.hub.start_background = MagicMock()
     await service.start()
     await service.close()
     assert error_log.call_args.kwargs["runtime_profile"] == "broken"
@@ -556,6 +560,8 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     bwrap_lookup = MagicMock(return_value=None)
     monkeypatch.setattr("harness.execution_service.shutil.which", bwrap_lookup)
     service = ExecutionService(config, store, _worker())
+    service.hub.recover = AsyncMock()
+    service.hub.start_background = MagicMock()
     await service.start()
     await service.close()
     bwrap_lookup.assert_not_called()

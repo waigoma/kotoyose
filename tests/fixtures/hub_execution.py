@@ -106,9 +106,48 @@ class FakeClock:
 
 
 class HubHarness:
-    def __init__(self, store, service, app, client, client_b, root):
+    def __init__(self, store, service, app, client, client_b, root, monkeypatch):
         self.store, self.service, self.hub, self.app = store, service, service.hub, app
         self.client, self.client_b, self.root = client, client_b, root
+        self.monkeypatch = monkeypatch
+        self.crashed = False
+        self._guard_settlement()
+
+    def _guard_settlement(self):
+        schedule = self.service._schedule
+        def guarded(attempt, *, after=None):
+            async def settle(value):
+                if not self.crashed and after is not None:
+                    await after(value)
+            return schedule(attempt, after=settle if after else None)
+        self.service._schedule = guarded
+
+    async def crash(self):
+        self.crashed = True
+        self.service._accepting = False
+        await self.hub.stop_background()
+        tasks = list(self.service._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self.service._coordinator is not None:
+            await self.service._coordinator.stop_watchdog()
+            await self.service._coordinator.release()
+
+    async def restart(self):
+        runtime = self.service.agent_executor.runtime
+        service = ExecutionService(self.service.config, self.store, _NoopWorker())
+        service.agent_executor.runtime = runtime
+        runtime.launcher_path = Path('/bin/sh')
+        from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION
+        self.monkeypatch.setattr('harness.execution_service.version', lambda _: NATIVE_CLAUDE_SDK_VERSION)
+        self.monkeypatch.setattr('harness.execution_service.shutil.which', lambda _: '/bin/sh')
+        self.service, self.hub = service, service.hub
+        self.app.state.execution_service = service
+        self.crashed = False
+        self._guard_settlement()
+        await service.start()
+        return self
 
     async def register_work(self, *, client_tool=False, approval=False, approval_mode='blocking', **overrides):
         tool = None
@@ -195,7 +234,9 @@ async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
         store = ExecutionStore(pool)
         await store.initialize()
         config = _config(tmp_path)
-        config.callers['caller-b'] = config.callers['caller-a'].model_copy(deep=True)
+        config.callers['caller-b'] = config.callers['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True)
+        monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'caller-a-test')
+        monkeypatch.setenv('AHS_TEST_CALLER_B_TOKEN', 'caller-b-test')
         def authenticate(config, auth):
             principal = auth.removeprefix('Bearer ')
             if principal not in config.callers:
@@ -216,7 +257,12 @@ async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
         async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-a'}) as client:
             async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-b'}) as client_b:
-                yield HubHarness(store, service, app, client, client_b, tmp_path)
+                harness = HubHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
+                try:
+                    yield harness
+                finally:
+                    if harness.service._coordinator is not None:
+                        await harness.service.close()
     finally:
         if pool is not None:
             await pool.close()

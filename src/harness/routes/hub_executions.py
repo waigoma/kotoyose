@@ -57,6 +57,13 @@ async def hub_try_now(key: str, request: Request):
     return await execution_service(request).hub.try_now(request.state.execution_principal, key, raw)
 
 
+@router.post('/v1/executions/by-key/{key}/cancel')
+async def hub_cancel(key: str, request: Request):
+    status, result = await execution_service(request).hub.cancel(
+        request.state.execution_principal, key, read_hub_json(await request.body()))
+    return JSONResponse(status_code=status, content=result)
+
+
 @router.post('/v1/executions/by-key/{key}/client-connections')
 async def hub_client_connect(key: str, request: Request):
     return await execution_service(request).hub.client_tools.connect(

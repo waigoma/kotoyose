@@ -101,18 +101,20 @@ class HubExecutionStore:
             sequence=sequence+1,state_revision=state_revision+1,updated_at=$3 WHERE id=$1""", execution_id, nonce, now)
         return nonce
 
-    async def close_key(self, principal, key, cancel: dict, now) -> dict | None:
-        async with self.pool.acquire() as conn, conn.transaction():
-            await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', 'ahs-caller:' + principal)
-            if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2)', principal, key):
-                return None
-            row = await conn.fetchrow('''INSERT INTO harness.hub_execution_cancellations(principal,idempotency_key,action_key,reason,proof_ref,created_at)
-                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(principal,idempotency_key) DO NOTHING RETURNING *''',
-                principal, key, cancel['action_key'], cancel['reason'], 'hub-closed:' + str(uuid4()), now)
-            if not row:
-                row = await conn.fetchrow('SELECT * FROM harness.hub_execution_cancellations WHERE principal=$1 AND idempotency_key=$2', principal, key)
-            return {'schema_version': HUB_SCHEMA_VERSION, 'idempotency_key': key, 'outcome': 'not_admitted',
-                    'admission_closed': True, 'execution_id': None, 'proof_ref': row['proof_ref']}
+    async def close_key(self, principal, key, cancel: dict, now, *, conn=None) -> dict | None:
+        if conn is None:
+            async with self.pool.acquire() as connection, connection.transaction():
+                await connection.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', 'ahs-caller:' + principal)
+                return await self.close_key(principal, key, cancel, now, conn=connection)
+        if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2)', principal, key):
+            return None
+        row = await conn.fetchrow('''INSERT INTO harness.hub_execution_cancellations(principal,idempotency_key,action_key,reason,proof_ref,created_at)
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(principal,idempotency_key) DO NOTHING RETURNING *''',
+            principal, key, cancel['action_key'], cancel['reason'], 'hub-closed:' + str(uuid4()), now)
+        if not row:
+            row = await conn.fetchrow('SELECT * FROM harness.hub_execution_cancellations WHERE principal=$1 AND idempotency_key=$2', principal, key)
+        return {'schema_version': HUB_SCHEMA_VERSION, 'idempotency_key': key, 'outcome': 'not_admitted',
+                'admission_closed': True, 'execution_id': None, 'proof_ref': row['proof_ref']}
 
     async def lock_execution(self, conn, execution_id) -> dict:
         row = await conn.fetchrow('SELECT * FROM harness.hub_executions WHERE id=$1 FOR UPDATE', UUID(str(execution_id)))
@@ -150,6 +152,8 @@ class HubExecutionStore:
             acts = await conn.fetch('''SELECT a.*,t.stop_confirmation,t.side_effect_resolution
                 FROM harness.hub_execution_activations a LEFT JOIN harness.execution_attempts t ON t.id=a.attempt_id
                 WHERE a.execution_id=$1 AND a.unit_ordinal=$2 ORDER BY a.ordinal''', execution_id, unit['unit_ordinal'])
+            if any(a['state'] in ('starting', 'running') for a in acts):
+                continue
             facts = [ActivationFacts(a['nonce'], a['launch'], a['measurement'], a['active_ms'], a['turns'],
                 a['output_bytes'], a['provider_rejected_only'],
                 a['stop_confirmation'] if a['attempt_id'] else 'confirmed',
