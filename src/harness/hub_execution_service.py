@@ -14,6 +14,7 @@ from .hub_execution_authority import HubLeaseRegistry, apply_authorization
 from .hub_execution_runner import HubExecutionRunner
 from .hub_execution_provider import TRY_NOW_DEDUP_MS
 from .hub_execution_resume import session_available
+from .hub_execution_output import validate_result_schema
 from .hub_execution_store import _row
 
 
@@ -62,6 +63,9 @@ class HubExecutionService:
             digest = hub_request_digest(raw)
         except (ValidationError, ValueError, KeyError, TypeError) as exc:
             raise HubExecutionError('invalid_request', 'Invalid execution request', 422) from exc
+        schema = create.execution.work.result_contract.json_schema
+        if schema is not None:
+            validate_result_schema(schema)
         key = create.execution.idempotency_key
         replay = await self._replay(principal, key, digest)
         if replay is not None:

@@ -44,8 +44,12 @@ def operations_digest(operations: list[dict]) -> str:
 
 
 def build_resume_manifest(principal: str, previous: dict, operations: list[dict],
-                          request: ResumeRequest, snapshot: dict, support: ResumeSupport) -> ResumeManifest:
-    """解決済み設定と停止証拠だけから mode と manifest を作り、Caller の申告を信用しない。"""
+                          request: ResumeRequest, snapshot: dict, support: ResumeSupport, *, run_bound: bool = False) -> ResumeManifest:
+    """解決済み設定と停止証拠から manifest を作る。
+
+    run_bound は呼び出し側が predecessor と Run の関係を検証した場合だけ指定する。
+    このとき caller_run_ref 以外の安全検査は維持する。
+    """
     old = previous["snapshot"]
     try:
         pinned_codex_egress_limits(old)
@@ -75,7 +79,7 @@ def build_resume_manifest(principal: str, previous: dict, operations: list[dict]
             old.get("codex_tool_policy_digest"), snapshot.get("codex_tool_policy_digest"))
     conditions: tuple[tuple[bool, ResumeReason], ...] = (
         (content_digest(old) == request.predecessor_snapshot_digest, "snapshot_mismatch"),
-        (previous["request"]["caller_run_ref"] == execution.caller_run_ref
+        (run_bound or previous["request"]["caller_run_ref"] == execution.caller_run_ref
          or snapshot["grant"].get("resume_predecessor_ref") == previous["id"], "run_mismatch"),
         (snapshot["workspace_id"] == previous["workspace_id"]
          and snapshot["generation"] == previous["generation"] + 1, "workspace_mismatch"),

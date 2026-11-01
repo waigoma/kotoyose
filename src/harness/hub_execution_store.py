@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import asyncio
 from decimal import Decimal, localcontext
 from uuid import UUID, uuid4
 
@@ -32,22 +31,6 @@ def _row(row):
 class HubExecutionStore:
     def __init__(self, pool):
         self.pool = pool
-        self._snapshot_schema_ready = False
-        self._snapshot_schema_lock = asyncio.Lock()
-
-    async def _ensure_snapshot_schema(self):
-        if self._snapshot_schema_ready:
-            return
-        async with self._snapshot_schema_lock:
-            if self._snapshot_schema_ready:
-                return
-            async with self.pool.acquire() as conn, conn.transaction():
-                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('ahs-snapshot-schema',0))")
-                await conn.execute('''CREATE TABLE IF NOT EXISTS harness.hub_execution_snapshot_digests (
-                    execution_id uuid PRIMARY KEY REFERENCES harness.hub_executions(id),
-                    digest text NOT NULL, sequence bigint NOT NULL)''')
-            self._snapshot_schema_ready = True
-
     async def find(self, principal, key) -> dict | None:
         row = await self.pool.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2', principal, key)
         if row:
@@ -100,6 +83,23 @@ class HubExecutionStore:
                 await conn.execute('INSERT INTO harness.hub_execution_input_pins(execution_id,artifact_ref,principal) VALUES($1,$2,$3)', execution_id, ref, principal)
                 await conn.execute('UPDATE harness.execution_input_artifacts SET pin_count=pin_count+1 WHERE ref=$1', ref)
             return _row(row), True
+
+    async def claim_fault_retry(self, conn, execution_id, now) -> str | None:
+        """呼び出し側の transaction 内で retry を取得し、新 nonce または None を返す。"""
+        row = await conn.fetchrow("""UPDATE harness.hub_executions SET fault_retries_used=1
+            WHERE id=$1 AND fault_retries_used=0 AND NOT cancel_requested AND NOT admission_closed
+            AND state!='terminal' RETURNING current_nonce""", execution_id)
+        if row is None:
+            return None
+        act = await conn.fetchrow('SELECT ordinal FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', execution_id, row['current_nonce'])
+        unit = await conn.fetchval('SELECT COALESCE(MAX(unit_ordinal),0)+1 FROM harness.hub_execution_charge_units WHERE execution_id=$1', execution_id)
+        nonce = 'act:' + uuid4().hex
+        await conn.execute("INSERT INTO harness.hub_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,$2,'open')", execution_id, unit)
+        await conn.execute("""INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement)
+            VALUES($1,$2,$3,'fault_retry',$4,'awaiting','not_started','none')""", execution_id, nonce, act['ordinal'] + 1, unit)
+        await conn.execute("""UPDATE harness.hub_executions SET state='retrying',current_nonce=$2,authority_required=true,
+            sequence=sequence+1,state_revision=state_revision+1,updated_at=$3 WHERE id=$1""", execution_id, nonce, now)
+        return nonce
 
     async def close_key(self, principal, key, cancel: dict, now) -> dict | None:
         async with self.pool.acquire() as conn, conn.transaction():
@@ -170,7 +170,6 @@ class HubExecutionStore:
     async def snapshot(self, principal, key, after_receipt, now) -> dict:
         if not isinstance(after_receipt, int) or isinstance(after_receipt, bool) or not 0 <= after_receipt <= 2**53 - 1:
             raise HubExecutionError('invalid_request', 'Invalid receipt cursor', 422)
-        await self._ensure_snapshot_schema()
         async with self.pool.acquire() as conn, conn.transaction():
             raw = await conn.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
             if not raw:

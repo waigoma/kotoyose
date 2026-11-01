@@ -18,6 +18,10 @@ CREATE TABLE IF NOT EXISTS harness.hub_executions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hub_predecessor_once ON harness.hub_executions(principal,predecessor_execution_id)
  WHERE predecessor_execution_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS harness.hub_execution_snapshot_digests (
+ execution_id uuid PRIMARY KEY REFERENCES harness.hub_executions(id),
+ digest text NOT NULL, sequence bigint NOT NULL
+);
 CREATE TABLE IF NOT EXISTS harness.hub_execution_activations (
  execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), nonce text NOT NULL, ordinal bigint NOT NULL,
  reason text NOT NULL CHECK (reason IN ('initial','provider_resume','fault_retry','approval_continue','lease_resume')),

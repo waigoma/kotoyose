@@ -16,7 +16,9 @@ from .hub_execution_store import _encoded, _json, _row
 from .hub_execution_units import ActivationFacts
 from .hub_work_admission import internal_agent_request
 from .hub_execution_provider import next_probe_at, provider_limit_wire
-from .hub_execution_resume import ResumeUnavailable, resume_snapshot, session_available
+from .hub_execution_resume import ResumeUnavailable, check_predecessor_resume, resume_snapshot, session_available
+from .hub_execution_faults import classify_fault
+from .hub_execution_output import check_output
 
 
 class HubAdmission(Protocol):
@@ -119,8 +121,7 @@ class HubExecutionRunner:
             return False
         row = _row(raw)
         act = await self.hub.store.pool.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, row['current_nonce'])
-        if (not act or act['state'] != 'awaiting' or act['reason'] not in ('initial', 'provider_resume', 'lease_resume')
-                or (act['reason'] == 'initial' and row['request']['execution']['work']['continuation_mode'] != 'fresh')):
+        if (not act or act['state'] != 'awaiting' or act['reason'] not in ('initial', 'provider_resume', 'lease_resume', 'fault_retry')):
             return False
         key = (str(eid), act['nonce'])
         try:
@@ -151,7 +152,10 @@ class HubExecutionRunner:
         snapshot['definition']['max_turns'] = turns
         snapshot['budget']['output_limit_bytes'] = min(snapshot['budget']['output_limit_bytes'], output)
         try:
-            if act['reason'] in ('provider_resume', 'lease_resume'):
+            if act['reason'] == 'initial' and body['work']['continuation_mode'] == 'safe_resume':
+                previous = await check_predecessor_resume(self.hub.execution, row['principal'], row)
+                snapshot = await resume_snapshot(self.hub.execution, row['principal'], request, snapshot, previous, run_bound=True)
+            elif act['reason'] in ('provider_resume', 'lease_resume'):
                 previous_id = await self.hub.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
                     WHERE execution_id=$1 AND ordinal<$2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1''', eid, act['ordinal'])
                 if previous_id is None:
@@ -166,7 +170,7 @@ class HubExecutionRunner:
             return False
         except (AgentStartRejected, ExecutionError) as exc:
             if isinstance(exc, ExecutionError) and exc.code == 'resume_unsafe':
-                cause = 'adapter_unsupported' if exc.reason_code in ('adapter_unsupported', 'provider_mismatch', 'runtime_mismatch') else 'not_retained'
+                cause = ('adapter_unsupported' if exc.reason_code == 'adapter_unsupported' else 'predecessor_mismatch') if act['reason'] == 'initial' and body['work']['continuation_mode'] == 'safe_resume' else ('adapter_unsupported' if exc.reason_code in ('adapter_unsupported', 'provider_mismatch', 'runtime_mismatch') else 'not_retained')
                 await self._resume_unavailable(eid, act, cause)
                 return False
             if isinstance(exc, AgentStartRejected) or exc.status == 409:
@@ -192,7 +196,7 @@ class HubExecutionRunner:
                 SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1) ORDER BY name''', eid)]
             await self.hub.store.close_open_units(conn, eid, now)
             await self.hub.store.finish_terminal(conn, eid, {'kind': 'resume_unavailable', 'cause': cause,
-                'handoff_refs': refs, 'workspace_ref': row['workspace_ref'], 'work_digest': row['work_digest']}, now)
+                'handoff_refs': refs, 'workspace_ref': row['workspace_ref'] or row['request']['execution']['work']['workspace_ref'], 'work_digest': row['work_digest']}, now)
 
     async def _watch(self, eid, key, cancel):
         last_expiry = self.hub.leases.lease_expires_at(key)
@@ -225,6 +229,12 @@ class HubExecutionRunner:
             current['limits_active_ms'] or 0, current['limits_turns'], current['limits_output_bytes'],
             current['reason'] == 'provider_usage_limit' and current['limits_turns'] == 0,
             current['stop_confirmation'], current['side_effect_resolution'])
+        if current['status'] == 'succeeded' and current['snapshot'].get('hub_result_contract', {}).get('format') == 'json':
+            output = next((item for item in current['artifacts'] if item['name'] == 'output'), None)
+            content = (await self.hub.execution.store.artifact(current['principal'], output['ref'], attempt_id=current['id']))['content'] if output else b''
+            invalid = check_output(current['snapshot']['hub_result_contract'], content)
+            if invalid:
+                current = {**current, 'status': 'failed', 'reason': invalid}
         resume_cause = None
         if current['reason'] == 'resume_unsafe' and launch == 'not_started':
             previous_id = await self.hub.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
@@ -294,10 +304,17 @@ class HubExecutionRunner:
                 elif end.kind == 'stop_point':
                     terminal = {'kind': 'time_limit', 'limit': allow['stop_limit']}
                 else:
-                    cause = ('launch_failure' if launch == 'not_started' else 'worker_lost' if current['status'] == 'worker_lost' else
-                             'output_invalid' if current['reason'] in ('invalid_json_output', 'output_contract_error') else 'agent_failure')
-                    terminal = {'kind': 'execution_fault', 'cause': cause, 'code': current['reason']}
-                await self.hub.store.close_open_units(conn, eid, now)
-                await self.hub.store.finish_terminal(conn, eid, terminal, now)
+                    decision = classify_fault(current, facts)
+                    terminal = {'kind': 'execution_fault', 'cause': decision.cause, 'code': decision.code}
+                    all_complete = not await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM harness.hub_execution_activations
+                        WHERE execution_id=$1 AND launch!='not_started' AND
+                        (launch!='started' OR measurement!='complete' OR turns IS NULL OR output_bytes IS NULL))""", eid)
+                    if decision.retryable and all_complete and not row['cancel_requested'] and not row['admission_closed']:
+                        await self.hub.store.close_open_units(conn, eid, now)
+                        if await self.hub.store.claim_fault_retry(conn, eid, now):
+                            terminal = None
+                if terminal is not None:
+                    await self.hub.store.close_open_units(conn, eid, now)
+                    await self.hub.store.finish_terminal(conn, eid, terminal, now)
         self._interruptions.pop(str(eid), None)
         self.hub.leases.forget((str(eid), nonce))
