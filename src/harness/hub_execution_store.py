@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 from decimal import Decimal, localcontext
 from uuid import UUID, uuid4
 
@@ -31,6 +32,21 @@ def _row(row):
 class HubExecutionStore:
     def __init__(self, pool):
         self.pool = pool
+        self._snapshot_schema_ready = False
+        self._snapshot_schema_lock = asyncio.Lock()
+
+    async def _ensure_snapshot_schema(self):
+        if self._snapshot_schema_ready:
+            return
+        async with self._snapshot_schema_lock:
+            if self._snapshot_schema_ready:
+                return
+            async with self.pool.acquire() as conn, conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('ahs-snapshot-schema',0))")
+                await conn.execute('''CREATE TABLE IF NOT EXISTS harness.hub_execution_snapshot_digests (
+                    execution_id uuid PRIMARY KEY REFERENCES harness.hub_executions(id),
+                    digest text NOT NULL, sequence bigint NOT NULL)''')
+            self._snapshot_schema_ready = True
 
     async def find(self, principal, key) -> dict | None:
         row = await self.pool.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2', principal, key)
@@ -154,6 +170,7 @@ class HubExecutionStore:
     async def snapshot(self, principal, key, after_receipt, now) -> dict:
         if not isinstance(after_receipt, int) or isinstance(after_receipt, bool) or not 0 <= after_receipt <= 2**53 - 1:
             raise HubExecutionError('invalid_request', 'Invalid receipt cursor', 422)
+        await self._ensure_snapshot_schema()
         async with self.pool.acquire() as conn, conn.transaction():
             raw = await conn.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
             if not raw:
@@ -161,9 +178,6 @@ class HubExecutionStore:
             row = _row(raw)
             acts = await conn.fetch('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 ORDER BY ordinal', row['id'])
             current = next(a for a in acts if a['nonce'] == row['current_nonce'])
-            # Stop/effect evidence may be reconciled independently while settlement is pending.
-            if current['state'] == 'ended' and row['state'] != 'terminal':
-                row = _row(await conn.fetchrow('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1 RETURNING *', row['id'], now))
             authorization = await conn.fetchrow('SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND revision=$2', row['id'], row['authorization_revision'])
             allow = _json(authorization['body']) if authorization else None
             required = current['launch'] == 'not_started' and current['state'] in ('awaiting', 'starting') and not (allow and allow['decision'] == 'allow' and allow['activation_nonce'] == current['nonce'] and parse_hub_utc(allow['not_before']) <= now < parse_hub_utc(allow['expires_at']))
@@ -212,4 +226,18 @@ class HubExecutionStore:
                 'receipts_complete': row['terminal'] is not None and not pending_units,
                 'artifacts': artifacts,
             }
-            return HubExecutionSnapshot.model_validate(snapshot).model_dump(mode='json')
+            snapshot = HubExecutionSnapshot.model_validate(snapshot).model_dump(mode='json')
+            def visible_digest(value):
+                return hub_digest({k: v for k, v in value.items() if k not in ('sequence', 'receipts', 'next_receipt_cursor')})
+            digest = visible_digest(snapshot)
+            prior = await conn.fetchrow('SELECT digest,sequence FROM harness.hub_execution_snapshot_digests WHERE execution_id=$1', row['id'])
+            if prior and prior['digest'] != digest and prior['sequence'] == row['sequence']:
+                row = _row(await conn.fetchrow('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1 RETURNING *', row['id'], now))
+                snapshot['sequence'] = row['sequence']
+                snapshot['usage']['observed_at'] = hub_utc(row['updated_at'])
+                digest = visible_digest(snapshot)
+            if prior is None or prior['digest'] != digest or prior['sequence'] != snapshot['sequence']:
+                await conn.execute('''INSERT INTO harness.hub_execution_snapshot_digests(execution_id,digest,sequence)
+                    VALUES($1,$2,$3) ON CONFLICT(execution_id) DO UPDATE SET digest=$2,sequence=$3''',
+                    row['id'], digest, snapshot['sequence'])
+            return snapshot

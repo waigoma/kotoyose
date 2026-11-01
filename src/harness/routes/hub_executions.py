@@ -51,6 +51,12 @@ async def hub_authorize(key: str, request: Request):
     return await execution_service(request).hub.authorize(request.state.execution_principal, key, raw)
 
 
+@router.post('/v1/executions/by-key/{key}/try-now', status_code=202)
+async def hub_try_now(key: str, request: Request):
+    raw = read_hub_json(await request.body())
+    return await execution_service(request).hub.try_now(request.state.execution_principal, key, raw)
+
+
 async def hub_create(request: Request) -> JSONResponse:
     try:
         raw = read_hub_json(await request.body())

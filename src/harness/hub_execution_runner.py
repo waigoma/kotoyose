@@ -15,6 +15,8 @@ from .hub_execution_digest import parse_hub_utc
 from .hub_execution_store import _encoded, _json, _row
 from .hub_execution_units import ActivationFacts
 from .hub_work_admission import internal_agent_request
+from .hub_execution_provider import next_probe_at, provider_limit_wire
+from .hub_execution_resume import ResumeUnavailable, resume_snapshot, session_available
 
 
 class HubAdmission(Protocol):
@@ -41,6 +43,8 @@ def classify_end(attempt_row: dict, facts: ActivationFacts, *, interruption: str
         return ActivationEnd('output_cap')
     if interruption == 'lease_expired':
         return ActivationEnd('lease_interrupted')
+    if attempt_row['reason'] == 'provider_usage_limit' and attempt_row['limits_provider'] is not None:
+        return ActivationEnd('provider_limit')
     if attempt_row['status'] == 'timeout' and stop_point_reached:
         return ActivationEnd('stop_point')
     return ActivationEnd('fault')
@@ -115,8 +119,8 @@ class HubExecutionRunner:
             return False
         row = _row(raw)
         act = await self.hub.store.pool.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, row['current_nonce'])
-        if (not act or act['state'] != 'awaiting' or act['reason'] != 'initial'
-                or row['request']['execution']['work']['continuation_mode'] != 'fresh'):
+        if (not act or act['state'] != 'awaiting' or act['reason'] not in ('initial', 'provider_resume', 'lease_resume')
+                or (act['reason'] == 'initial' and row['request']['execution']['work']['continuation_mode'] != 'fresh')):
             return False
         key = (str(eid), act['nonce'])
         try:
@@ -138,7 +142,7 @@ class HubExecutionRunner:
             return False
         workspace_ref = f"workspace:{row['workspace_id']}:{row['workspace_generation']}"
         request = internal_agent_request(HubExecutionCreate.model_validate(row['request']),
-            idempotency_key=f"hub:{eid}:{act['nonce']}", workspace_ref=workspace_ref, budgets_ref=row['pinned_plan']['budgets_ref']).model_dump(mode='json')
+            idempotency_key=f"hub:{eid}:{act['nonce']}", workspace_ref=workspace_ref, budgets_ref=row['pinned_plan']['budgets_ref'])
         snapshot = copy.deepcopy(row['pinned_plan'])
         snapshot.update(workspace_ref=workspace_ref, generation=row['workspace_generation'], deadline=allow['expires_at'],
             hub_activation={'execution_id': str(eid), 'nonce': act['nonce'], 'ordinal': act['ordinal'], 'reason': act['reason']})
@@ -147,10 +151,24 @@ class HubExecutionRunner:
         snapshot['definition']['max_turns'] = turns
         snapshot['budget']['output_limit_bytes'] = min(snapshot['budget']['output_limit_bytes'], output)
         try:
+            if act['reason'] in ('provider_resume', 'lease_resume'):
+                previous_id = await self.hub.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
+                    WHERE execution_id=$1 AND ordinal<$2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1''', eid, act['ordinal'])
+                if previous_id is None:
+                    raise ResumeUnavailable('no_session')
+                previous = await self.hub.execution.store.attempt(row['principal'], previous_id)
+                snapshot = await resume_snapshot(self.hub.execution, row['principal'], request, snapshot, previous)
             policy = self.hub.execution.config.callers[row['principal']]
-            attempt, created = await self.hub.execution.store.admit(row['principal'], request, snapshot,
+            attempt, created = await self.hub.execution.store.admit(row['principal'], request.model_dump(mode='json'), snapshot,
                 policy.max_concurrent, hub=_Admission(self, eid, act['nonce']))
+        except ResumeUnavailable as exc:
+            await self._resume_unavailable(eid, act, exc.cause)
+            return False
         except (AgentStartRejected, ExecutionError) as exc:
+            if isinstance(exc, ExecutionError) and exc.code == 'resume_unsafe':
+                cause = 'adapter_unsupported' if exc.reason_code in ('adapter_unsupported', 'provider_mismatch', 'runtime_mismatch') else 'not_retained'
+                await self._resume_unavailable(eid, act, cause)
+                return False
             if isinstance(exc, AgentStartRejected) or exc.status == 409:
                 return False
             raise
@@ -160,6 +178,21 @@ class HubExecutionRunner:
         self._running[str(eid)] = (key, cancel)
         asyncio.create_task(self._watch(eid, key, cancel))
         return True
+
+    async def _resume_unavailable(self, eid, act, cause):
+        now = self.hub.clock()
+        async with self.hub.store.pool.acquire() as conn, conn.transaction():
+            row = await self.hub.store.lock_execution(conn, eid)
+            if row['current_nonce'] != act['nonce'] or row['state'] == 'terminal' or row['admission_closed']:
+                return
+            closed = await conn.fetchval("UPDATE harness.hub_execution_activations SET state='closed' WHERE execution_id=$1 AND nonce=$2 AND state='awaiting' RETURNING nonce", eid, act['nonce'])
+            if closed is None:
+                return
+            refs = [r['ref'] for r in await conn.fetch('''SELECT ref FROM harness.execution_artifacts WHERE attempt_id=(
+                SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1) ORDER BY name''', eid)]
+            await self.hub.store.close_open_units(conn, eid, now)
+            await self.hub.store.finish_terminal(conn, eid, {'kind': 'resume_unavailable', 'cause': cause,
+                'handoff_refs': refs, 'workspace_ref': row['workspace_ref'], 'work_digest': row['work_digest']}, now)
 
     async def _watch(self, eid, key, cancel):
         last_expiry = self.hub.leases.lease_expires_at(key)
@@ -192,6 +225,13 @@ class HubExecutionRunner:
             current['limits_active_ms'] or 0, current['limits_turns'], current['limits_output_bytes'],
             current['reason'] == 'provider_usage_limit' and current['limits_turns'] == 0,
             current['stop_confirmation'], current['side_effect_resolution'])
+        resume_cause = None
+        if current['reason'] == 'resume_unsafe' and launch == 'not_started':
+            previous_id = await self.hub.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
+                WHERE execution_id=$1 AND ordinal<(SELECT ordinal FROM harness.hub_execution_activations
+                WHERE execution_id=$1 AND nonce=$2) AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1''', eid, nonce)
+            previous = await self.hub.execution.store.attempt(current['principal'], previous_id) if previous_id else None
+            resume_cause = (await session_available(self.hub.execution, previous) if previous else 'no_session') or 'not_retained'
         async with self.hub.store.pool.acquire() as conn, conn.transaction():
             row = await self.hub.store.lock_execution(conn, eid)
             act = await conn.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, nonce)
@@ -206,6 +246,8 @@ class HubExecutionRunner:
                 WHERE execution_id=$1 AND nonce=$2''', eid, nonce, facts.launch, facts.measurement, facts.active_ms,
                 facts.turns, facts.output_bytes, facts.provider_rejected_only, current['limits_started_at'], current['limits_finished_at'])
             await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1', eid, now)
+            if facts.turns is not None and facts.turns > 0:
+                await conn.execute('UPDATE harness.hub_executions SET probe_step=0 WHERE id=$1', eid)
             if facts.stop != 'confirmed' or facts.effects != 'resolved':
                 return
             generation = current['generation'] + 1
@@ -222,10 +264,26 @@ class HubExecutionRunner:
                 reason = 'lease_expired'
             total = await conn.fetchval('SELECT COALESCE(sum(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1', eid)
             end = classify_end(current, facts, interruption=reason, stop_point_reached=bool(allow and total >= allow['allowed_active_ms']))
-            if end.kind == 'lease_interrupted':
+            if resume_cause:
+                refs = [item['ref'] for item in previous['artifacts']] if previous else []
+                await self.hub.store.close_open_units(conn, eid, now)
+                await self.hub.store.finish_terminal(conn, eid, {'kind': 'resume_unavailable', 'cause': resume_cause,
+                    'handoff_refs': refs, 'workspace_ref': f"workspace:{row['workspace_id']}:{generation}",
+                    'work_digest': row['work_digest']}, now)
+            elif end.kind == 'lease_interrupted':
                 new_nonce = 'act:' + uuid4().hex
                 await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'lease_resume',$4,'awaiting','not_started','none')", eid, new_nonce, act['ordinal'] + 1, act['unit_ordinal'])
                 await conn.execute("UPDATE harness.hub_executions SET state='resuming',current_nonce=$2,authority_required=true,state_revision=state_revision+1 WHERE id=$1", eid, new_nonce)
+            elif end.kind == 'provider_limit':
+                await self.hub.store.close_open_units(conn, eid, now)
+                limit = provider_limit_wire(current)
+                step = 0 if facts.turns and facts.turns > 0 else row['probe_step']
+                probe = next_probe_at(limit, step, now)
+                known = bool(limit['reset_at'] and parse_hub_utc(limit['reset_at']) > parse_hub_utc(limit['detected_at']))
+                await conn.execute('''UPDATE harness.hub_executions SET state='waiting_provider',authority_required=false,
+                    provider_limit=$2::jsonb,next_probe_at=$3,probe_step=$4,sequence=sequence+1,
+                    state_revision=state_revision+1,updated_at=$5 WHERE id=$1''', eid, _encoded(limit), probe,
+                    step if known else step + 1, now)
             else:
                 if end.kind == 'deny':
                     terminal = interruption['reason']

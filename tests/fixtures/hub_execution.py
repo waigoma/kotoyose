@@ -16,6 +16,7 @@ from fastapi import Depends, FastAPI
 
 from harness.execution_http import authorize_execution
 from harness.execution_resources import NativeExecutionConfig
+from harness.execution_limits import ProviderUsageLimit
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.hub_execution_digest import hub_utc, hub_work_digest
@@ -33,6 +34,9 @@ class ScriptedRuntime:
         self.release = asyncio.Event()
         self.ended_at = None
         self.stop_confirmation = 'confirmed'
+        self.retained = True
+        self.session_ref = 'session'
+        self.provider_limit = None
 
     def resume_support(self):
         return ResumeSupport(('native',), 'test runtime')
@@ -41,7 +45,7 @@ class ScriptedRuntime:
         return session_id
 
     async def can_resume_session(self, scope, ref):
-        return bool(ref)
+        return bool(ref) and self.retained
 
     async def execute(self, job, cancel, execute_tool, *, on_process_started):
         self.jobs.append(job)
@@ -69,13 +73,28 @@ class ScriptedRuntime:
                 status, reason = 'failed', 'worker_failure'
             else:
                 status, reason = 'succeeded', 'completed'
-            return NativeAgentResult(status, reason, b'output', self.stop_confirmation, {}, provider_session_id='session',
-                output_bytes=6, turns=0 if self.script == 'provider' else 1, launch_outcome='started')
+            limit = self.provider_limit if self.script == 'provider' else None
+            if self.script == 'provider' and limit is None:
+                limit = ProviderUsageLimit(provider='claude', limit_window='unknown', reset_at=None,
+                    detected_at=datetime.now(timezone.utc), resume='native', unavailable_reason=None)
+            return NativeAgentResult(status, reason, b'output', self.stop_confirmation, {}, provider_session_id=self.session_ref,
+                provider_limit=limit, output_bytes=6, turns=0 if self.script == 'provider' else 1, launch_outcome='started')
         finally:
             if process.returncode is None:
                 process.terminate()
             await process.wait()
             self.ended_at = datetime.now(timezone.utc)
+
+
+class FakeClock:
+    def __init__(self, now=None):
+        self.now = now or datetime.now(timezone.utc).replace(microsecond=0)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, **kwargs):
+        self.now += timedelta(**kwargs)
 
 
 class HubHarness:
