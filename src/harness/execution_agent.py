@@ -127,9 +127,6 @@ class AgentExecutor:
         tracker = (WorkClockTracker(self.store.limits, attempt["principal"], attempt["id"])
                    if snapshot.get("limits_mode") == "agent_work_v1" else None)
         if tracker is not None:
-            if snapshot.get("provider") == "codex":
-                tracker.tool_stop_idle = asyncio.Event()
-                tracker.tool_stop_idle.set()
             self.work_clocks[attempt["id"]] = tracker
         result = None
         prestart_rejected = False
@@ -143,8 +140,19 @@ class AgentExecutor:
         finally:
             if tracker is not None:
                 try:
-                    await tracker.finish(confirmed=(result is not None and result.stop_confirmation == "confirmed"
-                        and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set())),
+                    confirmed = (result is not None and result.stop_confirmation == "confirmed"
+                                 and (tracker.tool_stop_idle is None or tracker.tool_stop_idle.is_set()))
+                    if confirmed:
+                        try:
+                            operations = await self.store.operations(attempt["id"])
+                            tools = {operation["id"]: operation["state"] for operation in operations
+                                     if operation["kind"] == "sandbox_command"}
+                            confirmed = (tracker.tool_operations <= tools.keys()
+                                         and all(state == "confirmed" for state in tools.values()))
+                        except Exception as exc:
+                            confirmed = False
+                            log.warning("native.tool_stop_evidence_failed", error_type=type(exc).__name__)
+                    await tracker.finish(confirmed=confirmed,
                         launch_outcome=(result.launch_outcome if result is not None else
                                         "not_started" if prestart_rejected or not runtime_entry.entered else "unknown"))
                 except Exception as exc:
@@ -348,6 +356,7 @@ class AgentExecutor:
 
         async def execute_tool(argv: tuple[str, ...], cwd: str) -> WorkerResult:
             worker_started = False
+            tool_token = tracker.tool_started() if tracker is not None else None
             try:
                 if cancel.is_set():
                     raise ExecutionError("permission_denied", "Attempt was cancelled", 403)
@@ -355,6 +364,8 @@ class AgentExecutor:
                 if remaining <= 0:
                     raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
                 tool_operation = await self.store.prepare_operation(attempt["id"], "sandbox_command")
+                if tracker is not None:
+                    tracker.tool_operations.add(tool_operation)
                 job = CommandJob(
                     attempt_id=tool_operation, generation=attempt["generation"], workspace=Path(snapshot["workspace_path"]),
                     argv=argv, cwd=cwd, env={}, timeout_seconds=remaining, grace_seconds=timeout["grace_seconds"],
@@ -371,12 +382,12 @@ class AgentExecutor:
                         stop = "confirmed"
                     else:
                         stop = await command_worker.stop(tool_operation, attempt["generation"], timeout["grace_seconds"])
-                    if stop == "confirmed" and tool_stop_idle is not None:
-                        tool_stop_idle.set()
+                    if stop == "confirmed" and tracker is not None:
+                        tracker.tool_stopped(tool_token)
                     await self.store.resolve_operation(tool_operation, stop)
                     raise
-                if result.stop_confirmation == "confirmed" and tool_stop_idle is not None:
-                    tool_stop_idle.set()
+                if result.stop_confirmation == "confirmed" and tracker is not None:
+                    tracker.tool_stopped(tool_token)
                 await self.store.resolve_operation(tool_operation, result.stop_confirmation)
                 if result.stop_confirmation != "confirmed":
                     cancel.set()
@@ -387,8 +398,8 @@ class AgentExecutor:
                 return result
 
             finally:
-                if not worker_started and tool_stop_idle is not None:
-                    tool_stop_idle.set()
+                if not worker_started and tracker is not None:
+                    tracker.tool_stopped(tool_token)
 
         definition = snapshot["definition"]
         instructions, prompt, images = await self._render_inputs(attempt)

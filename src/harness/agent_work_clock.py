@@ -73,7 +73,21 @@ class WorkClockTracker:
         self._lock = asyncio.Lock()
         self._task = None
         self._final_observation = None
-        self.tool_stop_idle = None
+        self.tool_stop_idle = asyncio.Event()
+        self.tool_stop_idle.set()
+        self._unconfirmed_tools = set()
+        self.tool_operations = set()
+
+    def tool_started(self):
+        token = object()
+        self._unconfirmed_tools.add(token)
+        self.tool_stop_idle.clear()
+        return token
+
+    def tool_stopped(self, token):
+        self._unconfirmed_tools.remove(token)
+        if not self._unconfirmed_tools:
+            self.tool_stop_idle.set()
 
     async def start(self):
         import asyncio
@@ -87,8 +101,8 @@ class WorkClockTracker:
     async def checkpoint(self):
         async with self._lock:
             sample = self._final_observation or self.clock.sample()
-            if self._final_observation is None and sample.state == 'ended':
-                # 実停止で時間だけ固定し、最終確認までは完了を断定しない。
+            if self._final_observation is None and sample.state in ('not_started', 'ended'):
+                # 起動通知前と実停止後は、最終証拠が得られるまで断定しない。
                 sample = sample.model_copy(update={'state': 'unknown', 'finished_at': None})
             await self.repository.save_time(self.principal, self.attempt_id, sample)
 

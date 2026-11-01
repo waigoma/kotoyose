@@ -132,6 +132,7 @@ class LimitsRepository:
             limits_observed_at=$6, limits_finished_at=$7,
             limits_sequence=COALESCE(limits_sequence, 0)+1
             WHERE principal=$1 AND id=$2 AND limits_state IS NOT NULL
+            AND NOT (limits_state='unknown' AND $3='not_started')
             AND reason IS DISTINCT FROM 'coordinator_restarted'""",
             principal, attempt_id, observation.state, observation.active_ms,
             observation.started_at, observation.observed_at, observation.finished_at)
@@ -140,7 +141,10 @@ class LimitsRepository:
         await self.pool.execute("""UPDATE harness.execution_attempts SET
             limits_state='unknown', limits_finished_at=NULL, limits_observed_at=now(),
             limits_sequence=COALESCE(limits_sequence, 0)+1
-            WHERE id=$1 AND limits_state='running'""", attempt_id)
+            WHERE id=$1 AND (limits_state='running' OR
+                (limits_state='not_started' AND snapshot->>'kind'='agent' AND EXISTS (
+                    SELECT 1 FROM harness.execution_events e WHERE e.attempt_id=$1 AND e.type='running'
+                )))""", attempt_id)
 
     async def save_result(self, principal: str, attempt_id: str, usage: AgentResourceUsage,
                           provider: ProviderUsageLimit | None, *, connection=None) -> None:
