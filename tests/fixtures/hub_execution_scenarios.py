@@ -79,6 +79,10 @@ SCENARIOS: dict[str, list[Step]] = {
                     Authorize(), Expect('terminal')],
     'hub_gap': [Runtime('wait'), Create(), Expect('running'), Advance(20),
                 Authorize(same_charge=True), Expect('running')],
+    'wait_restart': [Runtime('provider'), Create(), Expect('waiting_provider'), Crash(), Restart(),
+                     Expect('waiting_provider')],
+    'retry_restart': [Runtime('fault'), Create(), Expect('retrying', True), Crash(), Restart(),
+                      Expect('retrying', True), Runtime('fault'), Authorize(), Expect('terminal')],
 }
 
 
@@ -114,6 +118,8 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
             await hub.crash()
         elif isinstance(step, Restart):
             await hub.restart()
+            # public_hub mounts a separate app from isolated_hub's internal router.
+            hub.client._transport.app.state.execution_service = hub.service
             hub.hub.clock = clock
             hub.hub.leases.clock = clock
         else:
