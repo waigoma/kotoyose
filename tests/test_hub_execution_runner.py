@@ -1,0 +1,256 @@
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from harness.hub_execution_digest import hub_request_digest, hub_utc, hub_work_digest, parse_hub_utc
+from tests.fixtures.hub_execution import isolated_hub
+
+
+@pytest.mark.asyncio
+async def test_deny_before_launch_releases_input_pins(tmp_path, monkeypatch):
+    async with isolated_hub(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as hub:
+        refs = await hub.register_work()
+        raw = hub.create_body(refs)
+        ref = 'artifact:input:deny-pin'
+        raw['execution']['work']['inputs'][0]['content_ref'] = ref
+        raw['execution']['work_digest'] = hub_work_digest(raw)
+        raw['execution']['initial_authorization']['work_digest'] = raw['execution']['work_digest']
+        workspace = await hub.store.workspace('caller-a', refs['workspace'])
+        now = datetime.now(timezone.utc)
+        await hub.store.pool.execute('''INSERT INTO harness.execution_input_artifacts
+            (ref,principal,digest,content,media_type,byte_size,expires_at,state)
+            VALUES($1,'caller-a',$2,$3,'image/png',3,$4,'active')''',
+            ref, 'a' * 64, b'png', now + timedelta(minutes=1))
+        row, _ = await hub.hub.store.create('caller-a', raw, request_digest=hub_request_digest(raw),
+            work_digest=raw['execution']['work_digest'], pinned_plan={'workspace_id': workspace['id'],
+            'generation': workspace['generation']}, now=now)
+        deny = hub.deny(raw, {'kind': 'cancelled'}, activation_nonce=raw['execution']['initial_authorization']['activation_nonce'])
+        await hub.hub.authorize('caller-a', raw['execution']['idempotency_key'], deny)
+        assert await hub.store.pool.fetchval('SELECT pin_count FROM harness.execution_input_artifacts WHERE ref=$1', ref) == 0
+        assert await hub.store.pool.fetchval('SELECT released_at IS NOT NULL FROM harness.hub_execution_input_pins WHERE execution_id=$1', row['id'])
+        await hub.store.pool.execute('UPDATE harness.execution_input_artifacts SET expires_at=$2 WHERE ref=$1', ref, now - timedelta(seconds=1))
+        assert await hub.store.input_artifacts.gc_expired_input_artifacts() == 1
+        assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_input_artifacts WHERE ref=$1', ref) == 'tombstone'
+
+
+@pytest.fixture
+async def running_hub(tmp_path, monkeypatch):
+    async with isolated_hub(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch, execute=True) as hub:
+        from tests.fixtures.hub_execution import ScriptedRuntime
+        hub.runtime = ScriptedRuntime('wait')
+        hub.service.agent_executor.runtime = hub.runtime
+        yield hub
+        for event in list(hub.service._cancels.values()):
+            event.set()
+        if hub.service._tasks:
+            await asyncio.gather(*list(hub.service._tasks.values()), return_exceptions=True)
+
+
+async def wait_snapshot(hub, key, predicate, timeout=5):
+    async def poll():
+        while True:
+            response = await hub.client.get('/v1/executions/by-key/' + key)
+            assert response.status_code == 200, response.text
+            value = response.json()
+            if predicate(value):
+                return value
+            await asyncio.sleep(.02)
+    return await asyncio.wait_for(poll(), timeout)
+
+
+def set_ttl(raw, seconds):
+    now = datetime.now(timezone.utc)
+    raw['execution']['initial_authorization'].update(issued_at=hub_utc(now), not_before=hub_utc(now),
+                                                       expires_at=hub_utc(now + timedelta(seconds=seconds)))
+
+
+@pytest.mark.asyncio
+async def test_activation_runs_once_and_settles(running_hub):
+    hub = running_hub
+    refs = await hub.register_work(tool_refs=[])
+    raw = hub.create_body(refs)
+    key = raw['execution']['idempotency_key']
+    nonce = raw['execution']['initial_authorization']['activation_nonce']
+    ack = await hub.client.post('/v1/executions', json=raw)
+    assert ack.status_code == 202, ack.text
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    running = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'running')
+    assert running['workspace_ref'] is None
+    assert (await hub.client.post('/v1/executions', json=raw)).json() == ack.json()
+    await asyncio.gather(hub.hub.runner.kick(ack.json()['execution_id']),
+        hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=raw['execution']['initial_authorization']))
+    hub.runtime.release.set()
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == {'kind': 'succeeded'} and final['usage']['complete']
+    assert len(final['receipts']) == 1
+    assert final['receipts'][0]['outcome'] == 'executed'
+    assert final['receipts'][0]['activation_nonces'] == [nonce]
+    assert final['receipts'][0]['units'] == raw['execution']['initial_authorization']['charge']['allocation_units']
+    assert final['receipts'][0]['execution_confirmed']
+    assert final['workspace_ref'] == refs['workspace'].rsplit(':', 1)[0] + ':1'
+    assert await hub.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts WHERE api_operation='hub_activation'") == 1
+    stale = hub.create_body(refs)
+    result = await hub.client.post('/v1/executions', json=stale)
+    assert result.status_code == 409, result.text
+
+
+@pytest.mark.asyncio
+async def test_renewal_keeps_nonce_and_reservation(running_hub, monkeypatch):
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    set_ttl(raw, 2)
+    key = raw['execution']['idempotency_key']
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    prepare = hub.hub.leases.prepare
+    def assert_running_lease(key, revision, **kwargs):
+        prepare(key, revision, **kwargs)
+        assert hub.hub.leases.remaining_seconds(key, 0) > 0
+    monkeypatch.setattr(hub.hub.leases, 'prepare', assert_running_lease)
+    for revision in range(2, 6):
+        await asyncio.sleep(.9)
+        now = datetime.now(timezone.utc)
+        allow = {**raw['execution']['initial_authorization'], 'revision': revision, 'issued_at': hub_utc(now),
+                 'not_before': hub_utc(now), 'expires_at': hub_utc(now + timedelta(seconds=2))}
+        result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
+        assert result.status_code == 200, result.text
+    snapshot = await wait_snapshot(hub, key, lambda s: s['usage']['active_ms'] >= 3000)
+    assert snapshot['activation']['nonce'] == raw['execution']['initial_authorization']['activation_nonce']
+    assert len(hub.runtime.jobs) == 1
+    deny = hub.deny(raw, {'kind': 'cancelled'}, revision=6, activation_nonce=snapshot['activation']['nonce'])
+    assert (await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=deny)).status_code == 200
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert len(final['receipts']) == 1
+
+
+@pytest.mark.asyncio
+async def test_lease_expiry_resumes_in_same_unit(running_hub):
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    set_ttl(raw, 2)
+    key = raw['execution']['idempotency_key']
+    result = await hub.client.post('/v1/executions', json=raw)
+    assert result.status_code == 202, result.text
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    resumed = await wait_snapshot(hub, key, lambda s: s['state'] == 'resuming', timeout=4)
+    expiry = parse_hub_utc(raw['execution']['initial_authorization']['expires_at'])
+    assert 0 <= (hub.runtime.ended_at - expiry).total_seconds() <= .25
+    assert resumed['activation']['reason'] == 'lease_resume'
+    assert resumed['activation']['charge_ref'] == raw['execution']['initial_authorization']['charge']['charge_ref']
+    assert resumed['usage']['active_ms'] > 0 and resumed['usage']['turns'] == 1
+    deny = hub.deny(raw, {'kind': 'cancelled'}, activation_nonce=resumed['activation']['nonce'])
+    result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=deny)
+    assert result.status_code == 200, result.text
+    receipt = result.json()['receipts'][0]
+    assert receipt['activation_nonces'] == [raw['execution']['initial_authorization']['activation_nonce'], resumed['activation']['nonce']]
+    assert receipt['units'] == raw['execution']['initial_authorization']['charge']['allocation_units']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ceiling', [False, True])
+async def test_start_rechecks_authority_inside_admission(running_hub, monkeypatch, ceiling):
+    from harness.hub_execution_runner import _Admission
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    now = datetime.now(timezone.utc)
+    auth = raw['execution']['initial_authorization']
+    if ceiling:
+        expires = now + timedelta(seconds=4)
+        end = now + timedelta(seconds=5)
+        raw['execution']['authority_ceilings'] = [{'kind': 'approval', 'evidence_ref': 'approval:1', 'expires_at': hub_utc(end)}]
+        raw['execution']['work_digest'] = hub_work_digest(raw)
+        auth.update(work_digest=raw['execution']['work_digest'], issued_at=hub_utc(now), not_before=hub_utc(now),
+                    expires_at=hub_utc(expires), authority_ceiling_at=hub_utc(end))
+        shifted = now + timedelta(seconds=4)
+    else:
+        set_ttl(raw, 2)
+        shifted = now + timedelta(seconds=3)
+    original = _Admission.check
+    async def expire_in_transaction(self, conn):
+        hub.hub.clock = lambda: shifted
+        hub.hub.leases.clock = hub.hub.clock
+        await original(self, conn)
+    monkeypatch.setattr(_Admission, 'check', expire_in_transaction)
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    result = await hub.client.get('/v1/executions/by-key/' + raw['execution']['idempotency_key'])
+    assert result.json()['activation']['authority_required']
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', ['run_seconds', 'task_seconds'])
+async def test_stop_point_is_time_limit(running_hub, limit):
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    raw['execution']['initial_authorization'].update(allowed_active_ms=350, stop_limit=limit)
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    final = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == {'kind': 'time_limit', 'limit': limit}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('script,limit', [('turns', 'turns'), ('output', 'output_bytes'), ('unknown', None), ('success', 'success')])
+async def test_caps_and_launch_evidence(running_hub, script, limit):
+    hub = running_hub
+    hub.runtime.script = script
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    final = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda s: s['state'] == 'terminal')
+    if limit == 'success':
+        assert final['terminal'] == {'kind': 'succeeded'} and final['usage']['complete']
+    elif limit:
+        assert final['terminal'] == {'kind': 'cost_limit', 'limit': limit}
+    else:
+        assert final['terminal']['kind'] == 'execution_fault' and not final['usage']['complete']
+        assert final['receipts'] == []
+        assert await hub.store.pool.fetchval('SELECT state FROM harness.hub_execution_charge_units') == 'unprovable'
+    if hub.runtime.jobs:
+        assert hub.runtime.jobs[0].max_turns == raw['execution']['resources']['max_turns']
+        assert hub.runtime.jobs[0].output_limit_bytes == min(8192, raw['execution']['resources']['max_output_bytes'])
+
+
+@pytest.mark.asyncio
+async def test_deny_while_running_stops_then_closes(running_hub):
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    key = raw['execution']['idempotency_key']
+    deny = hub.deny(raw, {'kind': 'cost_limit', 'limit': 'task_units'}, activation_nonce=raw['execution']['initial_authorization']['activation_nonce'])
+    result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=deny)
+    assert result.status_code == 200, result.text
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == deny['reason'] and final['stop_confirmation'] == 'confirmed'
+    assert final['receipts'][0]['outcome'] == 'executed'
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_stop_can_be_reconciled(running_hub):
+    hub = running_hub
+    hub.runtime.script = 'success'
+    hub.runtime.stop_confirmation = 'unconfirmed'
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    key = raw['execution']['idempotency_key']
+    pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
+    assert pending['terminal'] is None and pending['workspace_ref'] is None
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations')
+    await hub.store.confirm_stop(attempt_id)
+    observed = (await hub.client.get('/v1/executions/by-key/' + key)).json()
+    assert observed['sequence'] > pending['sequence']
+    assert observed['stop_confirmation'] == 'confirmed' and observed['side_effect_resolution'] == 'resolved'
+    attempt = await hub.store.attempt('caller-a', attempt_id)
+    await hub.hub.runner.settle(attempt)
+    final = (await hub.client.get('/v1/executions/by-key/' + key)).json()
+    assert final['terminal'] == {'kind': 'succeeded'}
+    assert not final['usage']['complete'] and final['workspace_ref'] is not None
+    await hub.hub.runner.settle(attempt)
+    assert (await hub.client.get('/v1/executions/by-key/' + key)).json() == final

@@ -1,0 +1,245 @@
+"""Run one authorized Hub activation and settle its durable evidence."""
+from __future__ import annotations
+
+import asyncio
+import copy
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Literal, Protocol
+from uuid import UUID, uuid4
+
+from .agent_deadlines import AgentStartRejected
+from .execution_resources import ExecutionError
+from .hub_execution_contract import HubExecutionCreate
+from .hub_execution_digest import parse_hub_utc
+from .hub_execution_store import _encoded, _json, _row
+from .hub_execution_units import ActivationFacts
+from .hub_work_admission import internal_agent_request
+
+
+class HubAdmission(Protocol):
+    execution_id: UUID
+    async def check(self, conn) -> None: ...
+    async def bind(self, conn, attempt_id: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class ActivationEnd:
+    kind: Literal['succeeded', 'lease_interrupted', 'stop_point', 'turns_cap', 'output_cap',
+                  'provider_limit', 'approval_required', 'fault', 'deny']
+
+
+def classify_end(attempt_row: dict, facts: ActivationFacts, *, interruption: str | None,
+                 stop_point_reached: bool) -> ActivationEnd:
+    if interruption == 'deny':
+        return ActivationEnd('deny')
+    if attempt_row['status'] == 'succeeded' and facts.stop == 'confirmed':
+        return ActivationEnd('succeeded')
+    if attempt_row['reason'] == 'turn_limit_exceeded':
+        return ActivationEnd('turns_cap')
+    if attempt_row['reason'] in ('output_limit_exceeded', 'tool_output_limit_exceeded'):
+        return ActivationEnd('output_cap')
+    if interruption == 'lease_expired':
+        return ActivationEnd('lease_interrupted')
+    if attempt_row['status'] == 'timeout' and stop_point_reached:
+        return ActivationEnd('stop_point')
+    return ActivationEnd('fault')
+
+
+class _Admission:
+    def __init__(self, runner, execution_id, nonce):
+        self.runner, self.execution_id, self.nonce = runner, UUID(str(execution_id)), nonce
+
+    async def check(self, conn):
+        hub = self.runner.hub
+        row = await hub.store.lock_execution(conn, self.execution_id)
+        act = await conn.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', self.execution_id, self.nonce)
+        auth = await conn.fetchrow('SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND revision=$2', self.execution_id, row['authorization_revision'])
+        allow = _json(auth['body']) if auth else None
+        total = await conn.fetchval('SELECT COALESCE(sum(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce!=$2', self.execution_id, self.nonce)
+        now = hub.clock()
+        grace = timedelta(milliseconds=row['request']['execution']['time']['grace_ms'])
+        ceiling = parse_hub_utc(allow['authority_ceiling_at']) if allow and allow.get('authority_ceiling_at') else None
+        if (row['state'] == 'terminal' or row['admission_closed'] or row['current_nonce'] != self.nonce
+                or not act or act['state'] != 'awaiting' or not allow or allow['decision'] != 'allow'
+                or allow['activation_nonce'] != self.nonce or parse_hub_utc(allow['not_before']) > now
+                or parse_hub_utc(allow['expires_at']) - now <= grace
+                or (ceiling is not None and now >= ceiling - grace) or allow['allowed_active_ms'] <= total):
+            raise AgentStartRejected('grant_expired_before_start', 'Hub authorization cannot start', 409)
+        hub.leases.assert_startable((str(self.execution_id), self.nonce))
+
+    async def bind(self, conn, attempt_id):
+        await conn.execute("UPDATE harness.hub_execution_activations SET state='starting',attempt_id=$3 WHERE execution_id=$1 AND nonce=$2", self.execution_id, self.nonce, attempt_id)
+        await conn.execute("UPDATE harness.hub_executions SET state='running',authority_required=false,sequence=sequence+1,state_revision=state_revision+1,updated_at=$2 WHERE id=$1", self.execution_id, self.runner.hub.clock())
+
+
+class HubExecutionRunner:
+    def __init__(self, hub):
+        self.hub = hub
+        self._running = {}
+        self._interruptions = {}
+
+    async def kick(self, execution_id) -> None:
+        await self.start(execution_id)
+
+    async def observe(self, principal, key):
+        row = await self.hub.store.pool.fetchrow('''SELECT e.id,a.nonce,a.attempt_id FROM harness.hub_executions e
+            JOIN harness.hub_execution_activations a ON a.execution_id=e.id AND a.nonce=e.current_nonce
+            WHERE e.principal=$1 AND e.idempotency_key=$2 AND a.state IN ('starting','running')''', principal, key)
+        if not row or not row['attempt_id']:
+            return
+        tracker = self.hub.execution.agent_executor.work_clocks.get(row['attempt_id'])
+        if tracker is not None:
+            await tracker.checkpoint()
+        async with self.hub.store.pool.acquire() as conn, conn.transaction():
+            execution = await self.hub.store.lock_execution(conn, row['id'])
+            if execution['current_nonce'] != row['nonce'] or execution['state'] != 'running':
+                return
+            changed = await conn.fetchrow('''UPDATE harness.hub_execution_activations a SET
+                state=CASE WHEN t.limits_started_at IS NOT NULL THEN 'running' ELSE a.state END,
+                launch=CASE WHEN t.limits_started_at IS NOT NULL THEN 'started' ELSE a.launch END,
+                active_ms=COALESCE(t.limits_active_ms,0),turns=t.limits_turns,output_bytes=t.limits_output_bytes,
+                started_at=t.limits_started_at FROM harness.execution_attempts t
+                WHERE a.execution_id=$1 AND a.nonce=$2 AND a.attempt_id=t.id AND a.state IN ('starting','running')
+                AND (a.active_ms,a.turns,a.output_bytes,a.started_at,a.launch) IS DISTINCT FROM
+                    (COALESCE(t.limits_active_ms,0),t.limits_turns,t.limits_output_bytes,t.limits_started_at,
+                     CASE WHEN t.limits_started_at IS NOT NULL THEN 'started' ELSE a.launch END)
+                RETURNING a.nonce''', row['id'], row['nonce'])
+            if changed:
+                await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1', row['id'], self.hub.clock())
+
+    async def start(self, execution_id) -> bool:
+        eid = UUID(str(execution_id))
+        raw = await self.hub.store.pool.fetchrow('SELECT * FROM harness.hub_executions WHERE id=$1', eid)
+        if not raw:
+            return False
+        row = _row(raw)
+        act = await self.hub.store.pool.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, row['current_nonce'])
+        if (not act or act['state'] != 'awaiting' or act['reason'] != 'initial'
+                or row['request']['execution']['work']['continuation_mode'] != 'fresh'):
+            return False
+        key = (str(eid), act['nonce'])
+        try:
+            self.hub.leases.assert_startable(key)
+        except AgentStartRejected:
+            return False
+        auth = await self.hub.store.pool.fetchrow('SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND revision=$2', eid, row['authorization_revision'])
+        allow = _json(auth['body'])
+        totals = await self.hub.store.pool.fetchrow('SELECT COALESCE(sum(turns),0) AS turns,COALESCE(sum(output_bytes),0) AS output_bytes FROM harness.hub_execution_activations WHERE execution_id=$1', eid)
+        body = row['request']['execution']
+        turns = body['resources']['max_turns'] - int(totals['turns'])
+        output = body['resources']['max_output_bytes'] - int(totals['output_bytes'])
+        if turns < 1 or output < 1:
+            async with self.hub.store.pool.acquire() as conn, conn.transaction():
+                await _Admission(self, eid, act['nonce']).check(conn)
+                await conn.execute("UPDATE harness.hub_execution_activations SET state='closed' WHERE execution_id=$1 AND nonce=$2", eid, act['nonce'])
+                await self.hub.store.close_open_units(conn, eid, self.hub.clock())
+                await self.hub.store.finish_terminal(conn, eid, {'kind': 'cost_limit', 'limit': 'turns' if turns < 1 else 'output_bytes'}, self.hub.clock())
+            return False
+        workspace_ref = f"workspace:{row['workspace_id']}:{row['workspace_generation']}"
+        request = internal_agent_request(HubExecutionCreate.model_validate(row['request']),
+            idempotency_key=f"hub:{eid}:{act['nonce']}", workspace_ref=workspace_ref, budgets_ref=row['pinned_plan']['budgets_ref']).model_dump(mode='json')
+        snapshot = copy.deepcopy(row['pinned_plan'])
+        snapshot.update(workspace_ref=workspace_ref, generation=row['workspace_generation'], deadline=allow['expires_at'],
+            hub_activation={'execution_id': str(eid), 'nonce': act['nonce'], 'ordinal': act['ordinal'], 'reason': act['reason']})
+        snapshot['timeout']['hard_seconds'] = body['time']['run_hard_ms'] / 1000
+        snapshot['timeout']['grace_seconds'] = body['time']['grace_ms'] / 1000
+        snapshot['definition']['max_turns'] = turns
+        snapshot['budget']['output_limit_bytes'] = min(snapshot['budget']['output_limit_bytes'], output)
+        try:
+            policy = self.hub.execution.config.callers[row['principal']]
+            attempt, created = await self.hub.execution.store.admit(row['principal'], request, snapshot,
+                policy.max_concurrent, hub=_Admission(self, eid, act['nonce']))
+        except (AgentStartRejected, ExecutionError) as exc:
+            if isinstance(exc, AgentStartRejected) or exc.status == 409:
+                return False
+            raise
+        if not created:
+            return False
+        cancel = self.hub.execution._schedule(attempt, after=self.settle)
+        self._running[str(eid)] = (key, cancel)
+        asyncio.create_task(self._watch(eid, key, cancel))
+        return True
+
+    async def _watch(self, eid, key, cancel):
+        last_expiry = self.hub.leases.lease_expires_at(key)
+        while self._running.get(str(eid), (None,))[0] == key:
+            expiry = self.hub.leases.lease_expires_at(key) or last_expiry
+            if expiry is None:
+                await asyncio.sleep(.05)
+                continue
+            last_expiry = expiry
+            delay = (expiry - self.hub.clock()).total_seconds()
+            if delay <= 0:
+                self.interrupt(str(eid), 'lease_expired')
+                return
+            await asyncio.sleep(min(delay, .05))
+
+    def interrupt(self, execution_id, reason: Literal['lease_expired', 'deny', 'cancel']) -> None:
+        entry = self._running.get(str(execution_id))
+        if entry:
+            if reason in ('deny', 'cancel') or str(execution_id) not in self._interruptions:
+                self._interruptions[str(execution_id)] = (reason, self.hub.clock())
+            entry[1].set()
+
+    async def settle(self, attempt: dict) -> None:
+        eid = UUID(attempt['snapshot']['hub_activation']['execution_id'])
+        nonce = attempt['snapshot']['hub_activation']['nonce']
+        current = await self.hub.execution.store.attempt(attempt['principal'], attempt['id'])
+        self._running.pop(str(eid), None)
+        launch = ('started' if current['limits_started_at'] else 'not_started' if current['limits_state'] in ('ended', 'not_started') else 'unknown')
+        facts = ActivationFacts(nonce, launch, 'complete' if current['limits_state'] == 'ended' else 'unknown',
+            current['limits_active_ms'] or 0, current['limits_turns'], current['limits_output_bytes'],
+            current['reason'] == 'provider_usage_limit' and current['limits_turns'] == 0,
+            current['stop_confirmation'], current['side_effect_resolution'])
+        async with self.hub.store.pool.acquire() as conn, conn.transaction():
+            row = await self.hub.store.lock_execution(conn, eid)
+            act = await conn.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, nonce)
+            if row['state'] == 'terminal' or row['current_nonce'] != nonce:
+                return
+            interruption = _json(act['interruption']) if act['interruption'] else None
+            recorded = self._interruptions.get(str(eid))
+            reason = interruption['kind'] if interruption else recorded[0] if recorded else None
+            now = self.hub.clock()
+            await conn.execute('''UPDATE harness.hub_execution_activations SET state='ended',launch=$3,measurement=$4,
+                active_ms=$5,turns=$6,output_bytes=$7,provider_rejected_only=$8,started_at=$9,finished_at=$10
+                WHERE execution_id=$1 AND nonce=$2''', eid, nonce, facts.launch, facts.measurement, facts.active_ms,
+                facts.turns, facts.output_bytes, facts.provider_rejected_only, current['limits_started_at'], current['limits_finished_at'])
+            await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1', eid, now)
+            if facts.stop != 'confirmed' or facts.effects != 'resolved':
+                return
+            generation = current['generation'] + 1
+            await conn.execute('UPDATE harness.hub_executions SET workspace_generation=$2,workspace_ref=$3 WHERE id=$1', eid, generation, f"workspace:{row['workspace_id']}:{generation}")
+            auth = await conn.fetchrow('SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND revision=$2', eid, row['authorization_revision'])
+            allow = _json(auth['body'])
+            if allow['decision'] != 'allow':
+                allow = _json(await conn.fetchval("SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND nonce=$2 AND decision='allow' ORDER BY revision DESC LIMIT 1", eid, nonce))
+            if (reason == 'lease_expired' and recorded and current['finished_at'] is not None
+                    and current['finished_at'] < recorded[1]):
+                reason = None
+            if (reason is None and allow and current['finished_at'] is not None
+                    and current['finished_at'] >= parse_hub_utc(allow['expires_at'])):
+                reason = 'lease_expired'
+            total = await conn.fetchval('SELECT COALESCE(sum(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1', eid)
+            end = classify_end(current, facts, interruption=reason, stop_point_reached=bool(allow and total >= allow['allowed_active_ms']))
+            if end.kind == 'lease_interrupted':
+                new_nonce = 'act:' + uuid4().hex
+                await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'lease_resume',$4,'awaiting','not_started','none')", eid, new_nonce, act['ordinal'] + 1, act['unit_ordinal'])
+                await conn.execute("UPDATE harness.hub_executions SET state='resuming',current_nonce=$2,authority_required=true,state_revision=state_revision+1 WHERE id=$1", eid, new_nonce)
+            else:
+                if end.kind == 'deny':
+                    terminal = interruption['reason']
+                elif end.kind == 'succeeded':
+                    terminal = {'kind': 'succeeded'}
+                elif end.kind in ('turns_cap', 'output_cap'):
+                    terminal = {'kind': 'cost_limit', 'limit': 'turns' if end.kind == 'turns_cap' else 'output_bytes'}
+                elif end.kind == 'stop_point':
+                    terminal = {'kind': 'time_limit', 'limit': allow['stop_limit']}
+                else:
+                    cause = ('launch_failure' if launch == 'not_started' else 'worker_lost' if current['status'] == 'worker_lost' else
+                             'output_invalid' if current['reason'] in ('invalid_json_output', 'output_contract_error') else 'agent_failure')
+                    terminal = {'kind': 'execution_fault', 'cause': cause, 'code': current['reason']}
+                await self.hub.store.close_open_units(conn, eid, now)
+                await self.hub.store.finish_terminal(conn, eid, terminal, now)
+        self._interruptions.pop(str(eid), None)
+        self.hub.leases.forget((str(eid), nonce))

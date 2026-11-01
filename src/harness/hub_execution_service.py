@@ -9,6 +9,7 @@ from .hub_execution_digest import parse_hub_utc
 from .hub_execution_store import HubExecutionStore
 from .hub_work_admission import pin_work
 from .hub_execution_authority import HubLeaseRegistry, apply_authorization
+from .hub_execution_runner import HubExecutionRunner
 
 
 class HubExecutionService:
@@ -17,6 +18,8 @@ class HubExecutionService:
         self.store = HubExecutionStore(getattr(execution.store, 'pool', None))
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.leases = HubLeaseRegistry(self.clock)
+        self.runner = HubExecutionRunner(self)
+        execution.agent_executor.hub_leases = self.leases
 
     async def _replay(self, principal, key, digest):
         existing = await self.store.find(principal, key)
@@ -58,11 +61,18 @@ class HubExecutionService:
         ceiling = parse_hub_utc(allow['authority_ceiling_at']) if allow['authority_ceiling_at'] else None
         self.leases.update((str(row['id']), allow['activation_nonce']), allow, base_active_ms=0,
             grace_ms=create.execution.time.grace_ms, ceiling_at=ceiling)
+        await self.runner.kick(str(row['id']))
         return HubExecutionAck.model_validate({'schema_version': 'hub_execution_v1', 'execution_id': str(row['id']),
             'idempotency_key': key, 'request_digest': digest}).model_dump(mode='json')
 
     async def read(self, principal, key, after_receipt) -> dict:
+        await self.runner.observe(principal, key)
         return await self.store.snapshot(principal, key, after_receipt, self.clock())
 
     async def authorize(self, principal, key, raw) -> dict:
-        return await apply_authorization(self, principal, key, raw, self.clock())
+        snapshot = await apply_authorization(self, principal, key, raw, self.clock())
+        if raw['decision'] == 'deny':
+            self.runner.interrupt(snapshot['execution_id'], 'deny')
+        else:
+            await self.runner.kick(snapshot['execution_id'])
+        return snapshot

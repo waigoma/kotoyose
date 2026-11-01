@@ -104,6 +104,16 @@ class HubExecutionStore:
             raise HubExecutionError('not_found', 'Execution not found', 404)
         return _row(row)
 
+    async def finish_terminal(self, conn, execution_id, terminal: dict, now) -> None:
+        execution_id = UUID(str(execution_id))
+        pins = await conn.fetch('''UPDATE harness.hub_execution_input_pins SET released_at=$2
+            WHERE execution_id=$1 AND released_at IS NULL RETURNING artifact_ref''', execution_id, now)
+        for pin in pins:
+            await conn.execute('UPDATE harness.execution_input_artifacts SET pin_count=pin_count-1 WHERE ref=$1', pin['artifact_ref'])
+        await conn.execute('''UPDATE harness.hub_executions SET state='terminal',terminal=$2::jsonb,
+            admission_closed=true,authority_required=false,sequence=sequence+1,state_revision=state_revision+1,
+            updated_at=$3 WHERE id=$1''', execution_id, _encoded(terminal), now)
+
     async def append_receipt(self, conn, execution_id, unit_ordinal, body: dict) -> dict:
         execution_id = UUID(str(execution_id))
         await self.lock_execution(conn, execution_id)
@@ -151,6 +161,9 @@ class HubExecutionStore:
             row = _row(raw)
             acts = await conn.fetch('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 ORDER BY ordinal', row['id'])
             current = next(a for a in acts if a['nonce'] == row['current_nonce'])
+            # Stop/effect evidence may be reconciled independently while settlement is pending.
+            if current['state'] == 'ended' and row['state'] != 'terminal':
+                row = _row(await conn.fetchrow('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=$2 WHERE id=$1 RETURNING *', row['id'], now))
             authorization = await conn.fetchrow('SELECT body FROM harness.hub_execution_authorizations WHERE execution_id=$1 AND revision=$2', row['id'], row['authorization_revision'])
             allow = _json(authorization['body']) if authorization else None
             required = current['launch'] == 'not_started' and current['state'] in ('awaiting', 'starting') and not (allow and allow['decision'] == 'allow' and allow['activation_nonce'] == current['nonce'] and parse_hub_utc(allow['not_before']) <= now < parse_hub_utc(allow['expires_at']))

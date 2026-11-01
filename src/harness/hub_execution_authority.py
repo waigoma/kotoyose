@@ -32,11 +32,21 @@ class HubLeaseRegistry:
     def forget(self, key: LeaseKey) -> None:
         self._leases.pop(key, None)
 
-    def prepare(self, key: LeaseKey, revision: int) -> None:
+    def prepare(self, key: LeaseKey, revision: int, *, candidate=None, base_active_ms=0, grace_ms=0, ceiling_at=None) -> None:
         if revision >= self._revisions.get(key, -1):
             self._revisions[key] = revision
             self._pending[key] = 'allow'
-            self.forget(key)
+            old = self._leases.get(key)
+            if old is None or candidate is None:
+                self.forget(key)
+                return
+            constrained = dict(candidate)
+            constrained['not_before'] = max(old[0]['not_before'], candidate['not_before'], key=parse_hub_utc)
+            constrained['expires_at'] = min(old[0]['expires_at'], candidate['expires_at'], key=parse_hub_utc)
+            constrained['allowed_active_ms'] = max(0, min(old[0]['allowed_active_ms'] - old[1],
+                                                          candidate['allowed_active_ms'] - base_active_ms))
+            ceilings = [value for value in (old[3], ceiling_at) if value is not None]
+            self._leases[key] = (constrained, 0, max(old[2], grace_ms), min(ceilings) if ceilings else None)
 
     def fence(self, key: LeaseKey, revision: int) -> None:
         if revision >= self._revisions.get(key, -1):
@@ -142,12 +152,13 @@ async def apply_authorization(hub, principal, key, decision, now) -> dict:
                             await conn.execute('UPDATE harness.hub_execution_charge_units SET charge_ref=$3,reservation_ref=$4,allocation_units=$5 WHERE execution_id=$1 AND unit_ordinal=$2', row['id'], act['unit_ordinal'], charge['charge_ref'], charge['reservation_ref'], charge['allocation_units'])
                 if error is None:
                     # A committed decision must never leave an older, looser cached lease usable.
-                    hub.leases.prepare((str(row['id']), act['nonce']), parsed.revision)
+                    base = int(await conn.fetchval('SELECT COALESCE(SUM(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce!=$2', row['id'], act['nonce']))
+                    ceiling = parse_hub_utc(parsed.authority_ceiling_at) if parsed.authority_ceiling_at else None
+                    hub.leases.prepare((str(row['id']), act['nonce']), parsed.revision, candidate=decision,
+                        base_active_ms=base, grace_ms=create.execution.time.grace_ms, ceiling_at=ceiling)
                     required = not (parse_hub_utc(parsed.not_before) <= now < parse_hub_utc(parsed.expires_at))
                     await conn.execute('''UPDATE harness.hub_executions SET authorization_revision=$2,settled_receipt_cursor=$3,
                         authority_required=$4,sequence=sequence+1,state_revision=state_revision+CASE WHEN authority_required!=$4 THEN 1 ELSE 0 END,updated_at=$5 WHERE id=$1''', row['id'], parsed.revision, parsed.settled_receipt_cursor, required, now)
-                    base = await conn.fetchval('SELECT COALESCE(SUM(active_ms),0) FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce!=$2', row['id'], act['nonce'])
-                    ceiling = parse_hub_utc(parsed.authority_ceiling_at) if parsed.authority_ceiling_at else None
                     registry_update = ((str(row['id']), act['nonce']), decision, base, create.execution.time.grace_ms, ceiling)
             else:
                 reason = decision['reason']
@@ -164,7 +175,7 @@ async def apply_authorization(hub, principal, key, decision, now) -> dict:
                 else:
                     await conn.execute("UPDATE harness.hub_execution_activations SET state='closed' WHERE execution_id=$1 AND state IN ('awaiting','starting')", row['id'])
                     await hub.store.close_open_units(conn, row['id'], now)
-                    await conn.execute("UPDATE harness.hub_executions SET state='terminal',terminal=$2::jsonb WHERE id=$1", row['id'], _encoded(reason))
+                    await hub.store.finish_terminal(conn, row['id'], reason, now)
                 registry_forget = (str(row['id']), act['nonce'])
             if error is None:
                 await conn.execute('INSERT INTO harness.hub_execution_authorizations(execution_id,revision,nonce,decision,body,digest) VALUES($1,$2,$3,$4,$5::jsonb,$6)', row['id'], parsed.revision, parsed.activation_nonce, parsed.decision, _encoded(decision), digest)

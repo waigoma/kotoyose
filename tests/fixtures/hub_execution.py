@@ -1,11 +1,14 @@
 """Isolated PostgreSQL and non-executing HTTP app for Hub boundary tests."""
 import copy
+import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
+from unittest.mock import AsyncMock
 
 import asyncpg
 import httpx
@@ -17,7 +20,62 @@ from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.hub_execution_digest import hub_utc, hub_work_digest
 from harness.routes.hub_executions import HubExecutionRoute, hub_create, router
+from harness.native_claude import NativeAgentResult
+from harness.runtime.resume import ResumeSupport
 from tests.test_execution_agent import _config, _NoopWorker, _resources
+
+
+class ScriptedRuntime:
+    def __init__(self, script='success'):
+        self.script = script
+        self.jobs = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.ended_at = None
+        self.stop_confirmation = 'confirmed'
+
+    def resume_support(self):
+        return ResumeSupport(('native',), 'test runtime')
+
+    def resume_session_ref(self, session_id):
+        return session_id
+
+    async def can_resume_session(self, scope, ref):
+        return bool(ref)
+
+    async def execute(self, job, cancel, execute_tool, *, on_process_started):
+        self.jobs.append(job)
+        if self.script == 'unknown':
+            return NativeAgentResult('failed', 'worker_failure', b'', 'confirmed', {},
+                                     output_bytes=None, turns=None, launch_outcome='unknown')
+        await job.validate_start()
+        process = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import time; time.sleep(30)',
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            await on_process_started(process.pid)
+            self.started.set()
+            if self.script == 'wait':
+                while not cancel.is_set() and not self.release.is_set() and job.work_remaining() > 0:
+                    await asyncio.sleep(.02)
+                status, reason = (('cancelled', 'execution_cancelled') if cancel.is_set() else
+                                  ('succeeded', 'completed') if self.release.is_set() else ('timeout', 'timeout'))
+            elif self.script == 'turns':
+                status, reason = 'failed', 'turn_limit_exceeded'
+            elif self.script == 'output':
+                status, reason = 'failed', 'output_limit_exceeded'
+            elif self.script == 'provider':
+                status, reason = 'failed', 'provider_usage_limit'
+            elif self.script == 'fault':
+                status, reason = 'failed', 'worker_failure'
+            else:
+                status, reason = 'succeeded', 'completed'
+            return NativeAgentResult(status, reason, b'output', self.stop_confirmation, {}, provider_session_id='session',
+                output_bytes=6, turns=0 if self.script == 'provider' else 1, launch_outcome='started')
+        finally:
+            if process.returncode is None:
+                process.terminate()
+            await process.wait()
+            self.ended_at = datetime.now(timezone.utc)
 
 
 class HubHarness:
@@ -81,7 +139,7 @@ class HubHarness:
 
 
 @asynccontextmanager
-async def isolated_hub(database_url, tmp_path, monkeypatch):
+async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
     if not database_url:
         raise RuntimeError('Isolated test database connection is required')
     admin = await asyncpg.connect(database_url)
@@ -106,6 +164,8 @@ async def isolated_hub(database_url, tmp_path, monkeypatch):
         monkeypatch.setattr(NativeExecutionConfig, 'authenticate', authenticate)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-provider-token')
         service = ExecutionService(config, store, _NoopWorker())
+        if not execute:
+            service.hub.runner.kick = AsyncMock()
         service._accepting = True
         app = FastAPI()
         app.state.execution_service = service

@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Literal, Mapping, Sequence
 from uuid import uuid4
 
 import asyncpg
@@ -33,6 +33,9 @@ from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
 from .execution_contract import ResumeManifest
 from .hub_execution_schema import initialize_hub_execution_schema
 from .execution_limits import LimitsRepository
+
+if TYPE_CHECKING:
+    from .hub_execution_runner import HubAdmission
 from .execution_resume import unsafe
 from .execution_resume_store import lock_predecessor, verify_workspace
 from .checkpoint_contract import CHECKPOINT_RETENTION_LOCK
@@ -276,14 +279,16 @@ class ExecutionStore:
             raise ExecutionError("request_conflict", "Idempotency key has a different request", 409)
         return _decoded(row) if row is not None else None
 
-    async def admit(self, principal: str, request: dict, snapshot: dict, max_concurrent: int) -> tuple[dict, bool]:
+    async def admit(self, principal: str, request: dict, snapshot: dict, max_concurrent: int, *, hub: HubAdmission | None = None) -> tuple[dict, bool]:
         """排他・取消・期限を再照合し、dispatch intent と最初の event を同時に保存する。"""
         resume = ResumeManifest.model_validate(snapshot["resume_manifest"]) if "resume_manifest" in snapshot else None
-        operation = "resume" if resume else "dispatch"
+        operation = "hub_activation" if hub is not None else "resume" if resume else "dispatch"
         digest = resume.request_digest if resume else content_digest(request)
         async with self.pool.acquire() as conn, conn.transaction():
             # principal 単位で予約数と key を直列化し、別 workspace の過剰 admission も防ぐ。
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-caller:" + principal)
+            if hub is not None:
+                await hub.check(conn)
             prior = await conn.fetchrow(
                 "SELECT * FROM harness.execution_attempts WHERE principal=$1 AND idempotency_key=$2 AND api_operation=$3",
                 principal, request["idempotency_key"], operation,
@@ -305,13 +310,13 @@ class ExecutionStore:
                 "FROM harness.execution_resources WHERE principal=$1 AND ref=$2 FOR UPDATE",
                 principal, request["execution_grant_ref"],
             )
-            if grant is None or grant["revoked_at"] is not None or not grant["valid"]:
+            if grant is None or grant["revoked_at"] is not None or (hub is None and not grant["valid"]):
                 if resume:
                     raise unsafe("grant_mismatch")
                 raise ExecutionError("permission_denied", "Grant is no longer valid", 403)
             if resume:
                 if (resume.principal != principal or content_digest(json.loads(grant["payload"])) != resume.grant_digest
-                        or datetime.fromisoformat(snapshot["deadline"]) <= datetime.now(timezone.utc)):
+                        or (hub is None and datetime.fromisoformat(snapshot["deadline"]) <= datetime.now(timezone.utc))):
                     raise unsafe("grant_mismatch")
                 await lock_predecessor(conn, resume)
             workspace = await conn.fetchrow(
@@ -351,7 +356,12 @@ class ExecutionStore:
                     "SELECT ref,state,expires_at FROM harness.execution_input_artifacts "
                     "WHERE ref=$1 AND principal=$2 FOR UPDATE", artifact_ref, principal,
                 )
-                if artifact is None or artifact["state"] != "active" or artifact["expires_at"] <= datetime.now(timezone.utc):
+                pinned = (await conn.fetchval('''SELECT EXISTS(SELECT 1 FROM harness.hub_execution_input_pins
+                    WHERE execution_id=$1 AND artifact_ref=$2 AND principal=$3 AND released_at IS NULL)''',
+                    hub.execution_id, artifact_ref, principal)) if hub is not None else False
+                if (artifact is None or artifact["state"] != "active"
+                        or (hub is not None and not pinned)
+                        or (hub is None and artifact["expires_at"] <= datetime.now(timezone.utc))):
                     raise ExecutionError("permission_denied", "Input artifact is unavailable for this Attempt", 403)
                 await conn.execute(
                     "INSERT INTO harness.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) "
@@ -375,6 +385,8 @@ class ExecutionStore:
                 **({"predecessor_attempt_id": resume.predecessor_attempt_id,
                     "resume_manifest_digest": snapshot["resume_manifest_digest"], "resume_mode": resume.mode} if resume else {}),
             })
+            if hub is not None:
+                await hub.bind(conn, attempt_id)
             row = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1", attempt_id)
             return _decoded(row), True
 

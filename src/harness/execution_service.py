@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import json
 from importlib.metadata import version
 import os
@@ -637,12 +638,19 @@ class ExecutionService:
             self._schedule(attempt)
         return attempt["id"]
 
-    def _schedule(self, attempt: dict) -> None:
+    def _schedule(self, attempt: dict, *, after: Callable[[dict], Awaitable[None]] | None = None) -> asyncio.Event:
         cancel = asyncio.Event()
         self._cancels[attempt["id"]] = cancel
-        task = asyncio.create_task(self._execute(attempt, cancel))
+        async def run():
+            try:
+                await self._execute(attempt, cancel)
+            finally:
+                if after is not None:
+                    await after(attempt)
+        task = asyncio.create_task(run())
         self._tasks[attempt["id"]] = task
         task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
+        return cancel
 
     def _finished(self, attempt_id: str, task: asyncio.Task) -> None:
         self._tasks.pop(attempt_id, None)
@@ -742,15 +750,19 @@ class ExecutionService:
         artifacts = {}
         try:
             grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
-            if (snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
+            hub_activation = snapshot.get('hub_activation')
+            if (not hub_activation and snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
                 from .execution_limits import AgentResourceUsage
                 await self.store.finish(attempt_id, "failed", "grant_expired_before_start", "confirmed", None, {},
                     limits_result=(AgentResourceUsage(output_bytes=0, turns=0), None))
                 return
-            if snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
+            if hub_activation:
+                self.hub.leases.assert_startable((hub_activation['execution_id'], hub_activation['nonce']))
+            elif snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
                 from .agent_deadlines import validate_agent_start
                 validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
-            remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
+            remaining = (self.hub.leases.remaining_seconds((hub_activation['execution_id'], hub_activation['nonce']), 0)
+                         if hub_activation else (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds())
             if remaining <= 0:
                 await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
                 return
