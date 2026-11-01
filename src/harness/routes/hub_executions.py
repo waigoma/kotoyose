@@ -45,6 +45,12 @@ async def hub_read(key: str, request: Request, after_receipt: int = Query(defaul
     return await execution_service(request).hub.read(request.state.execution_principal, key, after_receipt)
 
 
+@router.put('/v1/executions/by-key/{key}/authorization')
+async def hub_authorize(key: str, request: Request):
+    raw = read_hub_json(await request.body())
+    return await execution_service(request).hub.authorize(request.state.execution_principal, key, raw)
+
+
 async def hub_create(request: Request) -> JSONResponse:
     try:
         raw = read_hub_json(await request.body())

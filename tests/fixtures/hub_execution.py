@@ -69,6 +69,16 @@ class HubHarness:
         result.update(overrides)
         return result
 
+    async def bind_internal_attempt(self, execution_id):
+        from tests.test_execution_store import _admit_ready
+        root = self.root / str(uuid4())
+        root.mkdir()
+        _, refs, request, snapshot = await _admit_ready(self.store, root, key=str(uuid4()))
+        attempt, _ = await self.store.admit('caller-a', request, snapshot, 1)
+        await self.store.pool.execute("UPDATE harness.execution_attempts SET api_operation='hub_activation',status='running' WHERE id=$1", attempt['id'])
+        await self.store.pool.execute("UPDATE harness.hub_execution_activations SET attempt_id=$2,state='running',launch='started' WHERE execution_id=$1", execution_id, attempt['id'])
+        return attempt, refs
+
 
 @asynccontextmanager
 async def isolated_hub(database_url, tmp_path, monkeypatch):

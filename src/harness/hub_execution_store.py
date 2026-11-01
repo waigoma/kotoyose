@@ -9,6 +9,7 @@ import asyncpg
 
 from .hub_execution_contract import HUB_SCHEMA_VERSION, RECEIPT_PAGE_LIMIT, HubExecutionError, HubExecutionReceipt, HubExecutionSnapshot
 from .hub_execution_digest import hub_digest, hub_utc, parse_hub_utc
+from .hub_execution_units import ActivationFacts, close_unit_outcome, receipt_body
 
 
 def _json(value):
@@ -115,6 +116,30 @@ class HubExecutionStore:
                            execution_id, cursor, receipt['receipt_id'], unit_ordinal, _encoded(receipt), receipt['digest'])
         await conn.execute('UPDATE harness.hub_executions SET sequence=sequence+1,updated_at=now() WHERE id=$1', execution_id)
         return receipt
+
+    async def close_open_units(self, conn, execution_id, now) -> list[dict]:
+        units = await conn.fetch("SELECT * FROM harness.hub_execution_charge_units WHERE execution_id=$1 AND state='open' ORDER BY unit_ordinal", execution_id)
+        receipts = []
+        for unit in units:
+            acts = await conn.fetch('''SELECT a.*,t.stop_confirmation,t.side_effect_resolution
+                FROM harness.hub_execution_activations a LEFT JOIN harness.execution_attempts t ON t.id=a.attempt_id
+                WHERE a.execution_id=$1 AND a.unit_ordinal=$2 ORDER BY a.ordinal''', execution_id, unit['unit_ordinal'])
+            facts = [ActivationFacts(a['nonce'], a['launch'], a['measurement'], a['active_ms'], a['turns'],
+                a['output_bytes'], a['provider_rejected_only'],
+                a['stop_confirmation'] if a['attempt_id'] else 'confirmed',
+                a['side_effect_resolution'] if a['attempt_id'] else 'resolved') for a in acts]
+            closure = close_unit_outcome(facts, allocation_units=unit['allocation_units'])
+            if closure == 'pending':
+                continue
+            if closure == 'unprovable':
+                await conn.execute("UPDATE harness.hub_execution_charge_units SET state='unprovable' WHERE execution_id=$1 AND unit_ordinal=$2", execution_id, unit['unit_ordinal'])
+                continue
+            charge = dict(unit) if unit['charge_ref'] is not None else None
+            body = receipt_body(closure, charge=charge, nonces=[a['nonce'] for a in acts], finished_at=now)
+            receipt = await self.append_receipt(conn, execution_id, unit['unit_ordinal'], body)
+            await conn.execute("UPDATE harness.hub_execution_charge_units SET state='closed',receipt_cursor=$3 WHERE execution_id=$1 AND unit_ordinal=$2", execution_id, unit['unit_ordinal'], receipt['cursor'])
+            receipts.append(receipt)
+        return receipts
 
     async def snapshot(self, principal, key, after_receipt, now) -> dict:
         if not isinstance(after_receipt, int) or isinstance(after_receipt, bool) or not 0 <= after_receipt <= 2**53 - 1:

@@ -14,6 +14,7 @@ import asyncpg
 
 from .client_tool_digest import client_tool_arguments_canonical, normalize_client_tool_arguments
 from .execution_resources import ExecutionError, canonical_json
+from .hub_execution_authority import hub_lease_guard
 from .execution_contract import ContractModel
 from pydantic import Field
 from jsonschema import Draft202012Validator, ValidationError
@@ -453,17 +454,20 @@ class ClientToolRepository:
             raise ExecutionError("authentication_failed", "Client connection is not active", 401)
         return row
 
-    async def _authorized_attempt(self, conn: asyncpg.Connection, principal: str, attempt_id: str) -> asyncpg.Record:
-        initial = await conn.fetchrow("SELECT request FROM harness.execution_attempts WHERE id=$1 AND principal=$2", attempt_id, principal)
+    async def _authorized_attempt(self, conn: asyncpg.Connection, principal: str, attempt_id: str, *, now=None) -> asyncpg.Record:
+        initial = await conn.fetchrow("SELECT request,api_operation FROM harness.execution_attempts WHERE id=$1 AND principal=$2", attempt_id, principal)
         if initial is None:
             raise ExecutionError("invalid_request", "Unknown attempt", 404)
         grant_ref = json.loads(initial["request"])["execution_grant_ref"]
+        is_hub = initial['api_operation'] == 'hub_activation'
+        if is_hub:
+            await hub_lease_guard(conn, attempt_id, now or datetime.now(timezone.utc))
         grant = await conn.fetchrow(
             "SELECT revoked_at,(payload->>'expires_at')::timestamptz > now() AS valid "
             "FROM harness.execution_resources WHERE principal=$1 AND ref=$2 FOR UPDATE", principal, grant_ref,
         )
         attempt = await conn.fetchrow("SELECT * FROM harness.execution_attempts WHERE id=$1 FOR UPDATE", attempt_id)
-        if not grant or grant["revoked_at"] or not grant["valid"] or attempt["status"] not in {"dispatched", "running"}:
+        if not grant or grant["revoked_at"] or (not is_hub and not grant["valid"]) or attempt["status"] not in {"dispatched", "running"}:
             raise ExecutionError("permission_denied", "Attempt no longer accepts client activity", 403)
         return attempt
 
