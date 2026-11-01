@@ -25,16 +25,6 @@ async def limits(tmp_path):
         yield store, service, app, attempt
 
 
-async def test_limits_endpoint_is_principal_scoped(limits):
-    _, _, app, attempt = limits
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        own = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
-        other = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-b'})
-    assert own.status_code == 200
-    assert own.json()['attempt_id'] == attempt['id']
-    assert other.status_code == 404
-
-
 async def test_legacy_attempt_is_unmeasured(limits):
     store, service, _, attempt = limits
     # 先行実装済みの列も nullable / default なしに戻せることを確認する。

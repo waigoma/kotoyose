@@ -255,10 +255,7 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
 
 def test_capabilities_advertise_complete_contract():
     from harness.capabilities import capability_manifest
-    capabilities = capability_manifest(limits_contract=True).capabilities
-    for name in ('agent_work_time_v1', 'provider_usage_limit_v1', 'native_resume_required_v1'):
-        assert capabilities[name].status == 'supported'
-        assert capability_manifest().capabilities[name].status == 'unsupported'
+    assert capability_manifest().capabilities['hub_execution_v1'].status == 'unsupported'
 
 
 async def test_hard_clock_starts_at_agent_start(tmp_path):

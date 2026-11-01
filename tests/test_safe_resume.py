@@ -10,6 +10,7 @@ from uuid import uuid4
 from unittest.mock import AsyncMock
 
 import pytest
+import httpx
 
 from harness.checkpoint_contract import CheckpointCapture
 from harness.execution_contract import AgentExecution, ResumeError, ResumeRequest
@@ -91,9 +92,7 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
         **common, "kind": "agent", "execution_grant_ref": grant_ref, "agent_definition_ref": definition,
         "runtime_profile": "profile-agent", "inputs": [{"kind": "task_request", "provenance": "project", "content_ref": content}],
     })
-    response = await client.post("/v1/executions", json={"execution": request.model_dump(mode="json")})
-    assert response.status_code == 202, response.text
-    old_id = response.json()["attempt_id"]
+    old_id = await service.dispatch(principal, policy, request)
     terminal = await _terminal(client, old_id)
     assert terminal["status"] == "succeeded", terminal
     return SimpleNamespace(client=client, workspace=workspace, service=service, store=service.store,
@@ -101,8 +100,22 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
                            body=await _resume_body(service, principal, old_id))
 
 
+async def _resume(service, principal, attempt_id, body):
+    try:
+        policy = service.config.callers[principal]
+        new_id = await service.resume(principal, policy, attempt_id, ResumeRequest.model_validate(body))
+        description = await service.describe(principal, new_id)
+        return httpx.Response(202, json={"schema_version": "1", "attempt_id": new_id,
+            "resume_manifest": description["resume_manifest"],
+            "resume_manifest_digest": description["resume_manifest_digest"], "resume_mode": description["resume_mode"]})
+    except ExecutionError as exc:
+        return httpx.Response(exc.status, json={"error": {"type": exc.code, "code": exc.code,
+            "message": str(exc), "request_id": "unknown", "retryable": exc.status >= 500 and exc.status != 501,
+            "safe_to_retry": exc.safe_to_retry, **({"reason_code": exc.reason_code} if exc.reason_code is not None else {})}})
+
+
 async def _post(h, body=None):
-    return await h.client.post(f"/v1/attempts/{h.old_id}/resume", json=h.body if body is None else body)
+    return await _resume(h.service, h.principal, h.old_id, h.body if body is None else body)
 
 
 async def test_failed_source_without_session_retains_workspace_and_one_durable_resume(native, monkeypatch):
@@ -263,10 +276,10 @@ async def test_resume_replay_is_durable_scoped_and_conflicting_manifest_is_rejec
     changed["predecessor_snapshot_digest"] = "f" * 64
     conflict = await _post(h, changed)
     assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "request_conflict"
-    other_source = await h.client.post(f"/v1/attempts/{receipt['attempt_id']}/resume", json=h.body)
+    other_source = await _resume(h.service, h.principal, receipt["attempt_id"], h.body)
     assert other_source.status_code == 409
-    replay = await h.client.post("/v1/executions", json={"execution": old["request"]})
-    assert replay.json()["attempt_id"] == h.old_id
+    replay = await h.service.dispatch(h.principal, h.policy, AgentExecution.model_validate(old["request"]))
+    assert replay == h.old_id
     assert len(h.runtime.jobs) == 2
 
 
@@ -282,7 +295,7 @@ async def test_late_client_worker_and_compression_updates_are_fenced(client_atte
     runtime.release = asyncio.Event()
     monkeypatch.setattr(h.service.agent_executor, "runtime", runtime)
     monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "fake-provider-only")
-    response = await h.client.post(f"/v1/attempts/{h.id}/resume", json=body)
+    response = await _resume(h.service, "caller-a", h.id, body)
     assert response.status_code == 202, response.text
     new_id = response.json()["attempt_id"]
     try:

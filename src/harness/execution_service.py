@@ -55,7 +55,7 @@ _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
     "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs", "workspace_checkpoints",
     "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
-    "memory_bootstrap", "client_tools",
+    "memory_bootstrap", "client_tools", "hub_execution_v1",
 )
 
 
@@ -105,7 +105,7 @@ class ExecutionService:
                 )
             ) for policy in config.callers.values()
         )
-        self.manifest = capability_manifest(legacy_profiles=host_access, limits_contract=True)
+        self.manifest = capability_manifest(legacy_profiles=host_access)
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",

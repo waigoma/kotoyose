@@ -1,9 +1,11 @@
 """Native API の認証と wire 変換。実行保証は構成済み service に委ねる。"""
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from ..execution_http import authorize_execution as authorize, execution_service, resume_router
+from ..execution_http import authorize_execution as authorize, execution_service
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope, RuntimeAuthenticationResolution
 from ..execution_response import unsupported_response
@@ -17,13 +19,14 @@ from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultReques
 from .external_mcp import router as external_mcp_router
 from .checkpoints import router as checkpoints_router
 from .workspace_retention import router as workspace_retention_router
+from .hub_executions import hub_create, hub_error_response, router as hub_router
 
 
 router = APIRouter(dependencies=[Depends(authorize)])
 router.include_router(external_mcp_router)
 router.include_router(checkpoints_router)
 router.include_router(workspace_retention_router)
-router.include_router(resume_router)
+router.include_router(hub_router)
 
 
 @router.get("/v1/runtime-identity")
@@ -41,19 +44,51 @@ async def get_capabilities(request: Request) -> CapabilityManifest:
     return service.manifest if service is not None else capability_manifest()
 
 
-@router.post("/v1/executions", status_code=202)
-async def create_execution(body: ExecutionEnvelope, request: Request) -> JSONResponse:
-    """永続 admission の完了後に受理証を返す。"""
+class ExecutionCreateRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def wrapped(request):
+            try:
+                return await handler(request)
+            except ExecutionError as exc:
+                try:
+                    raw = await request.json()
+                except ValueError:
+                    raise exc
+                if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "hub_execution_v1":
+                    return hub_error_response(exc)
+                raise
+
+        return wrapped
+
+
+async def create_execution(request: Request) -> JSONResponse:
+    """Dispatch the Hub agent contract or the existing command contract."""
+    try:
+        raw = await request.json()
+    except ValueError:
+        return JSONResponse(status_code=422, content={"detail": "Invalid JSON"})
+    if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "hub_execution_v1":
+        return await hub_create(request)
+    try:
+        body = ExecutionEnvelope.model_validate(raw)
+    except ValidationError:
+        return JSONResponse(status_code=422, content={"detail": "Invalid execution"})
+    if body.execution.kind == "agent":
+        return JSONResponse(status_code=422, content={"detail": "Legacy agent execution is unsupported"})
     service = getattr(request.app.state, "execution_service", None)
     if service is not None:
         attempt_id = await service.dispatch(
             request.state.execution_principal, request.state.execution_policy, body.execution,
         )
         return JSONResponse(status_code=202, content={"schema_version": "1", "attempt_id": attempt_id})
-    capability: CapabilityName = (
-        "command_execution" if body.execution.kind == "command" else "native_execution"
-    )
+    capability: CapabilityName = "command_execution"
     return unsupported_response([capability], getattr(request.state, "request_id", "unknown"))
+
+
+router.add_api_route("/v1/executions", create_execution, methods=["POST"], status_code=202,
+                     route_class_override=ExecutionCreateRoute)
 
 
 @router.post("/v1/runtime-authentication/resolve")
@@ -113,12 +148,6 @@ async def register_workspace(body: WorkspaceRegistration, request: Request) -> d
 async def get_attempt(attempt_id: str, request: Request) -> dict:
     """状態と停止確認を分離した Attempt を返す。"""
     return await execution_service(request).describe(request.state.execution_principal, attempt_id)
-
-
-@router.get("/v1/attempts/{attempt_id}/limits")
-async def get_attempt_limits(attempt_id: str, request: Request) -> dict:
-    """認証された Caller が所有する Attempt の追加観測を返す。"""
-    return await execution_service(request).describe_limits(request.state.execution_principal, attempt_id)
 
 
 @router.post("/v1/attempts/{attempt_id}/client-connections", status_code=201)

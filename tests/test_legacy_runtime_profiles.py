@@ -498,8 +498,7 @@ async def test_legacy_capabilities_and_startup_need_no_claude_jail(legacy_config
     service = ExecutionService(legacy_config, store, _worker())
     service.hub.recover = AsyncMock()
     service.hub.start_background = MagicMock()
-    for name in ("agent_work_time_v1", "provider_usage_limit_v1", "native_resume_required_v1"):
-        assert service.manifest.capabilities[name].status == "supported"
+    assert service.manifest.capabilities["hub_execution_v1"].status == "supported"
     native = service.manifest.capabilities["native"]
     assert native.status == "supported" and "no credential isolation" in native.reason
     monkeypatch.setattr("harness.execution_service.version", lambda _: pytest.fail("Claude SDK pin checked"))

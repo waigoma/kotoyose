@@ -13,7 +13,7 @@ CapabilityName = Literal[
     "strict_cost", "repository_context_pack", "memory_bootstrap", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
     "runtime_managed_compression", "manual_compression", "context_observation",
     "workspace_checkpoints", "workspace_retention",
-    "agent_work_time_v1", "provider_usage_limit_v1", "native_resume_required_v1",
+    "hub_execution_v1",
 ]
 
 
@@ -95,13 +95,11 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "manual_compression": "Manual runtime compression has no conformance-tested operation.",
     "context_observation": "Runtime context observations are not available on this entry point.",
     "workspace_checkpoints": "Verified checkpoint capture and fresh workspace restore are not configured.",
-    "agent_work_time_v1": "Execution service is not enabled.",
-    "provider_usage_limit_v1": "Execution service is not enabled.",
-    "native_resume_required_v1": "Execution service is not enabled.",
+    "hub_execution_v1": "Execution service is not enabled.",
 }
 
 
-def capability_manifest(*, legacy_profiles: bool = False, limits_contract: bool = False) -> CapabilityManifest:
+def capability_manifest(*, legacy_profiles: bool = False) -> CapabilityManifest:
     """現在の共通境界で提供する能力を返す。SDK の名前から保証を推測しない。"""
     manifest = CapabilityManifest(capabilities={
         "legacy_chat": CapabilitySupport(
@@ -118,9 +116,6 @@ def capability_manifest(*, legacy_profiles: bool = False, limits_contract: bool 
             status="supported",
             reason="host execution for legacy-backed runtime profiles; no sandbox, no credential isolation",
         )
-    if limits_contract:
-        for name in ("agent_work_time_v1", "provider_usage_limit_v1", "native_resume_required_v1"):
-            manifest.capabilities[name] = CapabilitySupport(status="supported", reason="Execution limits contract v1 is enabled.")
     return manifest
 
 
