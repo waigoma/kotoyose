@@ -116,3 +116,23 @@ def test_authorization_bounds_and_shape():
     for invalid in [b'{"n":1.0}', b'{"n":NaN}', b'[]', b'{"n":9007199254740992}']:
         with pytest.raises(HubExecutionError):
             read_hub_json(invalid)
+
+
+def test_g17_values_are_rejected():
+    raw = copy.deepcopy(FIXTURE['creates'][0]['value'])
+    body = copy.deepcopy(raw)
+    body['execution']['work']['approval_bindings'] = [{'approval_id': 'approval:1', 'subject_digest': 'a' * 64}]
+    assert HubExecutionCreate.model_validate(body).model_dump(mode='json') == body
+    for extra in ({'wait_seconds': 30}, {'mode': 'blocking'}, {'mode': 'asynchronous'}):
+        bad = copy.deepcopy(body)
+        bad['execution']['work']['approval_bindings'][0].update(extra)
+        with pytest.raises(ValidationError):
+            HubExecutionCreate.model_validate(bad)
+    for relation in ('condition_change', 'cap_raise', 'resume_unavailable', 'rerun', 'owner_answer'):
+        other = copy.deepcopy(raw)
+        other['execution']['predecessor'] = {'idempotency_key': 'previous', 'execution_id': 'previous', 'relation': relation}
+        if relation == 'owner_answer':
+            with pytest.raises(ValidationError):
+                HubExecutionCreate.model_validate(other)
+        else:
+            assert HubExecutionCreate.model_validate(other).execution.predecessor.relation == relation

@@ -74,9 +74,9 @@ async def test_calls_and_results_keep_operation_fencing(running_hub):
     assert (await hub.client.post(path, json={**body, 'result': {'value': 'different'}})).status_code == 409
 
 
-async def pause_for_approval(hub, mode='blocking'):
+async def pause_for_approval(hub):
     hub.runtime.script = 'approval'
-    raw = hub.create_body(await hub.register_work(approval=True, approval_mode=mode))
+    raw = hub.create_body(await hub.register_work(approval=True))
     response = await hub.client.post('/v1/executions', json=raw)
     assert response.status_code == 202, response.text
     key = raw['execution']['idempotency_key']
@@ -91,10 +91,9 @@ def approval_allow(hub, raw, snap, decision='approved'):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['blocking', 'asynchronous'])
-async def test_approval_required_pauses_without_agent_time(running_hub, mode):
+async def test_approval_required_pauses_without_agent_time(running_hub):
     hub = running_hub
-    _, key, snap = await pause_for_approval(hub, mode)
+    _, key, snap = await pause_for_approval(hub)
     assert snap['state'] == 'queued' and snap['stop_confirmation'] == 'confirmed'
     assert snap['side_effect_resolution'] == 'resolved' and snap['activation']['reason'] == 'approval_continue'
     assert snap['activation']['authority_required'] and snap['receipts'][0]['outcome'] == 'executed'

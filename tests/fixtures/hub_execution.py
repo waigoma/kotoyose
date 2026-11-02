@@ -149,7 +149,7 @@ class HubHarness:
         await service.start()
         return self
 
-    async def register_work(self, *, client_tool=False, approval=False, approval_mode='blocking', **overrides):
+    async def register_work(self, *, client_tool=False, approval=False, **overrides):
         tool = None
         if client_tool:
             tool = await self.service.register_resource('caller-a', self.service.config.callers['caller-a'], ClientToolSpec(
@@ -164,7 +164,7 @@ class HubHarness:
             request = request.model_copy(update={'client_key': 'client:fixture', 'approval_bindings': []})
             if approval:
                 request = type(request).model_validate({**request.model_dump(mode='json'), 'approval_bindings': [
-                    {'approval_id': str(uuid4()), 'subject_digest': 'a' * 64, 'wait_seconds': 30, 'mode': approval_mode}]})
+                    {'approval_id': str(uuid4()), 'subject_digest': 'a' * 64}]})
         return {'request': request, 'workspace': workspace, 'tool': tool, **refs}
 
     def create_body(self, refs, **overrides):
@@ -179,7 +179,8 @@ class HubHarness:
             inputs=[{'kind': x.kind, 'provenance': x.provenance, 'content_ref': x.content_ref,
                      'expected_revocation_epoch': x.expected_revocation_epoch} for x in request.inputs],
             tool_refs=request.tool_refs, requirements=request.requirements.model_dump(mode='json'),
-            client_key=request.client_key, approval_bindings=[item.model_dump(mode='json') for item in request.approval_bindings])
+            client_key=request.client_key, approval_bindings=[{'approval_id': item.approval_id, 'subject_digest': item.subject_digest}
+                                                        for item in request.approval_bindings])
         body['time'] = {'run_hard_ms': 10000, 'grace_ms': 1000}
         body.update(overrides)
         body['work_digest'] = hub_work_digest(raw)

@@ -70,8 +70,6 @@ class HubResultContract(HubModel):
 class HubApprovalBinding(HubModel):
     approval_id: str
     subject_digest: Digest
-    wait_seconds: Annotated[int, Field(ge=1, le=3600)]
-    mode: Literal['blocking', 'asynchronous']
 
 
 class HubWork(HubModel):
@@ -127,7 +125,7 @@ class HubAuthorityCeiling(HubModel):
 class HubPredecessor(HubModel):
     idempotency_key: Key
     execution_id: str
-    relation: Literal['condition_change', 'cap_raise', 'owner_answer', 'resume_unavailable', 'rerun']
+    relation: Literal['condition_change', 'cap_raise', 'resume_unavailable', 'rerun']
 
 
 class HubApproval(HubModel):
