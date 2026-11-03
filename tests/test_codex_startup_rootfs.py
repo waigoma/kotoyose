@@ -68,7 +68,9 @@ def startup(tmp_path, monkeypatch):
         store = SimpleNamespace(
             artifact_retention=SimpleNamespace(), workspace_retention=SimpleNamespace(),
             initialize=AsyncMock(), active=AsyncMock(return_value=[]),
-            pool=SimpleNamespace(acquire=AsyncMock(return_value=lease), release=AsyncMock()),
+            pool=SimpleNamespace(
+                acquire=AsyncMock(return_value=lease), release=AsyncMock(), fetch=AsyncMock(return_value=[])
+            ),
         )
         worker = SimpleNamespace(probe=AsyncMock(return_value=True), execute=AsyncMock(), stop=AsyncMock())
         service = ExecutionService(config, store, worker)
