@@ -261,6 +261,9 @@ class HubExecutionRunner:
             act = await conn.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', eid, nonce)
             if row['state'] == 'terminal' or row['current_nonce'] != nonce:
                 return
+            # この attempt の settle は済んでいる (停止の確認の後に世代を上げた)。二度目は何もしない。
+            if act['state'] == 'ended' and row['workspace_generation'] > current['generation']:
+                return
             interruption = _json(act['interruption']) if act['interruption'] else None
             recorded = self._interruptions.get(str(eid))
             reason = interruption['kind'] if interruption else recorded[0] if recorded else None

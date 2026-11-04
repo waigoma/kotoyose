@@ -130,3 +130,22 @@ async def test_cancel_completes_without_complete_usage(running_hub, monkeypatch)
     final = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert final['terminal'] == {'kind': 'cancelled'} and not final['usage']['complete']
     assert final['stop_confirmation'] == 'confirmed' and final['side_effect_resolution'] == 'resolved' and final['admission_closed']
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_stop_is_settled_after_restart(running_hub):
+    # settle が停止の未確認で途中で返った後に再起動すると、起動の照合が停止を確かめる。
+    # 回復はその activation の settle をやり直し、execution を終端まで進める。
+    hub = running_hub
+    hub.runtime.script = 'success'
+    hub.runtime.stop_confirmation = 'unconfirmed'
+    _, key = await create(hub)
+    pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
+    assert pending['terminal'] is None and pending['workspace_ref'] is None
+    await hub.crash()
+    await hub.restart()
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['stop_confirmation'] == 'confirmed' and final['workspace_ref'] is not None
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
+    await hub.hub.recovery.reconcile_pass(hub.hub.clock())
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation

@@ -28,4 +28,18 @@ class HubExecutionRecovery:
                 await self.hub.execution.store.confirm_stop(row['attempt_id'])
                 await self.hub.runner.settle(attempt)
                 count += 1
+        # settle は停止が未確認だと activation を ended にして途中で返る。その後に別の経路
+        # (起動時の照合など) が停止を確かめると、上の未確認の検索にも running の検索にも
+        # かからない。世代がまだ上がっていない (settle の続きが走っていない) ものを settle し直す。
+        settled = await self.hub.store.pool.fetch('''SELECT e.principal,a.attempt_id
+            FROM harness.hub_executions e JOIN harness.hub_execution_activations a
+              ON a.execution_id=e.id AND a.nonce=e.current_nonce
+            JOIN harness.execution_attempts t ON t.id=a.attempt_id
+            WHERE e.state!='terminal' AND a.state='ended' AND t.finished_at IS NOT NULL
+              AND t.stop_confirmation='confirmed' AND t.side_effect_resolution='resolved'
+              AND e.workspace_generation=t.generation''')
+        for row in settled:
+            attempt = await self.hub.execution.store.attempt(row['principal'], row['attempt_id'])
+            await self.hub.runner.settle(attempt)
+            count += 1
         return count
