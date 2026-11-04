@@ -591,3 +591,124 @@ async def test_prestart_failure_records_zero(tmp_path):
         assert measured['resource_usage'] == {'output_bytes': 0, 'turns': 0}
         row = await store.attempt('caller-a', attempt['id'])
         assert row['reason'] == 'grant_expired_before_start' and row['stop_confirmation'] == 'confirmed'
+
+
+@pytest.mark.parametrize('evidence', ['unconfirmed_tool', 'overlapping_tools', 'missing_tool', 'read_error'])
+async def test_claude_clock_requires_aggregate_tool_stop_evidence(tmp_path, monkeypatch, evidence):
+    import asyncio
+    import os
+    import asyncpg
+    from harness.execution_jobs import WorkerResult
+    from harness.native_claude import NativeAgentResult
+    from tests.fixtures.loop_limits import isolated_limits
+    from tests.test_execution_agent import _resources, _service_for_admission
+
+    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+        service, worker = await _service_for_admission(store, tmp_path)
+        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        request, _, _ = await _resources(service, service.config.callers['caller-a'], tmp_path / 'workspace')
+        request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
+        snapshot = await service.admission.resolve('caller-a', service.config.callers['caller-a'], request)
+        attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
+        await store.mark_running(attempt['id'])
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        async def command(job, cancel):
+            nonlocal calls
+            calls += 1
+            if evidence == 'missing_tool':
+                return WorkerResult('succeeded', 0, b'', b'', 'confirmed', 'completed')
+            if evidence == 'overlapping_tools' and calls == 2:
+                entered.set()
+                await release.wait()
+                return WorkerResult('succeeded', 0, b'', b'', 'confirmed', 'completed')
+            if evidence == 'overlapping_tools':
+                await entered.wait()
+            return WorkerResult('failed', None, b'', b'', 'unconfirmed', 'unknown')
+        worker.execute.side_effect = command
+        class Runtime:
+            async def execute(self, job, cancel, execute_tool, *, on_process_started):
+                await on_process_started(os.getpid())
+                if evidence in ('unconfirmed_tool', 'missing_tool'):
+                    await execute_tool(('true',), '.')
+                elif evidence == 'overlapping_tools':
+                    first = asyncio.create_task(execute_tool(('false',), '.'))
+                    second = asyncio.create_task(execute_tool(('true',), '.'))
+                    await first
+                    release.set()
+                    await second
+                    assert not job.tool_stop_idle.is_set()
+                job.on_runtime_stopped()
+                return NativeAgentResult('succeeded', 'completed', b'', 'confirmed',
+                    {'source': 'unknown', 'cost': None, 'input_tokens': None, 'output_tokens': None})
+        service.agent_executor.runtime = Runtime()
+        if evidence == 'read_error':
+            async def fail_read(attempt_id):
+                raise asyncpg.PostgresError('database unavailable')
+            monkeypatch.setattr(store, 'operations', fail_read)
+        elif evidence == 'missing_tool':
+            async def missing_read(attempt_id):
+                return []
+            monkeypatch.setattr(store, 'operations', missing_read)
+        result = await service.agent_executor.execute(attempt, asyncio.Event(), worker=worker)
+        assert result.stop_confirmation == 'confirmed'
+        observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+        assert observed['state'] == 'unknown' and observed['finished_at'] is None
+
+
+async def test_poll_before_process_notice_preserves_unknown(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    from harness.native_claude import NativeAgentResult
+    from tests.fixtures.loop_limits import isolated_limits
+    from tests.test_execution_agent import _resources, _service_for_admission
+
+    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+        service, worker = await _service_for_admission(store, tmp_path)
+        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        request, _, _ = await _resources(service, service.config.callers['caller-a'], tmp_path / 'workspace', tool_refs=[])
+        request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
+        snapshot = await service.admission.resolve('caller-a', service.config.callers['caller-a'], request)
+        attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
+        await store.mark_running(attempt['id'])
+        class Runtime:
+            async def execute(self, job, cancel, execute_tool, *, on_process_started):
+                tracker = service.agent_executor.work_clocks[attempt['id']]
+                await store.limits.save_time('caller-a', attempt['id'], tracker.clock.sample())
+                assert (await store.attempt('caller-a', attempt['id']))['limits_state'] == 'unknown'
+                await store.pool.execute("UPDATE harness.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
+                observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+                assert (observed['state'], observed['active_ms']) == ('unknown', 0)
+                await on_process_started(os.getpid())
+                job.on_runtime_stopped()
+                return NativeAgentResult('succeeded', 'completed', b'', 'confirmed',
+                    {'source': 'unknown', 'cost': None, 'input_tokens': None, 'output_tokens': None})
+        service.agent_executor.runtime = Runtime()
+        await service.agent_executor.execute(attempt, asyncio.Event(), worker=worker)
+        assert (await service.describe_limits('caller-a', attempt['id']))['execution_time']['state'] == 'ended'
+
+
+async def test_restart_recovers_previously_running_not_started_clock(tmp_path, monkeypatch):
+    import os
+    from unittest.mock import AsyncMock
+    from tests.fixtures.loop_limits import isolated_limits
+    from tests.test_execution_agent import _service_for_admission
+    from tests.test_execution_store import _admit_ready
+
+    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+        _, _, request, snapshot = await _admit_ready(store, tmp_path)
+        request['limits_mode'] = 'agent_work_v1'
+        snapshot['kind'] = 'agent'
+        attempt, _ = await store.admit('caller-a', request, snapshot, 1)
+        await store.mark_running(attempt['id'])
+        await store.pool.execute("UPDATE harness.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
+        service, _ = await _service_for_admission(store, tmp_path)
+        monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'fixture-token')
+        monkeypatch.setattr(service, '_stop_attempt', AsyncMock(return_value='confirmed'))
+        await service.start()
+        try:
+            observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
+            assert (observed['state'], observed['active_ms'], observed['finished_at']) == ('unknown', 0, None)
+        finally:
+            await service.close()

@@ -59,7 +59,7 @@ def make_service(root):
         initialize=AsyncMock(), active=AsyncMock(return_value=[]),
         replay=AsyncMock(return_value=None), admit=AsyncMock(), confirm_stop=AsyncMock(),
         pool=SimpleNamespace(acquire=AsyncMock(return_value=lease), release=AsyncMock(),
-                             fetchrow=AsyncMock(return_value=None)),
+                             fetchrow=AsyncMock(return_value=None), fetch=AsyncMock(return_value=[])),
     )
     worker = SimpleNamespace(probe=AsyncMock(return_value=True), execute=AsyncMock(), stop=AsyncMock())
     return ExecutionService(config, store, worker), lease
@@ -235,8 +235,7 @@ def command_body(key="new-key"):
     }}
 
 
-@pytest.mark.parametrize("operation", ["dispatch", "resume"])
-async def test_lost_dispatch_rejects_new_work_but_preserves_replay(coordinator, operation):
+async def test_lost_dispatch_rejects_new_work_but_preserves_replay(coordinator):
     """F7: 未受理だけを安全な 503 とし、受理済み key は同じ Attempt を返す。"""
     service, lease, _ = coordinator
     lease.held = False
@@ -244,13 +243,10 @@ async def test_lost_dispatch_rejects_new_work_but_preserves_replay(coordinator, 
     lease.fetchval = AsyncMock(side_effect=ConnectionError("private connection detail"))
     service._test_heartbeat_tick.set()
     await wait_for_loss(service)
-    path = "/v1/executions" if operation == "dispatch" else "/v1/attempts/predecessor/resume"
+    path = "/v1/executions"
 
     def body(key):
-        payload = command_body(key)
-        if operation == "resume":
-            payload.update(schema_version="1", predecessor_snapshot_digest="a" * 64)
-        return payload
+        return command_body(key)
 
     rejected = await request(path, method="POST", body=body("new-key"))
     assert rejected.status_code == 503

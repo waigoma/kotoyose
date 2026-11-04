@@ -5,7 +5,6 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 
 from harness.native_codex import NativeCodexWorker
@@ -68,10 +67,8 @@ async def test_launch_outcome_reaches_limits_and_stop_evidence(tmp_path, monkeyp
         await asyncio.wait_for(task, 5)
         row = await store.attempt('caller-a', attempt['id'])
         assert results[0].stop_confirmation == row['stop_confirmation'] == 'unconfirmed'
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
-        assert response.status_code == 200
-        observed = response.json()['execution_time']
+        response = await service.describe_limits('caller-a', attempt['id'])
+        observed = response['execution_time']
         if case == 'ambiguous_launch':
             assert results[0].launch_outcome == 'unknown'
             assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == ('unknown', 0, None, None)
@@ -79,7 +76,7 @@ async def test_launch_outcome_reaches_limits_and_stop_evidence(tmp_path, monkeyp
             assert results[0].launch_outcome == 'not_started'
             assert observed['state'] == 'ended' and observed['active_ms'] == 0
             assert observed['started_at'] is None and observed['finished_at'] is not None
-            assert response.json()['resource_usage'] == {'output_bytes': 0, 'turns': 0}
+            assert response['resource_usage'] == {'output_bytes': 0, 'turns': 0}
 
 
 def test_docker_suite_missing_database_fails_instead_of_skipping():
@@ -162,10 +159,8 @@ async def _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state):
     assert (row['status'], row['reason']) == ('failed', expected[0])
     assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at']) == ('ended', 0, None)
     assert row['limits_finished_at'] is not None
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
-    observed = response.json()['execution_time']
-    assert response.status_code == 200
+    response = await runner.describe_limits('caller-a', attempt['id'])
+    observed = response['execution_time']
     assert (observed['state'], observed['active_ms'], observed['started_at']) == ('ended', 0, None)
     assert observed['finished_at'] is not None
     if state == 'unknown':
@@ -203,13 +198,11 @@ async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypat
     assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at']) == ('ended', 0, None)
     assert row['limits_finished_at'] is not None
     assert (row['limits_output_bytes'], row['limits_turns']) == (0, 0)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
-    observed = response.json()['execution_time']
-    assert response.status_code == 200
+    response = await runner.describe_limits('caller-a', attempt['id'])
+    observed = response['execution_time']
     assert (observed['state'], observed['active_ms'], observed['started_at']) == ('ended', 0, None)
     assert observed['finished_at'] is not None
-    assert response.json()['resource_usage'] == {'output_bytes': 0, 'turns': 0}
+    assert response['resource_usage'] == {'output_bytes': 0, 'turns': 0}
 
     runner.agent_executor._validate_start = original_validate
     runtime = SimpleNamespace(execute=AsyncMock(side_effect=ExecutionError('request_conflict', 'fixture runtime failure', 409)))
@@ -228,10 +221,8 @@ async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypat
     assert (row['status'], row['reason']) == ('failed', 'request_conflict')
     assert (row['limits_state'], row['limits_active_ms'], row['limits_started_at'], row['limits_finished_at']) == (
         'unknown', 0, None, None)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.get(f"/v1/attempts/{attempt['id']}/limits", headers={'Authorization': 'Bearer caller-a'})
-    observed = response.json()['execution_time']
-    assert response.status_code == 200
+    response = await runner.describe_limits('caller-a', attempt['id'])
+    observed = response['execution_time']
     assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == (
         'unknown', 0, None, None)
 

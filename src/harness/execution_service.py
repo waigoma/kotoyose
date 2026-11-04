@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import json
 from importlib.metadata import version
 import os
@@ -19,6 +20,7 @@ from .command_worker import CommandWorker
 from .coordinator_lease import CoordinatorLease
 from .execution_shutdown import CloseTiming, NORMAL_CLOSE_TIMING
 from .execution_replay import admission_closed_error, replay_execution
+from .hub_execution_service import HubExecutionService
 from .execution_admission import ExecutionAdmission, workspace_path
 from .workspace_gc import WorkspaceCollector
 from .execution_artifacts import ArtifactCaptureSpec, CapturedArtifact, collect_execution_artifacts, read_artifact_file
@@ -53,7 +55,7 @@ _IMPLEMENTED = (
     "native_execution", "command_execution", "durable_attempts", "dispatch_idempotency",
     "durable_events", "confirmed_cancel", "artifact_access", "workspace_refs", "workspace_checkpoints",
     "execution_grants", "sandbox", "credential_isolation", "repository_context_pack", "skill_resources",
-    "memory_bootstrap", "client_tools",
+    "memory_bootstrap", "client_tools", "hub_execution_v1",
 )
 
 
@@ -103,7 +105,7 @@ class ExecutionService:
                 )
             ) for policy in config.callers.values()
         )
-        self.manifest = capability_manifest(legacy_profiles=host_access, limits_contract=True)
+        self.manifest = capability_manifest(legacy_profiles=host_access)
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
@@ -171,6 +173,7 @@ class ExecutionService:
         self._container_gc: asyncio.Task | None = None
         self._container_cursor = 0
         self._accepting = False
+        self.hub = HubExecutionService(self)
 
     @property
     def _lease(self) -> asyncpg.Connection | None:
@@ -288,8 +291,10 @@ class ExecutionService:
                 )
                 if stop == "confirmed":
                     await self.store.confirm_stop(attempt["id"])
+            await self.hub.recover()
             await self._coordinator.start()
             self._accepting = True
+            self.hub.start_background()
             interval = self.config.input_artifact_limits.gc_interval_seconds
             if interval is not None:
                 self._input_artifact_gc = asyncio.create_task(self._input_artifact_maintenance(interval))
@@ -313,6 +318,7 @@ class ExecutionService:
         通常は worker を 90 秒、取消後を 30 秒待ち、全体期限は設けない。
         lease 喪失の呼出元は、先行する通常 cleanup があっても自身の期限で待機を打ち切る。
         """
+        self.hub.runner.mark_shutdown()
         self._close_admission()
         if self._coordinator is not None:
             self._coordinator.begin_close()
@@ -346,6 +352,7 @@ class ExecutionService:
             self._remote_journals.clear()
 
     async def _stop_workers(self, timing: CloseTiming) -> None:
+        await self.hub.stop_background()
         for name in ("_input_artifact_gc", "_output_artifact_gc", "_workspace_gc", "_container_gc"):
             task = getattr(self, name)
             if task is not None and task is not asyncio.current_task():
@@ -635,12 +642,19 @@ class ExecutionService:
             self._schedule(attempt)
         return attempt["id"]
 
-    def _schedule(self, attempt: dict) -> None:
+    def _schedule(self, attempt: dict, *, after: Callable[[dict], Awaitable[None]] | None = None) -> asyncio.Event:
         cancel = asyncio.Event()
         self._cancels[attempt["id"]] = cancel
-        task = asyncio.create_task(self._execute(attempt, cancel))
+        async def run():
+            try:
+                await self._execute(attempt, cancel)
+            finally:
+                if after is not None:
+                    await after(attempt)
+        task = asyncio.create_task(run())
         self._tasks[attempt["id"]] = task
         task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
+        return cancel
 
     def _finished(self, attempt_id: str, task: asyncio.Task) -> None:
         self._tasks.pop(attempt_id, None)
@@ -740,15 +754,19 @@ class ExecutionService:
         artifacts = {}
         try:
             grant = await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
-            if (snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
+            hub_activation = snapshot.get('hub_activation')
+            if (not hub_activation and snapshot.get("limits_mode") == "agent_work_v1" and grant.expires_at <= datetime.now(timezone.utc)):
                 from .execution_limits import AgentResourceUsage
                 await self.store.finish(attempt_id, "failed", "grant_expired_before_start", "confirmed", None, {},
                     limits_result=(AgentResourceUsage(output_bytes=0, turns=0), None))
                 return
-            if snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
+            if hub_activation:
+                self.hub.leases.assert_startable((hub_activation['execution_id'], hub_activation['nonce']))
+            elif snapshot.get("limits_mode") == "agent_work_v1" and snapshot["kind"] == "agent":
                 from .agent_deadlines import validate_agent_start
                 validate_agent_start({**snapshot, "grant": grant.model_dump(mode="json")}, datetime.now(timezone.utc))
-            remaining = (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds()
+            remaining = (self.hub.leases.remaining_seconds((hub_activation['execution_id'], hub_activation['nonce']), 0)
+                         if hub_activation else (datetime.fromisoformat(snapshot["deadline"]) - datetime.now(timezone.utc)).total_seconds())
             if remaining <= 0:
                 await self.store.finish(attempt_id, "timeout", "deadline_exceeded", "confirmed", None, {})
                 return

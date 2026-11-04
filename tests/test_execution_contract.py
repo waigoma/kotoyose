@@ -79,11 +79,14 @@ async def test_minimal_execution_is_schema_valid_but_unsupported(factory):
     response = await _request("POST", "/v1/executions", json=payload)
 
     assert parsed.execution.kind in {"agent", "command"}
-    assert response.status_code == 501
-    error = response.json()["error"]
-    assert error["type"] == "unsupported_capability"
-    assert error["retryable"] is False
-    assert error["safe_to_retry"] is True
+    if factory is _agent_execution:
+        assert response.status_code == 422
+    else:
+        assert response.status_code == 501
+        error = response.json()["error"]
+        assert error["type"] == "unsupported_capability"
+        assert error["retryable"] is False
+        assert error["safe_to_retry"] is True
 
 
 def test_execution_requirements_default_to_sandbox_and_native_is_schema_valid():
@@ -105,8 +108,7 @@ async def test_native_execution_dispatch_is_unsupported():
 
     response = await _request("POST", "/v1/executions", json=payload)
 
-    assert response.status_code == 501
-    assert response.json()["error"]["type"] == "unsupported_capability"
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -155,7 +157,7 @@ async def test_capabilities_expose_only_legacy_chat_as_supported():
     ("method", "path", "payload", "expected_authenticated_status"),
     [
         ("GET", "/v1/capabilities", None, 200),
-        ("POST", "/v1/executions", _agent_execution(), 501),
+        ("POST", "/v1/executions", _agent_execution(), 422),
     ],
 )
 @pytest.mark.asyncio
