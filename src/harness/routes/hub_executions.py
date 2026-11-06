@@ -76,6 +76,11 @@ async def hub_client_calls(key: str, request: Request, client_key: str, generati
     return await execution_service(request).hub.client_tools.calls(request.state.execution_principal, key, client_key, generation, limit)
 
 
+@router.get('/v1/executions/by-key/{key}/client-calls/unresolved')
+async def hub_client_unresolved(key: str, request: Request, limit: int = Query(default=100, ge=1, le=100)):
+    return await execution_service(request).hub.client_tools.unresolved(request.state.execution_principal, key, limit)
+
+
 @router.post('/v1/executions/by-key/{key}/client-calls/{call_id}/results')
 async def hub_client_result(key: str, call_id: str, request: Request):
     return await execution_service(request).hub.client_tools.result(

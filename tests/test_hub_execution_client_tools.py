@@ -240,3 +240,84 @@ async def test_reconciled_call_is_not_redelivered_after_resume(running_hub, disp
     finally:
         operation.cancel()
         await asyncio.gather(operation, return_exceptions=True)
+
+
+def unresolved_path(key):
+    return f'/v1/executions/by-key/{key}/client-calls/unresolved'
+
+
+CALL_WIRE_FIELDS = {'id', 'execution_id', 'activation_nonce', 'client_key', 'generation', 'tool_ref', 'arguments',
+                    'arguments_digest', 'state', 'deadline', 'created_at', 'operation_id', 'result'}
+
+
+@pytest.mark.asyncio
+async def test_delivered_call_uses_the_wire_date_format(running_hub):
+    hub = running_hub
+    raw, refs, key, attempt = await start_tool(hub)
+    await connect(hub, key)
+    await create_call(hub, refs, attempt)
+    listed = (await delivery(hub, key)).json()['calls'][0]
+    assert set(listed) == CALL_WIRE_FIELDS
+    assert listed['deadline'].endswith('Z') and listed['created_at'].endswith('Z')
+
+
+@pytest.mark.asyncio
+async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub):
+    hub = running_hub
+    raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
+    nonce = raw['execution']['initial_authorization']['activation_nonce']
+    sql = 'SELECT * FROM harness.execution_client_calls WHERE id=$1'
+    row_before = dict(await hub.store.pool.fetchrow(sql, call['id']))
+    attempt_before = await hub.store.attempt('caller-a', attempt)
+    response = await hub.client.get(unresolved_path(key))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['schema_version'] == 'hub_execution_v1' and len(body['calls']) == 1
+    listed = body['calls'][0]
+    assert listed['id'] == call['id'] and listed['state'] == 'unknown' and listed['activation_nonce'] == nonce
+    assert listed['arguments_digest'] == call['arguments_digest'] and listed['tool_ref'] == call['tool_ref']
+    assert 'attempt_id' not in listed
+    assert set(listed) == CALL_WIRE_FIELDS and isinstance(listed['arguments'], dict)
+    assert listed['deadline'].endswith('Z') and listed['created_at'].endswith('Z')
+    assert (await hub.client.get(unresolved_path(key))).json() == body
+    assert dict(await hub.store.pool.fetchrow(sql, call['id'])) == row_before
+    assert await hub.store.attempt('caller-a', attempt) == attempt_before
+
+
+@pytest.mark.asyncio
+async def test_unresolved_is_empty_after_reconciliation(running_hub):
+    hub = running_hub
+    raw, _, key, _, call, _ = await stopped_with_unknown(hub)
+    nonce = raw['execution']['initial_authorization']['activation_nonce']
+    assert len((await hub.client.get(unresolved_path(key))).json()['calls']) == 1
+    assert (await reconcile_call(hub, key, call, nonce)).status_code == 200
+    assert (await hub.client.get(unresolved_path(key))).json() == {'schema_version': 'hub_execution_v1', 'calls': []}
+
+
+@pytest.mark.asyncio
+async def test_unresolved_returns_the_calls_own_activation_nonce(running_hub):
+    # 古い activation の unknown call を安価に作れないため、別 activation の行へ状態を直接書いている。
+    hub = running_hub
+    raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
+    old = raw['execution']['initial_authorization']['activation_nonce']
+    await hub.store.pool.execute("UPDATE harness.execution_client_calls SET state='unknown' WHERE id=$1", call['id'])
+    execution_id = await hub.store.pool.fetchval('SELECT execution_id FROM harness.hub_execution_activations WHERE nonce=$1', old)
+    await hub.store.pool.execute('UPDATE harness.hub_executions SET current_nonce=$2 WHERE id=$1', execution_id, 'newer-nonce')
+    await hub.store.pool.execute('''INSERT INTO harness.hub_execution_activations (SELECT (jsonb_populate_record(NULL::harness.hub_execution_activations,
+        to_jsonb(a) || jsonb_build_object('nonce','newer-nonce','ordinal',a.ordinal+1,'attempt_id',NULL))).* FROM harness.hub_execution_activations a WHERE a.nonce=$1)''', old)
+    response = await hub.client.get(unresolved_path(key))
+    assert response.status_code == 200, response.text
+    assert [c['activation_nonce'] for c in response.json()['calls']] == [old]
+
+
+@pytest.mark.asyncio
+async def test_unresolved_unknown_key_is_404(running_hub):
+    assert (await running_hub.client.get(unresolved_path('no-such-key'))).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', [0, 101, -1])
+async def test_unresolved_rejects_limit_out_of_range(running_hub, limit):
+    hub = running_hub
+    _, _, key, _ = await start_tool(hub)
+    assert (await hub.client.get(unresolved_path(key), params={'limit': limit})).status_code == 422

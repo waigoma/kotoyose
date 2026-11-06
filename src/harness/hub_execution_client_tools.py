@@ -1,4 +1,5 @@
 """Execution-scoped access to the existing client tool ledger."""
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field
@@ -6,6 +7,7 @@ from pydantic import Field
 from .client_tool_bridge import ClientToolCallOutcome, ClientToolResultRequest, ClientToolReconciliationRequest
 from .execution_contract import ContractModel
 from .hub_execution_contract import HubExecutionError
+from .hub_execution_digest import hub_utc
 from .hub_execution_store import _json
 
 
@@ -92,7 +94,8 @@ class HubClientTools:
 
     @staticmethod
     def _view(value, execution_id, nonce):
-        return {**{key: val for key, val in value.items() if key != 'attempt_id'},
+        # wire の日時は UTC の Z で渡す。datetime のまま返すと JSON で +00:00 になり、Hub が読めない。
+        return {**{key: hub_utc(val) if isinstance(val, datetime) else val for key, val in value.items() if key != 'attempt_id'},
                 'execution_id': str(execution_id), 'activation_nonce': nonce}
 
     async def connect(self, principal, key, raw):
@@ -109,6 +112,19 @@ class HubClientTools:
         row = await self._current(principal, key)
         calls = await self.hub.execution.store.client_tools.pending(principal, row['attempt_id'], client_key, generation, limit)
         return {'schema_version': 'hub_execution_v1', 'calls': [self._view(c, row['id'], row['current_nonce']) for c in calls]}
+
+    async def unresolved(self, principal, key, limit):
+        """全 activation の unknown call を状態を変えずに最大 limit 件返す。"""
+        execution = await self.hub.store.pool.fetchrow(
+            'SELECT id FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2', principal, key)
+        if not execution:
+            raise HubExecutionError('not_found', 'Execution not found', 404)
+        rows = await self.hub.store.pool.fetch('''SELECT c.*,a.nonce AS activation_nonce
+            FROM harness.execution_client_calls c JOIN harness.hub_execution_activations a ON a.attempt_id=c.attempt_id
+            WHERE a.execution_id=$1 AND c.principal=$2 AND c.state='unknown'
+            ORDER BY c.created_at,c.id LIMIT $3''', execution['id'], principal, limit)
+        calls = [self._view(self.hub.execution.store.client_tools._call(r), execution['id'], r['activation_nonce']) for r in rows]
+        return {'schema_version': 'hub_execution_v1', 'calls': calls}
 
     async def result(self, principal, key, call_id, raw):
         """現 activation の配送結果を記録する。古い activation は拒否する。"""
