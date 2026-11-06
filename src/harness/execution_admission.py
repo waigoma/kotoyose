@@ -537,6 +537,16 @@ class ExecutionAdmission:
                 else:
                     raise ExecutionError("invalid_request", "Repository context ref has an invalid kind")
                 continue
+            if item.kind == "handoff" and item.content_ref.startswith("artifact:"):
+                if item.provenance == "trusted" or item.provenance not in policy.provenance:
+                    raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
+                text = await self._handoff_text(principal, item.content_ref)
+                if text:
+                    inputs.append({
+                        "kind": item.kind, "provenance": item.provenance,
+                        "content_ref": item.content_ref, "text": text,
+                    })
+                continue
             content = await self._get(principal, item.content_ref, InputText)
             if content.provenance != item.provenance or content.provenance not in policy.provenance:
                 raise ExecutionError("permission_denied", "Input provenance does not match caller authority", 403)
@@ -696,6 +706,19 @@ class ExecutionAdmission:
         except ExecutionError as exc:
             raise ExecutionError("invalid_request", "Image ArtifactRef is unavailable", 400) from exc
         return validate_image_artifact(ref, artifact)
+
+    async def _handoff_text(self, principal: str, ref: str) -> str:
+        """前任 Run の成果 artifact を同一 principal の範囲で読み、InputText と同じ上限の UTF-8 text にする。"""
+        limit = next(m.max_length for m in InputText.model_fields["text"].metadata if hasattr(m, "max_length"))
+        record = await self.store.artifact_record(principal, ref)
+        size = record["byte_size"] if record["byte_size"] is not None else len(record["content"] or b"")
+        if size > limit:
+            raise ExecutionError("invalid_request", "Handoff artifact exceeds the input size limit", 400)
+        artifact = await self.store.artifact(principal, ref)
+        try:
+            return bytes(artifact["content"]).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ExecutionError("invalid_request", "Handoff artifact is not valid UTF-8 text", 400) from exc
 
     def _scope(self, grant: ExecutionGrant, refs: list[str]) -> None:
         if not set(refs).issubset(grant.resource_refs):
