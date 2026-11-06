@@ -246,6 +246,21 @@ def unresolved_path(key):
     return f'/v1/executions/by-key/{key}/client-calls/unresolved'
 
 
+CALL_WIRE_FIELDS = {'id', 'execution_id', 'activation_nonce', 'client_key', 'generation', 'tool_ref', 'arguments',
+                    'arguments_digest', 'state', 'deadline', 'created_at', 'operation_id', 'result'}
+
+
+@pytest.mark.asyncio
+async def test_delivered_call_uses_the_wire_date_format(running_hub):
+    hub = running_hub
+    raw, refs, key, attempt = await start_tool(hub)
+    await connect(hub, key)
+    await create_call(hub, refs, attempt)
+    listed = (await delivery(hub, key)).json()['calls'][0]
+    assert set(listed) == CALL_WIRE_FIELDS
+    assert listed['deadline'].endswith('Z') and listed['created_at'].endswith('Z')
+
+
 @pytest.mark.asyncio
 async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub):
     hub = running_hub
@@ -262,6 +277,8 @@ async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub
     assert listed['id'] == call['id'] and listed['state'] == 'unknown' and listed['activation_nonce'] == nonce
     assert listed['arguments_digest'] == call['arguments_digest'] and listed['tool_ref'] == call['tool_ref']
     assert 'attempt_id' not in listed
+    assert set(listed) == CALL_WIRE_FIELDS and isinstance(listed['arguments'], dict)
+    assert listed['deadline'].endswith('Z') and listed['created_at'].endswith('Z')
     assert (await hub.client.get(unresolved_path(key))).json() == body
     assert dict(await hub.store.pool.fetchrow(sql, call['id'])) == row_before
     assert await hub.store.attempt('caller-a', attempt) == attempt_before

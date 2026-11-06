@@ -1,4 +1,5 @@
 """Execution-scoped access to the existing client tool ledger."""
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field
@@ -6,6 +7,7 @@ from pydantic import Field
 from .client_tool_bridge import ClientToolCallOutcome, ClientToolResultRequest, ClientToolReconciliationRequest
 from .execution_contract import ContractModel
 from .hub_execution_contract import HubExecutionError
+from .hub_execution_digest import hub_utc
 from .hub_execution_store import _json
 
 
@@ -92,7 +94,8 @@ class HubClientTools:
 
     @staticmethod
     def _view(value, execution_id, nonce):
-        return {**{key: val for key, val in value.items() if key != 'attempt_id'},
+        # wire の日時は UTC の Z で渡す。datetime のまま返すと JSON で +00:00 になり、Hub が読めない。
+        return {**{key: hub_utc(val) if isinstance(val, datetime) else val for key, val in value.items() if key != 'attempt_id'},
                 'execution_id': str(execution_id), 'activation_nonce': nonce}
 
     async def connect(self, principal, key, raw):
@@ -120,7 +123,7 @@ class HubClientTools:
             FROM harness.execution_client_calls c JOIN harness.hub_execution_activations a ON a.attempt_id=c.attempt_id
             WHERE a.execution_id=$1 AND c.principal=$2 AND c.state='unknown'
             ORDER BY c.created_at,c.id LIMIT $3''', execution['id'], principal, limit)
-        calls = [self._view({k: v for k, v in dict(r).items() if k != 'activation_nonce'}, execution['id'], r['activation_nonce']) for r in rows]
+        calls = [self._view(self.hub.execution.store.client_tools._call(r), execution['id'], r['activation_nonce']) for r in rows]
         return {'schema_version': 'hub_execution_v1', 'calls': calls}
 
     async def result(self, principal, key, call_id, raw):

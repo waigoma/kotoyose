@@ -17,8 +17,9 @@ a killed launcher can be started again on the same data. A launcher never drops 
 
 Control routes for the smoke, none of them authenticated: ``POST /_pair/script`` (what the next activation does, and a provider
 refusal's reset in seconds), ``POST /_pair/release`` (ends a waiting script), ``POST /_pair/work`` (``HubHarness.register_work()``
-and ``create_body()``: registered resources and the Create body they make), ``POST /_pair/command-work`` (the same for a command)
-and ``GET /_pair/state`` (runtime starts, provider process ids, row counts, advertised capabilities).
+and ``create_body()``: registered resources and the Create body they make), ``POST /_pair/command-work`` (the same for a command), ``POST /_pair/tool-work`` (the same with one client tool pinned and
+``client:fixture`` as the client key), ``POST /_pair/call`` (a client call on the running attempt of an idempotency key, the way
+``tests.test_hub_execution_client_tools.create_call`` makes one) and ``GET /_pair/state`` (runtime starts, provider process ids, row counts, advertised capabilities).
 This module is a test fixture: never deploy it and never point it at a database that holds real data.
 """
 from __future__ import annotations
@@ -244,6 +245,30 @@ async def register_work(request: Request):
     """HubHarness.register_work() and create_body(): registered AHS resources and the complete Create body they make (no client tools, no approval)."""
     pair = request.app.state.pair
     return pair.harness.create_body(await pair.harness.register_work(tool_refs=[]))
+
+
+@control.post('/tool-work')
+async def register_tool_work(request: Request):
+    """Like /work, with one client tool pinned (HubHarness.register_work(client_tool=True)); also answers the tool ref and the client key."""
+    pair = request.app.state.pair
+    refs = await pair.harness.register_work(client_tool=True)
+    return {'create': pair.harness.create_body(refs), 'tool_ref': refs['tool'], 'client_key': 'client:fixture'}
+
+
+@control.post('/call')
+async def create_call(request: Request):
+    """A client call on the latest started attempt of ``key``; the connection for ``client_key`` / ``generation`` must already be active."""
+    body = await request.json()
+    pair = request.app.state.pair
+    attempt = await pair.pool.fetchval(
+        'SELECT a.attempt_id FROM harness.hub_execution_activations a JOIN harness.hub_executions e ON e.id=a.execution_id '
+        'WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1', body['key'])
+    if attempt is None:
+        return JSONResponse(status_code=409, content={'error': 'no attempt has started for this key'})
+    call = await pair.harness.store.client_tools.create_call(
+        'caller-a', attempt, body.get('client_key', 'client:fixture'), int(body.get('generation', 0)), body['tool_ref'],
+        body.get('arguments', {'value': 'hello'}), datetime.now(timezone.utc) + timedelta(seconds=30))
+    return {'call_id': str(call['id']), 'operation_id': call['operation_id'], 'arguments_digest': call['arguments_digest']}
 
 
 @control.post('/command-work')
