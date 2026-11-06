@@ -149,3 +149,36 @@ async def test_unconfirmed_stop_is_settled_after_restart(running_hub):
     generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
     await hub.hub.recovery.reconcile_pass(hub.hub.clock())
     assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation
+
+
+@pytest.mark.asyncio
+async def test_recovery_settles_a_confirmed_stop_after_the_last_reconciliation(running_hub):
+    # 最後の照合が call を保存した直後に落ちると settle は走らない。回復がそれを拾う。
+    from tests.test_hub_execution_client_tools import stopped_with_unknown
+    hub = running_hub
+    raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
+    nonce = raw['execution']['initial_authorization']['activation_nonce']
+    execution_id = await hub.store.pool.fetchval('SELECT id FROM harness.hub_executions')
+    await hub.store.client_tools.save_result('caller-a', attempt, call['id'], 'client:fixture', 0, {'value': 'done'},
+        tool_ref=call['tool_ref'], arguments_digest=call['arguments_digest'], disposition='applied',
+        reconciliation_ref='evidence:1', hub_context=(execution_id, nonce, attempt, True))
+    before = await hub.store.attempt('caller-a', attempt)
+    assert before['side_effect_resolution'] == 'unresolved'
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
+    assert await hub.hub.recovery.reconcile_pass(hub.hub.clock()) == 1
+    after = await hub.store.attempt('caller-a', attempt)
+    assert after['side_effect_resolution'] == 'resolved'
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') > generation
+
+
+@pytest.mark.asyncio
+async def test_recovery_leaves_an_unresolved_call_alone(running_hub):
+    from tests.test_hub_execution_client_tools import stopped_with_unknown
+    hub = running_hub
+    _, _, _, attempt, call, _ = await stopped_with_unknown(hub)
+    before = await hub.store.attempt('caller-a', attempt)
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
+    assert await hub.hub.recovery.reconcile_pass(hub.hub.clock()) == 0
+    assert await hub.store.attempt('caller-a', attempt) == before
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation
+    assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_client_calls WHERE id=$1', call['id']) == 'unknown'

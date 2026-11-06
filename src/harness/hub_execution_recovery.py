@@ -42,4 +42,19 @@ class HubExecutionRecovery:
             attempt = await self.hub.execution.store.attempt(row['principal'], row['attempt_id'])
             await self.hub.runner.settle(attempt)
             count += 1
+        # 最後の照合が call を保存した後、confirm_stop と settle の前に落ちることがある。
+        # 停止は確認済みだが副作用が unresolved のまま残り、上の二つの検索のどちらにもかからない。
+        # 未確認の call が残らない attempt だけを、停止の確認から settle までやり直す。
+        saved = await self.hub.store.pool.fetch('''SELECT e.principal,a.attempt_id
+            FROM harness.hub_executions e JOIN harness.hub_execution_activations a
+              ON a.execution_id=e.id AND a.nonce=e.current_nonce
+            JOIN harness.execution_attempts t ON t.id=a.attempt_id
+            WHERE e.state!='terminal' AND t.finished_at IS NOT NULL AND t.stop_confirmation='confirmed'
+              AND t.side_effect_resolution='unresolved'
+              AND NOT EXISTS (SELECT 1 FROM harness.execution_operations o WHERE o.attempt_id=t.id AND o.state<>'confirmed')''')
+        for row in saved:
+            await self.hub.execution.store.confirm_stop(row['attempt_id'])
+            attempt = await self.hub.execution.store.attempt(row['principal'], row['attempt_id'])
+            await self.hub.runner.settle(attempt)
+            count += 1
         return count

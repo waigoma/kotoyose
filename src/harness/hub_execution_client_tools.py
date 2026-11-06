@@ -110,6 +110,19 @@ class HubClientTools:
         calls = await self.hub.execution.store.client_tools.pending(principal, row['attempt_id'], client_key, generation, limit)
         return {'schema_version': 'hub_execution_v1', 'calls': [self._view(c, row['id'], row['current_nonce']) for c in calls]}
 
+    async def unresolved(self, principal, key, limit):
+        """全 activation の unknown call を状態を変えずに最大 limit 件返す。"""
+        execution = await self.hub.store.pool.fetchrow(
+            'SELECT id FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2', principal, key)
+        if not execution:
+            raise HubExecutionError('not_found', 'Execution not found', 404)
+        rows = await self.hub.store.pool.fetch('''SELECT c.*,a.nonce AS activation_nonce
+            FROM harness.execution_client_calls c JOIN harness.hub_execution_activations a ON a.attempt_id=c.attempt_id
+            WHERE a.execution_id=$1 AND c.principal=$2 AND c.state='unknown'
+            ORDER BY c.created_at,c.id LIMIT $3''', execution['id'], principal, limit)
+        calls = [self._view({k: v for k, v in dict(r).items() if k != 'activation_nonce'}, execution['id'], r['activation_nonce']) for r in rows]
+        return {'schema_version': 'hub_execution_v1', 'calls': calls}
+
     async def result(self, principal, key, call_id, raw):
         """現 activation の配送結果を記録する。古い activation は拒否する。"""
         return await self._save(principal, key, call_id, HubClientResultRequest.model_validate(raw), False)
