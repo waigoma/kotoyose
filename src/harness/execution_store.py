@@ -538,7 +538,8 @@ class ExecutionStore:
             ownership = dict(attempt["result"] or {})
             previous = ownership.pop("codex_stop_evidence", None)
             recovered = ownership.pop("codex_namespace_stop_evidence", None)
-            if recovered is not None and previous is None:
+            egress = ownership.pop("codex_egress_stop_evidence", None)
+            if (recovered is not None or egress is not None) and previous is None:
                 raise ExecutionError("request_conflict", "Provider stop source is missing", 409)
             try:
                 proof = validate_stop_evidence(evidence, stop_evidence_context(attempt), ownership)
@@ -565,6 +566,8 @@ class ExecutionStore:
             ownership = dict(result)
             source = ownership.pop("codex_stop_evidence", None)
             previous = ownership.pop("codex_namespace_stop_evidence", None)
+            if ownership.pop("codex_egress_stop_evidence", None) is not None:
+                raise ExecutionError("request_conflict", "Provider stop was already recovered", 409)
             try:
                 proof = validate_namespace_stop_evidence(evidence, stop_evidence_context(attempt), ownership, source)
             except (ValueError, TypeError, KeyError) as exc:
@@ -576,6 +579,35 @@ class ExecutionStore:
             await conn.execute(
                 "UPDATE harness.execution_operations SET result=$2::jsonb,updated_at=now() WHERE id=$1",
                 operation_id, canonical_json({**result, "codex_namespace_stop_evidence": proof.model_dump()}),
+            )
+            await self._event(conn, attempt["id"], "codex_stop_diagnostic", {
+                "schema_version": "1", "stage": "complete", "reason": "confirmed", "pending_tasks": 0,
+            })
+
+    async def record_codex_egress_stop(self, operation_id: str, evidence: dict) -> None:
+        """egress だけが未確認の終端に、所有 process の不在の観測を追記する。元の部分証拠は保持する。"""
+        from .codex_stop_evidence import stop_evidence_context, validate_egress_stop_evidence
+        async with self.pool.acquire() as conn, conn.transaction():
+            attempt = await self._lock_codex_provider_stop(conn, operation_id)
+            if attempt["finished_at"] is None:
+                raise ExecutionError("request_conflict", "Egress recovery requires a terminal attempt", 409)
+            result = dict(attempt["result"] or {})
+            ownership = dict(result)
+            source = ownership.pop("codex_stop_evidence", None)
+            if ownership.pop("codex_namespace_stop_evidence", None) is not None:
+                raise ExecutionError("request_conflict", "Provider stop was already recovered", 409)
+            previous = ownership.pop("codex_egress_stop_evidence", None)
+            try:
+                proof = validate_egress_stop_evidence(evidence, stop_evidence_context(attempt), ownership, source)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ExecutionError("request_conflict", "Egress stop evidence is invalid", 409) from exc
+            if previous is not None:
+                if previous != proof.model_dump():
+                    raise ExecutionError("request_conflict", "Egress stop evidence is immutable", 409)
+                return
+            await conn.execute(
+                "UPDATE harness.execution_operations SET result=$2::jsonb,updated_at=now() WHERE id=$1",
+                operation_id, canonical_json({**result, "codex_egress_stop_evidence": proof.model_dump()}),
             )
             await self._event(conn, attempt["id"], "codex_stop_diagnostic", {
                 "schema_version": "1", "stage": "complete", "reason": "confirmed", "pending_tasks": 0,

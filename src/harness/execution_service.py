@@ -956,7 +956,12 @@ class ExecutionService:
                     if attempt["snapshot"].get("codex_execution_mode") == "host_native_coding_v1":
                         from .codex_stop_recovery import recover_codex_stop
                         stop = await recover_codex_stop(attempt, operation["result"],
-                            record_namespace_stop=lambda evidence: self.store.record_codex_namespace_stop(operation["id"], evidence))
+                            record_namespace_stop=lambda evidence: self.store.record_codex_namespace_stop(operation["id"], evidence),
+                            record_egress_stop=lambda evidence: self.store.record_codex_egress_stop(operation["id"], evidence),
+                            egress_owner_absent=self._egress_owner_absent)
+                        if stop == "confirmed":
+                            from .codex_egress import forget_unsettled_egress
+                            forget_unsettled_egress(attempt["id"])
                     else:
                         stop = await stop_codex_process(ProcessIdentity(**operation["result"]), 5)
                 else:
@@ -966,6 +971,18 @@ class ExecutionService:
             confirmations.append(stop)
             await self.store.resolve_operation(operation["id"], stop)
         return "confirmed" if all(stop == "confirmed" for stop in confirmations) else "unconfirmed"
+
+    def _egress_owner_absent(self, attempt: dict, ownership: dict):
+        """egress だけが未確認の停止で、egress を持っていた process の不在を判断する。"""
+        from .codex_egress import egress_settled_in_process
+        from .codex_egress_owner import egress_owner_absent
+        from .process_identity import capture_process_identity
+        try:
+            process = capture_process_identity(os.getpid())
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return egress_owner_absent(attempt, ownership, coordinator=getattr(self, "_coordinator", None),
+                                   process=process, settled_in_process=egress_settled_in_process)
 
     def _worker_for(self, snapshot: dict) -> CommandWorker | None:
         if snapshot.get("codex_execution_mode") == "host_native_coding_v1":
