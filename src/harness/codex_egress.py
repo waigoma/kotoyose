@@ -102,6 +102,30 @@ def public_address(value):
             and not (isinstance(address, ipaddress.IPv6Address) and (address.ipv4_mapped or address.is_site_local)))
 
 
+# 停止の観測で egress が未確認のまま残った proxy。attempt id ごとに、この process の中だけで保持する。
+# 停止の照合は、ここに登録があり全 task が終わったときだけ「同じ process で収束した」と判断する。
+_UNSETTLED_EGRESS: dict[str, "CodexEgress"] = {}
+
+
+def retain_unsettled_egress(attempt_id: str, egress: "CodexEgress") -> None:
+    """未確認の停止を記録する前に、照合のための参照を残す。"""
+    _UNSETTLED_EGRESS[attempt_id] = egress
+
+
+def egress_settled_in_process(attempt_id: str) -> bool:
+    """この process に登録があり、その egress の全 task が終わっていれば True。登録が無ければ False。"""
+    egress = _UNSETTLED_EGRESS.get(attempt_id)
+    return egress is not None and egress.settled()
+
+
+def forget_unsettled_egress(attempt_id: str) -> None:
+    """照合が済んだ参照を手放す。残っていた socket directory もここで片付ける。"""
+    egress = _UNSETTLED_EGRESS.pop(attempt_id, None)
+    if egress is not None:
+        with contextlib.suppress(Exception):
+            egress.directory.cleanup()
+
+
 class CodexEgress:
     """専用 UNIX socket だけを公開する。停止時は全 upstream connection の収束を確認する。"""
 
@@ -465,6 +489,10 @@ class CodexEgress:
                         await item.wait_closed()
                     self.writers.discard(item)
             self.tasks.discard(task)
+
+    def settled(self) -> bool:
+        """close 済みで、接続を扱う task が一つも残っていなければ True。"""
+        return self.closed and all(task.done() for task in tuple(self.tasks))
 
     async def close(self, grace):
         self.closed = True

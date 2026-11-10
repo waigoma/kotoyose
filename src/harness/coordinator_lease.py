@@ -35,6 +35,12 @@ SELECT EXISTS (
 """
 
 
+# lock を失った (または返した) 旧 coordinator が、新しい coordinator の取得後になお生きていられる上限。
+# 喪失の検出 (heartbeat の間隔と timeout) と、喪失後 cleanup の全体期限の後に os._exit する。
+PREDECESSOR_EXIT_BOUND_SECONDS = (HEARTBEAT_INTERVAL_SECONDS + HEARTBEAT_TIMEOUT_SECONDS
+                                  + LEASE_LOST_CLOSE_TIMING.deadline_seconds + 10)
+
+
 def exit_for_restart() -> NoReturn:
     """uvicorn の正常 shutdown を経ず、Restart=on-failure に固定コードを渡す。"""
     os._exit(LEASE_LOST_EXIT_CODE)
@@ -53,6 +59,9 @@ class CoordinatorLease:
         self._close_admission = close_admission
         self._cleanup = cleanup
         self._loss_error_type: str | None = None
+        # lock を取得した時点。DB の時計 (attempt の created_at と同じ時計) と、経過時間用の単調時計。
+        self.acquired_at = None
+        self.acquired_monotonic: float | None = None
 
     async def acquire(self) -> None:
         """起動時だけ lock を取得する。他 coordinator の所有中は起動を拒否する。"""
@@ -62,6 +71,9 @@ class CoordinatorLease:
                 acquired = await self.connection.fetchval(f"SELECT pg_try_advisory_lock({_LOCK_KEY})")
             if not acquired:
                 raise RuntimeError("Another AHS coordinator owns the LocalWorker")
+            async with asyncio.timeout(HEARTBEAT_TIMEOUT_SECONDS):
+                self.acquired_at = await self.connection.fetchval("SELECT clock_timestamp()")
+            self.acquired_monotonic = time.monotonic()
         except BaseException:
             await self.release()
             raise

@@ -20,7 +20,7 @@ from .process_identity import capture_process_identity
 from .codex_process_stop import stop_codex_process
 from .codex_stop_evidence import CleanupObservation, make_stop_evidence
 from .provider_jail import provider_environment
-from .codex_egress import CodexEgress
+from .codex_egress import CodexEgress, retain_unsettled_egress
 from .execution_resources import CodexEgressLimits
 from .codex_rootfs import validate_rootfs
 from .codex_coding_policy import (
@@ -567,6 +567,18 @@ class NativeCodexWorker:
                 if pending:
                     cleanup.tasks = "pending"
                     confirmation = "unconfirmed"
+                if (coding and egress is not None and egress_closed and egress_confirmation == "unconfirmed"
+                        and cleanup.provider == "confirmed" and (scope_stop is None or cleanup.scope == "confirmed")):
+                    # 即時の close は 0.1 秒しか待たない。provider tree の停止を確かめた後なら、
+                    # 残りは自 process 内の接続の後始末だけなので、grace の範囲でもう一度収束を待つ。
+                    try:
+                        egress_confirmation = await egress.close(job.grace_seconds)
+                    except Exception:
+                        egress_confirmation = "unconfirmed"
+                        cleanup.egress = "exception"
+                if coding and egress is not None and egress_closed and egress_confirmation != "confirmed":
+                    # 停止の照合が同じ process で収束を確かめられるよう、記録の前に参照を残す。
+                    retain_unsettled_egress(job.attempt_id, egress)
                 if egress is not None and not egress_closed:
                     try:
                         egress_confirmation = await egress.close(job.grace_seconds)

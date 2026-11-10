@@ -182,3 +182,57 @@ async def test_recovery_leaves_an_unresolved_call_alone(running_hub):
     assert await hub.store.attempt('caller-a', attempt) == before
     assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation
     assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_client_calls WHERE id=$1', call['id']) == 'unknown'
+
+
+@pytest.mark.asyncio
+async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_restart(running_hub, monkeypatch):
+    # 本番の Run 403 と同じ形: lease 失効で取消された coding attempt の停止証拠が egress だけ未確認、
+    # activation は ended、execution は running のまま。再起動後の通常の照合だけで終端まで進む。
+    from harness import codex_egress_owner
+    from harness.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
+    from harness.process_identity import capture_process_identity
+    import json
+    import os
+    hub = running_hub
+    hub.runtime.script = 'success'
+    hub.runtime.stop_confirmation = 'unconfirmed'
+    _, key = await create(hub)
+    pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
+    assert pending['state'] == 'running' and pending['terminal'] is None
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations')
+    attempt = await hub.store.attempt('caller-a', attempt_id)
+    workspace = await hub.store.pool.fetchrow('SELECT device,inode FROM harness.execution_workspaces WHERE id=$1', attempt['workspace_id'])
+    snapshot = {**attempt['snapshot'], 'kind': 'agent', 'backend': 'native', 'provider': 'codex',
+                'codex_execution_mode': 'host_native_coding_v1',
+                'workspace_device': workspace['device'], 'workspace_inode': workspace['inode']}
+    await hub.store.pool.execute('''UPDATE harness.execution_attempts SET snapshot=$2::jsonb,status='cancelled',
+        reason='cancelled',limits_state='unknown',limits_finished_at=NULL WHERE id=$1''', attempt_id, json.dumps(snapshot))
+    attempt = await hub.store.attempt('caller-a', attempt_id)
+    me = capture_process_identity(os.getpid())
+    ownership = {'pid': 11, 'start_ticks': 12, 'boot_id': me.boot_id, 'uid': me.uid,
+                 'codex_provider_scope': {'unit': f"ahs-native-{attempt_id}-provider-{attempt['generation']}.scope",
+                     'control_group': '/gone-scope', 'device': 31, 'inode': 32,
+                     'namespace_init': {'pid': 21, 'start_ticks': 22, 'boot_id': me.boot_id, 'uid': me.uid}}}
+    # 実行中に記録された provider の identity を、host coding の所有 identity に置き換える。
+    operation = await hub.store.pool.fetchval("SELECT id FROM harness.execution_operations "
+                                              "WHERE attempt_id=$1 AND kind='provider_process'", attempt_id)
+    await hub.store.pool.execute('UPDATE harness.execution_operations SET result=$2::jsonb WHERE id=$1',
+                                 operation, json.dumps(ownership))
+    source = make_stop_evidence(stop_evidence_context(attempt), ownership,
+        StopComponents(**{**dict.fromkeys(STAGES, 'confirmed'), 'egress': 'unconfirmed'}), 0)
+    await hub.store.record_codex_stop(operation, source.model_dump())
+    await hub.store.resolve_operation(operation, 'unconfirmed')
+    await hub.crash()
+    await hub.restart()
+    # 前の coordinator が期限内に終わるまでは確定しない。
+    await hub.hub.recovery.reconcile_pass(hub.hub.clock())
+    still = (await hub.client.get('/v1/executions/by-key/' + key)).json()
+    assert still['state'] == 'running' and still['stop_confirmation'] == 'unconfirmed'
+    monkeypatch.setattr(codex_egress_owner, 'PREDECESSOR_EXIT_BOUND_SECONDS', 0)
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == {'kind': 'execution_fault', 'cause': 'unknown_failure', 'code': 'cancelled'}
+    assert final['stop_confirmation'] == 'confirmed' and final['side_effect_resolution'] == 'resolved'
+    assert final['admission_closed'] and final['workspace_ref'] is not None
+    saved = next(x for x in await hub.store.operations(attempt_id) if x['id'] == operation)
+    assert saved['result']['codex_egress_stop_evidence']['basis'] == 'previous_coordinator'
+    assert saved['result']['codex_stop_evidence'] == source.model_dump()
