@@ -233,7 +233,7 @@ async def execute_container_coding(
             raise TimeoutError
         launch_attempted = True
         async with asyncio.timeout_at(deadline):
-            await container.create(spec)
+            container_id = await container.create(spec)
             launch_task = asyncio.create_task(container.exec(
                 job_id, argv, env={"CODEX_HOME": _CONTAINER_CODEX_HOME},
                 secret_env={CAPABILITY_ENV: credential}, limit=stream_limit,
@@ -244,7 +244,9 @@ async def execute_container_coding(
         if loop.time() >= deadline:
             raise TimeoutError
         async with asyncio.timeout_at(deadline) as runtime_timeout:
-            await on_process_started(process.pid)
+            await on_process_started(process.pid, container_identity={
+                "name": f"ahs-agent-{job_id}", "id": container_id, "instance": container.instance,
+            })
             if job.work_remaining is not None:
                 deadline = loop.time() + job.work_remaining()
                 runtime_timeout.reschedule(deadline)
