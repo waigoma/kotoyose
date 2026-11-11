@@ -17,7 +17,7 @@ from harness.codex_stop_evidence import (
 from harness.coordinator_lease import PREDECESSOR_EXIT_BOUND_SECONDS
 from harness.native_codex import NativeCodexWorker
 from harness.process_identity import ProcessIdentity
-from tests.test_codex_host_coding import FakeProcess, job, lifecycle as lifecycle  # noqa: F401
+from tests.test_codex_host_coding import FakeProcess, job
 from tests.test_codex_stop_evidence import saved as saved  # noqa: F401
 
 RECOVERER = {"pid": 4242, "start_ticks": 99, "boot_id": "synthetic", "uid": 1000}
@@ -191,47 +191,6 @@ async def test_registry_reports_settled_only_for_a_retained_and_finished_egress(
     finally:
         forget_unsettled_egress("attempt-r")
     assert not egress_settled_in_process("attempt-r")
-
-
-@pytest.mark.parametrize("second", ["confirmed", "unconfirmed"])
-async def test_cleanup_waits_again_for_egress_after_the_provider_tree_is_confirmed(tmp_path, monkeypatch, lifecycle, second):
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=FakeProcess()))
-    worker = NativeCodexWorker()
-    monkeypatch.setattr(worker, "_run", AsyncMock(side_effect=asyncio.CancelledError))
-    async def close(self, grace):
-        lifecycle.events.append(("broker_stop", grace))
-        return "unconfirmed" if grace == 0 else second
-    monkeypatch.setattr(lifecycle.broker, "close", close)
-    save = AsyncMock()
-    invocation = job(tmp_path, grace_seconds=.3, record_codex_stop=save)
-    try:
-        result = await worker.execute(invocation, asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-        assert [event for event in lifecycle.events if event[0] == "broker_stop"] == [("broker_stop", 0), ("broker_stop", .3)]
-        raw = save.await_args.args[0]
-        assert raw["components"]["egress"] == second
-        assert result.stop_confirmation == second
-        assert ("attempt-1" in codex_egress._UNSETTLED_EGRESS) == (second == "unconfirmed")
-    finally:
-        forget_unsettled_egress("attempt-1")
-
-
-async def test_cleanup_does_not_wait_again_when_the_provider_tree_is_unconfirmed(tmp_path, monkeypatch, lifecycle):
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=FakeProcess()))
-    monkeypatch.setattr(native_codex, "stop_codex_process", AsyncMock(return_value="unconfirmed"))
-    worker = NativeCodexWorker()
-    monkeypatch.setattr(worker, "_run", AsyncMock(side_effect=asyncio.CancelledError))
-    async def close(self, grace):
-        lifecycle.events.append(("broker_stop", grace))
-        return "unconfirmed"
-    monkeypatch.setattr(lifecycle.broker, "close", close)
-    save = AsyncMock()
-    try:
-        result = await worker.execute(job(tmp_path, grace_seconds=.3, record_codex_stop=save), asyncio.Event(),
-                                      AsyncMock(), on_process_started=AsyncMock())
-        assert [event for event in lifecycle.events if event[0] == "broker_stop"] == [("broker_stop", 0)]
-        assert result.stop_confirmation == "unconfirmed"
-    finally:
-        forget_unsettled_egress("attempt-1")
 
 
 def test_decision_module_uses_the_coordinator_exit_bound():

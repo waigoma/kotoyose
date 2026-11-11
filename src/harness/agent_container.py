@@ -40,6 +40,7 @@ _CONTAINER_WORKSPACE = "/workspace"
 _CONTAINER_AGENT_ROOT = "/opt/agent"
 _CONTAINER_EGRESS = "/run/egress"
 _CONTAINER_TMPFS = "/tmp:rw,exec,nosuid,size=2g"
+_TARGET_RE = re.compile(r"/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 _CONTROL_TIMEOUT_SECONDS = 30.0
 _CREATE_TIMEOUT_SECONDS = 120.0
 _REAP_TIMEOUT_SECONDS = 5.0
@@ -75,7 +76,8 @@ class AgentContainerSpec:
     image_id: str
     workspace: Path
     home: Path
-    agent_root: Path
+    # None なら /opt/agent を bind しない。必要な file は ro_files で個別に渡す。
+    agent_root: Path | None
     egress_dir: Path | None
     wall_seconds: int
     memory_bytes: int
@@ -83,6 +85,13 @@ class AgentContainerSpec:
     pids_limit: int
     env: Mapping[str, str] = field(default_factory=dict)
     labels: Mapping[str, str] = field(default_factory=dict)
+    # container の絶対 path → host の regular file。bind は read-only。/opt/agent か /run/egress の下のみ。
+    # agent_root を bind しない場合、docker が mount 先を作る (--read-only でも成立することを確認済み)。
+    ro_files: Mapping[str, Path] = field(default_factory=dict)
+    # container の絶対 path → host の directory。rw。/home/agent の下のみ。
+    rw_dirs: Mapping[str, Path] = field(default_factory=dict)
+    # container の絶対 path → host の directory。read-only。/workspace/<name> の単一要素のみ。
+    ro_dirs: Mapping[str, Path] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +155,36 @@ def _canonical_dir(path: object, what: str) -> str:
     if any(character in text for character in (",", "\r", "\n")):
         raise ValueError(f"{what} must not contain comma or newline")
     return text
+
+
+def _canonical_file(path: object, what: str) -> str:
+    """bind mount の source として、symlink を含まない regular file の絶対 path を返す。"""
+    if not isinstance(path, Path):
+        raise TypeError(f"{what} must be a pathlib.Path")
+    if path.is_symlink():
+        raise ValueError(f"{what} must not be a symlink")
+    try:
+        canonical = path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{what} must resolve to an existing file") from exc
+    if not canonical.is_file():
+        raise ValueError(f"{what} must be a regular file")
+    text = str(canonical)
+    if any(character in text for character in (",", "\r", "\n")):
+        raise ValueError(f"{what} must not contain comma or newline")
+    return text
+
+
+def _check_target(target: object, what: str, prefixes: tuple[str, ...], *, single_segment: bool = False) -> str:
+    """container 側の mount 先を検証する。区切り文字や ``..`` を含む path は受け付けない。"""
+    if not isinstance(target, str) or _TARGET_RE.fullmatch(target) is None or ".." in target.split("/"):
+        raise ValueError(f"{what} target must be an absolute container path without special characters")
+    matched = next((prefix for prefix in prefixes if target.startswith(prefix)), None)
+    if matched is None or target == matched.rstrip("/"):
+        raise ValueError(f"{what} target is outside its allowed area")
+    if single_segment and "/" in target[len(matched):]:
+        raise ValueError(f"{what} target must be a single path segment")
+    return target
 
 
 def _bind_mount(source: str, target: str, *, readonly: bool) -> list[str]:
@@ -224,6 +263,7 @@ class AgentContainer:
         secret_env: Mapping[str, str] | None = None,
         stdin: bool = True,
         workdir: str | None = None,
+        limit: int | None = None,
     ) -> asyncio.subprocess.Process:
         """container 内で argv を起動し、stdio を呼び出し側へ渡す Process を返す。
 
@@ -236,6 +276,7 @@ class AgentContainer:
         if secret_env:
             child_env = dict(os.environ)
             child_env.update(secret_env)
+        stream_options = {} if limit is None else {"limit": limit}
         try:
             return await asyncio.create_subprocess_exec(
                 self.docker_binary,
@@ -244,9 +285,35 @@ class AgentContainer:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=child_env,
+                **stream_options,
             )
         except OSError as exc:
             raise AgentContainerError("docker exec could not be started") from exc
+
+    async def image_env(self, image_id: str) -> dict[str, str]:
+        """image の ENV を name=value の辞書で返す。tag や不正な出力は拒否する。"""
+        if not isinstance(image_id, str) or _IMAGE_ID_RE.fullmatch(image_id) is None:
+            raise ValueError("image_id must be a full sha256 image ID; tags are not allowed")
+        rc, stdout, _ = await self._docker(
+            "image", "inspect", "--format", "{{json .Config.Env}}", image_id,
+        )
+        if rc != 0:
+            raise AgentContainerError(f"docker image inspect failed (exit {rc})")
+        try:
+            decoded = json.loads(stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AgentContainerError("docker image inspect returned invalid output") from exc
+        if decoded is None:
+            return {}
+        if not isinstance(decoded, list) or any(not isinstance(item, str) for item in decoded):
+            raise AgentContainerError("docker image inspect returned an unexpected result")
+        env: dict[str, str] = {}
+        for item in decoded:
+            key, separator, value = item.partition("=")
+            if not separator or ENV_NAME_RE.fullmatch(key) is None or "\x00" in value:
+                raise AgentContainerError("docker image inspect returned an invalid env entry")
+            env[key] = value
+        return env
 
     async def run(
         self,
@@ -362,7 +429,7 @@ class AgentContainer:
 
         workspace = _canonical_dir(spec.workspace, "workspace")
         home = _canonical_dir(spec.home, "home")
-        agent_root = _canonical_dir(spec.agent_root, "agent_root")
+        agent_root = None if spec.agent_root is None else _canonical_dir(spec.agent_root, "agent_root")
         egress = None if spec.egress_dir is None else _canonical_dir(spec.egress_dir, "egress_dir")
 
         env_items: list[tuple[str, str]] = []
@@ -389,6 +456,7 @@ class AgentContainer:
                 raise ValueError("label value is invalid")
             labels_items.append((key, value))
 
+        extra = self._extra_mount_args(spec)
         argv = [
             "run", "-d",
             "--name", container_name(spec.job_id),
@@ -414,13 +482,40 @@ class AgentContainer:
         ))
         argv.extend(_bind_mount(workspace, _CONTAINER_WORKSPACE, readonly=False))
         argv.extend(_bind_mount(home, _CONTAINER_HOME, readonly=False))
-        argv.extend(_bind_mount(agent_root, _CONTAINER_AGENT_ROOT, readonly=True))
+        if agent_root is not None:
+            argv.extend(_bind_mount(agent_root, _CONTAINER_AGENT_ROOT, readonly=True))
         if egress is not None:
             argv.extend(_bind_mount(egress, _CONTAINER_EGRESS, readonly=True))
+        argv.extend(extra)
         argv.extend(("--workdir", _CONTAINER_WORKSPACE, "--env", f"HOME={_CONTAINER_HOME}"))
         for key, value in env_items:
             argv.extend(("--env", f"{key}={value}"))
         argv.extend(("--entrypoint", "sleep", spec.image_id, str(spec.wall_seconds)))
+        return argv
+
+    @staticmethod
+    def _extra_mount_args(spec: AgentContainerSpec) -> list[str]:
+        """ro_files / rw_dirs / ro_dirs の検証済み mount 引数を返す。重複する mount 先は拒否する。"""
+        reserved = {_CONTAINER_WORKSPACE, _CONTAINER_HOME, _CONTAINER_AGENT_ROOT, _CONTAINER_EGRESS}
+        argv: list[str] = []
+
+        def claim(target: str) -> None:
+            if target in reserved:
+                raise ValueError("mount target collides with a reserved mount")
+            reserved.add(target)
+
+        for target in sorted(spec.ro_files):
+            _check_target(target, "ro_files", (_CONTAINER_AGENT_ROOT + "/", _CONTAINER_EGRESS + "/"))
+            claim(target)
+            argv.extend(_bind_mount(_canonical_file(spec.ro_files[target], f"ro_files {target}"), target, readonly=True))
+        for target in sorted(spec.rw_dirs):
+            _check_target(target, "rw_dirs", (_CONTAINER_HOME + "/",))
+            claim(target)
+            argv.extend(_bind_mount(_canonical_dir(spec.rw_dirs[target], f"rw_dirs {target}"), target, readonly=False))
+        for target in sorted(spec.ro_dirs):
+            _check_target(target, "ro_dirs", (_CONTAINER_WORKSPACE + "/",), single_segment=True)
+            claim(target)
+            argv.extend(_bind_mount(_canonical_dir(spec.ro_dirs[target], f"ro_dirs {target}"), target, readonly=True))
         return argv
 
     def _exec_argv(

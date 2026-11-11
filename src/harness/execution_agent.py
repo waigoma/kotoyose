@@ -112,7 +112,13 @@ class AgentExecutor:
                    for caller in config.callers.values() for workspace in caller.workspace_roots):
                 raise ValueError('Provider session storage and workspace roots must not overlap')
         self.runtime = NativeClaudeWorker(session_store=self.session_store)
-        self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root)
+        # coding は per-Run container だけで実行する。container 設定が無ければ coding job は拒否される。
+        container_runtime = None
+        if config.agent_container is not None:
+            from .agent_container import AgentContainer
+            container_runtime = (AgentContainer(instance="ahs"), config.agent_container, config.image_id)
+        self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root,
+                                               container_runtime=container_runtime)
         self.legacy_runtime = LegacyAgentWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
 

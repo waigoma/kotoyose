@@ -17,7 +17,7 @@ from harness.execution_resources import ExecutionError
 from harness.execution_service import ExecutionService
 from harness.native_codex import NativeCodexWorker
 from harness.process_identity import ProcessIdentity
-from tests.test_codex_host_coding import FakeProcess, job, lifecycle as lifecycle
+from tests.test_codex_host_coding import FakeProcess, job
 
 
 @pytest.fixture
@@ -173,69 +173,6 @@ async def test_recovered_scope_keeps_its_positive_stop_before_cgroup_disappears(
     finish.assert_not_awaited()
 
 
-@pytest.mark.parametrize("stage,expected", [("before_launch", "confirmed"), ("after_launch", "unconfirmed")])
-async def test_startup_failure_distinguishes_unlaunched_and_unobserved_processes(tmp_path, monkeypatch, lifecycle, stage, expected):
-    launch = AsyncMock(return_value=FakeProcess())
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", launch)
-    def unavailable(*args):
-        raise ValueError("provider_scope_unavailable")
-    if stage == "before_launch":
-        monkeypatch.setattr(native_codex.CodexProviderScope, "command", unavailable)
-    else:
-        monkeypatch.setattr(native_codex.CodexProviderScope, "capture", AsyncMock(side_effect=ValueError("provider_scope_unavailable")))
-    record = AsyncMock()
-    result = await NativeCodexWorker().execute(job(tmp_path, record_codex_stop=record), asyncio.Event(),
-                                              AsyncMock(), on_process_started=AsyncMock())
-    assert (result.status, result.reason, result.stop_confirmation) == ("failed", "provider_scope_unavailable", expected)
-    assert launch.await_count == int(stage == "after_launch")
-    record.assert_not_awaited()
-
-
-@pytest.mark.parametrize("outcome", ["complete", "hard", "soft", "cancel"])
-async def test_worker_persists_before_disposal_and_preserves_verdict(tmp_path, monkeypatch, lifecycle, outcome):
-    process = FakeProcess()
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    worker = NativeCodexWorker()
-    async def run(*args):
-        if outcome == "hard": await asyncio.Future()
-        if outcome == "soft": raise ValueError("soft_timeout")
-        if outcome == "cancel": raise asyncio.CancelledError
-        return b"done"
-    monkeypatch.setattr(worker, "_run", run)
-    receipts = []
-    async def save(raw):
-        assert ("scope_stop", 0) in lifecycle.events
-        assert ("scope_close", 0) not in lifecycle.events
-        assert process.killed
-        receipts.append(raw)
-    invocation = job(tmp_path, timeout_seconds=.03, record_codex_stop=save)
-    result = await worker.execute(invocation, asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-    expected = {"complete": ("succeeded", "completed"), "hard": ("timeout", "timeout"),
-                "soft": ("timeout", "soft_timeout"), "cancel": ("cancelled", "cancelled")}
-    assert (result.status, result.reason) == expected[outcome]
-    assert result.stop_confirmation == "confirmed" and len(receipts) == 1
-    assert all(value == "confirmed" for value in receipts[0]["components"].values())
-    assert lifecycle.events[-1] == ("scope_close", 0)
-
-
-@pytest.mark.parametrize("failure", ["exception", "timeout", "absent"])
-async def test_persistence_failure_is_bounded_unconfirmed_and_redacted(tmp_path, monkeypatch, lifecycle, failure):
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=FakeProcess()))
-    worker = NativeCodexWorker()
-    monkeypatch.setattr(worker, "_run", AsyncMock(return_value=b"done"))
-    async def save(raw):
-        if failure == "timeout": await asyncio.Future()
-        raise RuntimeError("secret-canary /private/path credential=value")
-    events = []
-    result = await asyncio.wait_for(worker.execute(job(tmp_path, record_codex_stop=None if failure == "absent" else save,
-        progress_event=events.append), asyncio.Event(), AsyncMock(), on_process_started=AsyncMock()), .5)
-    assert (result.status, result.stop_confirmation) == ("worker_lost", "unconfirmed")
-    assert lifecycle.events[-1] == ("scope_close", 0)
-    assert "secret-canary" not in repr(events) and "/private/path" not in repr(events)
-    if failure != "absent":
-        assert events[-1].payload == {"schema_version": "1", "stage": "persistence", "reason": failure, "pending_tasks": 0}
-
-
 @pytest.mark.parametrize("remaining,hard,soft", [(1810, 1800, 1440), (110, 100, 80), (10000, 3600, 2880)])
 def test_actual_start_reserves_grace_and_original_ratio(remaining, hard, soft):
     timeout = {"hard_seconds": 3600, "soft_seconds": 2880, "grace_seconds": 10}
@@ -246,32 +183,6 @@ def test_actual_start_reserves_grace_and_original_ratio(remaining, hard, soft):
 def test_expired_actual_start_refused_before_provider_intent(remaining):
     with pytest.raises(ExecutionError, match="no stop grace"):
         coding_deadlines(100, remaining, {"hard_seconds": 3600, "soft_seconds": 2880, "grace_seconds": 10}, 3600)
-
-
-@pytest.mark.parametrize("failure_stage", ["provider", "scope", "egress", "pipes"])
-async def test_first_cleanup_failure_is_saved_without_exception_text(tmp_path, monkeypatch, lifecycle, failure_stage):
-    process = FakeProcess()
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    worker = NativeCodexWorker()
-    monkeypatch.setattr(worker, "_run", AsyncMock(return_value=b"done"))
-    error = RuntimeError("secret-canary /private/path credential=value")
-    if failure_stage == "provider":
-        monkeypatch.setattr(native_codex, "stop_codex_process", AsyncMock(side_effect=error))
-    if failure_stage == "scope":
-        original = native_codex.CodexProviderScope.stop_retaining_evidence
-        async def stop(scope, grace):
-            await original(scope, grace)
-            raise error
-        monkeypatch.setattr(native_codex.CodexProviderScope, "stop_retaining_evidence", stop)
-    if failure_stage == "egress": monkeypatch.setattr(lifecycle.broker, "close", AsyncMock(side_effect=error))
-    if failure_stage == "pipes": monkeypatch.setattr(process, "wait", AsyncMock(side_effect=TimeoutError()))
-    save = AsyncMock()
-    result = await worker.execute(job(tmp_path, record_codex_stop=save), asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-    assert result.stop_confirmation == "unconfirmed"
-    raw = save.await_args.args[0]
-    assert raw["components"][failure_stage] == ("timeout" if failure_stage == "pipes" else "exception")
-    assert "secret-canary" not in repr(raw) and "/private/path" not in repr(raw)
-    assert lifecycle.events[-1] == ("scope_close", 0)
 
 
 @pytest.mark.parametrize("change", ["init_missing", "init_uid", "init_boot", "init_older", "unit"])
@@ -286,25 +197,3 @@ def test_matching_digest_does_not_replace_required_initial_namespace_observation
     proof = make_stop_evidence(stop_evidence_context(attempt), ownership, StopComponents(**dict.fromkeys(STAGES, "confirmed")), 0)
     with pytest.raises(ValueError): validate_stop_evidence(proof.model_dump(), stop_evidence_context(attempt), ownership)
 
-
-async def test_pending_cooperative_task_is_saved_and_never_positive(tmp_path, monkeypatch, lifecycle):
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", AsyncMock(return_value=FakeProcess()))
-    worker = NativeCodexWorker()
-    release = asyncio.Event()
-    owned = []
-    async def run(*args):
-        owned.append(asyncio.current_task())
-        try: await asyncio.Future()
-        except asyncio.CancelledError: await release.wait()
-        return b""
-    monkeypatch.setattr(worker, "_run", run)
-    save = AsyncMock()
-    try:
-        result = await worker.execute(job(tmp_path, timeout_seconds=.05, grace_seconds=.01, record_codex_stop=save),
-                                      asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-        assert (result.status, result.stop_confirmation) == ("timeout", "unconfirmed")
-        raw = save.await_args.args[0]
-        assert raw["pending_tasks"] == 1 and raw["components"]["tasks"] == "pending"
-    finally:
-        release.set()
-        await asyncio.gather(*owned, return_exceptions=True)

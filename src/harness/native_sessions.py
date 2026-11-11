@@ -116,9 +116,9 @@ class CodexSessionDirectory:
         return private_directory(self.root/scope)
 
     @staticmethod
-    def reference(thread_id: str, rollout_path: str) -> str:
-        """公式thread/startが返したlocatorをopaque refへ固定する。"""
-        prefix = '/home/ahs/.codex/sessions/'
+    def reference(thread_id: str, rollout_path: str, *, home: str = '/home/ahs') -> str:
+        """公式thread/startが返したlocatorをopaque refへ固定する。home は provider 側の HOME。"""
+        prefix = f'{home}/.codex/sessions/'
         if not isinstance(thread_id, str) or not isinstance(rollout_path, str) or not rollout_path.startswith(prefix):
             raise ValueError('invalid_provider_session_locator')
         relative = rollout_path[len(prefix):]

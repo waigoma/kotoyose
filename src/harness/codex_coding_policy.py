@@ -57,7 +57,7 @@ def validate_coding_policy(environment: str | None, policy: str | None, digest: 
     return False
 
 
-def protected_workspace_entries(workspace: Path, expected: object = _UNPINNED) -> list[dict]:
+def protected_workspace_entries(workspace: Path, expected: object = _UNPINNED, *, optional: bool = False) -> list[dict]:
     """Pin only prepared metadata mountpoints; never create hidden placeholder paths.
 
     Git writes stay in the dedicated repository. Linked/shared Git directories
@@ -76,13 +76,17 @@ def protected_workspace_entries(workspace: Path, expected: object = _UNPINNED) -
         path = workspace / name
         try:
             info = path.lstat()
+        except FileNotFoundError as exc:
+            if optional:
+                continue
+            raise ValueError("isolated_codex_requires_prepared_codex_and_agents_directories") from exc
         except OSError as exc:
             raise ValueError("isolated_codex_requires_prepared_codex_and_agents_directories") from exc
         if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
             raise ValueError("invalid_codex_protected_workspace_entry")
         entries.append({"name": name, "device": info.st_dev, "inode": info.st_ino})
     if expected is not _UNPINNED:
-        if (not isinstance(expected, list) or len(expected) != 2
+        if (not isinstance(expected, list) or len(expected) > 2 or (not optional and len(expected) != 2)
                 or any(not isinstance(entry, dict) or set(entry) != {"name", "device", "inode"}
                        or type(entry["device"]) is not int or type(entry["inode"]) is not int
                        for entry in expected) or expected != entries):
