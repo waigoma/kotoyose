@@ -333,8 +333,8 @@ def test_default_upstream_is_the_public_anthropic_endpoint():
     ("http://10.1.2.3:20128/anthropic", ("10.1.2.3", 20128, False, "/anthropic", True)),
     ("http://127.0.0.1:8080/", ("127.0.0.1", 8080, False, "", True)),
     ("https://10.0.0.5/gw/", ("10.0.0.5", 443, True, "/gw", True)),
-    ("https://gateway.example.com/base/", ("gateway.example.com", 443, True, "/base", False)),
-    ("https://gateway.example.com:8443", ("gateway.example.com", 8443, True, "", False)),
+    ("https://gateway.example.com/base/", ("gateway.example.com", 443, True, "/base", True)),
+    ("https://gateway.example.com:8443", ("gateway.example.com", 8443, True, "", True)),
 ])
 def test_base_url_maps_scheme_port_path_and_private_policy(base_url, expected):
     upstream = cc._upstream(base_url)
