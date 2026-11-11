@@ -78,6 +78,7 @@ class FakeContainer:
         self.procs: list = []
         self.image_calls: list[str] = []
         self.remove_result = "confirmed"
+        self.instance = "ahs"
 
     async def image_env(self, image_id: str) -> dict[str, str]:
         self.image_calls.append(image_id)
@@ -253,7 +254,7 @@ async def test_cancel_removes_the_container_and_reports_cancelled(env):
     env.container.mode = "hang"
     cancel = asyncio.Event()
 
-    async def started(pid):
+    async def started(pid, **_identity):
         asyncio.get_running_loop().call_later(.2, cancel.set)
 
     result = await asyncio.wait_for(_run(_worker(env), _job(env), cancel=cancel, on_started=started), 5)
@@ -329,3 +330,15 @@ async def test_pinned_egress_limits_reach_the_broker_and_metrics_only_when_opted
     expected = None if limits is None else CodexEgressLimits.model_validate(limits)
     assert captured == [expected]
     assert result.codex_egress_metrics == (None if limits is None else {"connections_started": 0})
+
+
+
+async def test_process_start_reports_container_identity(env):
+    """host coding の所有の証拠は scope ではなく部屋の名前と ID。execution_agent はこれを要求する。"""
+    started = AsyncMock()
+    result = await _run(_worker(env), _job(env), on_started=started)
+    assert result.status == "succeeded"
+    kwargs = started.await_args.kwargs
+    assert "scope_identity" not in kwargs
+    identity = kwargs["container_identity"]
+    assert identity == {"name": "ahs-agent-attempt-1-g7", "id": "c" * 64, "instance": "ahs"}

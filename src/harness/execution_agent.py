@@ -315,15 +315,17 @@ class AgentExecutor:
                                          reason_code="adapter_unsupported")
             await self._validate_start(attempt, cancel)
 
-        async def on_process_started(pid: int, *, scope_identity: dict | None = None) -> None:
+        async def on_process_started(pid: int, *, scope_identity: dict | None = None,
+                                     container_identity: dict | None = None) -> None:
             if tracker is not None:
                 await tracker.start()
             identity = asdict(capture_process_identity(pid))
             if snapshot.get("codex_execution_mode") == HOST_MODE:
-                if scope_identity is None:
-                    raise ExecutionError("request_conflict", "Host coding scope identity is unavailable", 409)
-                identity["codex_provider_scope"] = scope_identity
-            elif scope_identity is not None:
+                # host coding は部屋 (agent container) の中で動く。所有の証拠は部屋の名前と ID。
+                if container_identity is None or scope_identity is not None:
+                    raise ExecutionError("request_conflict", "Host coding container identity is unavailable", 409)
+                identity["agent_container"] = container_identity
+            elif scope_identity is not None or container_identity is not None:
                 raise ExecutionError("request_conflict", "Unexpected provider scope identity", 409)
             await self.store.record_process(operation_id, identity)
             if snapshot.get("provider") == "codex":
