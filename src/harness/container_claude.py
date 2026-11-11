@@ -45,7 +45,6 @@ from claude_agent_sdk import (
 from .agent_container import AgentContainerSpec, container_name
 from .agent_deadlines import AgentStartRejected
 from .codex_coding_policy import HOST_TOOL_REF, validate_mode, validate_workspace
-from .codex_egress import public_address
 from .container_codex import _container_job_id
 from .native_claude import (
     _CREDENTIAL_KEYS,
@@ -113,16 +112,6 @@ def _socket_dir(root: str) -> Path:
         return Path(tempfile.mkdtemp(prefix="ahs-eg-", dir="/tmp"))
 
 
-def _allows_private(host: str, tls: bool) -> bool:
-    """公開 address 以外への接続を許すのは、平文 HTTP と loopback / private の固定 gateway だけ。"""
-    if not tls or host == "localhost":
-        return True
-    try:
-        return not public_address(host)
-    except ValueError:
-        return False
-
-
 def _upstream(base_url: str | None) -> EgressUpstream:
     """base_url があれば固定 gateway へ、無ければ Claude API の公開 endpoint (api.anthropic.com:443) へ向ける。"""
     if base_url is None:
@@ -137,8 +126,10 @@ def _upstream(base_url: str | None) -> EgressUpstream:
         port = parts.port or (443 if tls else 80)
     except ValueError as exc:
         raise ValueError("invalid_job") from exc
-    return EgressUpstream(host=host, port=port, tls=tls, base_path=parts.path.rstrip("/"),
-                          allow_private=_allows_private(host, tls))
+    # base_url は管理者が設定した審査済みの gateway (9router や自前 LLM の入口)。名前が LAN の private
+    # address に解決されるのが普通なので許す。名前は 1 度だけ引いて固定される (provider_egress)。
+    # 既定の api.anthropic.com は公開 address だけ。
+    return EgressUpstream(host=host, port=port, tls=tls, base_path=parts.path.rstrip("/"), allow_private=True)
 
 
 # 実 credential の種類ごとに、CLI が自分の認証として扱う環境変数と、CLI が capability を載せる header を決める。
