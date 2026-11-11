@@ -114,8 +114,8 @@ class AgentExecutor:
         # coding は per-Run container だけで実行する。container 設定が無ければ coding job は拒否される。
         container_runtime = None
         if config.agent_container is not None:
-            from .agent_container import AgentContainer
-            container_runtime = (AgentContainer(instance="ahs"), config.agent_container, config.image_id)
+            from .agent_container import DEFAULT_INSTANCE, AgentContainer
+            container_runtime = (AgentContainer(instance=DEFAULT_INSTANCE), config.agent_container, config.image_id)
         self.runtime = NativeClaudeWorker(session_store=self.session_store, container_runtime=container_runtime)
         self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root,
                                                container_runtime=container_runtime)

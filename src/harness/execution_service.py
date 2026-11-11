@@ -163,6 +163,8 @@ class ExecutionService:
         self.agent_executor = AgentExecutor(config, store, worker)
         self.resume_support()
         self._tasks: dict[str, asyncio.Task] = {}
+        # 実行中 attempt の container job ID。起動時の掃除で、生きている container を残すために使う。
+        self._task_jobs: dict[str, str] = {}
         self._cancels: dict[str, asyncio.Event] = {}
         self._coordinator: CoordinatorLease | None = None
         self._close_task: asyncio.Task | None = None
@@ -292,6 +294,7 @@ class ExecutionService:
                 if stop == "confirmed":
                     await self.store.confirm_stop(attempt["id"])
             await self.hub.recover()
+            await self._sweep_agent_containers()
             await self._coordinator.start()
             self._accepting = True
             self.hub.start_background()
@@ -653,11 +656,14 @@ class ExecutionService:
                     await after(attempt)
         task = asyncio.create_task(run())
         self._tasks[attempt["id"]] = task
+        from .container_codex import container_job_id_for
+        self._task_jobs[attempt["id"]] = container_job_id_for(attempt["id"], attempt["generation"])
         task.add_done_callback(lambda done, key=attempt["id"]: self._finished(key, done))
         return cancel
 
     def _finished(self, attempt_id: str, task: asyncio.Task) -> None:
         self._tasks.pop(attempt_id, None)
+        self._task_jobs.pop(attempt_id, None)
         self._cancels.pop(attempt_id, None)
         if not task.cancelled() and task.exception():
             log.error("execution.unrecorded_failure", attempt_id=attempt_id, error_type=type(task.exception()).__name__)
@@ -948,7 +954,14 @@ class ExecutionService:
                 except ExecutionError:
                     stop = "unconfirmed"
             elif operation["kind"] == "provider_process" and operation["result"]:
-                if attempt["snapshot"].get("backend") == "legacy":
+                if "agent_container" in operation["result"]:
+                    # 部屋 (agent container) で動いた attempt の停止証拠は container の不在だけ。jail の証拠は使わない。
+                    from .agent_container import recover_recorded_container
+                    stop = await recover_recorded_container(operation["result"]["agent_container"])
+                    if stop == "confirmed" and attempt["snapshot"].get("provider") == "codex":
+                        from .codex_egress import forget_unsettled_egress
+                        forget_unsettled_egress(attempt["id"])
+                elif attempt["snapshot"].get("backend") == "legacy":
                     from .legacy_agent import stop_recovered_group
                     stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
                 elif attempt["snapshot"].get("provider") == "codex":
@@ -971,6 +984,41 @@ class ExecutionService:
             confirmations.append(stop)
             await self.store.resolve_operation(operation["id"], stop)
         return "confirmed" if all(stop == "confirmed" for stop in confirmations) else "unconfirmed"
+
+    async def _sweep_agent_containers(self) -> None:
+        """起動時に、この instance の container のうち生きている attempt に属さないものと、残った temp home を消す。
+
+        停止が確認できなかった container があれば home は消さない。bind mount 中の home を
+        消すと、残った container の中身だけが失われるため。失敗は記録して起動は続ける。
+        """
+        runtime = self.config.agent_container
+        if runtime is None:
+            return
+        from .agent_container import DEFAULT_INSTANCE, AgentContainer, AgentContainerError, remove_leftover_homes
+        live = set(self._task_jobs.values())
+        container = AgentContainer(instance=DEFAULT_INSTANCE)
+        try:
+            removed = await container.sweep(keep=lambda job_id: job_id in live)
+            remaining = [job_id for job_id in await container.owned_jobs() if job_id not in live]
+        except (AgentContainerError, ValueError):
+            log.error("execution.agent_container_sweep_failed")
+            return
+        if removed:
+            log.info("execution.agent_containers_swept", count=len(removed))
+        if remaining:
+            # 停止が確認できなかった container が残るので、それが使う home は消さない。
+            log.error("execution.agent_container_sweep_retained", count=len(remaining))
+            return
+        # 処理中の attempt がある間は home の所有を証明できないので消さない。起動直後は通常ここで空。
+        if self._tasks:
+            return
+        try:
+            homes = remove_leftover_homes(Path(runtime.home_root))
+        except (OSError, ValueError):
+            log.error("execution.agent_home_sweep_failed")
+            return
+        if homes:
+            log.info("execution.agent_homes_swept", count=len(homes))
 
     def _egress_owner_absent(self, attempt: dict, ownership: dict):
         """egress だけが未確認の停止で、egress を持っていた process の不在を判断する。"""

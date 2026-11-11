@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,10 +22,15 @@ import structlog
 from .local_worker import _IMAGE_ID_RE
 
 CONTAINER_PREFIX = "ahs-agent-"
+# AHS が所有者として使う instance label。execution 側と復旧・掃除で同じ値を使うため一箇所に置く。
+DEFAULT_INSTANCE = "ahs"
+# container 用の temp home の名前 prefix。container_codex / container_claude が mkdtemp で作る。
+HOME_PREFIX = "ahs-agent-home-"
 JOB_LABEL = "ahs.agent_job"
 INSTANCE_LABEL = "ahs.agent_instance"
 JOB_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 INSTANCE_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_CONTAINER_ID_RE = re.compile(r"[0-9a-f]{12,64}")
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SECRET_NAME_RE = re.compile(
     r"TOKEN|KEY|SECRET|PASSWORD|PASSWD|AUTH|CRED|COOKIE|BEARER|DSN|PRIVATE",
@@ -374,16 +380,10 @@ class AgentContainer:
         """名前で inspect し、存在するかを返す。inspect 失敗は例外にする。"""
         return await self._inspect(container_name(job_id)) is not None
 
-    async def sweep(
-        self,
-        keep: Callable[[str], bool],
-        *,
-        grace_seconds: int = 10,
-    ) -> list[str]:
-        """この instance の AHS container のうち keep が False の job を削除し、確認できた job ID を返す。
+    async def owned_jobs(self) -> list[str]:
+        """この instance が所有する ahs-agent container の job ID を列挙する。
 
-        他 instance や label の無い container は列挙しない。所有確認に失敗した container は
-        job ID だけ記録して飛ばす。
+        他 instance や label の無い container は列挙しない。名前と label が噛み合わないものも含めない。
         """
         rc, stdout, _ = await self._docker(
             "ps", "-a",
@@ -395,7 +395,7 @@ class AgentContainer:
         )
         if rc != 0:
             raise AgentContainerError(f"docker ps failed (exit {rc})")
-        removed: list[str] = []
+        jobs: list[str] = []
         for line in stdout.decode("utf-8", "replace").splitlines():
             parts = line.split(" ")
             if len(parts) != 2:
@@ -403,6 +403,22 @@ class AgentContainer:
             name, job_id = parts
             if JOB_ID_RE.fullmatch(job_id) is None or name != CONTAINER_PREFIX + job_id:
                 continue
+            jobs.append(job_id)
+        return jobs
+
+    async def sweep(
+        self,
+        keep: Callable[[str], bool],
+        *,
+        grace_seconds: int = 10,
+    ) -> list[str]:
+        """この instance の AHS container のうち keep が False の job を削除し、確認できた job ID を返す。
+
+        他 instance や label の無い container は列挙しない。所有確認に失敗した container は
+        job ID だけ記録して飛ばす。停止未確認の container は返り値に入らない。
+        """
+        removed: list[str] = []
+        for job_id in await self.owned_jobs():
             if keep(job_id):
                 continue
             try:
@@ -650,3 +666,77 @@ async def _kill_and_reap(process) -> None:
         await asyncio.wait_for(process.wait(), _REAP_TIMEOUT_SECONDS)
     except (asyncio.TimeoutError, OSError, RuntimeError):
         pass
+
+
+def container_identity_job(identity: object) -> tuple[str, str]:
+    """process 記録の agent_container を検証し、(job_id, instance) を返す。不正な形は ValueError。
+
+    名前は ``ahs-agent-<job_id>``、instance は label と同じ形、container ID は 16 進数だけ許す。
+    """
+    if not isinstance(identity, Mapping):
+        raise ValueError("agent_container identity must be a mapping")
+    name = identity.get("name")
+    container_id = identity.get("id")
+    instance = identity.get("instance")
+    if not isinstance(name, str) or not name.startswith(CONTAINER_PREFIX):
+        raise ValueError("agent_container name has an unexpected prefix")
+    job_id = name[len(CONTAINER_PREFIX):]
+    _validate_job_id(job_id)
+    if not isinstance(instance, str) or INSTANCE_RE.fullmatch(instance) is None:
+        raise ValueError("agent_container instance is invalid")
+    if not isinstance(container_id, str) or _CONTAINER_ID_RE.fullmatch(container_id) is None:
+        raise ValueError("agent_container id is invalid")
+    return job_id, instance
+
+
+async def recover_recorded_container(identity: object, *, expected_instance: str | None = None,
+                                     ) -> Literal["confirmed", "unconfirmed"]:
+    """再起動前に記録された container を、名前と label で確かめてから grace 0 で削除する。
+
+    停止の証明は container が存在しないことだけに置く。identity が不正、docker が応答しない、
+    所有 label が一致しない場合はいずれも unconfirmed で、何も削除しない。
+    """
+    try:
+        job_id, instance = container_identity_job(identity)
+        # 記録は自分で書いたものだが、他の instance の部屋に触れないよう定数に固定する。
+        if instance != (expected_instance or DEFAULT_INSTANCE):
+            raise ValueError("recorded container belongs to another instance")
+        container = AgentContainer(instance=instance)
+        return await container.remove(job_id, 0)
+    except (ValueError, AgentContainerError):
+        log.warning("agent_container.recovery_unconfirmed")
+        return "unconfirmed"
+
+
+def remove_leftover_homes(home_root: Path) -> list[str]:
+    """home_root 直下の ``ahs-agent-home-*`` 実ディレクトリを削除し、削除した名前を返す。
+
+    symlink は辿らず削除もしない。home_root 自体が / かユーザーの home の場合は拒否する。
+    呼び出し側は、この home を使う container が残っていないことを保証すること。
+    """
+    if not isinstance(home_root, Path):
+        raise TypeError("home_root must be a pathlib.Path")
+    if home_root.is_symlink():
+        raise ValueError("home_root must not be a symlink")
+    try:
+        root = home_root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("home_root must resolve to an existing directory") from exc
+    shared = {Path("/"), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"), Path.home().resolve()}
+    if not root.is_dir() or root in shared:
+        raise ValueError("home_root must be a dedicated non-root directory")
+    removed: list[str] = []
+    with os.scandir(root) as entries:
+        names = sorted(entry.name for entry in entries if entry.name.startswith(HOME_PREFIX))
+    for name in names:
+        path = root / name
+        if path.is_symlink() or not path.is_dir():
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            # 部屋の uid が作った消せないファイルなどで 1 つ失敗しても、残りの掃除は続ける。
+            log.warning("agent_container.home_cleanup_failed", name=name)
+            continue
+        removed.append(name)
+    return removed

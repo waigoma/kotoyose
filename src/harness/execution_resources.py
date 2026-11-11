@@ -865,6 +865,14 @@ class AgentContainerConfig(ContractModel):
             raise ValueError("agent container paths must be absolute")
         return value
 
+    @field_validator("home_root")
+    @classmethod
+    def home_root_is_dedicated(cls, value: str) -> str:
+        # 起動時の掃除が ahs-agent-home-* を消すので、共有の dir は置き場にしない。
+        if value.rstrip("/") in {"", "/tmp", "/var/tmp", "/dev/shm"}:
+            raise ValueError("home_root must be a directory dedicated to AHS")
+        return value
+
     @field_validator("egress_socket_root")
     @classmethod
     def socket_root_is_short(cls, value: str) -> str:
