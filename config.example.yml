@@ -255,3 +255,17 @@ settings:
   cursor_api_key: null             # CURSOR_API_KEY より優先
   anthropic_auth_token: null       # ANTHROPIC_AUTH_TOKEN より優先
   anthropic_base_url: null
+
+# ---------------------------------------------------------------------------
+# agent_container — ネット隔離 container で Agent CLI を動かす場合の参考形 (未接続)
+# 実際に読まれるのは NativeExecutionConfig (HARNESS_EXECUTION_CONFIG の JSON) で、
+# この YAML には置かない。下は field 名と既定値の対応だけを示す。
+#   agent_container:
+#     agent_root: /opt/agent              # CLI binary と egress_relay.py を置く dir
+#     home_root: /var/lib/ahs/agent-home  # Run ごとの HOME を作る dir
+#     workspace_memory_bytes: 8589934592  # 8 GiB
+#     cpus: 4
+#     pids_limit: 2048
+#     min_free_disk_bytes: 21474836480    # 20 GiB
+#     max_containers: 2
+#     egress_socket_root: /run/ahs        # 48 byte 以内 (UNIX socket 上限 108 byte)

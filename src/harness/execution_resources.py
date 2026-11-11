@@ -845,6 +845,34 @@ class ContainerCleanupLimits(ContractModel):
     batch_size: int = Field(default=100, ge=1, le=1000)
 
 
+class AgentContainerConfig(ContractModel):
+    """ネット隔離 container で Agent CLI を動かす資源と配置の上限。明示設定時だけ存在する。"""
+
+    agent_root: str = Field(min_length=1)
+    home_root: str = Field(min_length=1)
+    workspace_memory_bytes: int = Field(default=8 * 1024**3, gt=0)
+    cpus: float = Field(default=4, gt=0)
+    pids_limit: int = Field(default=2048, gt=0)
+    min_free_disk_bytes: int = Field(default=20 * 1024**3, ge=0)
+    max_containers: int = Field(default=2, ge=1)
+    # UNIX socket path は 108 byte 上限。Run id 36 文字 + ".sock" を足しても 100 byte 以内に収める。
+    egress_socket_root: str = Field(default="/run/ahs", min_length=1)
+
+    @field_validator("agent_root", "home_root", "egress_socket_root")
+    @classmethod
+    def absolute_path(cls, value: str) -> str:
+        if not value.startswith("/"):
+            raise ValueError("agent container paths must be absolute")
+        return value
+
+    @field_validator("egress_socket_root")
+    @classmethod
+    def socket_root_is_short(cls, value: str) -> str:
+        if len(value.encode()) > 48:
+            raise ValueError("egress_socket_root leaves no room for a UNIX socket path under 100 bytes")
+        return value
+
+
 class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
@@ -869,6 +897,8 @@ class NativeExecutionConfig(ContractModel):
     output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
     workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
     container_cleanup: ContainerCleanupLimits = Field(default_factory=ContainerCleanupLimits)
+    # 未接続。設定を読めるだけで、実行経路はまだ container を使わない。
+    agent_container: AgentContainerConfig | None = None
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
     )
