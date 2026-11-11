@@ -159,3 +159,34 @@ def test_build_exec_argv_is_pure_and_deduplicates_secret_names():
     argv = launcher.build_exec_argv(env, [])
     assert argv.count("GH_TOKEN") == 1
     assert "ANTHROPIC_API_KEY" not in argv
+
+
+def test_relay_socket_wraps_the_cli_in_the_container_relay():
+    env = _base_env(AHS_AGENT_RELAY_SOCKET="/run/egress/egress.sock", AHS_AGENT_WORKDIR="/workspace")
+    argv = launcher.build_exec_argv(env, ["-p", "--output-format", "stream-json"])
+    assert argv == [
+        "/usr/bin/docker", "exec", "-i",
+        "--workdir", "/workspace",
+        "-e", "AHS_MODE=fast",
+        "-e", "LANG=C.UTF-8",
+        "-e", "ANTHROPIC_API_KEY",
+        "-e", "GH_TOKEN",
+        "ahs-agent-job-1",
+        "python3", "/opt/agent/egress_relay.py", "/run/egress/egress.sock", "--",
+        "/opt/agent/bin/claude", "-p", "--output-format", "stream-json",
+    ]
+    joined = "\0".join(argv)
+    assert SECRET_VALUE not in joined and GITHUB_VALUE not in joined
+
+
+def test_relay_is_not_used_without_a_socket():
+    argv = launcher.build_exec_argv(_base_env(), [])
+    assert "python3" not in argv and "--workdir" not in argv
+    assert argv[-1] == "/opt/agent/bin/claude"
+
+
+@pytest.mark.parametrize("name", ["AHS_AGENT_RELAY_SOCKET", "AHS_AGENT_WORKDIR"])
+@pytest.mark.parametrize("value", ["relative/path", "/run/egress\nx", "/run/egress\x00x"])
+def test_relay_and_workdir_must_be_absolute_container_paths(name, value):
+    with pytest.raises(launcher.LauncherConfigError):
+        launcher.build_exec_argv(_base_env(**{name: value}), [])

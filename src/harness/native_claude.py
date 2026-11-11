@@ -39,6 +39,7 @@ from claude_agent_sdk import (
 )
 
 from .execution_jobs import WorkerResult
+from .codex_coding_policy import validate_mode
 from .native_sessions import ScopedSessionStore, private_directory
 from .execution_images import (
     MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, NativeImageInput, image_signature_valid,
@@ -194,13 +195,16 @@ class _Invocation:
 class NativeClaudeWorker:
     """リポジトリの provider launcher 経由で Native SDK session を実行する。"""
 
-    def __init__(self, launcher_path: Path | None = None, *, session_store=None) -> None:
+    def __init__(self, launcher_path: Path | None = None, *, session_store=None,
+                 container_runtime: tuple | None = None) -> None:
         repository_launcher = Path(__file__).resolve().parents[2] / "scripts" / "native-claude"
         installed_launcher = Path(sys.executable).parent / "harness-native-claude"
         self.launcher_path = launcher_path or (
             repository_launcher if repository_launcher.is_file() else installed_launcher
         )
         self.session_store = session_store
+        # (AgentContainer, AgentContainerConfig | None, image_id)。coding の唯一の実行経路。
+        self.container_runtime = container_runtime
 
     def resume_support(self) -> ResumeSupport:
         """Task所有の公式Storeを明示接続した構成だけnativeを広告する。"""
@@ -224,6 +228,16 @@ class NativeClaudeWorker:
         on_process_started: Callable[[int], Awaitable[None]],
     ) -> NativeAgentResult:
         """SDK 接続、process 停止、結果分類を同じ owner task で管理する。"""
+        if _is_host_coding(job):
+            # coding は per-Run container の中で CLI を動かす。非 coding の経路には入らない。
+            from .container_claude import execute_container_claude
+            runtime = self.container_runtime
+            return await execute_container_claude(
+                self, job, cancel, on_process_started=on_process_started,
+                container=runtime[0] if runtime is not None else None,
+                settings=runtime[1] if runtime is not None else None,
+                image_id=runtime[2] if runtime is not None else None,
+            )
         try:
             _validate_job(job)
             if (job.resume_mode == "native" or job.provider_session_ref is not None) and self.session_store is None:
@@ -935,6 +949,14 @@ def _expired(invocation: _Invocation) -> bool:
     remaining = getattr(invocation, "work_remaining", None)
     return (remaining() <= 0 if remaining is not None
             else asyncio.get_running_loop().time() >= invocation.deadline)
+
+
+def _is_host_coding(job: NativeAgentJob) -> bool:
+    """admission が coding と判定した job だけを container 経路へ回す。未知 mode は従来の検証で拒否する。"""
+    try:
+        return validate_mode(job.codex_execution_mode)
+    except ValueError:
+        return False
 
 
 def _capture_process(client: Any) -> Any:

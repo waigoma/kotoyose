@@ -126,14 +126,15 @@ class CodexProviderExecutor:
         return {**_PROVIDER_DESCRIPTOR, "applications": [], "isolation_modes": ["sandbox"], "workspace_bindings": []}
 
 
-def admit_provider_executor(requirements):
+def admit_provider_executor(requirements, *, require_host_scope: bool = True):
+    """require_host_scope=False は per-Run container で動く coding 用。systemd / bubblewrap を要求しない。"""
     from .execution_resources import ExecutionError
     import sys
     if (requirements.os not in {None, "linux"} or requirements.applications
             or requirements.gpu != "none" or requirements.workspace_locality not in {"any", "local"}
             or requirements.native == "required"):
         raise ExecutionError("unsupported_capability", "Host coding provider cannot satisfy Worker requirements", 501)
-    if sys.platform != "linux" or not NativeLocalWorker()._available():
+    if sys.platform != "linux" or (require_host_scope and not NativeLocalWorker()._available()):
         raise ExecutionError("unsupported_capability", "Host coding requires Linux systemd and bubblewrap", 501)
     return CodexProviderExecutor()
 
