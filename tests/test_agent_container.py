@@ -84,6 +84,7 @@ class FakeDocker:
         self.exec_kwargs: dict | None = None
         self.exec_argv: tuple[str, ...] | None = None
         self.ps_stdout: bytes | None = None
+        self.image_env_stdout: bytes = b"[]"
 
     def add(self, name: str, job_id: str | None, *, labels: dict | None = None, running: bool = False) -> str:
         container_id = (uuid.uuid4().hex * 2)[:64]
@@ -103,6 +104,8 @@ class FakeDocker:
     async def __call__(self, program: str, *args: str, **kwargs) -> _FakeProcess:
         self.calls.append((args, kwargs))
         command = args[0]
+        if command == "image":
+            return _FakeProcess(stdout=self.image_env_stdout)
         if command == "run":
             name = args[args.index("--name") + 1]
             labels = {}
@@ -519,6 +522,151 @@ async def test_real_container_lifecycle(tmp_path):
         rc, out, err = await container.run(job, ["bash", "-lc", "pnpm -v && git --version"], timeout=60)
         assert rc == 0, err
         assert b"git version" in out
+    finally:
+        confirmation = await container.remove(job, 1)
+    assert confirmation == "confirmed"
+    assert await container.exists(job) is False
+
+
+async def test_extra_mounts_are_bound_in_their_reviewed_modes(docker, dirs, tmp_path):
+    codex = tmp_path / "codex"
+    codex.write_text("binary\n")
+    relay = tmp_path / "relay.py"
+    relay.write_text("relay\n")
+    session = tmp_path / "session"
+    session.mkdir()
+    protected = dirs["workspace"] / ".codex"
+    protected.mkdir()
+    spec = _spec(
+        dirs,
+        ro_files={"/opt/agent/bin/codex": codex, "/opt/agent/egress_relay.py": relay},
+        rw_dirs={"/home/agent/.codex/sessions": session},
+        ro_dirs={"/workspace/.codex": protected},
+    )
+    await AgentContainer(instance=INSTANCE).create(spec)
+    mounts = _mounts(_create_argv(docker))
+    assert f"type=bind,src={codex.resolve()},dst=/opt/agent/bin/codex,readonly" in mounts
+    assert f"type=bind,src={relay.resolve()},dst=/opt/agent/egress_relay.py,readonly" in mounts
+    assert f"type=bind,src={session.resolve()},dst=/home/agent/.codex/sessions" in mounts
+    assert f"type=bind,src={protected.resolve()},dst=/workspace/.codex,readonly" in mounts
+
+
+@pytest.mark.parametrize("bad", [
+    {"ro_files": {"/usr/bin/codex": "file"}},
+    {"ro_files": {"/opt/agent/../etc/passwd": "file"}},
+    {"ro_files": {"/opt/agent/bin/codex,readonly": "file"}},
+    {"ro_files": {"/opt/agent/": "file"}},
+    {"rw_dirs": {"/workspace/out": "dir"}},
+    {"rw_dirs": {"/home/agent": "dir"}},
+    {"ro_dirs": {"/workspace/a/b": "dir"}},
+    {"ro_dirs": {"/workspace": "dir"}},
+    {"ro_dirs": {"/home/agent/x": "dir"}},
+])
+async def test_extra_mount_targets_outside_their_area_are_rejected(docker, dirs, tmp_path, bad):
+    source = tmp_path / "source"
+    source.mkdir(exist_ok=True)
+    (tmp_path / "file").write_text("x")
+    translated = {}
+    for key, mapping in bad.items():
+        translated[key] = {target: (tmp_path / "file" if value == "file" else source)
+                           for target, value in mapping.items()}
+    with pytest.raises(ValueError):
+        await AgentContainer(instance=INSTANCE).create(_spec(dirs, **translated))
+    assert docker.calls == []
+
+
+async def test_extra_mount_source_must_be_a_regular_file_or_directory(docker, dirs, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(dirs["agent"] / "missing-target")
+    with pytest.raises(ValueError):
+        await AgentContainer(instance=INSTANCE).create(_spec(dirs, ro_files={"/opt/agent/bin/codex": link}))
+    with pytest.raises(ValueError):
+        await AgentContainer(instance=INSTANCE).create(_spec(dirs, ro_files={"/opt/agent/bin/codex": dirs["agent"]}))
+    assert docker.calls == []
+
+
+async def test_exec_passes_stream_limit_only_when_requested(docker):
+    container = AgentContainer(instance=INSTANCE)
+    seen = []
+    original = ac.asyncio.create_subprocess_exec
+
+    async def capture(*args, **kwargs):
+        seen.append(kwargs)
+        return await original(*args, **kwargs)
+
+    ac.asyncio.create_subprocess_exec = capture
+    try:
+        await container.exec("job-1", ["true"], limit=2 * 1024 * 1024)
+        await container.exec("job-1", ["true"])
+    finally:
+        ac.asyncio.create_subprocess_exec = original
+    assert seen[0]["limit"] == 2 * 1024 * 1024
+    assert "limit" not in seen[1]
+
+
+async def test_image_env_parses_env_and_rejects_tags_and_bad_output(docker):
+    container = AgentContainer(instance=INSTANCE)
+    docker.image_env_stdout = json.dumps(["PATH=/usr/bin:/bin", "LANG=C.UTF-8", "EMPTY="]).encode()
+    assert await container.image_env(IMAGE_ID) == {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "EMPTY": ""}
+    assert docker.calls[-1][0] == ("image", "inspect", "--format", "{{json .Config.Env}}", IMAGE_ID)
+    with pytest.raises(ValueError):
+        await container.image_env("ubuntu:latest")
+    for stdout in (b"not json", b'["NOEQUALS"]', b'[1]', b'{"a":1}'):
+        docker.image_env_stdout = stdout
+        with pytest.raises(ac.AgentContainerError):
+            await container.image_env(IMAGE_ID)
+    docker.image_env_stdout = b"null"
+    assert await container.image_env(IMAGE_ID) == {}
+
+
+@pytest.mark.skipif(os.environ.get("AHS_DOCKER_IT") != "1", reason="set AHS_DOCKER_IT=1 to run against a real Docker daemon")
+async def test_real_codex_binary_runs_read_only_inside_container(tmp_path):
+    import shutil
+    from harness import egress_relay
+
+    image = os.environ.get("AHS_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
+    binary_name = os.environ.get("AHS_DOCKER_IT_CODEX") or shutil.which("codex")
+    if not binary_name or not Path(binary_name).resolve().is_file():
+        pytest.skip("AHS_DOCKER_IT_CODEX must name a codex binary")
+    binary = Path(binary_name).resolve()
+    for name in ("workspace", "home"):
+        (tmp_path / name).mkdir()
+    job = f"it-{uuid.uuid4().hex[:12]}"
+    container = AgentContainer(instance=INSTANCE)
+    spec = AgentContainerSpec(
+        job_id=job,
+        image_id=image,
+        workspace=tmp_path / "workspace",
+        home=tmp_path / "home",
+        agent_root=None,
+        egress_dir=None,
+        wall_seconds=120,
+        memory_bytes=256 * 1024 * 1024,
+        cpus=0.5,
+        pids_limit=64,
+        ro_files={"/opt/agent/bin/codex": binary, "/opt/agent/egress_relay.py": Path(egress_relay.__file__)},
+    )
+    try:
+        await container.create(spec)
+        rc, out, err = await container.run(job, ["/opt/agent/bin/codex", "--version"], timeout=60)
+        assert rc == 0, err
+        assert b"codex" in out.lower()
+        # container coding と同じく app-server を stdio で起動し、initialize の応答が返ることを確かめる。
+        process = await container.exec(
+            job, ["/opt/agent/bin/codex", "app-server", "--listen", "stdio://"],
+            env={"CODEX_HOME": "/home/agent/.codex"}, limit=1 << 20)
+        try:
+            request = {"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "ahs-it", "title": "ahs-it", "version": "0"}}}
+            process.stdin.write((json.dumps(request) + "\n").encode())
+            await process.stdin.drain()
+            line = await asyncio.wait_for(process.stdout.readline(), 60)
+            reply = json.loads(line)
+            assert reply.get("id") == 1 and "result" in reply, reply
+        finally:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
     finally:
         confirmation = await container.remove(job, 1)
     assert confirmation == "confirmed"

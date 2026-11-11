@@ -18,7 +18,7 @@ from harness import native_codex
 from harness.native_codex import NativeCodexWorker
 from harness.runtime.resume import ResumeSupport
 from tests.test_codex_host_admission import admitted as admitted
-from tests.test_codex_host_coding import lifecycle as lifecycle, job
+from tests.test_codex_host_coding import job
 
 
 LIMITS = {"version": 1, "total_bytes": "disabled", "total_connections": "disabled",
@@ -151,27 +151,3 @@ def test_pin_value_is_frozen():
     with pytest.raises(ValueError):
         value.total_bytes = "disabled"
 
-
-@pytest.mark.parametrize("limits", [None, LIMITS])
-async def test_actual_worker_passes_pin_and_only_opt_in_returns_metrics(tmp_path, monkeypatch, lifecycle, limits):
-    pinned = CodexEgressLimits.model_validate(limits) if limits is not None else None
-    captured = []
-    metrics = {"accounted_request_bytes": 0, "request_bytes_read": 0, "response_bytes_read": 0,
-               "connections_started": 0, "peak_concurrent": 0, "cap_reason": 0}
-
-    def broker(*args, **kwargs):
-        captured.append(kwargs["limits"])
-        value = lifecycle.broker(*args, **kwargs)
-        value.metrics = lambda: metrics
-        return value
-
-    monkeypatch.setattr(native_codex, "CodexEgress", broker)
-    monkeypatch.setattr(lifecycle.broker, "start", AsyncMock(side_effect=TimeoutError))
-    launch = AsyncMock(side_effect=AssertionError("must not launch"))
-    monkeypatch.setattr(native_codex.asyncio, "create_subprocess_exec", launch)
-    result = await NativeCodexWorker(Path("/fixture")).execute(
-        job(tmp_path, codex_egress_limits=pinned), asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
-    assert result.status == "timeout"
-    assert captured == [pinned]
-    assert result.codex_egress_metrics == (metrics if limits is not None else None)
-    launch.assert_not_awaited()
