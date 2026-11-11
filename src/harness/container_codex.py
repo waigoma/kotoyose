@@ -44,12 +44,19 @@ _WALL_MARGIN_SECONDS = 60
 _RELAY_PATH = Path(__file__).with_name("egress_relay.py")
 
 
-def _container_job_id(job: NativeAgentJob) -> str:
-    """attempt と世代から container 名に使える job ID を作る。既定の形に合わなければ hash を使う。"""
-    candidate = f"{job.attempt_id}-g{job.generation}"
+def container_job_id_for(attempt_id: str, generation: int) -> str:
+    """attempt と世代から container 名に使える job ID を作る。既定の形に合わなければ hash を使う。
+
+    復旧の掃除が「生きている attempt の container」を判定できるよう、job ID の計算はここ一箇所に置く。
+    """
+    candidate = f"{attempt_id}-g{generation}"
     if JOB_ID_RE.fullmatch(candidate) is not None:
         return candidate
     return "job-" + hashlib.sha256(candidate.encode()).hexdigest()[:40]
+
+
+def _container_job_id(job: NativeAgentJob) -> str:
+    return container_job_id_for(job.attempt_id, job.generation)
 
 
 def _validate_job(worker, job: NativeAgentJob, settings) -> list[dict]:
