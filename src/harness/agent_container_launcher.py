@@ -10,6 +10,10 @@ provider SDK の ``cli_path`` から ``python -m harness.agent_container_launche
 - AHS_AGENT_SECRET_ENV: 転送する環境変数名のカンマ区切り (任意、値は launcher の環境から取る)
 - AHS_AGENT_ENV: 非 secret の環境変数を表す JSON object (任意)
 - AHS_DOCKER_BINARY: docker 実行ファイル (任意、既定 docker)
+- AHS_AGENT_WORKDIR: container 内の作業ディレクトリ (任意、絶対 path)。SDK の cwd は host の path なので使えない
+- AHS_AGENT_RELAY_SOCKET: container 内の broker socket の絶対 path (任意)。指定時は
+  ``python3 /opt/agent/egress_relay.py <socket> -- <binary> <args>`` を container 内で起動し、
+  CLI の HTTP を 127.0.0.1:18080 から broker へ渡す
 """
 
 from __future__ import annotations
@@ -36,6 +40,8 @@ EXIT_BAD_CONFIG = 78
 EXIT_NOT_FOUND = 127
 EXIT_NOT_EXECUTABLE = 126
 _DEFAULT_DOCKER = "docker"
+# container 内の relay の固定 path。harness.container_claude の ro_files の target と一致させる。
+RELAY_PROGRAM = "/opt/agent/egress_relay.py"
 
 
 def is_secret_env_name(name: str) -> bool:
@@ -64,15 +70,31 @@ def build_exec_argv(environ: Mapping[str, str], agent_args: Sequence[str]) -> li
     plain_env = _parse_plain_env(environ.get("AHS_AGENT_ENV", ""))
     if set(secret_names) & set(plain_env):
         raise LauncherConfigError("a name cannot be both plain env and secret env")
+    workdir = _parse_absolute_path(environ.get("AHS_AGENT_WORKDIR", ""), "AHS_AGENT_WORKDIR")
+    relay_socket = _parse_absolute_path(environ.get("AHS_AGENT_RELAY_SOCKET", ""), "AHS_AGENT_RELAY_SOCKET")
 
     argv = [docker, "exec", "-i"]
+    if workdir is not None:
+        argv.extend(("--workdir", workdir))
     for key in sorted(plain_env):
         argv.extend(("-e", f"{key}={plain_env[key]}"))
     for name in secret_names:
         # docker exec は -e NAME を client 側の環境変数から読む。値は argv に出ない。
         argv.extend(("-e", name))
-    argv.extend((container, binary, *agent_args))
+    argv.append(container)
+    if relay_socket is not None:
+        argv.extend(("python3", RELAY_PROGRAM, relay_socket, "--"))
+    argv.extend((binary, *agent_args))
     return argv
+
+
+def _parse_absolute_path(value: str, name: str) -> str | None:
+    """空なら未指定。指定時は container 内の絶対 path だけを受け付ける。"""
+    if not value:
+        return None
+    if not value.startswith("/") or any(c in value for c in ("\x00", "\n", "\r")):
+        raise LauncherConfigError(f"{name} must be an absolute path inside the container")
+    return value
 
 
 def _parse_secret_names(environ: Mapping[str, str], raw: str) -> list[str]:

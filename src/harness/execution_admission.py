@@ -17,6 +17,7 @@ from .execution_artifacts import ArtifactCaptureSpec, MAX_ARTIFACT_BYTES, MAX_TO
 from .local_artifact_store import LocalArtifactStore
 from .artifact_blob_store import ArtifactStorageError
 from .native_sessions import retention_binding
+from .codex_coding_policy import HOST_MODE, HOST_TOOL_REF
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
@@ -60,6 +61,12 @@ def workspace_path(policy: CallerPolicy, value: str) -> Path:
     if not any(path != root and path.is_relative_to(root) for root in roots):
         raise ExecutionError("permission_denied", "Workspace is outside caller roots", 403)
     return path
+
+
+def _claude_coding(request, profile) -> bool:
+    """Claude coding は builtin:host-coding@1 を明示した Agent だけが per-Run container へ入る。"""
+    return (isinstance(request, AgentExecution) and profile is not None and profile.backend == "native"
+            and profile.provider == "claude" and HOST_TOOL_REF in request.tool_refs)
 
 
 class ExecutionAdmission:
@@ -116,11 +123,13 @@ class ExecutionAdmission:
         if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
             raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
         grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
-        host_coding = (profile is not None and profile.backend == "native" and profile.provider == "codex"
-                       and profile.codex_execution_mode == "host_native_coding_v1")
+        host_coding = ((profile is not None and profile.backend == "native" and profile.provider == "codex"
+                        and profile.codex_execution_mode == "host_native_coding_v1")
+                       or _claude_coding(request, profile))
         if host_coding:
             from .codex_provider_scope import admit_provider_executor
-            worker = admit_provider_executor(request.requirements.worker_requirements)
+            worker = admit_provider_executor(request.requirements.worker_requirements,
+                                             require_host_scope=not _claude_coding(request, profile))
         else:
             worker = self._select_worker(
                 request.requirements.worker_requirements, grant.isolation,
@@ -405,8 +414,13 @@ class ExecutionAdmission:
             validate_legacy_request(request)
         elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
-        host_coding = (profile.backend == "native" and profile.provider == "codex"
-                       and profile.codex_execution_mode == "host_native_coding_v1")
+        claude_coding = _claude_coding(request, profile)
+        if claude_coding and (request.requirements.isolation != "sandbox" or set(request.tool_refs) != {HOST_TOOL_REF}
+                              or request.mcp_refs or request.approval_bindings
+                              or getattr(self.settings, "agent_container", None) is None):
+            raise ExecutionError("unsupported_capability", "Claude coding requires the admitted container workspace tool", 501)
+        host_coding = claude_coding or (profile.backend == "native" and profile.provider == "codex"
+                                        and profile.codex_execution_mode == "host_native_coding_v1")
         if profile.backend == "native" and profile.provider == "codex":
             allowed_tools = {"builtin:host-coding@1"} if host_coding else {"builtin:sandbox-exec@1"}
             if (request.requirements.isolation != "sandbox" or request.mcp_refs or request.approval_bindings
@@ -618,6 +632,9 @@ class ExecutionAdmission:
                 runtime.update(codex_profile_authentication(profile))
             except ValueError as exc:
                 raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from exc
+        if claude_coding:
+            # 名前は Codex 由来のまま残す。この値だけが NativeAgentJob に container 経路を選ばせる。
+            runtime["codex_execution_mode"] = HOST_MODE
         if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
             runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":
