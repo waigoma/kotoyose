@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from ..execution_http import authorize_execution, execution_service
 from ..execution_resources import ExecutionError
-from ..hub_execution_contract import HubExecutionError
+from ..hub_execution_contract import EVENT_CURSOR_START, HubExecutionError
 from ..hub_execution_digest import read_hub_json
 
 
@@ -43,6 +43,12 @@ router = APIRouter(route_class=HubExecutionRoute, dependencies=[Depends(authoriz
 @router.get('/v1/executions/by-key/{key}')
 async def hub_read(key: str, request: Request, after_receipt: int = Query(default=0, ge=0, le=2**53 - 1)):
     return await execution_service(request).hub.read(request.state.execution_principal, key, after_receipt)
+
+
+@router.get('/v1/executions/by-key/{key}/events')
+async def hub_events(key: str, request: Request, after: str = Query(default=EVENT_CURSOR_START, max_length=32),
+                     limit: int = Query(default=100, ge=1, le=500)):
+    return await execution_service(request).hub.events(request.state.execution_principal, key, after, limit)
 
 
 @router.put('/v1/executions/by-key/{key}/authorization')

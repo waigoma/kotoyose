@@ -132,7 +132,7 @@ async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_hub, monkeyp
     stale = {**raw['execution']['initial_authorization'], 'revision': 2}
     assert (await hub.client.put(_path(raw) + '/authorization', json=stale)).status_code == 409
     allow = hub.allow(resume, revision=2, activation_nonce=resume['activation']['nonce'],
-        issued_at=hub_utc(clock()), not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=50)))
+        issued_at=hub_utc(clock()), not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=30)))
     assert (await hub.client.put(_path(raw) + '/authorization', json=allow)).status_code == 200
     again = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider' and s['activation']['ordinal'] == 2)
     assert parse_hub_utc(again['next_probe_at']) == clock() + timedelta(seconds=120)
@@ -145,7 +145,7 @@ async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_hub, monkeyp
         resume = await _snapshot(hub, raw, lambda s: s['state'] == 'resuming')
         allow = hub.allow(resume, revision=ordinal, activation_nonce=resume['activation']['nonce'],
             settled_receipt_cursor=resume['final_receipt_cursor'], issued_at=hub_utc(clock()),
-            not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=50)))
+            not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=30)))
         assert (await hub.client.put(_path(raw) + '/authorization', json=allow)).status_code == 200
         again = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider' and s['activation']['ordinal'] == ordinal)
         assert parse_hub_utc(again['next_probe_at']) == clock() + timedelta(seconds=seconds)

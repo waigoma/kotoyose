@@ -76,7 +76,7 @@ async def test_create_validates_before_storing(hub):
         assert response.status_code == status and response.json()['error']['code'] == code, response.text
     assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_executions') == 0
     now = datetime.now(timezone.utc) - timedelta(minutes=2)
-    raw['execution']['initial_authorization'].update(issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=50)))
+    raw['execution']['initial_authorization'].update(issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=30)))
     response = await hub.client.post('/v1/executions', json=raw)
     assert response.status_code == 202, response.text
     snapshot = (await hub.client.get('/v1/executions/by-key/' + raw['execution']['idempotency_key'])).json()

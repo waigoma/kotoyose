@@ -205,10 +205,10 @@ async def test_fresh_allow_unblocks_expired_initial(hub):
     raw = hub.create_body(await hub.register_work())
     old = datetime.now(timezone.utc) - timedelta(minutes=2)
     allow = raw['execution']['initial_authorization']
-    allow.update(issued_at=hub_utc(old), not_before=hub_utc(old), expires_at=hub_utc(old + timedelta(seconds=50)))
+    allow.update(issued_at=hub_utc(old), not_before=hub_utc(old), expires_at=hub_utc(old + timedelta(seconds=30)))
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     now = datetime.now(timezone.utc)
-    renewed = {**allow, 'revision': 2, 'issued_at': hub_utc(now), 'not_before': hub_utc(now), 'expires_at': hub_utc(now + timedelta(seconds=50))}
+    renewed = {**allow, 'revision': 2, 'issued_at': hub_utc(now), 'not_before': hub_utc(now), 'expires_at': hub_utc(now + timedelta(seconds=30))}
     response = await hub.client.put(f"/v1/executions/by-key/{raw['execution']['idempotency_key']}/authorization", json=renewed)
     assert response.status_code == 200 and not response.json()['activation']['authority_required']
 
@@ -222,16 +222,16 @@ async def test_lease_and_charge_bounds(hub):
     allow = body['initial_authorization']
     path = f"/v1/executions/by-key/{body['idempotency_key']}/authorization"
     issued = parse_hub_utc(allow['issued_at'])
-    for change, code in [({'expires_at': hub_utc(issued + timedelta(seconds=60, milliseconds=1))}, 422),
+    for change, code in [({'expires_at': hub_utc(issued + timedelta(seconds=31, milliseconds=1))}, 422),
                          ({'charge': None}, 422),
                          ({'charge': {**allow['charge'], 'allocation_units': '2'}}, 422),
                          ({'charge': {**allow['charge'], 'charge_ref': 'other'}}, 409)]:
         response = await hub.client.put(path, json={**allow, 'revision': 2, **change})
         assert response.status_code == code, response.text
-    response = await hub.client.put(path, json={**allow, 'revision': 2, 'expires_at': hub_utc(issued + timedelta(seconds=60))})
+    response = await hub.client.put(path, json={**allow, 'revision': 2, 'expires_at': hub_utc(issued + timedelta(seconds=31))})
     assert response.status_code == 200, response.text
 
-    ceiling = issued + timedelta(seconds=40)
+    ceiling = issued + timedelta(seconds=20)
     bounded = hub.create_body(await hub.register_work(), authority_ceilings=[
         {'kind': 'human_repair', 'evidence_ref': 'evidence', 'expires_at': hub_utc(ceiling)}])
     auth = bounded['execution']['initial_authorization']

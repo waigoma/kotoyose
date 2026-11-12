@@ -194,6 +194,26 @@ async def test_stop_point_is_time_limit(running_hub, limit):
 
 
 @pytest.mark.asyncio
+async def test_full_length_run_under_wall_cap_ends_as_time_limit(running_hub):
+    """issued_at がコンテナ起動より前でも、3 * run_hard + grace の許可なら満了まで走り time_limit で終わる。"""
+    from harness.hub_execution_digest import hub_work_digest
+    hub = running_hub
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    raw['execution']['time'] = {'run_hard_ms': 1000, 'grace_ms': 1000}
+    digest = hub_work_digest(raw)
+    raw['execution']['work_digest'] = digest
+    issued = datetime.now(timezone.utc) - timedelta(seconds=2)
+    raw['execution']['initial_authorization'].update(
+        work_digest=digest, issued_at=hub_utc(issued), not_before=hub_utc(issued),
+        expires_at=hub_utc(issued + timedelta(milliseconds=3 * 1000 + 1000)), allowed_active_ms=1000, stop_limit='run_seconds')
+    response = await hub.client.post('/v1/executions', json=raw)
+    assert response.status_code == 202, response.text
+    final = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda s: s['state'] == 'terminal', timeout=5)
+    assert final['terminal'] == {'kind': 'time_limit', 'limit': 'run_seconds'}
+    assert final['activation']['reason'] == 'initial' and final['activation']['ordinal'] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('script,limit', [('turns', 'turns'), ('output', 'output_bytes'), ('unknown', None), ('success', 'success')])
 async def test_caps_and_launch_evidence(running_hub, script, limit):
     hub = running_hub

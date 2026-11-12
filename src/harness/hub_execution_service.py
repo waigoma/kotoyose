@@ -7,7 +7,8 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
-from .hub_execution_contract import HubExecutionAck, HubExecutionAction, HubExecutionCancel, HubExecutionCreate, HubExecutionError, Key, validate_create
+from .hub_execution_contract import HubExecutionAck, HubExecutionAction, HubExecutionCancel, HubExecutionCreate, HubExecutionError, HubExecutionEvents, Key, validate_create
+from .hub_execution_contract import parse_event_cursor
 from .hub_execution_digest import hub_digest, hub_request_digest
 from .hub_execution_digest import parse_hub_utc
 from .hub_execution_store import HubExecutionStore
@@ -187,6 +188,11 @@ class HubExecutionService:
     async def read(self, principal, key, after_receipt) -> dict:
         await self.runner.observe(principal, key)
         return await self.store.snapshot(principal, key, after_receipt, self.clock())
+
+    async def events(self, principal, key, after: str, limit: int) -> dict:
+        cursor = parse_event_cursor(after)
+        page = await self.store.events(principal, key, cursor, limit)
+        return HubExecutionEvents.model_validate(page).model_dump(mode='json')
 
     async def authorize(self, principal, key, raw) -> dict:
         accepted = []

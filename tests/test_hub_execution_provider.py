@@ -66,7 +66,7 @@ async def test_unknown_reset_backoff_is_durable(provider_hub):
         resumed = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()
         now = hub.clock()
         allow = hub.allow(resumed, revision=step + 1, activation_nonce=resumed['activation']['nonce'],
-            issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=50)))
+            issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=30)))
         response = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
         assert response.status_code == 200, response.text
         snap = await wait_snapshot(hub, key, lambda value: value['state'] == 'waiting_provider')
@@ -125,7 +125,7 @@ async def test_provider_resume_continues_same_session(provider_hub):
     hub.runtime.script = 'success'
     now = hub.clock()
     allow = hub.allow(snap, revision=2, activation_nonce=snap['activation']['nonce'],
-        issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=50)))
+        issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=30)))
     result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
     assert result.status_code == 200, result.text
     final = await wait_snapshot(hub, key, lambda value: value['state'] == 'terminal')
@@ -193,7 +193,7 @@ async def test_session_lost_before_start_closes_new_unit(provider_hub, monkeypat
     monkeypatch.setattr(hub.runtime, 'can_resume_session', disappear)
     now = hub.clock()
     allow = hub.allow(snap, revision=2, activation_nonce=snap['activation']['nonce'],
-        issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=50)))
+        issued_at=hub_utc(now), not_before=hub_utc(now), expires_at=hub_utc(now + timedelta(seconds=30)))
     assert (await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)).status_code == 200
     final = await wait_snapshot(hub, key, lambda value: value['state'] == 'terminal')
     assert final['terminal']['kind'] == 'resume_unavailable'

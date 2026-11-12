@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
-from .hub_execution_contract import HUB_SCHEMA_VERSION, RECEIPT_PAGE_LIMIT, HubExecutionError, HubExecutionReceipt, HubExecutionSnapshot
+from .hub_execution_contract import HUB_SCHEMA_VERSION, RECEIPT_PAGE_LIMIT, HubExecutionError, HubExecutionReceipt, HubExecutionSnapshot, event_cursor
 from .hub_execution_digest import hub_digest, hub_utc, parse_hub_utc
 from .hub_execution_units import ActivationFacts, close_unit_outcome, receipt_body
 
@@ -170,6 +170,24 @@ class HubExecutionStore:
             await conn.execute("UPDATE harness.hub_execution_charge_units SET state='closed',receipt_cursor=$3 WHERE execution_id=$1 AND unit_ordinal=$2", execution_id, unit['unit_ordinal'], receipt['cursor'])
             receipts.append(receipt)
         return receipts
+
+    async def events(self, principal, key, after: tuple[int, int], limit: int) -> dict:
+        """所有の確認を取った execution の activation 順の event を、cursor より後から返す。"""
+        async with self.pool.acquire() as conn:
+            raw = await conn.fetchrow('SELECT id,state FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2', principal, key)
+            if raw is None:
+                raise HubExecutionError('not_found', 'Execution not found', 404)
+            rows = await conn.fetch('''SELECT a.ordinal,a.attempt_id,e.sequence,e.type,e.payload,e.created_at
+                FROM harness.hub_execution_activations a JOIN harness.execution_events e ON e.attempt_id=a.attempt_id
+                WHERE a.execution_id=$1 AND (a.ordinal>$2 OR (a.ordinal=$2 AND e.sequence>$3))
+                ORDER BY a.ordinal,e.sequence LIMIT $4''', raw['id'], after[0], after[1], limit + 1)
+        page, more = rows[:limit], len(rows) > limit
+        events = [{'cursor': event_cursor(item['ordinal'], item['sequence']), 'activation_ordinal': item['ordinal'],
+                   'attempt_id': item['attempt_id'], 'sequence': item['sequence'], 'type': item['type'],
+                   'payload': _json(item['payload']), 'created_at': hub_utc(item['created_at'])} for item in page]
+        next_cursor = events[-1]['cursor'] if events else event_cursor(*after)
+        return {'schema_version': HUB_SCHEMA_VERSION, 'idempotency_key': key, 'events': events,
+                'next_cursor': next_cursor, 'complete': raw['state'] == 'terminal' and not more}
 
     async def snapshot(self, principal, key, after_receipt, now) -> dict:
         if not isinstance(after_receipt, int) or isinstance(after_receipt, bool) or not 0 <= after_receipt <= 2**53 - 1:

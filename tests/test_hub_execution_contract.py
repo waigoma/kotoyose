@@ -95,7 +95,7 @@ def test_authorization_bounds_and_shape():
     validate_allow_bounds(create, allow)
     issued = parse_hub_utc(allow.issued_at)
     for change in (
-        {'expires_at': hub_utc(issued + timedelta(milliseconds=60001))},
+        {'expires_at': hub_utc(issued + timedelta(milliseconds=3 * 120_000 + 1000 + 1))},
         {'not_before': allow.expires_at},
         {'allowed_active_ms': create.execution.time.run_hard_ms + 1},
         {'authority_ceiling_at': hub_utc(issued + timedelta(seconds=60))},
@@ -118,6 +118,59 @@ def test_authorization_bounds_and_shape():
             read_hub_json(invalid)
 
 
+# 固定 vector (scratchpad の stage4-decisions.md の表と 1 文字も違えない)。Hub の H4 も同じ表を使う。
+LEASE_ISSUED = '2026-11-12T00:00:00.000Z'
+LEASE_VECTORS = [
+    # (run_hard_ms, grace_ms, authority_ceiling_at | None, expires_at)
+    (3_600_000, 10_000, None, '2026-11-12T03:00:10.000Z'),
+    (60_000, 10_000, None, '2026-11-12T00:03:10.000Z'),
+    (3_600_000, 10_000, '2026-11-12T01:23:20.000Z', '2026-11-12T01:23:10.000Z'),
+    (3_600_000, 10_000, '2026-11-12T05:33:20.000Z', '2026-11-12T03:00:10.000Z'),
+    (1_000, 1, None, '2026-11-12T00:00:03.001Z'),
+    (600_000, 30_000, '2026-11-12T00:30:30.000Z', '2026-11-12T00:30:00.000Z'),
+]
+
+
+def _lease_expiry(run_hard_ms, grace_ms, ceiling):
+    """表の式そのもの: min(issued + 3 * run_hard + grace, ceiling - grace)。"""
+    from datetime import timedelta
+    from harness.hub_execution_digest import parse_hub_utc
+    issued = parse_hub_utc(LEASE_ISSUED)
+    cap = issued + timedelta(milliseconds=3 * run_hard_ms + grace_ms)
+    if ceiling is None:
+        return cap
+    return min(cap, parse_hub_utc(ceiling) - timedelta(milliseconds=grace_ms))
+
+
+@pytest.mark.parametrize(('run_hard_ms', 'grace_ms', 'ceiling', 'expires'), LEASE_VECTORS)
+def test_lease_expiry_fixed_vectors(run_hard_ms, grace_ms, ceiling, expires):
+    from harness.hub_execution_digest import hub_utc, parse_hub_utc
+    assert hub_utc(_lease_expiry(run_hard_ms, grace_ms, ceiling)) == expires
+    assert parse_hub_utc(expires) == _lease_expiry(run_hard_ms, grace_ms, ceiling)
+
+
+@pytest.mark.parametrize(('run_hard_ms', 'grace_ms', 'ceiling', 'expires'), LEASE_VECTORS)
+def test_lease_expiry_vectors_through_validator(run_hard_ms, grace_ms, ceiling, expires):
+    from datetime import timedelta
+    from harness.hub_execution_digest import hub_utc, parse_hub_utc
+    from harness.hub_execution_contract import validate_allow_bounds
+
+    raw = copy.deepcopy(FIXTURE['creates'][0]['value'])
+    raw['execution']['time'] = {'run_hard_ms': run_hard_ms, 'grace_ms': grace_ms}
+    allow_raw = raw['execution']['initial_authorization']
+    allow_raw.update({'issued_at': LEASE_ISSUED, 'not_before': LEASE_ISSUED, 'expires_at': expires,
+                      'allowed_active_ms': min(allow_raw['allowed_active_ms'], run_hard_ms)})
+    if ceiling is not None:
+        raw['execution']['authority_ceilings'] = [{'kind': 'approval', 'evidence_ref': 'evidence',
+                                                   'expires_at': hub_utc(parse_hub_utc(ceiling) + timedelta(hours=1))}]
+        allow_raw['authority_ceiling_at'] = ceiling
+    create = HubExecutionCreate.model_validate(raw)
+    validate_allow_bounds(create, create.execution.initial_authorization)
+    later = create.execution.initial_authorization.model_copy(update={'expires_at': hub_utc(parse_hub_utc(expires) + timedelta(milliseconds=1))})
+    with pytest.raises(HubExecutionError):
+        validate_allow_bounds(create, later)
+
+
 def test_g17_values_are_rejected():
     raw = copy.deepcopy(FIXTURE['creates'][0]['value'])
     body = copy.deepcopy(raw)
@@ -136,3 +189,31 @@ def test_g17_values_are_rejected():
                 HubExecutionCreate.model_validate(other)
         else:
             assert HubExecutionCreate.model_validate(other).execution.predecessor.relation == relation
+
+
+def test_event_cursor_is_fixed_width_and_monotonic():
+    from harness.hub_execution_contract import EVENT_CURSOR_START, HubExecutionEvents, event_cursor, parse_event_cursor
+
+    assert EVENT_CURSOR_START == event_cursor(0, 0) == '000000:0000000000'
+    pairs = [(1, 1), (1, 2), (1, 10), (2, 1), (2, 9), (10, 0), (10, 1)]
+    cursors = [event_cursor(*pair) for pair in pairs]
+    assert cursors == sorted(cursors) and len(set(cursors)) == len(cursors)
+    assert [parse_event_cursor(cursor) for cursor in cursors] == pairs
+    for invalid in ['1:1', '000001:1', '000001:0000000001 ', 'a' * 17, '000001-0000000001']:
+        with pytest.raises(HubExecutionError):
+            parse_event_cursor(invalid)
+
+
+def test_event_wire_model_is_strict():
+    from harness.hub_execution_contract import HubExecutionEvents
+
+    event = {'cursor': '000001:0000000001', 'activation_ordinal': 1, 'attempt_id': 'attempt-1', 'sequence': 1,
+             'type': 'provider_progress', 'payload': {'kind': 'text'}, 'created_at': '2026-11-12T00:00:00.000Z'}
+    page = {'schema_version': 'hub_execution_v1', 'idempotency_key': 'key-1', 'events': [event],
+            'next_cursor': '000001:0000000001', 'complete': False}
+    assert HubExecutionEvents.model_validate(page).model_dump(mode='json') == page
+    for change in ({'next_cursor': '1:1'}, {'complete': 'no'}, {'extra': 1}):
+        with pytest.raises(ValidationError):
+            HubExecutionEvents.model_validate({**page, **change})
+    with pytest.raises(ValidationError):
+        HubExecutionEvents.model_validate({**page, 'events': [{**event, 'activation_ordinal': 0}]})
