@@ -46,8 +46,10 @@ async def test_regular_reconcile_releases_capacity_without_changing_the_old_verd
                "workspace_ref": f"workspace:{workspace['id']}:{workspace['generation']}"}
     snapshot = {**attempt["snapshot"], "workspace_id": workspace["id"], "generation": workspace["generation"],
                 "workspace_path": str(fresh), "workspace_device": workspace["device"], "workspace_inode": workspace["inode"]}
-    with pytest.raises(ExecutionError, match="concurrency reservation is full"):
+    with pytest.raises(ExecutionError, match="concurrency reservation is full") as full:
         await store.admit("caller-a", request, snapshot, 1)
+    assert (full.value.code, full.value.status, full.value.reason_code) == (
+        "capacity_exhausted", 429, "caller_concurrency")
     result = await service.reconcile("caller-a", attempt["id"])
     assert (result["status"], result["reason"], result["stop_confirmation"]) == ("timeout", "soft_timeout", "confirmed")
     saved = next(x for x in await store.operations(attempt["id"]) if x["id"] == operation)
