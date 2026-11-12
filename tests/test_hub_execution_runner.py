@@ -274,3 +274,91 @@ async def test_unconfirmed_stop_can_be_reconciled(running_hub):
     assert not final['usage']['complete'] and final['workspace_ref'] is not None
     await hub.hub.runner.settle(attempt)
     assert (await hub.client.get('/v1/executions/by-key/' + key)).json() == final
+
+
+@pytest.mark.asyncio
+async def test_full_capacity_leaves_activation_waiting(running_hub, monkeypatch):
+    """満杯 (capacity_exhausted) は失敗にせず、activation を awaiting のまま残して後で取り直す。"""
+    from harness.execution_resources import ExecutionError
+    hub = running_hub
+    store = hub.service.store
+    original = store.admit
+    calls = []
+
+    async def full_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ExecutionError('capacity_exhausted', 'Agent room capacity is full', 429, reason_code='containers')
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'admit', full_once)
+    raw = hub.create_body(await hub.register_work(tool_refs=[]))
+    key = raw['execution']['idempotency_key']
+    ack = await hub.client.post('/v1/executions', json=raw)
+    assert ack.status_code == 202, ack.text
+    waiting = (await hub.client.get('/v1/executions/by-key/' + key)).json()
+    assert waiting['state'] != 'terminal'
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    await hub.hub.runner.kick(ack.json()['execution_id'])
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    hub.runtime.release.set()
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == {'kind': 'succeeded'}
+
+
+class _ContainerIdentityRuntime:
+    """host coding の開始は container identity を要求する。このテストは部屋を立てない。"""
+
+    def __init__(self, script):
+        from tests.fixtures.hub_execution import ScriptedRuntime
+        self._inner = ScriptedRuntime(script)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def execute(self, job, cancel, execute_tool, *, on_process_started):
+        async def started(pid, *, scope_identity=None, container_identity=None):
+            await on_process_started(pid, container_identity={
+                "name": "ahs-agent-room", "id": "a" * 12, "instance": "ahs",
+            })
+        return await self._inner.execute(job, cancel, execute_tool, on_process_started=started)
+
+
+@pytest.mark.asyncio
+async def test_hub_execution_waits_for_a_room_instead_of_refusing_creation(running_hub):
+    """部屋が満杯でも Hub execution は作られ、activation は awaiting のまま、空いたら始まる。"""
+    from harness.agent_container import AgentRoomCapacity
+    from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF
+    from harness.execution_resources import AgentContainerConfig
+    hub = running_hub
+    hub.runtime = _ContainerIdentityRuntime('wait')
+    hub.service.agent_executor.runtime = hub.runtime
+    hub.service.config.agent_container = AgentContainerConfig(
+        agent_root="/opt/agent", home_root="/var/lib/ahs/home", max_containers=1, min_free_disk_bytes=1,
+    )
+    rooms = {"running": 1}
+
+    async def count():
+        return rooms["running"]
+
+    hub.service.store.agent_room_capacity = AgentRoomCapacity(
+        hub.service.config.agent_container, running=count, free_bytes=lambda path: 10_000,
+    )
+    raw = hub.create_body(await hub.register_work(tool_refs=[HOST_TOOL_REF]))
+    key = raw['execution']['idempotency_key']
+    ack = await hub.client.post('/v1/executions', json=raw)
+    assert ack.status_code == 202, ack.text
+    waiting = (await hub.client.get('/v1/executions/by-key/' + key)).json()
+    assert waiting['state'] != 'terminal'
+    assert await hub.store.pool.fetchval(
+        "SELECT state FROM harness.hub_execution_activations") == 'awaiting'
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    pinned = await hub.store.pool.fetchval(
+        "SELECT pinned_plan->>'codex_execution_mode' FROM harness.hub_executions")
+    assert pinned == HOST_MODE
+    rooms["running"] = 0
+    await hub.hub.runner.kick(ack.json()['execution_id'])
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    hub.runtime.release.set()
+    final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
+    assert final['terminal'] == {'kind': 'succeeded'}

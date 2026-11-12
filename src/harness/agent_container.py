@@ -12,7 +12,7 @@ import math
 import os
 import re
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -384,14 +384,28 @@ class AgentContainer:
         """この instance が所有する ahs-agent container の job ID を列挙する。
 
         他 instance や label の無い container は列挙しない。名前と label が噛み合わないものも含めない。
+        停止済みも含む。起動中だけが要るときは running_jobs。
         """
-        rc, stdout, _ = await self._docker(
-            "ps", "-a",
+        return await self._labeled_jobs(running_only=False)
+
+    async def running_jobs(self) -> list[str]:
+        """起動中の、この instance の agent container の job ID。停止済みは数えない。"""
+        return await self._labeled_jobs(running_only=True)
+
+    async def _labeled_jobs(self, *, running_only: bool) -> list[str]:
+        args = ["ps"]
+        if running_only:
+            # -a は停止済みも含む。起動中だけを数える受付では付けない。
+            args.extend(["--filter", "status=running"])
+        else:
+            args.append("-a")
+        args.extend([
             "--filter", f"label={JOB_LABEL}",
             "--filter", f"label={INSTANCE_LABEL}={self.instance}",
             "--format", '{{.Names}} {{.Label "ahs.agent_job"}}',
-            timeout=_CONTROL_TIMEOUT_SECONDS,
-            output_limit=_LIST_OUTPUT_LIMIT,
+        ])
+        rc, stdout, _ = await self._docker(
+            *args, timeout=_CONTROL_TIMEOUT_SECONDS, output_limit=_LIST_OUTPUT_LIMIT,
         )
         if rc != 0:
             raise AgentContainerError(f"docker ps failed (exit {rc})")
@@ -666,6 +680,67 @@ async def _kill_and_reap(process) -> None:
         await asyncio.wait_for(process.wait(), _REAP_TIMEOUT_SECONDS)
     except (asyncio.TimeoutError, OSError, RuntimeError):
         pass
+
+
+def filesystem_free_bytes(path: str) -> int:
+    """path のあるファイルシステムで、非特権プロセスが使える空きバイト。"""
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+def refuse_agent_room(running: int, free_bytes: int, limits) -> None:
+    """同時数が上限以上、または空きが設定未満なら、caller 満杯と同じ形で断る。
+
+    閾値は limits (AgentContainerConfig) だけを使う。同時数を先に見る。
+    """
+    from .execution_resources import ExecutionError
+    if running >= limits.max_containers:
+        raise ExecutionError(
+            "capacity_exhausted", "Agent container capacity is full", 429, reason_code="containers",
+        )
+    if free_bytes < limits.min_free_disk_bytes:
+        raise ExecutionError(
+            "capacity_exhausted", "Workspace filesystem free space is below the configured minimum", 429,
+            reason_code="disk",
+        )
+
+
+class AgentRoomCapacity:
+    """部屋を増やす受付の前に、起動中の container 数と workspace の空きを設定と照合する。"""
+
+    def __init__(self, limits, *,
+                 running: Callable[[], Awaitable[int]] | None = None,
+                 free_bytes: Callable[[str], int] | None = None,
+                 container: AgentContainer | None = None) -> None:
+        self.limits = limits
+        self._running = running
+        self._free_bytes = free_bytes if free_bytes is not None else filesystem_free_bytes
+        self._container = container
+
+    async def __call__(self, workspace_path: str, *, reserved: int = 0) -> None:
+        from .execution_resources import ExecutionError
+        try:
+            if self._running is not None:
+                running = await self._running()
+            else:
+                container = self._container if self._container is not None else AgentContainer(instance=DEFAULT_INSTANCE)
+                running = len(await container.running_jobs())
+        except AgentContainerError as exc:
+            # 列挙できないまま通すと、見えない部屋の上に足してしまう。未分類の例外は
+            # activation の見回りを止めるので、満杯と同じ待ちにする。
+            raise ExecutionError(
+                "capacity_exhausted", "Agent container count could not be read", 429,
+                reason_code="containers_unknown",
+            ) from exc
+        try:
+            free = self._free_bytes(workspace_path)
+        except OSError as exc:
+            raise ExecutionError(
+                "capacity_exhausted", "Workspace filesystem free space could not be read", 429,
+                reason_code="disk_unknown",
+            ) from exc
+        # 起動前の attempt と、台帳に無い起動中 container の大きい方。足すと二重に数える。
+        refuse_agent_room(max(running, reserved), free, self.limits)
 
 
 def container_identity_job(identity: object) -> tuple[str, str]:

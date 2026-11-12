@@ -263,8 +263,8 @@ settings:
 #   agent_container:
 #     agent_root: /opt/agent              # CLI binary と egress_relay.py を置く dir
 #     home_root: /var/lib/ahs/agent-home  # Run ごとの HOME を作る dir
-#     workspace_memory_bytes: 8589934592  # 8 GiB
-#     cpus: 4
+#     workspace_memory_bytes: 6442450944  # 6 GiB
+#     cpus: 2
 #     pids_limit: 2048
 #     min_free_disk_bytes: 21474836480    # 20 GiB
 #     max_containers: 2

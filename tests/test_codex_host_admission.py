@@ -204,3 +204,39 @@ async def test_saved_attempt_mode_is_never_inferred_from_current_alias(admitted,
                                 "snapshot": plan, "request": admitted.request.model_dump()}, __import__("asyncio").Event())
     assert plan == original
     store.prepare_operation.assert_not_awaited()
+
+
+def _room_capacity(running: int, free: int, *, max_containers: int = 2, min_free_disk_bytes: int = 50):
+    from harness.agent_container import AgentRoomCapacity
+    from harness.execution_resources import AgentContainerConfig
+    limits = AgentContainerConfig(
+        agent_root="/opt/agent", home_root="/var/lib/ahs/home",
+        max_containers=max_containers, min_free_disk_bytes=min_free_disk_bytes,
+    )
+    async def count():
+        return running
+    return AgentRoomCapacity(limits, running=count, free_bytes=lambda path: free)
+
+
+async def test_host_plan_resolves_while_containers_are_full(admitted):
+    """部屋が満杯でも計画は作る。枠の拒否は Hub の作成ではなく admit の鎖の下で行う。"""
+    admitted.admission.store.admit = AsyncMock(side_effect=AssertionError("attempt must not be created"))
+    admitted.admission.store.agent_room_capacity = _room_capacity(2, 50, max_containers=2)
+    snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
+    assert snapshot["codex_execution_mode"] == HOST_MODE
+    admitted.admission.store.admit.assert_not_awaited()
+
+
+async def test_host_plan_resolves_while_disk_is_low(admitted):
+    """空き不足でも計画は作る。disk の拒否も admit まで遅らせる。"""
+    admitted.admission.store.admit = AsyncMock(side_effect=AssertionError("attempt must not be created"))
+    admitted.admission.store.agent_room_capacity = _room_capacity(0, 49, min_free_disk_bytes=50)
+    snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
+    assert snapshot["codex_execution_mode"] == HOST_MODE
+    admitted.admission.store.admit.assert_not_awaited()
+
+
+async def test_host_admission_proceeds_below_room_limits(admitted):
+    admitted.admission.store.agent_room_capacity = _room_capacity(1, 50, max_containers=2, min_free_disk_bytes=50)
+    snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
+    assert snapshot["codex_execution_mode"] == HOST_MODE

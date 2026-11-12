@@ -421,6 +421,15 @@ async def test_exists_reports_presence_and_raises_on_inspect_failure(docker):
         await container.exists("job-1")
 
 
+async def test_running_jobs_asks_docker_for_running_containers_only(docker):
+    docker.ps_stdout = b"ahs-agent-live live\n"
+    jobs = await AgentContainer(instance=INSTANCE).running_jobs()
+    assert jobs == ["live"]
+    args = docker.calls[-1][0]
+    assert "status=running" in args
+    assert "-a" not in args
+
+
 async def test_sweep_removes_only_unkept_jobs(docker):
     keep_id = docker.add("ahs-agent-keep-me", "keep-me", running=True)
     gone_id = docker.add("ahs-agent-drop-me", "drop-me", running=True)
