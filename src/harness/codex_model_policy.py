@@ -11,6 +11,8 @@ _REVIEWED_EFFORTS = {
     "gpt-6-luna": ("low", "medium", "high", "xhigh", "max"),
     # Sol review is deliberately limited to an explicitly saved xhigh selection.
     "gpt-6.1-sol": ("xhigh",),
+    # Terra is admitted for coding at the saved high selection only (owner decision 2026-11-12).
+    "gpt-6.1-terra": ("high",),
 }
 # Omitted alias effort retains the existing native default; it is not the upstream medium default.
 _ALIAS_DEFAULT_EFFORT = {"gpt-6-luna": "low"}
