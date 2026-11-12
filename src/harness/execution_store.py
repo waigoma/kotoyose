@@ -331,7 +331,9 @@ class ExecutionStore:
                 await verify_workspace(conn, resume, workspace)
             active = await count_admission_reservations(conn, principal)
             if active >= max_concurrent:
-                raise ExecutionError("request_conflict", "Caller concurrency reservation is full", 409)
+                # 満杯は「待てば通る」断り。呼び手が待ちとして扱えるよう、他の食い違い (409) と分けて返す。
+                raise ExecutionError("capacity_exhausted", "Caller concurrency reservation is full", 429,
+                                     reason_code="caller_concurrency")
             attempt_id = str(uuid4())
             await conn.execute(
                 "INSERT INTO harness.execution_attempts(id,principal,idempotency_key,request_digest,request,"
