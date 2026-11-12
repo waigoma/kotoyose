@@ -1,4 +1,5 @@
 """Public router contract for the Hub and command entry points."""
+import json
 import os
 import asyncio
 from unittest.mock import AsyncMock
@@ -115,3 +116,66 @@ async def test_hub_routes_require_original_principal(public_hub):
     result = await hub.client.get(path, headers={'Authorization': 'Bearer invalid'})
     assert result.status_code == 403
     assert result.json()['error']['type'] == 'hub_execution_error'
+
+
+@pytest.mark.asyncio
+async def test_by_key_events_paginate_with_cursor_and_complete_flag(public_hub):
+    hub = public_hub
+    raw = hub.create_body(await hub.register_work())
+    key = raw['execution']['idempotency_key']
+    assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    attempt_id = await hub.store.pool.fetchval("""SELECT a.attempt_id FROM harness.hub_execution_activations a
+        JOIN harness.hub_executions e ON e.id=a.execution_id WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL
+        ORDER BY a.ordinal DESC LIMIT 1""", key)
+    base = await hub.store.pool.fetchval('SELECT COALESCE(MAX(sequence),0) FROM harness.execution_events WHERE attempt_id=$1', attempt_id)
+    await hub.store.pool.executemany('INSERT INTO harness.execution_events(attempt_id,sequence,type,payload) VALUES($1,$2,$3,$4::jsonb)',
+        [(attempt_id, base + i, 'provider_progress', json.dumps({'kind': 'text', 'text': str(i)})) for i in range(1, 6)])
+    path = '/v1/executions/by-key/' + key + '/events'
+    everything = (await hub.client.get(path, params={'limit': 500})).json()
+    assert everything['schema_version'] == 'hub_execution_v1' and everything['idempotency_key'] == key
+    expected = [event['cursor'] for event in everything['events']]
+    assert len(expected) >= 5 and expected == sorted(expected) and len(set(expected)) == len(expected)
+    assert everything['complete'] is False and everything['next_cursor'] == expected[-1]
+
+    collected, after = [], '000000:0000000000'
+    while True:
+        page = (await hub.client.get(path, params={'after': after, 'limit': 2})).json()
+        assert len(page['events']) <= 2
+        collected += page['events']
+        if not page['events']:
+            assert page['next_cursor'] == after
+            break
+        assert page['next_cursor'] == page['events'][-1]['cursor'] and page['next_cursor'] > after
+        after = page['next_cursor']
+    assert [event['cursor'] for event in collected] == expected
+    assert all(event['attempt_id'] == attempt_id for event in collected)
+
+    await hub.store.pool.execute("UPDATE harness.hub_executions SET state='terminal' WHERE idempotency_key=$1", key)
+    done = (await hub.client.get(path, params={'after': everything['next_cursor']})).json()
+    assert done['events'] == [] and done['complete'] is True and done['next_cursor'] == everything['next_cursor']
+    partial = (await hub.client.get(path, params={'limit': 1})).json()
+    assert partial['complete'] is False and len(partial['events']) == 1
+
+    invalid = await hub.client.get(path, params={'after': 'not-a-cursor'})
+    assert invalid.status_code == 422 and invalid.json()['error']['type'] == 'hub_execution_error'
+    for limit in (0, 501):
+        assert (await hub.client.get(path, params={'limit': limit})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_by_key_events_enforce_ownership_and_404_shape(public_hub):
+    hub = public_hub
+    raw = hub.create_body(await hub.register_work())
+    key = raw['execution']['idempotency_key']
+    assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
+    await asyncio.wait_for(hub.runtime.started.wait(), 3)
+    path = '/v1/executions/by-key/' + key + '/events'
+    other = {'Authorization': 'Bearer caller-b'}
+    result = await hub.client.get(path, headers=other)
+    assert result.status_code == 404
+    assert result.json()['error']['type'] == 'hub_execution_error' and result.json()['error']['code'] == 'not_found'
+    assert result.json()['error']['current'] is None
+    missing = await hub.client.get('/v1/executions/by-key/no-such-key/events')
+    assert missing.status_code == 404 and missing.json()['error']['code'] == 'not_found'
+    assert missing.json()['error']['current'] is None

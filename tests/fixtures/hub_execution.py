@@ -190,10 +190,13 @@ class HubHarness:
     def allow(self, create_or_snapshot, **overrides):
         body = create_or_snapshot.get('execution', create_or_snapshot)
         now = datetime.now(timezone.utc)
+        # 期限の上限は 3 * run_hard_ms + grace_ms (LEASE_WALL_FACTOR)。既定の 50 秒は短い run に対して上限を超える。
+        time = body.get('time') or {'run_hard_ms': 10000, 'grace_ms': 1000}
+        lifetime_ms = min(50_000, 3 * time['run_hard_ms'] + time['grace_ms'] - 1000)
         result = {'decision': 'allow', 'revision': 1, 'activation_nonce': str(uuid4()),
             'work_digest': body['work_digest'], 'caller_run_ref': body['caller_run_ref'],
             'issued_at': hub_utc(now), 'not_before': hub_utc(now - timedelta(seconds=1)),
-            'expires_at': hub_utc(now + timedelta(seconds=50)), 'allowed_active_ms': 10000,
+            'expires_at': hub_utc(now + timedelta(milliseconds=lifetime_ms)), 'allowed_active_ms': 10000,
             'stop_limit': 'run_seconds', 'charge': {'charge_ref': 'charge:' + str(uuid4()),
             'reservation_ref': 'reservation:' + str(uuid4()), 'allocation_units': '1.250000000001'},
             'authority_ceiling_at': None, 'approval': None, 'settled_receipt_cursor': 0}

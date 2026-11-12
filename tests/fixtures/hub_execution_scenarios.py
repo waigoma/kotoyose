@@ -107,7 +107,7 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
             raw = hub.create_body(await hub.register_work(tool_refs=[]))
             raw['execution']['initial_authorization'].update(issued_at=hub_utc(clock()),
                 not_before=hub_utc(clock() - timedelta(seconds=30)),
-                expires_at=hub_utc(clock() + timedelta(seconds=50)))
+                expires_at=hub_utc(clock() + timedelta(seconds=30)))
             response = await hub.client.post('/v1/executions', json=raw)
             assert response.status_code == 202, response.text
         elif isinstance(step, Advance):
@@ -150,7 +150,7 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
                 overrides = {'revision': step.revision, 'activation_nonce': snapshot['activation']['nonce'],
                     'settled_receipt_cursor': snapshot['final_receipt_cursor'], 'issued_at': hub_utc(clock()),
                     'not_before': raw['execution']['initial_authorization']['not_before'],
-                    'expires_at': hub_utc(clock() + timedelta(seconds=50))}
+                    'expires_at': hub_utc(clock() + timedelta(seconds=30))}
                 if step.same_charge:
                     overrides['charge'] = charge
                 response = await hub.client.put(path + '/authorization', json=hub.allow(snapshot, **overrides))

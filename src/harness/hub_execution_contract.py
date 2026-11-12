@@ -1,6 +1,7 @@
 """Strict public Hub execution wire types and authorization bounds."""
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from datetime import timedelta
 from typing import Annotated, Literal, Mapping
@@ -10,7 +11,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, mo
 from .hub_execution_digest import hub_canonical_json, hub_work_digest, parse_hub_utc
 
 HUB_SCHEMA_VERSION = 'hub_execution_v1'
-LEASE_TTL_MS = 60_000
+LEASE_WALL_FACTOR = 3
 MAX_GRACE_MS = 60_000
 RECEIPT_PAGE_LIMIT = 100
 
@@ -394,12 +395,17 @@ class HubExecutionError(Exception):
         self.code, self.status, self.current = code, status, current
 
 
+def lease_wall_cap(time: HubTime) -> timedelta:
+    """許可の期限の上限。issued_at はコンテナ起動より前なので、走り切る Run のために稼働上限の 3 倍を取る。"""
+    return timedelta(milliseconds=LEASE_WALL_FACTOR * time.run_hard_ms + time.grace_ms)
+
+
 def validate_allow_bounds(create: HubExecutionCreate, allow: HubExecutionAllow) -> None:
     body = create.execution
     issued, before, expires = map(parse_hub_utc, (allow.issued_at, allow.not_before, allow.expires_at))
     ceilings = [parse_hub_utc(item.expires_at) for item in body.authority_ceilings]
     ceiling = parse_hub_utc(allow.authority_ceiling_at) if allow.authority_ceiling_at else None
-    bad = not before < expires <= issued + timedelta(milliseconds=LEASE_TTL_MS)
+    bad = not before < expires <= issued + lease_wall_cap(body.time)
     bad |= (not ceilings and ceiling is not None) or (bool(ceilings) and ceiling is None)
     if ceiling is not None and ceilings:
         bad |= ceiling > min(ceilings) or expires > ceiling - timedelta(milliseconds=body.time.grace_ms)
@@ -442,3 +448,37 @@ def validate_create(create: HubExecutionCreate, raw: Mapping) -> None:
         except Exception as exc:
             raise HubExecutionError('invalid_request', 'Invalid result schema', 422) from exc
     validate_allow_bounds(create, allow)
+
+
+EVENT_CURSOR_START = '000000:0000000000'
+EVENT_CURSOR_PATTERN = r'\d{6}:\d{10}'
+
+
+def event_cursor(activation_ordinal: int, sequence: int) -> str:
+    """activation の順序と attempt 内の sequence を、文字列比較で単調な cursor にする。"""
+    return f'{activation_ordinal:06d}:{sequence:010d}'
+
+
+def parse_event_cursor(value: str) -> tuple[int, int]:
+    if not re.fullmatch(EVENT_CURSOR_PATTERN, value):
+        raise HubExecutionError('invalid_request', 'Invalid event cursor', 422)
+    ordinal, sequence = value.split(':')
+    return int(ordinal), int(sequence)
+
+
+class HubExecutionEvent(HubModel):
+    cursor: Annotated[str, Field(pattern=r'^' + EVENT_CURSOR_PATTERN + r'$')]
+    activation_ordinal: Positive
+    attempt_id: Ref
+    sequence: SafeInt
+    type: Ref
+    payload: dict[str, JsonValue]
+    created_at: Utc
+
+
+class HubExecutionEvents(HubModel):
+    schema_version: Literal['hub_execution_v1']
+    idempotency_key: Key
+    events: list[HubExecutionEvent]
+    next_cursor: Annotated[str, Field(pattern=r'^' + EVENT_CURSOR_PATTERN + r'$')]
+    complete: bool
