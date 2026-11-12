@@ -30,6 +30,7 @@ from .workspace_registration import reject_workspace_overlap
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
+from .codex_coding_policy import HOST_MODE
 from .execution_contract import ResumeManifest
 from .hub_execution_schema import initialize_hub_execution_schema
 from .execution_limits import LimitsRepository
@@ -132,6 +133,15 @@ CREATE TABLE IF NOT EXISTS harness.execution_attempt_input_artifacts (
 """
 
 
+async def count_unfinished_agent_rooms(conn) -> int:
+    """終了していない agent container の attempt を数える。container が立つ前の連打も枠に入れる。"""
+    return int(await conn.fetchval(
+        "SELECT count(*) FROM harness.execution_attempts "
+        "WHERE finished_at IS NULL AND snapshot->>'codex_execution_mode'=$1",
+        HOST_MODE,
+    ) or 0)
+
+
 def _decoded(row: asyncpg.Record) -> dict:
     result = dict(row)
     for key in ("request", "snapshot", "payload", "result", "usage", "artifact_manifest"):
@@ -154,6 +164,8 @@ class ExecutionStore:
         self.mcp_calls = McpOperationRepository(self.pool, self._event)
         self.checkpoints = CheckpointRepository(self)
         self.workspace_retention = WorkspaceRetentionRepository(self)
+        # ExecutionService が agent_container 設定のあるときだけ入れる。無ければ部屋の枠は見ない。
+        self.agent_room_capacity = None
 
     async def initialize(self) -> None:
         """既存 harness schema に独立した実行台帳を追加する。"""
@@ -334,6 +346,12 @@ class ExecutionStore:
                 # 満杯は「待てば通る」断り。呼び手が待ちとして扱えるよう、他の食い違い (409) と分けて返す。
                 raise ExecutionError("capacity_exhausted", "Caller concurrency reservation is full", 429,
                                      reason_code="caller_concurrency")
+            if getattr(self, "agent_room_capacity", None) is not None and snapshot.get("codex_execution_mode") == HOST_MODE:
+                # 新しい attempt 行と container より前に断る。再開も同じ admit を通る。
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-agent-containers")
+                await self.agent_room_capacity(
+                    workspace["path"], reserved=await count_unfinished_agent_rooms(conn),
+                )
             attempt_id = str(uuid4())
             await conn.execute(
                 "INSERT INTO harness.execution_attempts(id,principal,idempotency_key,request_digest,request,"

@@ -87,7 +87,11 @@ class ExecutionAdmission:
         )
 
     async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
-        """Unsupported / 権限不足を、Attempt 作成や process 起動より前に拒否する。"""
+        """権限不足を、Attempt 作成や container 起動より前に拒否する。
+
+        部屋の同時数と disk はここでは見ない。Hub の execution 作成が満杯で落ちると、
+        activation が空きを待てなくなる。その拒否は admit が advisory lock の下で行う。
+        """
         request, profile = self._effective_request(request)
         return await self._resolve(principal, policy, request, profile)
 

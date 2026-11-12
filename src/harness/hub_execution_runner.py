@@ -182,7 +182,10 @@ class HubExecutionRunner:
                 cause = ('adapter_unsupported' if exc.reason_code == 'adapter_unsupported' else 'predecessor_mismatch') if act['reason'] == 'initial' and body['work']['continuation_mode'] == 'safe_resume' else ('adapter_unsupported' if exc.reason_code in ('adapter_unsupported', 'provider_mismatch', 'runtime_mismatch') else 'not_retained')
                 await self._resume_unavailable(eid, act, cause)
                 return False
-            if isinstance(exc, AgentStartRejected) or exc.status == 409:
+            # 食い違い (409) と満杯 (capacity_exhausted: caller の同時数・コンテナ数・disk、
+            # および containers_unknown / disk_unknown) は、activation を awaiting のまま残して
+            # 後の見回りで取り直す。満杯は失敗ではない。
+            if isinstance(exc, AgentStartRejected) or exc.status == 409 or exc.code == 'capacity_exhausted':
                 return False
             raise
         if not created:

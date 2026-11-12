@@ -71,6 +71,9 @@ class ExecutionService:
         )
         self.store.artifact_retention.limits = config.output_artifact_limits
         self.store.workspace_retention.limits = config.workspace_limits
+        if config.agent_container is not None:
+            from .agent_container import AgentRoomCapacity
+            self.store.agent_room_capacity = AgentRoomCapacity(config.agent_container)
         self.worker = worker
         self.workers: dict[str, CommandWorker] = {"local-docker": worker}
         self._remote_journals: dict[str, RemoteWorkerJournal] = {}

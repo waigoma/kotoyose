@@ -850,8 +850,9 @@ class AgentContainerConfig(ContractModel):
 
     agent_root: str = Field(min_length=1)
     home_root: str = Field(min_length=1)
-    workspace_memory_bytes: int = Field(default=8 * 1024**3, gt=0)
-    cpus: float = Field(default=4, gt=0)
+    # 機械ごとの既定。HARNESS_EXECUTION_CONFIG で上書きできる。
+    workspace_memory_bytes: int = Field(default=6 * 1024**3, gt=0)
+    cpus: float = Field(default=2, gt=0)
     pids_limit: int = Field(default=2048, gt=0)
     min_free_disk_bytes: int = Field(default=20 * 1024**3, ge=0)
     max_containers: int = Field(default=2, ge=1)
@@ -905,7 +906,7 @@ class NativeExecutionConfig(ContractModel):
     output_artifact_limits: OutputArtifactLimits = Field(default_factory=OutputArtifactLimits)
     workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
     container_cleanup: ContainerCleanupLimits = Field(default_factory=ContainerCleanupLimits)
-    # 未接続。設定を読めるだけで、実行経路はまだ container を使わない。
+    # 明示されたときだけ、部屋の同時数と空き disk を受付で読む。
     agent_container: AgentContainerConfig | None = None
     worker_capabilities: dict[str, WorkerCapabilityConfig] = Field(
         default_factory=default_worker_capabilities, min_length=1,
