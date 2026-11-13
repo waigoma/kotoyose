@@ -101,16 +101,8 @@ def resolve_codex_sandbox(mode: str, value: object = None) -> CodexSandbox:
     means the previously hard-coded policy for that execution mode, never the
     current alias setting. The outer jail remains independent of this SDK layer.
     """
-    coding = validate_mode(mode)
-    if value is None:
-        return "workspace-write" if coding else "read-only"
-    if not isinstance(value, str) or value not in CODEX_SANDBOXES:
-        raise ValueError("codex.sandbox requires read-only, workspace-write, or danger-full-access; "
-                         "externalSandbox is a separate app-server policy and is not supported by this runtime")
-    if not coding and value != "read-only":
-        raise ValueError("sandbox_exec_v1 requires read-only provider sandbox; "
-                         "select an explicitly admitted host-coding profile for other codex.sandbox modes")
-    return value
+    from .agent_spec import resolve_saved_sandbox
+    return resolve_saved_sandbox(mode, value)
 
 
 def validate_thread_sandbox(thread: dict, sandbox: CodexSandbox) -> None:

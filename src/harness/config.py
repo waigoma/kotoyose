@@ -20,6 +20,10 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 import structlog
 import yaml
 
+from .agent_spec import (
+    execution_environment_error, explicit_sandbox_error, host_sandbox_default, native_execution_error,
+    output_schema_error,
+)
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 
 if TYPE_CHECKING:
@@ -223,8 +227,9 @@ class ModelPreset(BaseModel):
     @model_validator(mode="after")
     def _validate_output_schema(self) -> "ModelPreset":
         if self.output_schema is not None:
-            if self.execution == "native" or self.provider not in {"claude", "codex"}:
-                raise ValueError("output_schema is supported only by legacy Claude/Codex presets")
+            message = output_schema_error(self.execution, self.provider)
+            if message:
+                raise ValueError(message)
             from .structured_output import validate_output_schema
             validate_output_schema(self.output_schema)
         return self
@@ -237,24 +242,16 @@ class ModelPreset(BaseModel):
 
     def validate_execution_environment(self, provider: str) -> None:
         """Validate the new choice against the resolved provider, never its label."""
-        choice = self.execution_environment
-        if choice is None:
-            return
-        if choice not in {"isolated", "host"}:
-            raise ValueError("execution_environment requires isolated or host")
-        if provider == "claude" or (choice == "isolated" and provider != "codex"):
-            raise ValueError(f"execution_environment={choice!r} is not supported for {provider}")
-        if provider == "codex":
-            from .codex_coding_policy import CODEX_SANDBOXES
-            sandbox = self.codex.get("sandbox")
-            inactive_alias = choice == "isolated" and sandbox == "full-access"
-            if sandbox is not None and not inactive_alias and (not isinstance(sandbox, str) or sandbox not in CODEX_SANDBOXES):
-                raise ValueError("codex.sandbox requires read-only, workspace-write, or danger-full-access")
-            bypass = self.codex.get("dangerously_bypass_approvals_and_sandbox")
-            if bypass is not None and bypass is not False:
-                raise ValueError("Explicit execution_environment does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox")
-            if choice == "host" and self.codex.get("approval_mode") not in (None, "deny_all"):
-                raise ValueError("Explicit host execution requires codex.approval_mode=deny_all; auto_review can bypass codex.sandbox")
+        message = execution_environment_error(provider, self.execution_environment)
+        if message:
+            raise ValueError(message)
+        message = explicit_sandbox_error(
+            provider, self.execution_environment, sandbox=self.codex.get("sandbox"),
+            approval_mode=self.codex.get("approval_mode"),
+            bypass=self.codex.get("dangerously_bypass_approvals_and_sandbox"),
+        )
+        if message:
+            raise ValueError(message)
 
     @model_validator(mode="after")
     def _validate_execution_environment(self) -> "ModelPreset":
@@ -266,16 +263,18 @@ class ModelPreset(BaseModel):
     def with_execution_environment(self) -> "ModelPreset":
         """Apply host-only defaults to a copy, without rewriting saved presets."""
         self.validate_execution_environment(self.provider)
-        if (self.execution_environment == "host" and self.provider == "codex"
-                and self.codex.get("sandbox") is None):
-            return self.model_copy(update={"codex": {**self.codex, "sandbox": "workspace-write"}})
-        return self
+        default = host_sandbox_default(self.provider, self.execution_environment, self.codex.get("sandbox"))
+        if default is None:
+            return self
+        return self.model_copy(update={"codex": {**self.codex, "sandbox": default}})
 
     @model_validator(mode="after")
     def _validate_native_execution(self) -> "ModelPreset":
         """Native alias の明示設定を必須とし、legacy 設定で代用しない。"""
-        if self.execution == "native" and self.provider != "claude":
-            raise ValueError("execution='native' is supported only for claude aliases")
+        if self.execution == "native":
+            message = native_execution_error(self.provider)
+            if message:
+                raise ValueError(message)
         if self.execution == "native" and self.native is None:
             raise ValueError("native settings are required when execution='native'")
         return self

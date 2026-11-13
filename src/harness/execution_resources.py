@@ -16,6 +16,12 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_serializer, model_validator
 import structlog
 
+from .agent_spec import (
+    coding_profile_allowed, egress_limits_allowed, isolated_mapping_error, isolated_profile_error,
+    mapping_applies, mapping_profile_error, native_bypass_error, alias_sandbox, stores_sdk_sandbox,
+    ISOLATED_REQUIRES_MAPPING, unmapped_backend, published_agent_execution, isolation_ceiling_for,
+    native_caller_requires_worker, sandbox_profile_is_native_codex, execution_environment_error,
+)
 from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
 from .preset_prompts import PresetPromptSnapshot, resolve_preset_prompts
@@ -439,8 +445,8 @@ class NativeRuntimeProfile(ContractModel):
     @model_validator(mode="after")
     def fixed_configuration(self) -> NativeRuntimeProfile:
         """自動選択 alias と曖昧な credential source を拒否する。"""
-        if self.codex_egress_limits is not None and (
-                self.provider != "codex" or self.codex_execution_mode != "host_native_coding_v1"):
+        if self.codex_egress_limits is not None and not egress_limits_allowed(
+                self.provider, self.codex_execution_mode):
             raise ValueError("Codex egress limits require the coding runtime")
         if self.model in {"opus", "sonnet", "haiku", "best", "inherit"}:
             raise ValueError("Native runtime requires an explicit model identifier")
@@ -465,8 +471,7 @@ class NativeRuntimeProfile(ContractModel):
                 raise ValueError("Codex sandbox does not inherit endpoint overrides")
         elif self.credential_name in {"OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"} or self.credential_mode == "chatgpt_subscription" or self.codex_auth_file is not None:
             raise ValueError("Claude profile cannot use a Codex credential")
-        if self.codex_execution_mode == "host_native_coding_v1" and (
-                self.provider != "codex" or self.credential_mode != "chatgpt_subscription"):
+        if not coding_profile_allowed(self.provider, self.codex_execution_mode, self.credential_mode):
             raise ValueError("Host coding requires an explicit Codex subscription profile")
         if self.subscription_only:
             endpoint = urlsplit(self.base_url or "")
@@ -554,8 +559,8 @@ def resolve_runtime_profile(
         raise ValueError(f"Unknown models alias: {profile.alias}")
     preset = config.preset_for(profile.alias)
     if preset.execution_environment == "isolated":
-        raise ValueError("Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping")
-    if preset.provider != "claude":
+        raise ValueError(ISOLATED_REQUIRES_MAPPING)
+    if unmapped_backend(preset.provider) == "legacy":
         from .legacy_runtime import resolve_legacy_model
         resolve_legacy_model(profile.alias, config)
         return LegacyRuntimeProfile(backend="legacy", legacy_model=profile.alias)
@@ -604,23 +609,22 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
         raise ValueError(f"Unknown models alias: {alias}")
     preset = selected_config.preset_for(alias, resolve_execution_environment=resolve_preferences)
     environment = preset.execution_environment
-    if environment not in {None, "isolated", "host"}:
-        raise ValueError("execution_environment requires isolated or host")
-    if environment is not None and (preset.provider == "claude" or (environment == "isolated" and preset.provider != "codex")):
-        raise ValueError(f"execution_environment={environment!r} is not supported for {preset.provider}")
-    if environment == "isolated" and alias not in settings.agent_sandbox_profiles:
-        raise ValueError("Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping")
+    message = execution_environment_error(preset.provider, environment)
+    if message:
+        raise ValueError(message)
+    message = isolated_mapping_error(preset.provider, environment, alias in settings.agent_sandbox_profiles)
+    if message:
+        raise ValueError(message)
     # The explicit host choice bypasses any old mapping. Authority still belongs
     # to the existing Caller/Grant checks on the selected legacy backend.
-    if environment != "host" and alias in settings.agent_sandbox_profiles:
+    if mapping_applies(environment) and alias in settings.agent_sandbox_profiles:
         profile = settings.runtime_profiles.get(settings.agent_sandbox_profiles[alias])
-        if not isinstance(profile, NativeRuntimeProfile) or profile.provider != "codex":
-            raise ValueError("Sandbox alias must reference a native Codex profile")
-        if preset.provider != "codex" or preset.model != profile.model:
-            raise ValueError("Sandbox alias provider/model differs from the reviewed profile")
-        if environment == "isolated" and (profile.codex_execution_mode != "host_native_coding_v1"
-                or profile.credential_mode != "chatgpt_subscription"):
-            raise ValueError("Isolated Codex requires a reviewed host_native_coding_v1 subscription profile")
+        message = mapping_profile_error(preset.provider, preset.model, profile)
+        if message:
+            raise ValueError(message)
+        message = isolated_profile_error(preset.provider, environment, profile)
+        if message:
+            raise ValueError(message)
         # Execution revalidation checks only security identity. Already-admitted
         # preferences come from the persisted snapshot, never from today's alias.
         if not resolve_preferences:
@@ -629,22 +633,22 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
             return profile
         # Only this explicit SDK sandbox setting is inherited. Approval/cwd/MCP/
         # credentials remain controller-owned, and bypass flags cannot override it.
-        from .codex_coding_policy import resolve_codex_sandbox
         bypass = preset.codex.get("dangerously_bypass_approvals_and_sandbox")
-        if bypass is not None and bypass is not False:
-            raise ValueError("Native Codex does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox")
+        message = native_bypass_error(preset.provider, bypass)
+        if message:
+            raise ValueError(message)
         # Under the new isolated choice, the SDK sandbox is inactive: the outer
         # AHS boundary owns effects. Retain only an explicitly saved host choice.
-        sandbox = (preset.codex.get("sandbox") if environment == "isolated"
-                   else resolve_codex_sandbox(profile.codex_execution_mode, preset.codex.get("sandbox")))
-        if environment == "isolated" and sandbox == "full-access":
-            sandbox = "danger-full-access"
+        sandbox = alias_sandbox(
+            preset.provider, environment, profile.codex_execution_mode, preset.codex.get("sandbox"),
+        )
         preferences = resolve_codex_preferences(
             profile.model, preset.effort, preset.codex.get("timeout", preset.timeout_seconds))
         prompts = resolve_preset_prompts(selected_config, preset) if resolve_prompts else None
         return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences,
                                           execution_environment=environment,
-                                          codex_sandbox=(sandbox if profile.codex_execution_mode == "host_native_coding_v1" else None),
+                                          codex_sandbox=(sandbox if stores_sdk_sandbox(
+                                              profile.provider, profile.codex_execution_mode) else None),
                                           preset_prompt_snapshot=prompts)
     profile = AliasRuntimeProfile(
         alias=alias,
@@ -663,7 +667,7 @@ def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = 
         resolved = resolve_agent_model(alias, settings, config=config, resolve_prompts=False)
     except (OSError, ValueError):
         return None
-    return "sandbox" if resolved.backend == "native" else "host"
+    return published_agent_execution(resolved.backend)
 
 
 def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
@@ -696,8 +700,9 @@ def permitted_agent_execution(alias: str, policy: CallerPolicy | None,
     if policy is None or settings is None or not agent_model_allowed(alias, policy, settings.runtime_profiles):
         return None
     mode = agent_execution_mode(alias, settings, config=config)
-    isolation = "sandbox" if mode == "sandbox" else "native"
-    return mode if mode is not None and isolation in policy.isolation_modes else None
+    if mode is None or isolation_ceiling_for(mode) not in policy.isolation_modes:
+        return None
+    return mode
 
 
 class SharedWorkspaceBinding(ContractModel):
@@ -930,7 +935,7 @@ class NativeExecutionConfig(ContractModel):
                 raise ValueError("Worker registry key must equal worker_id")
         for ref in self.agent_sandbox_profiles.values():
             profile = self.runtime_profiles.get(ref)
-            if not isinstance(profile, NativeRuntimeProfile) or profile.provider != "codex":
+            if not sandbox_profile_is_native_codex(profile):
                 raise ValueError("agent_sandbox_profiles requires native Codex profiles")
         self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
             worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
@@ -988,7 +993,10 @@ class NativeExecutionConfig(ContractModel):
                     and self.runtime_profiles[ref].backend in {"alias", "legacy"}
                     for ref in policy.runtime_profiles
                 )
-                if not host_alias and not legacy_profile:
+                if native_caller_requires_worker(
+                    isolation_modes=policy.isolation_modes, native_worker=self.native_worker,
+                    publishes_host=host_alias, has_legacy_profile=legacy_profile,
+                ):
                     raise ValueError("Native caller isolation requires an explicitly configured native worker")
             if set(policy.runtime_profiles) - self.runtime_profiles.keys():
                 raise ValueError("Caller policy references an unknown runtime profile")

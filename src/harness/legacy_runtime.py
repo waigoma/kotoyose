@@ -15,11 +15,11 @@ def resolve_legacy_model(alias: str, config=None):
     config = config if config is not None else get_config()
     if alias not in config.models:
         raise ValueError(f"Unknown legacy models alias: {alias}")
+    from .agent_spec import legacy_alias_error
     preset = config.preset_for(alias)
-    if preset.execution_environment == "isolated":
-        raise ValueError("Isolated aliases cannot use the legacy host runtime")
-    if preset.provider == "claude":
-        raise ValueError("Claude aliases must use the native backend")
+    message = legacy_alias_error(preset.provider, preset.execution_environment)
+    if message:
+        raise ValueError(message)
     if preset.provider not in RUNTIME_PROVIDER_REGISTRY:
         raise ValueError(f"No legacy runtime adapter for provider: {preset.provider}")
     if preset.execution != "legacy":
