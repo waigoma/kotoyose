@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 JS_SETUP = r"""
 const fs=require('fs'),assert=require('assert');
 const source=fs.readFileSync(process.argv[1],'utf8');
-let dirty=0, fields={}, cfg={models:{},runtime_models:{}},cur={type:'new',id:'__new__'};
+let dirty=0, fields={}, cfg={models:{},routes:{}},cur={type:'new',id:'__new__'};
 const deny=[],collectSelectedResources=()=>[],collectCursorModelParams=()=>({});
 const markDirty=()=>{dirty++;};
 const element=tag=>({tag,children:[],dataset:{},listeners:{},value:'',
@@ -38,7 +38,7 @@ function render(codex,isNew=false){
 }
 function change(select,value){select.value=value;select.listeners.change();}
 function collect(existing,options={}){
-  cfg={models:existing?{saved:existing}:{},runtime_models:options.runtimes||{}};
+  cfg={models:existing?{saved:existing}:{},routes:Object.fromEntries(Object.entries(options.runtimes||{}).map(([name,route])=>[name,{driver:route.provider+".fixture"}]))};
   cur=options.clone?{type:'new',id:'__new__',clonePreset:existing}:
     existing?{type:'model',id:'saved'}:{type:'new',id:'__new__'};
   const codex=existing&&existing.codex||{};
@@ -47,7 +47,7 @@ function collect(existing,options={}){
   const environment=environmentBlock.children.find(el=>el.id==='f-execution-environment');
   fields={
     'f-model':{value:'fixture-model'},'f-cwd':{value:'/fixture'},'f-mcp':{value:'{}'},
-    'f-provider':{value:options.provider||'codex'},'f-runtime-ref':{value:options.runtimeRef||''},
+    'f-provider':{value:options.provider||'codex'},'f-route':{value:options.runtimeRef||''},
     'f-codex-config':{value:JSON.stringify(codexAdvancedConfig(codex))},
     'f-codex-sandbox':select,
     'f-execution-environment':environment,
@@ -179,7 +179,7 @@ assert.strictEqual(reset.dataset.touched,'false');
 """)
 
 
-def test_new_defaults_and_runtime_reference_provider():
+def test_new_defaults_and_route_provider():
     run_node(r"""
 assert.strictEqual(collect(null).codex.sandbox,'workspace-write');
 assert.ok(!('sandbox' in collect(null,{provider:'claude'}).codex));

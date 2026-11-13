@@ -45,13 +45,13 @@ def owner(tmp_path, monkeypatch):
     memory = tmp_path / "memory-gateway-discipline.md"
     memory.write_text("Synthetic Memory Gateway discipline.")
     config = HarnessConfig.model_validate({
-        "runtime_models": {"existing-route": {
-            "provider": "claude", "model": "synthetic/pm-model",
-            "anthropic_base_url": "https://router.invalid/v1",
-            "anthropic_auth_token_env": "SYNTHETIC_PM_TOKEN", "subscription_only": True,
+        "routes": {"existing-route": {
+            "driver": "claude.agent-sdk", "model": "synthetic/pm-model",
+            "endpoint": "https://router.invalid/v1",
+            "credential": "env:SYNTHETIC_PM_TOKEN", "subscription_only": True,
         }},
         "models": {"saved-pm": {
-            "runtime_ref": "existing-route", "cwd": str(tmp_path),
+            "route": "existing-route", "cwd": str(tmp_path),
             "tools": ["Read", "Grep", "Agent"], "deny": ["Bash"],
             "mcp_refs": ["memory-taskhub"], "required_request_headers": ["X-PM-MCP-Token"],
             "prompt_file_refs": ["taskhub-pm", "memory-gateway-discipline"],
@@ -167,13 +167,13 @@ def test_unapproved_or_missing_saved_alias_never_defaults(owner, change):
     if change == "missing":
         owner.models.clear()
     elif change == "policy":
-        owner.runtime_models["existing-route"].subscription_only = False
+        owner.routes["existing-route"].subscription_only = False
     elif change == "endpoint_override":
         owner.models["saved-pm"].anthropic_base_url = "https://other.invalid/v1"
     elif change == "source_override":
         owner.models["saved-pm"].anthropic_auth_token_env = "ALTERNATE_PM_TOKEN"
     else:
-        owner.runtime_models["existing-route"].provider = "codex"
+        owner.routes["existing-route"].driver = "codex.app-server"
     with pytest.raises(ExecutionError):
         pin_pm_saved_preset(owner, request(), HEADERS)
 
@@ -195,11 +195,11 @@ def test_missing_or_empty_source_does_not_fallback(owner, monkeypatch, token):
 def test_actual_route_resources_and_authority_bind_session_identity(owner, monkeypatch, change):
     first = pin_pm_saved_preset(owner, request(), HEADERS)
     headers = dict(HEADERS)
-    definition = owner.runtime_models["existing-route"]
+    definition = owner.routes["existing-route"]
     if change == "endpoint":
-        definition.anthropic_base_url = "https://updated.invalid/v1"
+        definition.endpoint = "https://updated.invalid/v1"
     elif change == "source":
-        definition.anthropic_auth_token_env = "ALTERNATE_PM_TOKEN"
+        definition.credential = "env:ALTERNATE_PM_TOKEN"
     elif change == "model":
         definition.model = "synthetic/new-model"
     elif change == "mcp":
@@ -239,7 +239,7 @@ async def test_session_consumes_same_snapshot_without_second_resolution(owner, s
     monkeypatch.setattr(HarnessConfig, "preset_for", lambda self, alias: resolver(self, alias))
     pinned = pin_pm_saved_preset(owner, request(), HEADERS)
     owner.models.clear()
-    owner.runtime_models.clear()
+    owner.routes.clear()
     monkeypatch.setattr(session, "get_config", Mock(side_effect=AssertionError("second config lookup")))
     identity_resolver = Mock(side_effect=AssertionError("second identity resolution"))
     prepared = prepare_chat_request(request(), HEADERS, pinned.preset,
@@ -259,7 +259,7 @@ async def test_changed_alias_disconnects_old_client_and_does_not_resume(owner, s
     first = pin_pm_saved_preset(owner, request(), HEADERS)
     await session.get_or_resume_client("synthetic-key", "saved-pm", selection=first)
     session.lookup_session.reset_mock()
-    owner.runtime_models["existing-route"].anthropic_base_url = "https://new-route.invalid/v1"
+    owner.routes["existing-route"].endpoint = "https://new-route.invalid/v1"
     second = pin_pm_saved_preset(owner, request(), HEADERS)
     await session.get_or_resume_client("synthetic-key", "saved-pm", selection=second)
     sdk[0].disconnect.assert_awaited_once()
@@ -297,7 +297,7 @@ async def test_real_route_keeps_stream_and_session_event_protocol(route_boundary
 
 async def test_real_route_changed_snapshot_reports_created(route_boundary, owner):
     assert (await post()).status_code == 200
-    owner.runtime_models["existing-route"].model = "synthetic/new-model"
+    owner.routes["existing-route"].model = "synthetic/new-model"
     response = await post()
     assert response.status_code == 200 and response.headers["X-Session-Event"] == "created"
     assert len(route_boundary) == 2
@@ -313,7 +313,7 @@ async def test_real_route_rejects_unknown_alias_before_interaction_or_client(rou
 
 async def test_real_route_policy_removal_rejects_even_with_cached_client(route_boundary, owner):
     assert (await post()).status_code == 200
-    owner.runtime_models["existing-route"].subscription_only = False
+    owner.routes["existing-route"].subscription_only = False
     response = await post()
     assert response.status_code == 501
     assert response.json()["error"]["reason_code"] == "billing_policy_unavailable"

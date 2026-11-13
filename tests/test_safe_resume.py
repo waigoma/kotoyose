@@ -78,9 +78,8 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
             credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
         )},
         models={"profile-agent": ModelPreset(
-            execution="native", provider="claude", model="claude-sonnet-4-5", route="profile-agent",
+            route="profile-agent",
             agent=AliasAgent(place="isolated", surface="none"),
-            anthropic_auth_token_env="AHS_SAFE_RESUME_PROVIDER_TOKEN",
         )},
     ))
     service.config.drivers = {"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/sh"))}
@@ -229,7 +228,7 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
             driver="codex.app-server", model="gpt-6-luna", credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
         )
         cfg.models["profile-agent"] = cfg.models["profile-agent"].model_copy(update={
-            "provider": "codex", "agent": AliasAgent(place="isolated", surface="exec"),
+            "agent": AliasAgent(place="isolated", surface="exec"),
         })
         h.service.config.drivers["codex.app-server"] = DriverInstall(
             cli_binary=Path("/usr/bin/sh"),

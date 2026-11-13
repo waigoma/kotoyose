@@ -200,3 +200,22 @@ def test_agent_resolution_matches_golden():
         "uv run --extra dev pytest -q -p no:cacheprovider tests/test_agent_resolution_golden.py"
     )
     assert GOLDEN.read_text(encoding="utf-8") == text
+
+
+def test_chat_resolution_matches_origin_main():
+    """The route-based chat presets retain the original fixture's effective values."""
+    config = load_config()
+    expected = json.loads((Path(__file__).parent / "agent_resolution_chat_golden.json").read_text(encoding="utf-8"))
+    actual = {}
+    for alias in config.models:
+        preset = config.preset_for(alias)
+        actual[alias] = {
+            "provider": preset.provider,
+            "model": preset.model,
+            "anthropic_base_url": preset.anthropic_base_url,
+            "anthropic_auth_token_env": preset.anthropic_auth_token_env,
+            "model_provider": preset.codex.get("model_provider"),
+            "subscription_only": preset.subscription_only,
+            "execution": preset.execution,
+        }
+    assert actual == expected

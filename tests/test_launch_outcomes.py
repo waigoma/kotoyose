@@ -113,10 +113,10 @@ async def test_store_preserves_unknown_launch_lower_bound(tmp_path, monkeypatch,
         observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
         assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == (
             'unknown', known_ms, None, None)
-        await _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state)
+        await _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state)
 
 
-async def _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state):
+async def _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state):
     from types import SimpleNamespace
     from harness.execution_resources import ExecutionError
 

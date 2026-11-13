@@ -28,7 +28,7 @@ def binding_service(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
         models={"reviewed-alias": ModelPreset(
-            provider="codex", model="gpt-6-luna", route="reviewed",
+            route="reviewed",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
     ))

@@ -34,7 +34,7 @@ def admitted(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
         models={"saved-coding": ModelPreset(
-            provider="codex", model="gpt-6-luna", effort="max", route="coding",
+            effort="max", route="coding",
             agent=AliasAgent(place="isolated", surface="write"),
         )},
     ))

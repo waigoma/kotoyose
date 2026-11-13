@@ -53,81 +53,67 @@ routes:
     credential: cursor-api-key
 models:
   airi-nahida:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   airi-test:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   harness-oneshot:
-    runtime_ref: claude-light-combo
     route: claude-light-combo
     agent:
       place: isolated
       surface: write
   ow-secretary-chat:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   ow-secretary-chat-gpt:
-    runtime_ref: codex-sol
     route: codex-sol
     agent:
       place: host
       surface: write
   secretary-briefing:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   secretary-chat:
-    runtime_ref: claude-opus
     route: claude-opus
     agent:
       place: isolated
       surface: write
   secretary-classify:
-    runtime_ref: claude-haiku
     route: claude-haiku
     agent:
       place: isolated
       surface: write
   secretary-classify-subscription:
-    model: claude-sonnet-5
     route: secretary-classify-subscription
     agent:
       place: isolated
       surface: write
   secretary-cron:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   secretary-triage:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-codex-subscription:
-    provider: codex
-    model: gpt-6.1-sol
     effort: xhigh
     route: taskhub-codex-subscription
     agent:
       place: isolated
       surface: exec
   taskhub-coding:
-    runtime_ref: codex-luna
     execution_environment: isolated
     effort: max
     codex:
@@ -138,14 +124,11 @@ models:
       place: isolated
       surface: write
   taskhub-coding-grok:
-    runtime_ref: cursor-grok-coding
     route: cursor-grok-coding
     agent:
       place: host
       surface: write
   taskhub-coding-sol:
-    provider: codex
-    model: gpt-6.1-terra
     execution_environment: isolated
     effort: high
     codex:
@@ -156,52 +139,42 @@ models:
       place: isolated
       surface: write
   taskhub-coding-sonnet:
-    runtime_ref: claude-grok
     route: claude-grok
     agent:
       place: isolated
       surface: write
   taskhub-decomposer:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-maid-subscription:
-    model: claude-sonnet-5-5
     route: taskhub-maid-subscription
     agent:
       place: isolated
       surface: write
   taskhub-pm:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-review:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-review-judge:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-review-read:
-    provider: codex
-    model: gpt-6.1-terra
     effort: high
     route: codex-gpt-6.1-terra
     agent:
       place: isolated
       surface: read
   taskhub-review-terra:
-    provider: codex
-    model: gpt-6.1-terra
     effort: high
     codex:
       sandbox: read-only
@@ -211,105 +184,67 @@ models:
       place: isolated
       surface: exec
   taskhub-reviewer-bugs-max:
-    runtime_ref: codex-sol
     route: codex-sol
     agent:
       place: host
       surface: write
   taskhub-reviewer-bugs-std:
-    runtime_ref: codex-luna
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
   taskhub-reviewer-quality-max:
-    runtime_ref: codex-sol
     route: codex-sol
     agent:
       place: host
       surface: write
   taskhub-reviewer-quality-std:
-    runtime_ref: codex-luna
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
   taskhub-reviewer-tests-max:
-    runtime_ref: codex-sol
     route: codex-sol
     agent:
       place: host
       surface: write
   taskhub-reviewer-tests-std:
-    runtime_ref: codex-luna
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
   taskhub-sidecar-consult:
-    runtime_ref: codex-sol
     route: codex-sol
     agent:
       place: host
       surface: write
   taskhub-sidecar-prepare:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-sidecar-research:
-    runtime_ref: codex-luna
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
   taskhub-sidecar-review:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-sidecar-risk:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
   taskhub-structurer:
-    runtime_ref: codex-luna
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
   taskhub-task-agent:
-    runtime_ref: claude-sonnet
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-runtime_models:
-  claude-grok:
-    provider: claude
-    model: gcli/grok-4.7
-  claude-haiku:
-    provider: claude
-    model: cc/claude-haiku-4-5-20251001
-  claude-light-combo:
-    provider: claude
-    model: light-combo
-  claude-opus:
-    provider: claude
-    model: cc/claude-opus-5-5
-  claude-sonnet:
-    provider: claude
-    model: cc/claude-sonnet-5-5
-  codex-luna:
-    provider: codex
-    model: gpt-6-luna
-  codex-sol:
-    provider: codex
-    model: gpt-6.1-sol
-  cursor-grok-coding:
-    provider: cursor
-    model: grok-4.7

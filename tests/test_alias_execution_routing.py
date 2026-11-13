@@ -167,11 +167,11 @@ def _declare_agent_aliases(cfg: HarnessConfig) -> None:
     )
     cfg.routes["cursor-route"] = AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor")
     cfg.models["agent-sandbox"] = ModelPreset(
-        provider="claude", model="claude-sonnet-4-5", route="claude-route",
+        route="claude-route",
         agent=AliasAgent(place="isolated", surface="write"),
     )
     cfg.models["agent-host"] = ModelPreset(
-        provider="cursor", model="grok-test", route="cursor-route",
+        route="cursor-route",
         agent=AliasAgent(place="host", surface="write"),
     )
 

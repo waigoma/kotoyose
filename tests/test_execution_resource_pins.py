@@ -128,7 +128,7 @@ def _admission(resources, root: Path, *, grant_refs):
             driver="claude.agent-sdk", model="claude-haiku-4-5-20251001", credential="env:TOKEN",
         )},
         models={"profile": ModelPreset(
-            provider="claude", model="claude-haiku-4-5-20251001", route="profile",
+            route="profile",
             agent=AliasAgent(place="isolated", surface="none"),
         )},
     )

@@ -20,106 +20,64 @@ from harness.config import (
     HarnessConfig,
     ModelPreset,
     PromptFileDefinition,
-    RuntimeModelDefinition,
+    AgentRoute,
     SkillDefinition,
     resolve_prompt_texts,
     save_config,
 )
 
 
-def test_runtime_model_definition_validates_provider_specific_fields():
-    """runtime model は model ID と provider 固有 field の組み合わせを検証する。"""
-    with pytest.raises(ValueError, match="provider"):
-        RuntimeModelDefinition(provider="unknown", model="example")
+def test_route_definition_validates_provider_specific_fields():
+    with pytest.raises(ValueError, match="driver"):
+        AgentRoute(driver="unknown", model="example", credential="x")
     with pytest.raises(ValueError, match="model"):
-        RuntimeModelDefinition(provider="claude", model="  ")
+        AgentRoute(driver="claude.agent-sdk", model="  ", credential="x")
     with pytest.raises(ValueError, match="model_provider"):
-        RuntimeModelDefinition(provider="claude", model="example", model_provider="proxy")
+        AgentRoute(driver="claude.agent-sdk", model="example", credential="x", model_provider="proxy")
     with pytest.raises(ValueError, match="anthropic_base_url"):
-        RuntimeModelDefinition(
-            provider="codex", model="example", anthropic_base_url="https://proxy.example/v1"
-        )
+        AgentRoute(driver="codex.app-server", model="example", credential="x", anthropic_base_url="https://proxy.example/v1")
 
 
-def test_runtime_ref_resolves_definition_and_preserves_inline_priority():
-    """runtime ref は provider / model を上書きし、endpoint は preset inline を優先する。"""
+def test_route_resolves_definition_and_preserves_inline_priority():
     config = HarnessConfig(
-        runtime_models={
-            "codex-daily": {
-                "provider": "codex",
-                "model": "gpt-runtime",
-                "model_provider": {"id": "shared", "base_url": "https://shared.example/v1"},
-            },
-            "claude-daily": {
-                "provider": "claude",
-                "model": "claude-runtime",
-                "anthropic_base_url": "https://shared-claude.example/v1",
-                "anthropic_auth_token_env": "SHARED_CLAUDE_TOKEN",
-            },
+        routes={
+            "codex-daily": {"driver": "codex.app-server", "credential": "codex-host", "model": "gpt-runtime",
+                            "model_provider": {"id": "shared", "base_url": "https://shared.example/v1"}},
+            "claude-daily": {"driver": "claude.agent-sdk", "credential": "env:SHARED_CLAUDE_TOKEN",
+                             "model": "claude-runtime", "endpoint": "https://shared-claude.example/v1"},
         },
-        models={
-            "codex-shared": {"runtime_ref": "codex-daily"},
-            "codex-conflicting": {
-                "runtime_ref": "codex-daily",
-                "provider": "cursor",
-                "model": "wrong-model",
-            },
-            "codex-inline": {
-                "runtime_ref": "codex-daily",
-                "codex": {"model_provider": "inline"},
-            },
-            "claude-shared": {"runtime_ref": "claude-daily"},
-            "claude-inline": {
-                "runtime_ref": "claude-daily",
-                "anthropic_base_url": "https://inline.example/v1",
-                "anthropic_auth_token_env": "INLINE_CLAUDE_TOKEN",
-            },
-        },
+        models={"codex-shared": {"route": "codex-daily"},
+                "codex-inline": {"route": "codex-daily", "codex": {"model_provider": "inline"}},
+                "claude-shared": {"route": "claude-daily"}},
     )
-
     shared_codex = config.preset_for("codex-shared")
     assert (shared_codex.provider, shared_codex.model) == ("codex", "gpt-runtime")
-    assert shared_codex.codex["model_provider"] == {
-        "id": "shared",
-        "base_url": "https://shared.example/v1",
-    }
-    from structlog.testing import capture_logs
-
-    with capture_logs() as logs:
-        conflicting = config.preset_for("codex-conflicting")
-    assert (conflicting.provider, conflicting.model) == ("codex", "gpt-runtime")
-    assert [entry["field"] for entry in logs if entry["event"] == "preset.runtime_ref.override"] == [
-        "provider",
-        "model",
-    ]
+    assert shared_codex.codex["model_provider"] == {"id": "shared", "base_url": "https://shared.example/v1"}
     assert config.preset_for("codex-inline").codex["model_provider"] == "inline"
     shared_claude = config.preset_for("claude-shared")
     assert shared_claude.anthropic_base_url == "https://shared-claude.example/v1"
     assert shared_claude.anthropic_auth_token_env == "SHARED_CLAUDE_TOKEN"
-    inline_claude = config.preset_for("claude-inline")
-    assert inline_claude.anthropic_base_url == "https://inline.example/v1"
-    assert inline_claude.anthropic_auth_token_env == "INLINE_CLAUDE_TOKEN"
     assert "model_provider" not in config.models["codex-shared"].codex
+    for field in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env"):
+        with pytest.raises(ValueError, match=field + " comes from route"):
+            HarnessConfig(routes=config.routes, models={"conflicting": {"route": "claude-daily", field: "conflicting"}})
 
 
-def test_runtime_ref_validation_and_unreferenced_preset_behavior():
-    """未知 ref は構築時と防御的解決時に拒否し、ref なし preset は同一 object を返す。"""
-    with pytest.raises(ValueError, match="不明な runtime model"):
-        HarnessConfig(models={"broken": {"runtime_ref": "missing"}})
-    with pytest.raises(ValueError, match="defaults.runtime_ref"):
-        HarnessConfig(defaults={"runtime_ref": "missing"})
-
+def test_route_validation_and_unreferenced_preset_behavior():
+    with pytest.raises(ValueError, match="不明な route"):
+        HarnessConfig(models={"broken": {"route": "missing"}})
+    with pytest.raises(ValueError, match="defaults.route"):
+        HarnessConfig(defaults={"route": "missing"})
     default_config = HarnessConfig(
-        runtime_models={"daily": {"provider": "gemini", "model": "gemini-runtime"}},
-        defaults={"runtime_ref": "daily"},
+        routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "credential": "host"}},
+        defaults={"route": "daily"},
     )
     assert default_config.preset_for("unknown").provider == "gemini"
     assert default_config.preset_for("unknown").model == "gemini-runtime"
-
     config = HarnessConfig(models={"direct": {"provider": "cursor", "model": "cursor-model"}})
     assert config.preset_for("direct") is config.models["direct"]
-    config.models["direct"].runtime_ref = "missing"
-    with pytest.raises(ValueError, match="不明な runtime model"):
+    config.models["direct"].route = "missing"
+    with pytest.raises(ValueError, match="不明な route"):
         config.preset_for("direct")
 
 
@@ -2149,3 +2107,26 @@ def test_tools_independent_of_deny(tmp_path):
         opts = build_options("test-model")
     assert opts.tools == []
     assert opts.disallowed_tools == ["Bash(*)"]
+
+
+def test_replaced_configuration_keys_are_rejected():
+    with pytest.raises(ValueError, match="runtime_models.*routes"):
+        HarnessConfig.model_validate({"runtime_models": {}})
+    with pytest.raises(ValueError, match="runtime_ref.*route"):
+        HarnessConfig.model_validate({"models": {"alias": {"runtime_ref": "old"}}})
+
+
+def test_route_preset_round_trip_does_not_write_derived_fields():
+    config = HarnessConfig.model_validate({
+        "routes": {"router": {"driver": "claude.agent-sdk", "model": "fixture",
+                              "endpoint": "https://example.invalid/v1", "credential": "env:ROUTE_TOKEN",
+                              "subscription_only": True}},
+        "models": {"alias": {"route": "router"}},
+    })
+    encoded = config.model_dump(mode="json")
+    alias = encoded["models"]["alias"]
+    assert all(key not in alias for key in ("provider", "model", "anthropic_base_url",
+                                             "anthropic_auth_token_env", "subscription_only"))
+    restored = HarnessConfig.model_validate(encoded).preset_for("alias")
+    assert (restored.provider, restored.model, restored.anthropic_base_url, restored.anthropic_auth_token_env,
+            restored.subscription_only) == ("claude", "fixture", "https://example.invalid/v1", "ROUTE_TOKEN", True)

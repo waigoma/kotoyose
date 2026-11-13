@@ -31,7 +31,7 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
     harness = HarnessConfig(
         routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth")},
         models={"claude": ModelPreset(
-            provider="claude", model="claude-sonnet-4-5", route="claude",
+            route="claude",
             agent=AliasAgent(place="isolated", surface="none"),
         )},
     )

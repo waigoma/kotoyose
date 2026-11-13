@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, RuntimeModelDefinition
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_resources import (
     DriverCredential, DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
 )
@@ -16,6 +16,8 @@ from harness.legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 
 
 def preset(**changes):
+    if changes.get("route"):
+        return ModelPreset(cwd="/fixture", **changes)
     return ModelPreset(provider="codex", model="gpt-6-luna", cwd="/fixture", **changes)
 
 
@@ -62,18 +64,18 @@ def test_new_provider_matrix(provider, choice):
             ModelPreset(provider=provider, cwd="/fixture", execution_environment=choice)
 
 
-def test_runtime_reference_provider_owns_matrix_and_preserves_inheritance():
-    saved = ModelPreset(runtime_ref="codex-route", cwd="/fixture", execution_environment="host")
-    definition = RuntimeModelDefinition(provider="codex", model="gpt-6-luna", model_provider={"id": "fixture"})
-    config = HarnessConfig(models={"coding": saved}, runtime_models={"codex-route": definition})
+def test_route_provider_owns_matrix_and_preserves_inheritance():
+    saved = ModelPreset(route="codex-route", cwd="/fixture", execution_environment="host")
+    definition = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-host", model_provider={"id": "fixture"})
+    config = HarnessConfig(models={"coding": saved}, routes={"codex-route": definition})
     effective = config.preset_for("coding")
     assert effective.provider == "codex" and effective.model == "gpt-6-luna"
     assert effective.codex == {"model_provider": {"id": "fixture"}, "sandbox": "workspace-write"}
     assert config.models["coding"].provider == "claude" and config.models["coding"].codex == {}
-    bad = preset(runtime_ref="claude-route", execution_environment="host")
+    bad = preset(route="claude-route", execution_environment="host")
     with pytest.raises(ValidationError, match="not supported for claude"):
-        HarnessConfig(models={"coding": bad}, runtime_models={
-            "claude-route": RuntimeModelDefinition(provider="claude", model="claude-fixture")})
+        HarnessConfig(models={"coding": bad}, routes={
+            "claude-route": AgentRoute(driver="claude.agent-sdk", model="claude-fixture", credential="claude-oauth")})
 
 
 @pytest.mark.parametrize("saved", [{}, {"sandbox": None}, {"sandbox": "read-only"},

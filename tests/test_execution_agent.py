@@ -90,7 +90,7 @@ def _ensure_profile_agent() -> None:
         driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:AHS_AGENT_PROVIDER_TOKEN",
     )
     models["profile-agent"] = ModelPreset(
-        provider="claude", model="claude-sonnet-4-5", route="profile-agent",
+        route="profile-agent",
         agent=AliasAgent(place="isolated", surface="none"),
     )
     config_module._config = current.model_copy(update={"routes": routes, "models": models})

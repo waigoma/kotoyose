@@ -87,7 +87,7 @@ def test_a_declared_cell_does_not_stand_in_for_the_other(tmp_path):
     config = HarnessConfig(
         routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="env:CODEX_TOKEN")},
         models={"jail": ModelPreset(
-            provider="codex", cwd="/tmp", route="terra",
+            cwd="/tmp", route="terra",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
     )
@@ -112,7 +112,7 @@ def test_agent_requires_route_and_drivers(tmp_path):
         routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
         models={
             "coding": ModelPreset(
-                provider="codex", cwd="/tmp", route="terra",
+                cwd="/tmp", route="terra",
                 agent=AliasAgent(place="isolated", surface="write"),
             ),
             "chat": ModelPreset(provider="claude", model="claude-sonnet-5", cwd="/tmp"),
@@ -179,7 +179,7 @@ def test_caller_places_and_surface_bound_publication(tmp_path):
     config = HarnessConfig(
         routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
         models={"coding": ModelPreset(
-            provider="cursor", model="grok-4.7", cwd="/tmp", route="grok",
+            cwd="/tmp", route="grok",
             agent=AliasAgent(place="host", surface="write"),
         )},
     )
@@ -211,7 +211,7 @@ def test_host_alias_does_not_need_a_driver_install(tmp_path):
     config = HarnessConfig(
         routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
         models={"coding": ModelPreset(
-            provider="cursor", model="grok-4.7", cwd="/tmp", route="grok",
+            cwd="/tmp", route="grok",
             agent=AliasAgent(place="host", surface="write"),
         )},
     )

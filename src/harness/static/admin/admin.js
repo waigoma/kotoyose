@@ -41,7 +41,7 @@ const PROVIDER_NOTES={
   antigravity:'Prompt Files は新規会話の初回プロンプト先頭に前置します。MCP / Skills / Agents は session 専用の workspace plugin へ変換し、Effort は low / medium / high を CLI へ渡します。永続 stream-json には互換性検査済みの agy が必要です。',
 };
 const FIELD_HELP={
-  'NAME':'用途: リソースの参照名。既定: なし。適用: 全リソース。注意: preset の runtime_ref から参照されます。',
+  'NAME':'用途: リソースの参照名。既定: なし。適用: 全リソース。',
   'RUNTIME MODEL':'用途: named runtime model 定義を参照。既定: 直接指定。適用: 全 Provider。注意: 選択中は Provider / Model ID が定義値で固定されます。',
   'PROVIDER':'用途: 実行する SDK / CLI を選択。既定: claude。適用: 全 Provider。注意: 選択により表示項目と Model 候補が切り替わります。',
   'MODEL ID':'用途: Provider へ渡すモデル識別子。既定: Provider 既定値。適用: 全 Provider。注意: 候補外の ID も手入力できます。',
@@ -157,13 +157,12 @@ async function loadConfig(){
 // プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護する。
 const SIDEBAR_COLLAPSE_KEY='harness-admin-sidebar-collapsed';
 const SIDEBAR_COLLAPSE_DEFAULTS={
-  models:false,runtime_models:false,skills:false,agents:false,mcps:false,prompt_files:false,
+  models:false,routes:false,skills:false,agents:false,mcps:false,prompt_files:false,
 };
 const SIDEBAR_SECTIONS=[
   {key:'models',type:'model',cfgKey:'models',wrapperId:'section-models',headerId:'section-models-header',countId:'count-models',addBtnId:'add-model-btn',
     onAdd:function(){handleNewModel();}},
-  {key:'runtime_models',type:'runtime_model',cfgKey:'runtime_models',wrapperId:'section-runtime-models',headerId:'section-runtime-models-header',countId:'count-runtime-models',addBtnId:'add-runtime-model-btn',
-    onAdd:function(){handleNewResource('runtime_model');}},
+  {key:'routes',type:'route',cfgKey:'routes',wrapperId:'section-runtime-models',headerId:'section-runtime-models-header',countId:'count-runtime-models'},
   {key:'skills',type:'skill',cfgKey:'skill_definitions',wrapperId:'section-skills',headerId:'section-skills-header',countId:'count-skills',addBtnId:'add-skill-btn',
     onAdd:function(){handleNewResource('skill');}},
   {key:'agents',type:'agent',cfgKey:'agent_definitions',wrapperId:'section-agents',headerId:'section-agents-header',countId:'count-agents',addBtnId:'add-agent-btn',
@@ -267,7 +266,7 @@ function renderSidebar(){
   });
   renderResourceSidebar('skill','skills-list',cfg.skill_definitions||{});
   renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{});
-  renderResourceSidebar('runtime_model','runtime-models-list',cfg.runtime_models||{});
+  renderResourceSidebar('route','runtime-models-list',cfg.routes||{});
   renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
   renderAgentExecution();
@@ -306,7 +305,7 @@ function renderResourceSidebar(type,listId,resources){
 // ?view=defaults|settings|obs-recent|obs-sessions|obs-stats,
 // ?view=obs-recent&detail=<interaction>, ?view=obs-session&id=<conversation>&session=<runtime id>&provider=<provider>.
 // User actions push; refreshes and popstate restores render without adding history.
-const URL_RESOURCE_VIEWS=['model','runtime_model','skill','agent','mcp','prompt_file'];
+const URL_RESOURCE_VIEWS=['model','route','skill','agent','mcp','prompt_file'];
 function parseViewState(search){
   const params=new URLSearchParams(search),view=params.get('view')||'defaults';
   if(URL_RESOURCE_VIEWS.includes(view))return {view:view,id:params.get('id')||'',isNew:params.get('new')==='1'};
@@ -341,7 +340,7 @@ function writeViewUrl(mode){
 function restoreViewState(state,mode){
   if(!state){selectItem('defaults','defaults','replace');return;}
   if(URL_RESOURCE_VIEWS.includes(state.view)){
-    if(state.isNew){if(state.view==='model')handleNewModel(mode);else handleNewResource(state.view,mode);return;}
+    if(state.isNew){if(state.view==='route'){selectItem('defaults','defaults','replace');return;}if(state.view==='model')handleNewModel(mode);else handleNewResource(state.view,mode);return;}
     const collection=state.view==='model'?cfg.models:cfg[RESOURCE_CONFIG[state.view].collection];
     if(!state.id||!collection||!Object.prototype.hasOwnProperty.call(collection,state.id)){selectItem('defaults','defaults','replace');return;}
     selectItem(state.view,state.id,mode);return;
@@ -370,7 +369,13 @@ function selectItem(type,id,historyMode){
   if(sectionKey)expandSidebarSection(sectionKey);
   if(type==='settings'){
     renderSettingsForm();
-  }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'||type==='runtime_model'){
+  }else if(type==='route'){
+    const panel=document.getElementById('panel');
+    panel.textContent='';
+    const title=document.createElement('h2');title.textContent=id;panel.appendChild(title);
+    const details=document.createElement('pre');details.textContent=JSON.stringify(cfg.routes[id],null,2);panel.appendChild(details);
+    clearDirty();
+  }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'){
     const resources=cfg[RESOURCE_CONFIG[type].collection]||{};
     renderResourceForm(type,id,resources[id],false);
   }else{
@@ -421,7 +426,7 @@ function handleNewResource(type,historyMode){
   if(!confirmDiscardChanges())return;
   navigationGeneration++;
   cur={type:type,id:'__new__'};
-  const blank=type==='skill'?{description:'',plugin:'',skill:'',fallback_prompt:null}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:type==='runtime_model'?{provider:'claude',model:'',model_provider:null,anthropic_base_url:null,anthropic_auth_token_env:null}:{description:'',path:'',content:''};
+  const blank=type==='skill'?{description:'',plugin:'',skill:'',fallback_prompt:null}:type==='agent'?{description:'',prompt:'',tools:null,model:'inherit'}:type==='mcp'?{description:'',server:{}}:{description:'',path:'',content:''};
   renderResourceForm(type,'',blank,true);
   renderSidebar();
   writeViewUrl(historyMode||'push');
@@ -435,7 +440,7 @@ function promptDefaultPath(name){
   return (dir==='.'?'':dir+'/')+'prompts/'+name+'.md';
 }
 
-const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},agent:{collection:'agent_definitions',refsField:'agent_refs',base:'/admin/agents',label:'agent'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
+const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},agent:{collection:'agent_definitions',refsField:'agent_refs',base:'/admin/agents',label:'agent'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},route:{collection:'routes',label:'Route'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
 function resourceBase(type){return RESOURCE_CONFIG[type].base;}
 function resourceLabel(type){return RESOURCE_CONFIG[type].label;}
 
@@ -447,26 +452,6 @@ function replaceResourceRefs(type,oldName,newName){
     else if(preset[refsField]===oldName)preset[refsField]=newName;
   };
   replace(cfg.defaults);Object.keys(cfg.models).forEach(function(modelId){replace(cfg.models[modelId]);});
-}
-
-function handleResourceClone(type){
-  if(type!=='runtime_model'||!cur||cur.type!==type)return;
-  if(!confirmDiscardChanges())return;
-  const resources=cfg&&cfg.runtime_models?cfg.runtime_models:{};
-  const src=resources[cur.id];
-  if(!src){showErr('複製元の runtime model が見つかりません');return;}
-  const cloned=JSON.parse(JSON.stringify(src));
-  const baseName=cur.id+'-copy';
-  let newName=baseName;
-  let n=2;
-  while(resources[newName]){newName=baseName+n;n++;}
-  cur={type:type,id:'__new__',cloneResource:cloned};
-  renderResourceForm(type,'',cloned,true);
-  const name=document.getElementById('resource-name');
-  if(name)name.value=newName;
-  renderSidebar();
-  markDirty();
-  writeViewUrl('push');
 }
 
 function renderResourceForm(type,id,resource,isNew){
@@ -481,10 +466,8 @@ function renderResourceForm(type,id,resource,isNew){
   const data=JSON.parse(JSON.stringify(resource||{}));
   const header=document.createElement('div');header.className='panel-header';
   const title=document.createElement('input');title.className='panel-title-input';title.id='resource-name';title.type='text';
-  title.value=isNew?'':id;title.placeholder=type==='runtime_model'?'daily-coding':resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model'&&type!=='agent';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
-  if(type==='runtime_model'){
-    const titleGroup=document.createElement('div');titleGroup.appendChild(mkLabel('NAME'));titleGroup.appendChild(title);titleGroup.appendChild(mkHelp('preset 側から runtime_ref で参照する名前です。モデル更新時はこの定義を 1 箇所書き換えるだけで、参照する全 preset に反映されます。'));header.appendChild(titleGroup);
-  }else header.appendChild(title);
+  title.value=isNew?'':id;title.placeholder=resourceLabel(type)+' name';title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='agent';title.addEventListener('input',function(){type==='prompt_file'?markPromptDefinitionDirty():markDirty();if(type==='prompt_file'&&document.getElementById('resource-path')&&!document.getElementById('resource-path').dataset.edited)document.getElementById('resource-path').value=promptDefaultPath(title.value.trim());});
+  header.appendChild(title);
   const buttons=document.createElement('div');buttons.className='btn-group';
   const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
   const save=document.createElement('button');save.className='btn btn-save';save.textContent=type==='prompt_file'?'定義を保存':'保存';save.addEventListener('click',function(){handleResourceSave(type);});buttons.appendChild(save);
@@ -493,12 +476,10 @@ function renderResourceForm(type,id,resource,isNew){
   }
   if(!isNew){
     const del=document.createElement('button');del.className='btn btn-delete';del.textContent='削除';del.addEventListener('click',function(){handleResourceDelete(type);});buttons.appendChild(del);
-    if(type==='runtime_model'){const clone=document.createElement('button');clone.className='btn btn-cancel';clone.textContent='複製';clone.addEventListener('click',function(){handleResourceClone(type);});buttons.appendChild(clone);}
   }
   header.appendChild(buttons);
-  const grid=document.createElement('div');grid.className='fields-grid'+(type==='runtime_model'?' model-fields-grid':'');if(type!=='runtime_model')grid.appendChild(mkSection(resourceLabel(type)));
-  let runtimeModelTargets=null;
-  if(type!=='runtime_model'){
+  const grid=document.createElement('div');grid.className='fields-grid';grid.appendChild(mkSection(resourceLabel(type)));
+  {
     const descBlock=mkBlock(true);descBlock.appendChild(mkLabel('DESCRIPTION'));const desc=document.createElement('input');desc.className='field-input';desc.id='resource-description';desc.value=data.description||'';desc.addEventListener('input',type==='prompt_file'?markPromptDefinitionDirty:markDirty);descBlock.appendChild(desc);grid.appendChild(descBlock);
   }
   if(type==='skill'){
@@ -514,47 +495,11 @@ function renderResourceForm(type,id,resource,isNew){
     const mb=mkBlock(false);mb.appendChild(mkLabel('MODEL'));const model=document.createElement('select');model.className='field-input';model.id='resource-agent-model';[['inherit','inherit (親と同じ)'],['haiku','haiku'],['sonnet','sonnet'],['opus','opus']].forEach(function(option){const el=document.createElement('option');el.value=option[0];el.textContent=option[1];model.appendChild(el);});model.value=data.model||'inherit';model.addEventListener('change',markDirty);mb.appendChild(model);grid.appendChild(mb);
   }else if(type==='mcp'){
     const b=mkBlock(true);b.appendChild(mkLabel('MCP SERVER (JSON)'));const editor=document.createElement('textarea');editor.className='field-input mcp-server-editor';editor.id='resource-server';editor.value=JSON.stringify(data.server||{},null,2);editor.addEventListener('input',function(){invalidateMcpProbe(false);resizeMcpServerEditor(editor);markDirty();});b.appendChild(editor);b.appendChild(mkMcpProbeControls(editor));grid.appendChild(b);
-  }else if(type==='runtime_model'){
-    runtimeModelTargets={listId:'runtime-model-options',statusId:'runtime-model-source',providerId:'resource-runtime-provider',inputId:'resource-runtime-model',pickId:'runtime-model-mode-pick',manualId:'runtime-model-mode-manual',codexBaseUrlId:'resource-runtime-mp-base-url',codexApiKeyEnvId:'resource-runtime-mp-env-key',claudeBaseUrlId:'resource-runtime-anthropic-base-url',claudeApiKeyEnvId:'resource-runtime-auth-token-env'};
-    grid.appendChild(mkSection('Provider & Model'));
-    const providerBlock=mkBlock(false);providerBlock.appendChild(mkLabel('PROVIDER'));const provider=document.createElement('select');provider.className='field-input';provider.id='resource-runtime-provider';[['claude','Claude Agent SDK'],['codex','Codex SDK'],['cursor','Cursor SDK'],['gemini','Gemini CLI'],['antigravity','Antigravity CLI']].forEach(function(option){const el=document.createElement('option');el.value=option[0];el.textContent=option[1];provider.appendChild(el);});provider.value=data.provider||'claude';provider.addEventListener('change',function(){applyRuntimeProviderFields(provider.value);loadProviderModels(provider.value,false,runtimeModelTargets);markDirty();});providerBlock.appendChild(provider);providerBlock.appendChild(mkHelp('実行基盤を選びます。この定義を参照した preset の表示項目も、この provider に合わせて切り替わります。'));grid.appendChild(providerBlock);
-
-    const modelBlock=mkBlock(false);modelBlock.appendChild(mkLabel('MODEL ID'));
-    const modelRow=document.createElement('div');modelRow.className='field-inline';
-    const modelCombo=document.createElement('div');modelCombo.className='model-combobox';
-    const model=document.createElement('input');model.className='field-input';model.id='resource-runtime-model';model.type='text';model.placeholder='候補から選択、または Model ID を手入力';model.value=data.model||'';model.setAttribute('autocomplete','off');model.setAttribute('spellcheck','false');model.addEventListener('input',markDirty);
-    const modelOptions=document.createElement('div');modelOptions.className='model-options-panel hidden';modelOptions.id='runtime-model-options';modelOptions.setAttribute('role','listbox');modelOptions.setAttribute('aria-label','利用可能モデル');
-    modelCombo.appendChild(model);modelCombo.appendChild(modelOptions);initializeModelCombobox(model,modelOptions,runtimeModelTargets);
-    const refreshModels=document.createElement('button');refreshModels.className='add-btn';refreshModels.type='button';refreshModels.textContent='↻';refreshModels.title='利用可能モデルを再取得';refreshModels.addEventListener('click',function(){loadProviderModels(provider.value,true,runtimeModelTargets);});
-    modelRow.appendChild(modelCombo);modelRow.appendChild(refreshModels);modelBlock.appendChild(modelRow);
-    const modelMode=document.createElement('div');modelMode.className='toggle-group';modelMode.style.marginTop='8px';
-    const modelPick=document.createElement('button');modelPick.className='tbtn model-mode-btn active';modelPick.id='runtime-model-mode-pick';modelPick.textContent='候補から選択';modelPick.addEventListener('click',function(){setModelInputMode('pick',runtimeModelTargets);});
-    const modelManual=document.createElement('button');modelManual.className='tbtn model-mode-btn';modelManual.id='runtime-model-mode-manual';modelManual.textContent='手入力';modelManual.addEventListener('click',function(){setModelInputMode('manual',runtimeModelTargets);});
-    modelMode.appendChild(modelPick);modelMode.appendChild(modelManual);modelBlock.appendChild(modelMode);
-    const modelSource=document.createElement('div');modelSource.className='model-source';modelSource.id='runtime-model-source';modelSource.textContent='候補を取得しています…';modelBlock.appendChild(modelSource);
-    modelBlock.appendChild(mkHelp('候補にない ID も入力できます。候補取得の失敗は保存を妨げません。'));grid.appendChild(modelBlock);
-
-    const modelProvider=data.model_provider;
-    let modelProviderId='',modelProviderBaseUrl='',modelProviderEnvKey='';
-    if(typeof modelProvider==='string'){modelProviderId=modelProvider;}
-    else if(modelProvider&&typeof modelProvider==='object'){modelProviderId=modelProvider.id||'';modelProviderBaseUrl=modelProvider.base_url||'';modelProviderEnvKey=modelProvider.env_key||'';}
-    const codexSection=mkSection('Codex Endpoint');grid.appendChild(codexSection);
-    const codexBlock=mkBlock(true);codexBlock.id='runtime-model-codex-fields';
-    [['ENDPOINT PROVIDER ID','resource-runtime-mp-id',modelProviderId,'custom (または config.toml 定義済み provider の id)'],['ENDPOINT BASE URL','resource-runtime-mp-base-url',modelProviderBaseUrl,'http://localhost:4000/v1 (空 = OpenAI 既定 / サブスク)'],['ENDPOINT ENV KEY','resource-runtime-mp-env-key',modelProviderEnvKey,'API キーを読む環境変数名 (省略可)']].forEach(function(item){const label=mkLabel(item[0]);if(codexBlock.childNodes.length)label.style.marginTop='12px';codexBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);if(item[1]!=='resource-runtime-mp-id')input.addEventListener('change',function(){if(provider.value==='codex')loadProviderModels(provider.value,false,runtimeModelTargets);});codexBlock.appendChild(input);});
-    codexBlock.appendChild(mkHelp('BASE URL を指定すると model_provider 定義として注入されます (wire_api は responses 固定 — chat は codex 0.144 で廃止)。ID だけ指定した場合は config.toml 定義済み provider の選択になります。課金はサブスク枠ではなく指定 endpoint 側の API キーになります。preset 側で model_provider を明示した場合はそちらが優先されます。'));grid.appendChild(codexBlock);
-
-    const claudeSection=mkSection('Claude Endpoint');grid.appendChild(claudeSection);
-    const claudeBlock=mkBlock(true);claudeBlock.id='runtime-model-claude-fields';
-    [['ANTHROPIC BASE URL','resource-runtime-anthropic-base-url',data.anthropic_base_url||'','https://proxy.example/v1 (空 = Settings の既定)'],['AUTH TOKEN ENV','resource-runtime-auth-token-env',data.anthropic_auth_token_env||'','MYPROXY_TOKEN (API キーを読む環境変数名)']].forEach(function(item){const label=mkLabel(item[0]);if(claudeBlock.childNodes.length)label.style.marginTop='12px';claudeBlock.appendChild(label);const input=document.createElement('input');input.className='field-input';input.id=item[1];input.type='text';input.value=item[2];input.placeholder=item[3];input.addEventListener('input',markDirty);input.addEventListener('change',function(){if(provider.value==='claude')loadProviderModels(provider.value,false,runtimeModelTargets);});claudeBlock.appendChild(input);});claudeBlock.appendChild(mkHelp('Settings 画面の一括設定より優先されます。token の秘密値は .env 側に置き、ここには環境変数名だけを書きます。未定義の環境変数名は実行時エラーになります。'));grid.appendChild(claudeBlock);
-    const unsupported=mkHelp('この provider には runtime model 定義で指定できる endpoint 固有設定がありません。');unsupported.id='runtime-model-unsupported-fields';grid.appendChild(unsupported);
-    function applyRuntimeProviderFields(value){codexSection.classList.toggle('hidden',value!=='codex');codexBlock.classList.toggle('hidden',value!=='codex');claudeSection.classList.toggle('hidden',value!=='claude');claudeBlock.classList.toggle('hidden',value!=='claude');unsupported.classList.toggle('hidden',value==='codex'||value==='claude');}
-    applyRuntimeProviderFields(provider.value);
   }else{
     const pathBlock=mkBlock(true);pathBlock.appendChild(mkLabel('MANAGED PATH'));const path=document.createElement('input');path.className='field-input';path.id='resource-path';path.value=data.path||promptDefaultPath(isNew?'':id);path.dataset.edited=isNew?'':'true';path.addEventListener('input',function(){path.dataset.edited='true';markPromptDefinitionDirty();});pathBlock.appendChild(path);pathBlock.appendChild(mkHelp('本文保存先。外部 path は backend が拒否します。'));grid.appendChild(pathBlock);
     const contentBlock=mkBlock(true);contentBlock.appendChild(mkLabel('CONTENT'));const content=document.createElement('textarea');content.className='field-input';content.id='resource-content';content.placeholder='prompt の本文';content.value=data.content||'';content.addEventListener('input',function(){autoResizeTextarea(content);markPromptContentDirty();promptContentStale=false;});contentBlock.appendChild(content);const status=document.createElement('div');status.className='field-help';status.id='prompt-content-status';status.textContent='本文を保存すると backend の managed path へ送信します。外部 path は backend に拒否されます。';contentBlock.appendChild(status);grid.appendChild(contentBlock);autoResizeTextarea(content);
   }
   while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);
-  if(type==='runtime_model')loadProviderModels(document.getElementById('resource-runtime-provider').value,false,runtimeModelTargets);
   // 接続後でなければ scrollHeight を正しく読めないため、MCP JSON はここで表示量を確定する。
   if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'));
   clearDirty();
@@ -758,9 +703,9 @@ function collectNativeSettings(){
 
 const CODEX_SANDBOX_MODES=['read-only','workspace-write','danger-full-access'];
 function selectedPresetProvider(){
-  const ref=((document.getElementById('f-runtime-ref')||{}).value||'').trim();
-  const runtime=ref&&cfg&&cfg.runtime_models&&cfg.runtime_models[ref];
-  return runtime?runtime.provider:((document.getElementById('f-provider')||{}).value||'claude');
+  const ref=((document.getElementById('f-route')||{}).value||'').trim();
+  const runtime=ref&&cfg&&cfg.routes&&cfg.routes[ref];
+  return runtime?runtime.driver.split('.')[0]:((document.getElementById('f-provider')||{}).value||'claude');
 }
 function executionEnvironmentError(value,provider,execution){
   if(value==null||value==='')return '';
@@ -936,11 +881,11 @@ function renderForm(type,id,p,isNew){
 
   // Provider を先に確定すると、後続の候補と設定項目を runtime に合わせて絞り込める。
   grid.appendChild(mkSection('Provider & Model'));
-  const runtimeBlock=mkBlock(true);runtimeBlock.classList.add('provider-card');runtimeBlock.appendChild(mkLabel('RUNTIME MODEL (individual)'));
-  const runtimeSelect=document.createElement('select');runtimeSelect.className='field-input';runtimeSelect.id='f-runtime-ref';
+  const runtimeBlock=mkBlock(true);runtimeBlock.classList.add('provider-card');runtimeBlock.appendChild(mkLabel('ROUTE'));
+  const runtimeSelect=document.createElement('select');runtimeSelect.className='field-input';runtimeSelect.id='f-route';
   const directRuntime=document.createElement('option');directRuntime.value='';directRuntime.textContent='— 直接指定 —';runtimeSelect.appendChild(directRuntime);
-  Object.keys((cfg&&cfg.runtime_models)||{}).forEach(function(name){const option=document.createElement('option');option.value=name;option.textContent=name;runtimeSelect.appendChild(option);});
-  runtimeSelect.value=p.runtime_ref||'';runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp('選択時は定義側の Provider / Model ID / Endpoint を使用するため、個別指定欄を省略します。'));grid.appendChild(runtimeBlock);
+  Object.keys((cfg&&cfg.routes)||{}).forEach(function(name){const option=document.createElement('option');option.value=name;option.textContent=name;runtimeSelect.appendChild(option);});
+  runtimeSelect.value=p.route||'';runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp('選択時は定義側の Provider / Model ID / Endpoint を使用するため、個別指定欄を省略します。'));grid.appendChild(runtimeBlock);
   const providerBlock=mkBlock(false);
   providerBlock.classList.add('provider-card');
   providerBlock.appendChild(mkLabel('PROVIDER'));
@@ -980,25 +925,25 @@ function renderForm(type,id,p,isNew){
   grid.appendChild(mb);
 
   function effectivePresetProvider(){
-    const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
-    return definition?definition.provider:providerSelect.value;
+    const definition=((cfg&&cfg.routes)||{})[runtimeSelect.value];
+    return definition?definition.driver.split('.')[0]:providerSelect.value;
   }
   function effectivePresetModel(){
-    const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
+    const definition=((cfg&&cfg.routes)||{})[runtimeSelect.value];
     return definition?definition.model:mi.value;
   }
   mi.addEventListener('change',function(){if(effectivePresetProvider()==='cursor')renderCursorModelParameters(effectivePresetModel());});
   function applyRuntimeRefSelection(markChanged){
-    const definition=((cfg&&cfg.runtime_models)||{})[runtimeSelect.value];
+    const definition=((cfg&&cfg.routes)||{})[runtimeSelect.value];
     const usesRuntimeModel=!!definition;
     providerSelect.disabled=!!definition;mi.disabled=!!definition;
-    if(definition){providerSelect.value=definition.provider;mi.value=definition.model;}
+    if(definition){providerSelect.value=definition.driver.split('.')[0];mi.value=definition.model;}
     const provider=effectivePresetProvider();
     applyProviderVisibility(provider);
     providerBlock.classList.toggle('hidden',usesRuntimeModel);
     mb.classList.toggle('hidden',usesRuntimeModel);
-    codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
-    cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex');
+    codexEndpointSection.classList.toggle('hidden',provider!=='codex');
+    cmpb.classList.toggle('hidden',provider!=='codex');
     if(!usesRuntimeModel)loadProviderModels(provider);
     if(provider==='cursor')renderCursorModelParameters(effectivePresetModel());
     if(markChanged)markDirty();
@@ -1040,7 +985,7 @@ function renderForm(type,id,p,isNew){
   cmpEnvKeyInput.value=codexMpEnvKey;
   cmpEnvKeyInput.addEventListener('input',markDirty);
   cmpb.appendChild(cmpEnvKeyInput);
-  cmpb.appendChild(mkHelp('BASE URL を指定すると model_provider 定義として注入されます（wire_api は responses 固定 — chat は codex 0.144 で廃止）。ID だけ指定した場合は config.toml 定義済み provider の選択になります。runtime model 定義にも model_provider がある場合、ここに入力した preset 側の値が優先されます。'));
+  cmpb.appendChild(mkHelp('BASE URL を指定すると model_provider 定義として注入されます（wire_api は responses 固定 — chat は codex 0.144 で廃止）。ID だけ指定した場合は config.toml 定義済み provider の選択になります。route に model_provider がある場合、ここに入力した preset 側の値が優先されます。'));
   grid.appendChild(cmpb);
 
   grid.appendChild(mkSection('Runtime Defaults'));
@@ -2148,7 +2093,7 @@ function collectPreset(){
     native:native,
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
-    runtime_ref:((document.getElementById('f-runtime-ref')||{}).value||'').trim()||null,
+    route:((document.getElementById('f-route')||{}).value||'').trim()||null,
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
     codex_home:((document.getElementById('f-codex-home')||{}).value||'').trim()||null,
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
@@ -2218,10 +2163,12 @@ function collectPreset(){
     // (制限なし) へ黙って緩む。route / agent は専用 UI が無い新しい形なので、
     // 既存値を残す。tests/test_admin_ui_field_parity.py が ModelPreset の全
     // field を「収集する or ここで保持する」のどちらかに収まっているか検査する。
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema','route','agent'].forEach(function(key){
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema','agent'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
+  if(!preset.route)delete preset.route;
+  if(preset.route){delete preset.provider;delete preset.model;delete preset.anthropic_base_url;delete preset.anthropic_auth_token_env;}
   return preset;
 }
 
@@ -2270,8 +2217,7 @@ async function handleResourceSave(type){
   if(!name){showErr(resourceLabel(type)+' name を入力してください');return;}
   // 本文 PUT が参照する path を途中で切り替えないよう、prompt 定義は保存完了後に更新する。
   if(type==='prompt_file'&&promptContentSaveInFlight){showErr('prompt の本文を保存中です。完了後に定義を保存してください');return;}
-  const existingRuntime=type==='runtime_model'?(cur.id==='__new__'?cur.cloneResource:((cfg.runtime_models||{})[cur.id])):null;
-  let definition=type==='runtime_model'?{}:{description:((document.getElementById('resource-description')||{}).value||'').trim()};
+  let definition={description:((document.getElementById('resource-description')||{}).value||'').trim()};
   try{
     if(type==='skill'){
       definition.plugin=document.getElementById('resource-plugin').value.trim();
@@ -2284,29 +2230,6 @@ async function handleResourceSave(type){
       definition.model=document.getElementById('resource-agent-model').value;
     }else if(type==='mcp'){
       definition.server=JSON.parse(document.getElementById('resource-server').value||'{}');
-    }else if(type==='runtime_model'){
-      definition.provider=document.getElementById('resource-runtime-provider').value;
-      definition.model=document.getElementById('resource-runtime-model').value.trim();
-      if(definition.provider==='codex'){
-        const mpId=document.getElementById('resource-runtime-mp-id').value.trim();
-        const mpBaseUrl=document.getElementById('resource-runtime-mp-base-url').value.trim();
-        const mpEnvKey=document.getElementById('resource-runtime-mp-env-key').value.trim();
-        if(mpBaseUrl){
-          const existingMp=existingRuntime&&existingRuntime.model_provider&&typeof existingRuntime.model_provider==='object'?existingRuntime.model_provider:{};
-          definition.model_provider=Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl});
-          if(mpEnvKey)definition.model_provider.env_key=mpEnvKey;else delete definition.model_provider.env_key;
-        }
-        else if(mpId)definition.model_provider=mpId;
-      }else if(definition.provider==='claude'){
-        const baseUrl=document.getElementById('resource-runtime-anthropic-base-url').value.trim();
-        const tokenEnv=document.getElementById('resource-runtime-auth-token-env').value.trim();
-        if(baseUrl)definition.anthropic_base_url=baseUrl;
-        if(tokenEnv)definition.anthropic_auth_token_env=tokenEnv;
-        // Preserve owner trust only for the exact route/source already reviewed.
-        if(existingRuntime&&existingRuntime.subscription_only===true&&existingRuntime.provider===definition.provider
-          &&existingRuntime.anthropic_base_url===baseUrl&&existingRuntime.anthropic_auth_token_env===tokenEnv)
-          definition.subscription_only=true;
-      }
     }else{
       definition.path=document.getElementById('resource-path').value.trim()||promptDefaultPath(name);
     }

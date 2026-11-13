@@ -27,12 +27,9 @@ async def run_replay(args):
     from harness.execution_snapshot import resolved_attempt_snapshot
     registry._config = registry.HarnessConfig(
         routes={"taskhub-pm": {"driver": "claude.agent-sdk", "model": "cc/claude-sonnet-5-5",
-                               "credential": "env:NEVER_READ_FIXTURE_TOKEN"}},
-        models={"taskhub-pm": {"provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
-                               "route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}},
-        runtime_models={
-            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-                "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"}})
+                               "endpoint": "http://127.0.0.1:19999/v1",
+                               "credential": "env:NEVER_READ_FIXTURE_TOKEN", "subscription_only": False}},
+        models={"taskhub-pm": {"route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}})
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024, max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={PRINCIPAL: policy},
@@ -77,7 +74,7 @@ async def run_replay(args):
             else:
                 raise AssertionError("Unestablished subscription route was admitted")
             require(await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0, "Rejected request created an Attempt")
-            registry._config.runtime_models["claude-sonnet"].subscription_only = True
+            registry._config.routes["taskhub-pm"].subscription_only = True
             identifier = await service.dispatch(PRINCIPAL, policy, request)
             admitted = await store.attempt(PRINCIPAL, identifier)
             original = content_digest(admitted["snapshot"])
@@ -89,7 +86,7 @@ async def run_replay(args):
             require(admitted["request"]["required_provider"] == "claude", "Request constraint was not saved")
             require(admitted["snapshot"]["base_url"] == "http://127.0.0.1:19999/v1", "Admission lost the selected route")
             require(admitted["request"]["required_billing_mode"] == "subscription", "Billing requirement was not saved")
-            registry._config.runtime_models["claude-sonnet"].subscription_only = False
+            registry._config.routes["taskhub-pm"].subscription_only = False
             try:
                 await service.dispatch(PRINCIPAL, policy, request.model_copy(update={"idempotency_key": "new-after-policy-removal"}))
             except ExecutionError as exc:
@@ -97,7 +94,7 @@ async def run_replay(args):
             else:
                 raise AssertionError("New Attempt reused removed route trust")
             registry._config.models.clear()
-            registry._config.runtime_models.clear()
+            registry._config.routes.clear()
             service.admission.resolve = deny_async
             service._accepting = False
             replayed = await service.dispatch(PRINCIPAL, policy, request)

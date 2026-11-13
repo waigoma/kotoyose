@@ -70,7 +70,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
             driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_CODEX_TOKEN",
         )},
         models={"automatic": ModelPreset(
-            provider="codex", model="gpt-6-luna", route="automatic",
+            route="automatic",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
     ))

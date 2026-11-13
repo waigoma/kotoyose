@@ -28,7 +28,6 @@ from ..config import (
     McpDefinition,
     ModelPreset,
     PromptFileDefinition,
-    RuntimeModelDefinition,
     SECRET_SETTING_FIELDS,
     SkillDefinition,
     get_config,
@@ -85,11 +84,12 @@ def _config_to_dict() -> dict[str, Any]:
             **({"execution_environment": preset.execution_environment}
                if preset.execution_environment is not None else {}),
             "native": preset.native.model_dump(mode="json") if preset.native is not None else None,
-            "provider": preset.provider,
-            "model": preset.model,
-            "runtime_ref": preset.runtime_ref,
-            "anthropic_base_url": preset.anthropic_base_url,
-            "anthropic_auth_token_env": preset.anthropic_auth_token_env,
+            **({"route": preset.route, "agent": preset.agent.model_dump() if preset.agent else None}
+               if preset.route is not None else {
+                   "provider": preset.provider, "model": preset.model,
+                   "anthropic_base_url": preset.anthropic_base_url,
+                   "anthropic_auth_token_env": preset.anthropic_auth_token_env,
+               }),
             "bare": preset.bare,
             "codex_home": preset.codex_home,
             "cwd": preset.cwd,
@@ -139,9 +139,7 @@ def _config_to_dict() -> dict[str, Any]:
         "prompt_root": str(_prompt_root()),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
-        "runtime_models": {
-            name: definition.model_dump() for name, definition in cfg.runtime_models.items()
-        },
+        "routes": {name: route.model_dump(mode="json") for name, route in cfg.routes.items()},
         "skill_definitions": {
             name: definition.model_dump()
             for name, definition in cfg.skill_definitions.items()
@@ -352,7 +350,7 @@ async def provider_models(
 
     Args:
         provider: 対象 Provider ID。
-        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_base_url: route に明示された endpoint の base URL。
         endpoint_api_key_env: endpoint の token を読む環境変数名。
 
     Returns:
@@ -727,32 +725,6 @@ async def delete_mcp(name: str):
     return {"status": "ok", "name": name}
 
 
-@router.post("/runtime-models/{name}", summary="runtime model 追加")
-async def create_runtime_model(name: str, definition: RuntimeModelDefinition):
-    return await _save_resource("runtime_models", name, definition, False)
-
-
-@router.put("/runtime-models/{name}", summary="runtime model 更新")
-async def update_runtime_model(name: str, definition: RuntimeModelDefinition):
-    return await _save_resource("runtime_models", name, definition, True)
-
-
-@router.delete("/runtime-models/{name}", summary="runtime model 削除")
-async def delete_runtime_model(name: str):
-    cfg = get_config()
-    if name not in cfg.runtime_models:
-        raise HTTPException(status_code=404, detail=f"runtime model '{name}' not found")
-    if references := _resource_references("runtime_ref", name):
-        raise HTTPException(
-            status_code=409,
-            detail=f"runtime model '{name}' is referenced by: {', '.join(references)}",
-        )
-    new_cfg = cfg.model_copy(deep=True)
-    del new_cfg.runtime_models[name]
-    _save_config_or_422(new_cfg)
-    return {"status": "ok", "name": name}
-
-
 @router.post("/prompt-files/{name}", summary="説明付き prompt file 追加")
 async def create_prompt_file(name: str, body: PromptFileRequest):
     definition = body.to_definition(name)
@@ -801,16 +773,6 @@ class AgentRenameRequest(ResourceRenameRequest):
     prompt: str | None = None
     tools: list[str] | None = None
     model: Literal["haiku", "sonnet", "opus", "inherit"] | None = None
-
-
-class RuntimeModelRenameRequest(ResourceRenameRequest):
-    """runtime model の参照名と定義を変更するリクエスト。"""
-
-    provider: str | None = None
-    model: str | None = None
-    model_provider: str | dict | None = None
-    anthropic_base_url: str | None = None
-    anthropic_auth_token_env: str | None = None
 
 
 async def _rename_resource(
@@ -898,38 +860,6 @@ async def rename_agent(name: str, body: AgentRenameRequest):
 
     return await _rename_resource(
         "agent_definitions", "agent_refs", "agent", name, body.new_name, mutate
-    )
-
-
-@router.post("/runtime-models/{name}/rename", summary="runtime model の名前変更")
-async def rename_runtime_model(name: str, body: RuntimeModelRenameRequest):
-    """runtime model 名と全 preset の参照を 1 回の保存で変更する。"""
-    def mutate(definition: RuntimeModelDefinition) -> RuntimeModelDefinition:
-        values = definition.model_dump()
-        if "provider" in body.model_fields_set:
-            # UI は provider と provider 固有 field を 1 組の完全な定義として送る。
-            # 空欄の key は payload から省略されるため、旧 provider の値を先に消してから合成する。
-            values.update({
-                "model_provider": None,
-                "anthropic_base_url": None,
-                "anthropic_auth_token_env": None,
-            })
-        for field in (
-            "provider",
-            "model",
-            "model_provider",
-            "anthropic_base_url",
-            "anthropic_auth_token_env",
-        ):
-            if field in body.model_fields_set:
-                values[field] = getattr(body, field)
-        try:
-            return RuntimeModelDefinition.model_validate(values)
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    return await _rename_resource(
-        "runtime_models", "runtime_ref", "runtime model", name, body.new_name, mutate
     )
 
 

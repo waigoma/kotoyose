@@ -146,13 +146,9 @@ async def run(args):
     require(Path(registry.__file__).resolve().is_relative_to(args.ahs_root / "src"), "Imported another checkout")
     registry._config = registry.HarnessConfig(
         routes={"taskhub-pm": {"driver": "claude.agent-sdk", "model": "cc/claude-sonnet-5-5",
-                               "credential": "env:NEVER_READ_FIXTURE_TOKEN"}},
-        models={"taskhub-pm": {"provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
-                               "route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}},
-        runtime_models={
-            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-                "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN",
-                "subscription_only": True}})
+                               "endpoint": "http://127.0.0.1:19999/v1",
+                               "credential": "env:NEVER_READ_FIXTURE_TOKEN", "subscription_only": True}},
+        models={"taskhub-pm": {"route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}})
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted", "project", "verified_fact", "agent_generated", "external_untrusted", "mixed"],
         max_seconds=600, max_memory_bytes=1024 * 1024 * 1024, max_pids=256, max_cpus=4, max_concurrent=4)

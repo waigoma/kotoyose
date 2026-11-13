@@ -503,83 +503,18 @@ def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(
     assert client.delete("/admin/prompt-files/identity").status_code == 409
 
 
-def test_runtime_model_crud_and_reference_guard(isolated_config):
-    """runtime model は CRUD でき、参照中の削除を拒否する。"""
-    definition = {
-        "provider": "codex",
-        "model": "gpt-runtime",
-        "model_provider": {
-            "id": "proxy",
-            "base_url": "https://proxy.example/v1",
-            "env_key": "PROXY_API_KEY",
-        },
-    }
-    assert client.post("/admin/runtime-models/daily", json=definition).status_code == 200
-    assert client.get("/admin/config").json()["runtime_models"]["daily"] == {
-        **definition,
-        "anthropic_base_url": None,
-        "anthropic_auth_token_env": None,
-    }
-
-    updated = {"provider": "cursor", "model": "cursor-runtime"}
-    assert client.put("/admin/runtime-models/daily", json=updated).status_code == 200
-    assert client.put("/admin/defaults", json={"runtime_ref": "daily"}).status_code == 200
-    assert client.post(
-        "/admin/models", json={"model_id": "assistant", "preset": {"runtime_ref": "daily"}}
-    ).status_code == 200
-    assert client.delete("/admin/runtime-models/daily").status_code == 409
-    assert client.put("/admin/defaults", json={}).status_code == 200
-    assert client.delete("/admin/models/assistant").status_code == 200
-    assert client.delete("/admin/runtime-models/daily").status_code == 200
-
-
-def test_runtime_model_rename_updates_all_references_atomically(isolated_config):
-    """runtime model rename は定義と scalar runtime_ref を同時に保存する。"""
-    definition = {
-        "provider": "claude",
-        "model": "claude-runtime",
-        "anthropic_base_url": "https://claude-proxy.example/v1",
-    }
-    assert client.post("/admin/runtime-models/daily", json=definition).status_code == 200
-    assert client.put("/admin/defaults", json={"runtime_ref": "daily"}).status_code == 200
-    assert client.post(
-        "/admin/models", json={"model_id": "assistant", "preset": {"runtime_ref": "daily"}}
-    ).status_code == 200
-
-    response = client.post(
-        "/admin/runtime-models/daily/rename",
-        json={
-            "new_name": "daily-coding",
-            "provider": "codex",
-            "model": "gpt-runtime",
-        },
-    )
-
-    assert response.status_code == 200
-    config = client.get("/admin/config").json()
-    assert "daily" not in config["runtime_models"]
-    assert config["runtime_models"]["daily-coding"]["provider"] == "codex"
-    assert config["runtime_models"]["daily-coding"]["anthropic_base_url"] is None
-    assert config["defaults"]["runtime_ref"] == "daily-coding"
-    assert config["models"]["assistant"]["runtime_ref"] == "daily-coding"
-    with open(isolated_config) as file:
-        saved = yaml.safe_load(file)
-    assert saved["defaults"]["runtime_ref"] == "daily-coding"
-    assert saved["models"]["assistant"]["runtime_ref"] == "daily-coding"
-
-
-def test_runtime_model_rename_validates_names_and_allows_noop(isolated_config):
-    """runtime model rename は存在・重複・空白を判定し、同名は成功扱いにする。"""
-    definition = {"provider": "claude", "model": "claude-runtime"}
-    assert client.post("/admin/runtime-models/daily", json=definition).status_code == 200
-    assert client.post("/admin/runtime-models/other", json=definition).status_code == 200
-    assert client.post("/admin/runtime-models/missing/rename", json={"new_name": "new"}).status_code == 404
-    assert client.post("/admin/runtime-models/daily/rename", json={"new_name": "other"}).status_code == 409
-    assert client.post("/admin/runtime-models/daily/rename", json={"new_name": "  "}).status_code == 422
-    assert client.post("/admin/runtime-models/daily/rename", json={"new_name": "nested/name"}).status_code == 422
-    response = client.post("/admin/runtime-models/daily/rename", json={"new_name": "daily"})
-    assert response.status_code == 200
-    assert client.get("/admin/config").json()["runtime_models"]["daily"]["model"] == "claude-runtime"
+def test_routes_are_read_only_in_admin_config(isolated_config):
+    definition = {"driver": "codex.app-server", "model": "gpt-runtime", "credential": "codex-host",
+                  "model_provider": {"id": "proxy", "base_url": "https://proxy.example/v1"}}
+    isolated_config.write_text(yaml.safe_dump({"routes": {"daily": definition}}), encoding="utf-8")
+    reload_config()
+    config = client.get("/admin/config")
+    assert config.status_code == 200
+    assert config.json()["routes"]["daily"] == definition
+    assert client.post("/admin/routes/daily", json=definition).status_code in (404, 405)
+    assert client.put("/admin/routes/daily", json=definition).status_code in (404, 405)
+    assert client.delete("/admin/routes/daily").status_code in (404, 405)
+    assert client.get("/admin/config").json()["routes"]["daily"] == definition
 
 
 def test_individual_skill_crud_and_model_selection(isolated_config, tmp_path):
@@ -974,8 +909,8 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "mcp-server-editor" in js
     assert "resizeMcpServerEditor(editor)" in js
     assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in js
-    assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'&&type!=='runtime_model'" in js
-    assert "runtime_model:{collection:'runtime_models',refsField:'runtime_ref',base:'/admin/runtime-models',label:'runtime model'}" in js
+    assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'" in js
+    assert "route:{collection:'routes',label:'Route'}" in js
     assert "function replaceResourceRefs(type,oldName,newName)" in js
     assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in css
     assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in js
@@ -1029,37 +964,22 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "promptContentSaveRequestToken+=1;" in js
 
 
-def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolated_config):
-    """admin UI は runtime model の管理フォームと preset 参照制御を埋め込む。"""
+def test_admin_ui_contains_read_only_routes_and_preset_reference(isolated_config):
     html = admin_html().text
     js = admin_js().text
     assert "section-runtime-models" in html
     assert "runtime-models-list" in html
-    assert "add-runtime-model-btn" in html
-    assert "resource-runtime-provider" in js
-    assert "resource-runtime-model" in js
-    assert "resource-runtime-mp-id" in js
-    assert "resource-runtime-mp-base-url" in js
-    assert "resource-runtime-mp-env-key" in js
-    assert "resource-runtime-anthropic-base-url" in js
-    assert "resource-runtime-auth-token-env" in js
-    assert "f-runtime-ref" in js
-    assert "— 直接指定 —" in js
-    assert "runtime_ref:" in js
+    assert "add-runtime-model-btn" not in html
+    assert "f-route" in js
+    assert "route:((document.getElementById('f-route')" in js
+    assert "renderResourceSidebar('route','runtime-models-list',cfg.routes||{})" in js
+    assert "details.textContent=JSON.stringify(cfg.routes[id],null,2)" in js
     assert "providerBlock.classList.toggle('hidden',usesRuntimeModel)" in js
     assert "mb.classList.toggle('hidden',usesRuntimeModel)" in js
-    assert "codexEndpointSection.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in js
-    assert "cmpb.classList.toggle('hidden',usesRuntimeModel||provider!=='codex')" in js
+    assert "codexEndpointSection.classList.toggle('hidden',provider!=='codex')" in js
+    assert "cmpb.classList.toggle('hidden',provider!=='codex')" in js
     assert "if(!usesRuntimeModel)loadProviderModels(provider)" in js
     assert "applyRuntimeRefSelection(false)" in js
-    assert "runtime model 定義にも model_provider がある場合" in js
-    assert "handleResourceClone(type)" in js
-    assert "type==='runtime_model'" in js
-    assert "複製元の runtime model が見つかりません" in js
-    assert "const baseName=cur.id+'-copy'" in js
-    clone_handler = js[js.index("function handleResourceClone"):js.index("function renderResourceForm")]
-    assert "cloneResource:cloned" in clone_handler
-    assert "Object.assign({},existingMp,{id:mpId||'custom',base_url:mpBaseUrl})" in js
     assert "model-fields-grid" in js
     assert "model-options-panel" in js
     assert "role','combobox'" in js
@@ -1067,8 +987,6 @@ def test_admin_ui_contains_runtime_model_management_and_preset_reference(isolate
     assert "endpoint_api_key_env" in js
     assert "modelDiscoveryContext(provider,targets)" in js
     assert "currentContext.baseUrl!==context.baseUrl" in js
-    assert "if(provider.value==='codex')loadProviderModels" in js
-    assert "if(provider.value==='claude')loadProviderModels" in js
 
 
 def test_admin_ui_collapses_inline_mcp_advanced_by_default(isolated_config):

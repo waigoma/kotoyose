@@ -52,7 +52,7 @@ def startup(tmp_path, monkeypatch):
                 credential = "env:CODEX_STARTUP_TOKEN"
             routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
             models[name] = ModelPreset(
-                provider="codex", model="gpt-6-luna", route=name,
+                route=name,
                 agent=AliasAgent(place="isolated", surface=surface),
             )
         monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))
@@ -189,7 +189,7 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
         credential = "env:CODEX_STARTUP_TOKEN" if surface == "exec" else "codex-chatgpt"
         routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
         models[name] = ModelPreset(
-            provider="codex", model="gpt-6-luna", route=name,
+            route=name,
             agent=AliasAgent(place="isolated", surface=surface),
         )
     monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))

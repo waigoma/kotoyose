@@ -352,8 +352,8 @@ models:
 
 ## 10. Agent 実行の設定
 
-chat の alias はこれまでどおり `models` の `runtime_models` と `runtime_ref` を使う。
-Agent Attempt として動かす alias は、それに加えて `route` と `agent`（`place` と `surface`）を宣言する。
+chat と Agent の alias は `route` で共通の接続先を参照する。route を持つ alias に provider、model、Claude の endpoint や credential を重ねて書かない。
+Agent Attempt として動かす alias は、さらに `agent`（`place` と `surface`）を宣言する。
 `routes` が driver、model、credential を持ち、機械の `drivers` が CLI と認証ファイルを持つ。Codex の rootfs と egress limits は `cells.standard` と `cells.coding` に分ける。
 Caller は `agent_models`、`places`、`max_surface` で許可する。
 `runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、Caller の `isolation_modes` は読み込めない。

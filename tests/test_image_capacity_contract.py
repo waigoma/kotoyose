@@ -69,7 +69,7 @@ def case(tmp_path, images):
             driver="codex.app-server", model="gpt-6-luna", credential="env:UNUSED_FIXTURE_KEY",
         )},
         models={"profile": ModelPreset(
-            provider="codex", model="gpt-6-luna", route="profile",
+            route="profile",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
     )
