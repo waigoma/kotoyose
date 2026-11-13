@@ -241,7 +241,7 @@ async def test_chat_defaults_dispatch_agent_model_without_profile(native_chat):
 async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(native_chat):
     h = native_chat
     assert (await h.client.get("/v1/models")).json()["data"] == [
-        {"id": alias, "object": "model", "owned_by": "local", "agent_execution": None}
+        {"id": alias, "object": "model", "owned_by": "local", "agent_execution": None, "agent": None}
         for alias in ("chat-a",)
     ]
     other = {"Authorization": "Bearer compat-caller-b", "X-AHS-Request-Key": "same"}

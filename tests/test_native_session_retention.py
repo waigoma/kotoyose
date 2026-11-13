@@ -90,7 +90,15 @@ async def test_postgres_mirror_overflow_disables_resume_without_stopping_coding_
     assert await view.load(key) is None
     await view.append(key, [{'type': 'user', 'message': {'content': 'later'}}])
     assert await view.load(key) is None
-    assert await store.pool.fetchval('SELECT sum(octet_length(entry::text)) FROM harness.claude_session_store') < 1024
+    # 共有の試験 DB には他の実行の行が残るので、この試験の session だけを数える。
+    stored = await store.pool.fetchval(
+        'SELECT coalesce(sum(octet_length(entry::text)), 0) FROM harness.claude_session_store WHERE session_id = $1',
+        key['session_id'],
+    )
+    rows = await store.pool.fetchval(
+        'SELECT count(*) FROM harness.claude_session_store WHERE session_id = $1', key['session_id']
+    )
+    assert rows > 0 and stored < 1024
 
 
 def test_codex_locator_does_not_search_or_cross_owner_directories(tmp_path):
