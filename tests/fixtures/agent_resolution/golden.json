@@ -1,0 +1,402 @@
+{
+  "airi-nahida": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "airi-test": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "harness-oneshot": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "ow-secretary-chat": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "ow-secretary-chat-gpt": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "secretary-briefing": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "secretary-chat": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "secretary-classify": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "secretary-classify-subscription": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "secretary-cron": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "secretary-triage": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-codex-subscription": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": "sandbox_exec_v1",
+    "error": null,
+    "place": "jail"
+  },
+  "taskhub-coding": {
+    "accepted_tools": "exactly host-coding",
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": "host_native_coding_v1",
+    "error": null,
+    "place": "room"
+  },
+  "taskhub-coding-grok": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-coding-sol": {
+    "accepted_tools": "exactly host-coding",
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": "host_native_coding_v1",
+    "error": null,
+    "place": "room"
+  },
+  "taskhub-coding-sonnet": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-decomposer": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-maid-subscription": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-pm": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-review": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-review-judge": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-review-terra": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": "sandbox_exec_v1",
+    "error": null,
+    "place": "jail"
+  },
+  "taskhub-reviewer-bugs-max": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-reviewer-bugs-std": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-reviewer-quality-max": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-reviewer-quality-std": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-reviewer-tests-max": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-reviewer-tests-std": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-sidecar-consult": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-sidecar-prepare": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-sidecar-research": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-sidecar-review": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-sidecar-risk": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  },
+  "taskhub-structurer": {
+    "accepted_tools": "sandbox-exec subset",
+    "agent_execution": "host",
+    "backend": "legacy",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": "host"
+  },
+  "taskhub-task-agent": {
+    "accepted_tools": [
+      "none",
+      "exactly host-coding"
+    ],
+    "agent_execution": "sandbox",
+    "backend": "native",
+    "codex_execution_mode": null,
+    "error": null,
+    "place": [
+      "jail",
+      "room"
+    ]
+  }
+}

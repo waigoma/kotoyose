@@ -1,0 +1,75 @@
+{
+  "schema_version": "1",
+  "image_id": "sha256:f97cd896d8d896dc21211ad9f6fe62ad21050b3c132b7c3a4bd2a46f02269713",
+  "callers": {
+    "taskhub": {
+      "token_env": "HARNESS_TOKEN",
+      "workspace_roots": [
+        "/opt/fixture/.task-hub/native-workspaces",
+        "/opt/fixture/.task-hub-pm-workspaces"
+      ],
+      "isolation_modes": [
+        "sandbox",
+        "native"
+      ],
+      "agent_models": [
+        "*"
+      ],
+      "max_seconds": 14340,
+      "max_memory_bytes": 10737418240,
+      "max_pids": 1024,
+      "max_cpus": 6,
+      "max_concurrent": 16
+    }
+  },
+  "runtime_profiles": {
+    "taskhub-codex-subscription-native": {
+      "backend": "native",
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+      "credential_mode": "chatgpt_subscription",
+      "credential_name": "CODEX_CHATGPT_AUTH",
+      "codex_auth_file": "/opt/fixture/.codex/auth.json"
+    },
+    "taskhub-codex-subscription-isolated-coding": {
+      "backend": "native",
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+      "credential_mode": "chatgpt_subscription",
+      "credential_name": "CODEX_CHATGPT_AUTH",
+      "codex_auth_file": "/opt/fixture/.codex/auth.json",
+      "codex_execution_mode": "host_native_coding_v1"
+    },
+    "taskhub-codex-sol-isolated-coding": {
+      "backend": "native",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+      "credential_mode": "chatgpt_subscription",
+      "credential_name": "CODEX_CHATGPT_AUTH",
+      "codex_auth_file": "/opt/fixture/.codex/auth.json",
+      "codex_execution_mode": "host_native_coding_v1"
+    },
+    "taskhub-codex-terra-review": {
+      "backend": "native",
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+      "credential_mode": "chatgpt_subscription",
+      "credential_name": "CODEX_CHATGPT_AUTH",
+      "codex_auth_file": "/opt/fixture/.codex/auth.json"
+    }
+  },
+  "agent_sandbox_profiles": {
+    "taskhub-coding": "taskhub-codex-subscription-isolated-coding",
+    "taskhub-codex-subscription": "taskhub-codex-subscription-native",
+    "taskhub-coding-sol": "taskhub-codex-sol-isolated-coding",
+    "taskhub-review-terra": "taskhub-codex-terra-review"
+  },
+  "agent_container": {
+    "agent_root": "/opt/agent",
+    "home_root": "/opt/fixture/.local/state/ahs/agent-homes"
+  }
+}
