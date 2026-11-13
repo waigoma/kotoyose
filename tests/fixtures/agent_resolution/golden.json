@@ -431,6 +431,22 @@
     "rootfs_coding": null,
     "rootfs_digest": null
   },
+  "taskhub-review-read": {
+    "accepted_tools": "exactly workspace-read",
+    "auth_file": "/opt/fixture/.codex/auth.json",
+    "backend": "native",
+    "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+    "codex_egress_limits": null,
+    "codex_execution_mode": "room_read_v1",
+    "codex_sandbox": "read-only",
+    "credential_mode": "chatgpt_subscription",
+    "error": null,
+    "execution_environment": "isolated",
+    "place": "room",
+    "rootfs": null,
+    "rootfs_coding": true,
+    "rootfs_digest": null
+  },
   "taskhub-review-terra": {
     "accepted_tools": "sandbox-exec subset",
     "auth_file": "/opt/fixture/.codex/auth.json",

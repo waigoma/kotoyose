@@ -30,7 +30,7 @@ from .workspace_registration import reject_workspace_overlap
 from .execution_operation_guard import authorize_operation
 from .mcp_operation_store import McpOperationRepository
 from .checkpoint_store import CheckpointRepository, reject_reserved_restore_path
-from .codex_coding_policy import HOST_MODE
+from .agent_spec import mode_requests_room, room_execution_modes
 from .execution_contract import ResumeManifest
 from .hub_execution_schema import initialize_hub_execution_schema
 from .execution_limits import LimitsRepository
@@ -137,8 +137,8 @@ async def count_unfinished_agent_rooms(conn) -> int:
     """終了していない agent container の attempt を数える。container が立つ前の連打も枠に入れる。"""
     return int(await conn.fetchval(
         "SELECT count(*) FROM harness.execution_attempts "
-        "WHERE finished_at IS NULL AND snapshot->>'codex_execution_mode'=$1",
-        HOST_MODE,
+        "WHERE finished_at IS NULL AND snapshot->>'codex_execution_mode' = ANY($1::text[])",
+        sorted(room_execution_modes()),
     ) or 0)
 
 
@@ -346,7 +346,7 @@ class ExecutionStore:
                 # 満杯は「待てば通る」断り。呼び手が待ちとして扱えるよう、他の食い違い (409) と分けて返す。
                 raise ExecutionError("capacity_exhausted", "Caller concurrency reservation is full", 429,
                                      reason_code="caller_concurrency")
-            if getattr(self, "agent_room_capacity", None) is not None and snapshot.get("codex_execution_mode") == HOST_MODE:
+            if getattr(self, "agent_room_capacity", None) is not None and mode_requests_room(snapshot.get("codex_execution_mode")):
                 # 新しい attempt 行と container より前に断る。再開も同じ admit を通る。
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "ahs-agent-containers")
                 await self.agent_room_capacity(
@@ -644,7 +644,7 @@ class ExecutionStore:
             raise ExecutionError("request_conflict", "Provider operation is unavailable", 409)
         attempt = _decoded(row)
         if (attempt["operation_kind"] != "provider_process" or attempt["resumed_by"] is not None
-                or attempt["snapshot"].get("codex_execution_mode") != "host_native_coding_v1"
+                or not mode_requests_room(attempt["snapshot"].get("codex_execution_mode"))
                 or attempt["writer_attempt"] != attempt["id"]
                 or attempt["workspace_generation"] != attempt["generation"]):
             raise ExecutionError("request_conflict", "Provider stop ownership changed", 409)

@@ -507,7 +507,7 @@ class NativeRuntimeProfile(ContractModel):
     provider: Literal["claude", "codex"]
     codex_rootfs: Path | None = None
     codex_rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    codex_execution_mode: Literal["sandbox_exec_v1", "host_native_coding_v1"] = Field(
+    codex_execution_mode: Literal["sandbox_exec_v1", "host_native_coding_v1", "room_read_v1"] = Field(
         default="sandbox_exec_v1", exclude_if=lambda value: value == "sandbox_exec_v1")
     model: str = Field(min_length=1)
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
@@ -762,8 +762,11 @@ def _alias_surface_ceiling(alias: str, settings, *, config) -> str:
         return "write"
     if getattr(resolved, "provider", None) != "codex":
         return "write"
-    if getattr(resolved, "codex_execution_mode", None) == "sandbox_exec_v1":
-        return "exec"
+    from .agent_spec import admitted_execution_cell
+
+    cell = admitted_execution_cell("codex", getattr(resolved, "codex_execution_mode", None))
+    if cell is not None:
+        return cell.surface
     return "write"
 
 

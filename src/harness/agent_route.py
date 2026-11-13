@@ -7,7 +7,7 @@ agent の無い alias は chat 専用で、ここでは解かない。
 from __future__ import annotations
 
 from .agent_spec import (
-    CODING_MODE, JAIL_MODE, driver_manifest, external_execution_environment, native_bypass_error,
+    driver_manifest, external_execution_environment, native_bypass_error,
     resolved_sdk_sandbox, stores_sdk_sandbox,
 )
 
@@ -157,8 +157,6 @@ def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_pref
     if manifest.provider == "claude":
         resolved = _resolve_claude(alias, preset, settings, config, route, install)
     elif manifest.provider == "codex":
-        if cell.execution_mode not in {JAIL_MODE, CODING_MODE}:
-            raise ValueError(f"surface {preset.agent.surface!r} is not admitted for {route.driver}")
         resolved = _resolve_codex(
             alias, preset, settings, config, route, install,
             resolve_preferences=resolve_preferences, resolve_prompts=resolve_prompts,

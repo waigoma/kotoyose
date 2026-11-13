@@ -21,7 +21,7 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
         for row in DRIVERS
     }
     assert admitted["claude.agent-sdk"] == ("none", "write")
-    assert admitted["codex.app-server"] == ("exec", "write")
+    assert admitted["codex.app-server"] == ("read", "exec", "write")
     assert admitted["cursor.sdk"] == ()
     assert admitted["gemini.cli"] == ()
     assert admitted["antigravity.agy"] == ()

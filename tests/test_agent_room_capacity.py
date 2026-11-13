@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 
 from harness.agent_container import AgentRoomCapacity, filesystem_free_bytes, refuse_agent_room
-from harness.codex_coding_policy import HOST_MODE
+from harness.codex_coding_policy import HOST_MODE, READ_MODE
 from harness.execution_resources import AgentContainerConfig, ExecutionError
 from harness.execution_store import ExecutionStore
 from tests.test_execution_store import _TABLES, _admit_ready, _database_name
@@ -191,6 +191,30 @@ async def test_unfinished_room_counts_even_when_docker_reports_none(store, tmp_p
         "capacity_exhausted", 429, "containers")
     assert await _attempt_count(store) == 1
     assert first["id"]
+
+
+async def test_read_room_uses_the_same_container_capacity(store, tmp_path):
+    """read は coding と同じ枠。満杯なら同じ 429 containers で、attempt 行は作らない。"""
+    _, _, request, snapshot = await _admit_ready(store, tmp_path)
+    store.agent_room_capacity = _capacity(0, 1000, max_containers=1, min_free_disk_bytes=1000)
+    first, created = await store.admit("caller-a", request, {**snapshot, "codex_execution_mode": READ_MODE}, 4)
+    assert created and first["snapshot"]["codex_execution_mode"] == READ_MODE
+    other = tmp_path / "other"
+    other.mkdir()
+    registered = await store.register_workspace("caller-a", "other-room", other)
+    second = {
+        **request, "idempotency_key": "key-2",
+        "workspace_ref": f"workspace:{registered['id']}:{registered['generation']}",
+    }
+    other_snapshot = {
+        "workspace_id": registered["id"], "generation": registered["generation"],
+        "workspace_path": str(other), "codex_execution_mode": HOST_MODE,
+    }
+    with pytest.raises(ExecutionError) as caught:
+        await store.admit("caller-a", second, other_snapshot, 4)
+    assert (caught.value.code, caught.value.status, caught.value.reason_code) == (
+        "capacity_exhausted", 429, "containers")
+    assert await _attempt_count(store) == 1
 
 
 async def test_command_admission_does_not_consult_agent_room_capacity(store, tmp_path):

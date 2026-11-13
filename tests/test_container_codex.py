@@ -196,11 +196,34 @@ async def test_create_spec_binds_only_the_reviewed_mounts(env, tmp_path):
     assert set(spec.ro_files) == {"/opt/agent/bin/codex", "/opt/agent/egress_relay.py"}
     assert spec.ro_files["/opt/agent/bin/codex"] == env.cli.resolve()
     assert Path(spec.rw_dirs["/home/agent/.codex/sessions"]).resolve() == (sessions / scope).resolve()
+    assert spec.workspace_readonly is False
     assert spec.ro_dirs == {"/workspace/.codex": env.workspace / ".codex",
                             "/workspace/.agents": env.workspace / ".agents"}
     assert spec.env == {"CODEX_HOME": "/home/agent/.codex"}
     assert spec.wall_seconds == 66
     assert spec.memory_bytes == env.settings.workspace_memory_bytes
+
+
+async def test_read_room_mounts_workspace_readonly_without_prepared_entries(env):
+    """閲覧 clone に .codex/.agents が無くても部屋は立つ。/workspace は ro、home は rw の別ディレクトリ。"""
+    from harness.codex_coding_policy import READ_MODE, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST, READ_TOOL_REF
+
+    for name in (".codex", ".agents"):
+        (env.workspace / name).rmdir()
+    result = await _run(_worker(env), _job(
+        env, tool_refs=(READ_TOOL_REF,), codex_execution_mode=READ_MODE,
+        codex_tool_policy_digest=READ_TOOL_POLICY_DIGEST, codex_sandbox_policy=READ_SANDBOX_POLICY,
+        execution_environment="isolated", codex_sandbox="read-only",
+    ))
+    assert result.status == "succeeded"
+    spec = env.container.created[0]
+    assert spec.workspace_readonly is True
+    assert spec.workspace == env.workspace
+    assert spec.home.parent == env.homes and env.workspace not in spec.home.parents
+    assert spec.ro_dirs == {}
+    params = json.loads(env.record.read_text())
+    assert params["sandbox"] == "read-only"
+    assert params["cwd"] == "/workspace"
 
 
 async def test_exec_starts_the_relay_and_never_puts_the_capability_in_argv(env):

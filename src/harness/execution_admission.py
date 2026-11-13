@@ -18,8 +18,8 @@ from .local_artifact_store import LocalArtifactStore
 from .artifact_blob_store import ArtifactStorageError
 from .native_sessions import retention_binding
 from .agent_spec import (
-    admission_isolation, agent_workspace_tool_error, requests_room, room_requires_host_scope,
-    rootfs_digest_is_coding, stamped_execution_mode,
+    admission_isolation, admitted_execution_cell, agent_workspace_tool_error, requests_room,
+    room_builtin_tools, room_requires_host_scope, rootfs_digest_is_coding, stamped_execution_mode,
 )
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
@@ -157,11 +157,15 @@ class ExecutionAdmission:
         else:
             plan, timeout = await self._agent(principal, policy, grant, request, profile)
         if host_coding and plan.get("execution_environment") == "isolated":
-            from .codex_coding_policy import protected_workspace_entries
-            try:
-                plan["codex_protected_workspace"] = protected_workspace_entries(path)
-            except (ValueError, OSError) as exc:
-                raise ExecutionError("unsupported_capability", str(exc), 501) from exc
+            cell = admitted_execution_cell(
+                getattr(profile, "provider", None), getattr(profile, "codex_execution_mode", None),
+            )
+            if cell is not None and cell.protected_entries_required:
+                from .codex_coding_policy import protected_workspace_entries
+                try:
+                    plan["codex_protected_workspace"] = protected_workspace_entries(path)
+                except (ValueError, OSError) as exc:
+                    raise ExecutionError("unsupported_capability", str(exc), 501) from exc
         if timeout.hard_seconds > min(grant.max_seconds, policy.max_seconds):
             raise ExecutionError("permission_denied", "Timeout exceeds caller or grant ceiling", 403)
         if (budget.memory_bytes > policy.max_memory_bytes or budget.pids_limit > policy.max_pids
@@ -439,8 +443,13 @@ class ExecutionAdmission:
             raise ExecutionError('permission_denied', 'MCP tool surface exceeds limit', 403)
         definition = await self._get(principal, request.agent_definition_ref, AgentDefinition)
         client_tools: list[dict] = []
+        builtins = room_builtin_tools(
+            provider=getattr(profile, "provider", None),
+            execution_mode=getattr(profile, "codex_execution_mode", None),
+            tool_refs=request.tool_refs,
+        )
         for tool_ref in request.tool_refs:
-            if tool_ref == "builtin:sandbox-exec@1" or host_coding and tool_ref == "builtin:host-coding@1":
+            if tool_ref == "builtin:sandbox-exec@1" or tool_ref in builtins:
                 continue
             if tool_ref == "builtin:request-approval@1":
                 continue
@@ -615,20 +624,24 @@ class ExecutionAdmission:
             if host_coding:
                 if profile.codex_egress_limits is not None:
                     runtime["codex_egress_limits"] = profile.codex_egress_limits.model_dump(mode="json")
-                from .codex_coding_policy import (
-                    TOOL_POLICY_DIGEST, EXTERNAL_TOOL_POLICY_DIGEST, EXTERNAL_SANDBOX_POLICY, resolve_codex_sandbox,
-                )
+                from .codex_coding_policy import resolve_codex_sandbox
+                cell = admitted_execution_cell("codex", profile.codex_execution_mode)
+                isolated = getattr(profile, "execution_environment", None) == "isolated"
+                digest = None if cell is None else (
+                    cell.isolated_tool_policy_digest if isolated else cell.host_tool_policy_digest)
+                if cell is None or digest is None:
+                    raise ExecutionError("unsupported_capability", "Codex room policy is not declared", 501)
                 runtime.update({"codex_execution_mode": profile.codex_execution_mode,
-                                "codex_tool_policy_digest": TOOL_POLICY_DIGEST,
+                                "codex_tool_policy_digest": digest,
                                 "codex_sandbox": resolve_codex_sandbox(
                                     profile.codex_execution_mode, getattr(profile, "codex_sandbox", None)),
                                 "tools_mode": "provider_native", "credential_isolation": True,
                                 "sandbox": True, "network_policy_enforced": True,
                                 "resource_limits": "provider_systemd_cgroup_v1"})
-                if getattr(profile, "execution_environment", None) == "isolated":
+                if isolated:
                     runtime.update({"execution_environment": "isolated",
-                                    "codex_sandbox_policy": EXTERNAL_SANDBOX_POLICY,
-                                    "codex_tool_policy_digest": EXTERNAL_TOOL_POLICY_DIGEST})
+                                    "codex_sandbox_policy": cell.sandbox_policy,
+                                    "codex_tool_policy_digest": digest})
             try:
                 runtime.update(codex_profile_authentication(profile))
             except ValueError as exc:

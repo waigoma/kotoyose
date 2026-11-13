@@ -8,7 +8,9 @@ from typing import Literal
 
 LEGACY_MODE = "sandbox_exec_v1"
 HOST_MODE = "host_native_coding_v1"
+READ_MODE = "room_read_v1"
 HOST_TOOL_REF = "builtin:host-coding@1"
+READ_TOOL_REF = "builtin:workspace-read@1"
 CodexSandbox = Literal["read-only", "workspace-write", "danger-full-access"]
 CODEX_SANDBOXES = frozenset({"read-only", "workspace-write", "danger-full-access"})
 PATCH_GRAMMAR_SHA256 = "d6367f4826ed608c424b0a308f3d6163527df63c22513d089b91863552f8bfeb"
@@ -30,6 +32,18 @@ EXTERNAL_TOOL_POLICY_DIGEST = hashlib.sha256(json.dumps({
     **_POLICY, "sdk_sandbox": EXTERNAL_SANDBOX_POLICY,
     "protected_workspace_entries": [".codex", ".agents"], "git": "workspace_read_write",
 }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+# 閲覧部屋は coding の digest を借りない。resume が read と write を取り違えられないようにする。
+READ_SANDBOX_POLICY = "workspace_read_sandbox_v1"
+_READ_POLICY = {
+    "version": READ_MODE, "tool_ref": READ_TOOL_REF, "workspace": "/workspace",
+    "workspace_mount": "read-only", "network": "fixed_subscription_broker_only",
+    "credential": "ephemeral_broker_capability", "effect_owner": "provider_process",
+    "resource_limits": "whole_provider_systemd_cgroup", "soft_stop": "progress_notification_only",
+    "hard_stop": "original_attempt_deadline", "sdk_sandbox": "read-only", "git": "workspace_read_only",
+    "protected_workspace_entries": "optional",
+}
+READ_TOOL_POLICY_DIGEST = hashlib.sha256(
+    json.dumps(_READ_POLICY, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 # tools・通信・mount が同一で soft 停止だけを通知へ変える、レビュー済み二組に限定する。
 # 現在の _POLICY から旧値を逆算しない。将来 tools 等が変わった場合は一致せず拒否する。
 _PROGRESS_ONLY_TRANSITIONS = frozenset({
@@ -46,13 +60,20 @@ def progress_only_policy_transition(previous: str | None, current: str | None) -
     return isinstance(previous, str) and isinstance(current, str) and (previous, current) in _PROGRESS_ONLY_TRANSITIONS
 
 
-def validate_coding_policy(environment: str | None, policy: str | None, digest: str | None) -> bool:
-    """External delegation is an explicit pinned branch, never a sandbox-failure fallback."""
+def validate_coding_policy(environment: str | None, policy: str | None, digest: str | None,
+                           *, mode: str | None = None) -> bool:
+    """その mode の cell が宣言した pin だけを許す。省略時は従来の host coding。"""
+    from .agent_spec import admitted_execution_cell
+
+    cell = admitted_execution_cell("codex", mode or HOST_MODE)
+    if cell is None or cell.isolated_tool_policy_digest is None:
+        raise ValueError("invalid_codex_coding_policy")
     if environment == "isolated":
-        if policy != EXTERNAL_SANDBOX_POLICY or digest != EXTERNAL_TOOL_POLICY_DIGEST:
+        if policy != cell.sandbox_policy or digest != cell.isolated_tool_policy_digest:
             raise ValueError("invalid_codex_coding_policy")
         return True
-    if environment is not None or policy is not None or digest != TOOL_POLICY_DIGEST:
+    if (cell.host_tool_policy_digest is None or environment is not None or policy is not None
+            or digest != cell.host_tool_policy_digest):
         raise ValueError("invalid_codex_coding_policy")
     return False
 
@@ -129,10 +150,13 @@ def validate_thread_sandbox(thread: dict, sandbox: CodexSandbox) -> None:
 
 
 def validate_mode(mode: str) -> bool:
-    """Missing old pins are supplied as LEGACY_MODE by callers; unknown pins never fall back."""
-    if mode not in {LEGACY_MODE, HOST_MODE}:
+    """既知の mode だけを受け、部屋の cell なら True。未知の pin は従来どおり拒否する。"""
+    from .agent_spec import admitted_execution_cell, runtime_for
+
+    cell = admitted_execution_cell("codex", mode)
+    if cell is None:
         raise ValueError("invalid_codex_execution_mode")
-    return mode == HOST_MODE
+    return runtime_for(cell.surface) == "room"
 
 
 def validate_workspace(workspace: Path | None, *, device: int | None = None, inode: int | None = None) -> Path:

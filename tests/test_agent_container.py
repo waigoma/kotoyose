@@ -239,9 +239,27 @@ async def test_create_mounts_are_bind_with_readonly_for_agent_root_and_egress(do
     agent = str(dirs["agent"].resolve())
     egress = str(dirs["egress"].resolve())
     assert f"type=bind,src={ws},dst=/workspace" in mounts
+    assert f"type=bind,src={ws},dst=/workspace,readonly" not in mounts
     assert f"type=bind,src={home},dst=/home/agent" in mounts
     assert f"type=bind,src={agent},dst=/opt/agent,readonly" in mounts
     assert f"type=bind,src={egress},dst=/run/egress,readonly" in mounts
+
+
+async def test_read_room_workspace_mount_is_readonly_and_home_stays_writable(docker, dirs):
+    """write は /workspace を rw、read は ro。どちらも /home/agent は rw。"""
+    container = AgentContainer(instance=INSTANCE)
+    await container.create(_spec(dirs))
+    mounts = _mounts(_create_argv(docker))
+    ws = str(dirs["workspace"].resolve())
+    home = str(dirs["home"].resolve())
+    assert f"type=bind,src={ws},dst=/workspace" in mounts
+    assert f"type=bind,src={home},dst=/home/agent" in mounts
+    docker.calls.clear()
+    await container.create(_spec(dirs, job_id="job-2", workspace_readonly=True))
+    mounts = _mounts(_create_argv(docker))
+    assert f"type=bind,src={ws},dst=/workspace,readonly" in mounts
+    assert f"type=bind,src={home},dst=/home/agent" in mounts
+    assert f"type=bind,src={home},dst=/home/agent,readonly" not in mounts
 
 
 async def test_create_without_egress_has_no_egress_mount(docker, dirs):

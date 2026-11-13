@@ -31,7 +31,8 @@ from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
 from .execution_resources import pinned_codex_egress_limits
-from .codex_coding_policy import LEGACY_MODE, HOST_MODE, validate_mode, validate_workspace
+from .agent_spec import mode_requests_room
+from .codex_coding_policy import LEGACY_MODE, validate_mode, validate_workspace
 from .preset_prompts import stored_preset_prompts
 from .native_sessions import session_scope, retention_binding
 
@@ -233,6 +234,7 @@ class AgentExecutor:
             selected = current_profile
             mode = snapshot.get("codex_execution_mode", LEGACY_MODE)
             try:
+                from .agent_spec import admitted_execution_cell
                 from .codex_coding_policy import resolve_codex_sandbox, validate_coding_policy, protected_workspace_entries
                 resolve_codex_sandbox(mode, snapshot.get("codex_sandbox"))
                 coding = validate_mode(mode)
@@ -241,13 +243,17 @@ class AgentExecutor:
                     raise ValueError("changed_codex_mode")
                 if coding:
                     external = validate_coding_policy(snapshot.get("execution_environment"),
-                        snapshot.get("codex_sandbox_policy"), snapshot.get("codex_tool_policy_digest"))
+                        snapshot.get("codex_sandbox_policy"), snapshot.get("codex_tool_policy_digest"), mode=mode)
                     validate_workspace(Path(snapshot["workspace_path"]), device=snapshot["workspace_device"],
                                        inode=snapshot["workspace_inode"])
-                    if external:
+                    cell = admitted_execution_cell("codex", mode)
+                    if external and cell is not None and cell.protected_entries_required:
                         if snapshot.get("codex_protected_workspace") is None:
                             raise ValueError("invalid_codex_coding_policy")
                         protected_workspace_entries(Path(snapshot["workspace_path"]), snapshot["codex_protected_workspace"])
+                    elif external and snapshot.get("codex_protected_workspace") is not None:
+                        protected_workspace_entries(
+                            Path(snapshot["workspace_path"]), snapshot["codex_protected_workspace"], optional=True)
             except (OSError, ValueError) as exc:
                 raise ExecutionError("request_conflict", "Codex execution mode or workspace changed after admission", 409) from exc
             if (str(selected.codex_rootfs) != snapshot.get("codex_rootfs")
@@ -289,7 +295,7 @@ class AgentExecutor:
         soft_deadline_monotonic = None
         if tracker is not None:
             deadline_monotonic = started + remaining
-        elif snapshot.get("codex_execution_mode") == HOST_MODE:
+        elif mode_requests_room(snapshot.get("codex_execution_mode")):
             from .agent_deadlines import coding_deadlines
             deadline_monotonic, soft_deadline_monotonic = coding_deadlines(started, remaining, timeout, hard_seconds)
         operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
@@ -318,7 +324,7 @@ class AgentExecutor:
             if tracker is not None:
                 await tracker.start()
             identity = asdict(capture_process_identity(pid))
-            if snapshot.get("codex_execution_mode") == HOST_MODE:
+            if mode_requests_room(snapshot.get("codex_execution_mode")):
                 # host coding は部屋 (agent container) の中で動く。所有の証拠は部屋の名前と ID。
                 if container_identity is None or scope_identity is not None:
                     raise ExecutionError("request_conflict", "Host coding container identity is unavailable", 409)
@@ -470,14 +476,14 @@ class AgentExecutor:
             codex_auth_identity=snapshot.get("codex_auth_identity"),
             provider_authorize=authorize_provider if snapshot.get("provider") == "codex" else None,
             record_codex_stop=((lambda evidence: self.store.record_codex_stop(operation_id, evidence))
-                               if snapshot.get("codex_execution_mode") == HOST_MODE else None),
+                               if mode_requests_room(snapshot.get("codex_execution_mode")) else None),
             codex_execution_mode=snapshot.get("codex_execution_mode", LEGACY_MODE),
             codex_tool_policy_digest=snapshot.get("codex_tool_policy_digest"),
             codex_sandbox=snapshot.get("codex_sandbox"),
             execution_environment=snapshot.get("execution_environment"),
             codex_sandbox_policy=snapshot.get("codex_sandbox_policy"),
             codex_protected_workspace=snapshot.get("codex_protected_workspace"),
-            workspace=Path(snapshot["workspace_path"]) if snapshot.get("codex_execution_mode") == HOST_MODE else None,
+            workspace=Path(snapshot["workspace_path"]) if mode_requests_room(snapshot.get("codex_execution_mode")) else None,
             workspace_device=snapshot.get("workspace_device"), workspace_inode=snapshot.get("workspace_inode"),
             generation=attempt["generation"], memory_bytes=budget["memory_bytes"],
             pids_limit=budget["pids_limit"], cpus=budget["cpus"],
