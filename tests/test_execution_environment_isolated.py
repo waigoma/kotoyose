@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from harness import config as config_module
+from harness.config import AliasAgent
 from harness.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, protected_workspace_entries,
 )
@@ -22,7 +23,7 @@ from tests.test_codex_sandbox_settings import SettingsRPC
 
 def prepare(workspace):
     for name in (".codex", ".agents"):
-        (workspace / name).mkdir()
+        (workspace / name).mkdir(exist_ok=True)
     return protected_workspace_entries(workspace)
 
 
@@ -99,7 +100,6 @@ async def test_queue_ack_is_not_applied_settings_and_never_starts_turn(tmp_path)
 
 
 async def test_admission_pins_external_authority_and_prepared_mount_identities(admitted):
-    config_module._config.models["saved-coding"].execution_environment = "isolated"
     workspace = Path(admitted.admission.store.workspace.return_value["path"])
     protection = prepare(workspace)
     plan = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
@@ -114,8 +114,9 @@ async def test_admission_pins_external_authority_and_prepared_mount_identities(a
 
 
 async def test_missing_metadata_never_creates_workspace_placeholders(admitted):
-    config_module._config.models["saved-coding"].execution_environment = "isolated"
     workspace = Path(admitted.admission.store.workspace.return_value["path"])
+    for child in list(workspace.iterdir()):
+        child.rmdir()
     with pytest.raises(ExecutionError, match="requires_prepared"):
         await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     assert list(workspace.iterdir()) == []
@@ -209,29 +210,39 @@ async def test_invalid_or_early_effect_messages_never_start_model_input(tmp_path
     assert "turn/start" not in dict(rpc.requests)
 
 
-@pytest.mark.parametrize("old,new", [(None, "isolated"), ("isolated", None), ("isolated", "host")])
-async def test_saved_attempt_cannot_switch_execution_environment_before_launch(admitted, old, new):
+async def test_saved_attempt_cannot_switch_execution_environment_before_launch(admitted):
     from types import SimpleNamespace
     from unittest.mock import Mock
     from harness.execution_agent import AgentExecutor
     preset = config_module._config.models["saved-coding"]
     workspace = Path(admitted.admission.store.workspace.return_value["path"])
     prepare(workspace)
-    preset.execution_environment = old
+    preset.execution_environment = None
     plan = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
+    assert plan["execution_environment"] == "isolated"
     original = deepcopy(plan)
-    preset.execution_environment = new
+    preset.execution_environment = "host"
+    again = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
+    assert again["execution_environment"] == "isolated"
     store = SimpleNamespace(prepare_operation=AsyncMock(side_effect=AssertionError("launch forbidden")))
     executor = AgentExecutor(admitted.settings, store, Mock())
-    with pytest.raises(ExecutionError, match="(alias changed|mode or workspace changed)"):
+    with pytest.raises(AssertionError, match="launch forbidden"):
         await executor.execute({"id": "attempt", "principal": "fixture", "generation": 0,
                                 "snapshot": plan, "request": admitted.request.model_dump()}, asyncio.Event())
+    stripped = deepcopy(plan)
+    stripped.pop("execution_environment")
+    store.prepare_operation.reset_mock()
+    with pytest.raises(ExecutionError, match="mode or workspace changed"):
+        await executor.execute({"id": "attempt", "principal": "fixture", "generation": 0,
+                                "snapshot": stripped, "request": admitted.request.model_dump()}, asyncio.Event())
     assert plan == original
     store.prepare_operation.assert_not_awaited()
 
 
 def host_request(admitted, *, preserve_billing=False):
-    config_module._config.models["saved-coding"].execution_environment = "host"
+    preset = config_module._config.models["saved-coding"]
+    preset.agent = AliasAgent(place="host", surface="write")
+    preset.execution_environment = "host"
     admitted.admission.worker_capabilities = admitted.settings.worker_capabilities
     changes = {"tool_refs": []}
     if not preserve_billing:
@@ -242,9 +253,9 @@ def host_request(admitted, *, preserve_billing=False):
 
 async def test_host_switch_still_requires_caller_and_grant_host_authority(admitted):
     request = host_request(admitted)
-    with pytest.raises(ExecutionError, match="outside caller ceiling"):
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await admitted.admission.resolve("fixture", admitted.policy, request)
-    admitted.policy.isolation_modes = ["sandbox", "native"]
+    admitted.policy = admitted.policy.model_copy(update={"places": ["isolated", "host"]})
     with pytest.raises(ExecutionError, match="(Grant scope does not match|No configured Worker satisfies sandbox)"):
         await admitted.admission.resolve("fixture", admitted.policy, request)
 
@@ -258,7 +269,7 @@ async def test_explicit_request_isolation_cannot_be_silently_elevated(admitted):
 
 async def test_host_switch_does_not_discard_subscription_binding_requirements(admitted):
     request = host_request(admitted, preserve_billing=True)
-    admitted.policy.isolation_modes = ["native"]
+    admitted.policy = admitted.policy.model_copy(update={"places": ["host"]})
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"isolation": "native"})
     with pytest.raises(ExecutionError, match="(billing|authentication|subscription)"):
         await admitted.admission.resolve("fixture", admitted.policy, request)
@@ -266,7 +277,7 @@ async def test_host_switch_does_not_discard_subscription_binding_requirements(ad
 
 async def test_host_receipt_retains_honest_legacy_guarantees(admitted):
     request = host_request(admitted)
-    admitted.policy.isolation_modes = ["native"]
+    admitted.policy = admitted.policy.model_copy(update={"places": ["host"]})
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"isolation": "native"})
     plan = await admitted.admission.resolve("fixture", admitted.policy, request)
     assert plan["execution_environment"] == "host" and plan["backend"] == "legacy"
@@ -277,18 +288,18 @@ async def test_host_receipt_retains_honest_legacy_guarantees(admitted):
     assert "codex_sandbox_policy" not in plan and "codex_protected_workspace" not in plan
 
 
-@pytest.mark.parametrize("old,new,allowed", [(None, "isolated", False), ("isolated", None, False),
-                                           ("isolated", "isolated", True)])
-async def test_actual_resume_keeps_environment_and_external_policy_immutable(admitted, old, new, allowed):
+async def test_actual_resume_keeps_environment_and_external_policy_immutable(admitted):
     from datetime import datetime, timezone
     from harness.execution_contract import ResumeRequest
     from harness.execution_resources import content_digest
     from harness.runtime.resume import ResumeSupport
     preset = config_module._config.models["saved-coding"]
     prepare(Path(admitted.admission.store.workspace.return_value["path"]))
-    preset.execution_environment = old
+    preset.execution_environment = None
     snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     original = deepcopy(snapshot)
+    assert snapshot["execution_environment"] == "isolated"
+    assert snapshot["codex_sandbox_policy"] == EXTERNAL_SANDBOX_POLICY
     previous = {"id": "previous", "snapshot": snapshot, "request": admitted.request.model_dump(mode="json"),
                 "workspace_id": snapshot["workspace_id"], "generation": snapshot["generation"], "sequence": 0,
                 "status": "succeeded", "finished_at": datetime.now(timezone.utc),
@@ -297,15 +308,22 @@ async def test_actual_resume_keeps_environment_and_external_policy_immutable(adm
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"workspace_ref": request.workspace_ref})
     admitted.admission.store.workspace.return_value = {**admitted.admission.store.workspace.return_value, "generation": 1}
     admitted.admission.store.operations = AsyncMock(return_value=[])
-    preset.execution_environment = new
+    preset.execution_environment = "isolated"
     resume = ResumeRequest(schema_version="1", execution=request, predecessor_snapshot_digest=content_digest(snapshot))
     support = ResumeSupport(modes=("durable_state",), reason="workspace_checkpoint_only")
-    if allowed:
-        result = await admitted.admission.resolve_resume("fixture", admitted.policy, previous, resume, support)
-        assert result["execution_environment"] == "isolated" and result["codex_sandbox_policy"] == EXTERNAL_SANDBOX_POLICY
-        assert result["codex_protected_workspace"] == snapshot["codex_protected_workspace"]
-    else:
-        with pytest.raises(ExecutionError) as error:
-            await admitted.admission.resolve_resume("fixture", admitted.policy, previous, resume, support)
-        assert error.value.reason_code == "runtime_mismatch"
+    result = await admitted.admission.resolve_resume("fixture", admitted.policy, previous, resume, support)
+    assert result["execution_environment"] == "isolated" and result["codex_sandbox_policy"] == EXTERNAL_SANDBOX_POLICY
+    assert result["codex_protected_workspace"] == snapshot["codex_protected_workspace"]
+    historical = deepcopy(previous)
+    historical["snapshot"] = {key: value for key, value in snapshot.items() if key != "execution_environment"}
+    historical_request = request.model_copy(update={"idempotency_key": "historical"})
+    historical_resume = ResumeRequest(
+        schema_version="1", execution=historical_request,
+        predecessor_snapshot_digest=content_digest(historical["snapshot"]),
+    )
+    with pytest.raises(ExecutionError) as error:
+        await admitted.admission.resolve_resume(
+            "fixture", admitted.policy, historical, historical_resume, support,
+        )
+    assert error.value.reason_code == "runtime_mismatch"
     assert snapshot == original

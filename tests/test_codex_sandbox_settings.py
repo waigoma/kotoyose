@@ -3,16 +3,18 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from harness import config as config_module
+from harness.config import AliasAgent
 from harness.codex_coding_policy import HOST_MODE, LEGACY_MODE, resolve_codex_sandbox
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import ResumeRequest
-from harness.execution_resources import ExecutionError, content_digest, resolve_agent_model
+from harness.execution_resources import DriverCell, ExecutionError, content_digest, resolve_agent_model
 from harness.execution_service import ExecutionService
 from harness.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
 from harness.native_claude import NativeAgentResult
@@ -48,7 +50,9 @@ class SettingsRPC(ScriptedRPC):
         return result
 
 
-@pytest.mark.parametrize("saved,expected", [(None, "workspace-write"), *[(mode, mode) for mode in MODES]])
+@pytest.mark.parametrize("saved,expected", [
+    (None, "workspace-write"), ("full-access", "danger-full-access"), *[(mode, mode) for mode in MODES],
+])
 async def test_saved_choice_is_explicitly_pinned_at_new_host_admission(admitted, saved, expected):
     preset = config_module._config.models["saved-coding"]
     preset.codex = {} if saved is None else {"sandbox": saved}
@@ -72,7 +76,7 @@ async def test_public_resolved_pin_is_in_digest_and_old_absence_stays_absent(adm
     assert "codex_sandbox" not in resolved_attempt_snapshot(attempt).model_dump(mode="json")
 
 
-@pytest.mark.parametrize("value", [True, False, 0, "", "full-access", "externalSandbox", "external-sandbox", {}, []])
+@pytest.mark.parametrize("value", [True, False, 0, "", "externalSandbox", "external-sandbox", {}, []])
 async def test_invalid_or_external_choice_never_silently_falls_back(admitted, value):
     config_module._config.models["saved-coding"].codex = {"sandbox": value}
     with pytest.raises(ExecutionError, match="codex.sandbox requires"):
@@ -89,14 +93,23 @@ async def test_native_bypass_flag_cannot_override_saved_setting(admitted, value)
 
 @pytest.mark.parametrize("saved", [None, "read-only", "workspace-write", "danger-full-access"])
 def test_new_legacy_admission_preserves_omission_but_refuses_incompatible_selection(admitted, saved):
-    admitted.settings.runtime_profiles["reviewed"] = admitted.runtime.model_copy(update={"codex_execution_mode": LEGACY_MODE})
-    config_module._config.models["saved-coding"].codex = {} if saved is None else {"sandbox": saved}
+    cfg = config_module._config
+    cfg.models["saved-coding"].agent = AliasAgent(place="isolated", surface="exec")
+    cfg.models["saved-coding"].codex = {} if saved is None else {"sandbox": saved}
+    cfg.routes["coding"] = cfg.routes["coding"].model_copy(update={"credential": "env:FIXTURE"})
+    install = admitted.settings.drivers["codex.app-server"]
+    admitted.settings.drivers["codex.app-server"] = install.model_copy(update={"cells": {
+        **install.cells,
+        "standard": DriverCell(rootfs=Path("/fixture/standard-rootfs"), rootfs_digest="0" * 64),
+    }})
     if saved not in {None, "read-only"}:
         with pytest.raises(ValueError, match="requires read-only"):
             resolve_agent_model("saved-coding", admitted.settings)
     else:
         resolved = resolve_agent_model("saved-coding", admitted.settings)
+        assert resolved.codex_execution_mode == LEGACY_MODE
         assert "codex_sandbox" not in resolved.model_dump()
+        assert resolved.execution_environment is None
         assert resolve_codex_sandbox(LEGACY_MODE, resolved.codex_sandbox) == "read-only"
 
 
@@ -131,10 +144,11 @@ async def test_applied_policy_mismatch_stops_before_model_input_without_retry(tm
     ("danger-full-access", None, "workspace-write"),
 ])
 async def test_executor_uses_admitted_pin_not_today_alias_or_new_default(admitted, saved, old_pin, expected):
-    config_module._config.models["saved-coding"].codex = {"sandbox": old_pin}
     snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     if old_pin is None:
         snapshot.pop("codex_sandbox")  # historical host Attempt, before this field existed
+    else:
+        snapshot["codex_sandbox"] = old_pin
     original = deepcopy(snapshot)
     config_module._config.models["saved-coding"].codex = {"sandbox": saved}
     store = SimpleNamespace(prepare_operation=AsyncMock(return_value="operation"),
@@ -193,6 +207,7 @@ async def test_actual_resolve_resume_preserves_only_historical_effective_policy(
     if allowed:
         result = await admitted.admission.resolve_resume("fixture", admitted.policy, previous, resume, support)
         assert result["codex_sandbox"] == (new_choice or "workspace-write")
+        assert result["execution_environment"] == "isolated"
         assert result["resume_mode"] == "durable_state"
     else:
         with pytest.raises(ExecutionError) as error:

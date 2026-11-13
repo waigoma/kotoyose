@@ -19,7 +19,7 @@ from harness.execution_agent import AgentExecutor
 from harness.execution_contract import AgentExecution, ExecutionInput
 from harness.execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, WorkspaceRegistration,
+    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration,
 )
 from harness.execution_store import ExecutionStore
 from harness.execution_artifacts import CapturedArtifact
@@ -56,21 +56,31 @@ async def store() -> ExecutionStore:
 
 
 def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr/bin/sh")) -> NativeExecutionConfig:
-    profile = NativeRuntimeProfile(
-        provider=provider, model="gpt-6-luna" if provider == "codex" else "claude-sonnet-4-5", cli_binary=cli_binary,
-        credential_mode="environment", credential_env="AHS_IMAGE_PROVIDER_TOKEN",
-        credential_name="OPENAI_API_KEY" if provider == "codex" else "ANTHROPIC_API_KEY",
-        codex_rootfs=rootfs[0] if rootfs else None, codex_rootfs_digest=rootfs[1] if rootfs else None,
+    from harness import config as config_module
+    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+
+    model = "gpt-6-luna" if provider == "codex" else "claude-sonnet-4-5"
+    driver = "codex.app-server" if provider == "codex" else "claude.agent-sdk"
+    surface = "exec" if provider == "codex" else "none"
+    config_module._config = HarnessConfig(
+        routes={"profile": AgentRoute(driver=driver, model=model, credential="env:AHS_IMAGE_PROVIDER_TOKEN")},
+        models={"profile": ModelPreset(
+            provider=provider, model=model, route="profile",
+            agent=AliasAgent(place="isolated", surface=surface),
+        )},
     )
+    install = {"cli_binary": str(cli_binary)}
+    if rootfs:
+        install["cells"] = {"standard": {"rootfs": str(rootfs[0]), "rootfs_digest": rootfs[1]}}
     policy = CallerPolicy(
-        token_env="AHS_IMAGE_CALLER_TOKEN", workspace_roots=[root], runtime_profiles=["profile"],
-        isolation_modes=["sandbox"], env_keys=[], provenance=["project", "agent_generated", "mixed"],
+        token_env="AHS_IMAGE_CALLER_TOKEN", workspace_roots=[root], agent_models=["profile"],
+        places=["isolated"], env_keys=[], provenance=["project", "agent_generated", "mixed"],
         max_seconds=30, max_memory_bytes=128 * 1024 * 1024, max_pids=16, max_cpus=1,
         max_concurrent=2,
     )
     return NativeExecutionConfig(
         schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"caller-a": policy}, runtime_profiles={"profile": profile},
+        callers={"caller-a": policy}, drivers={driver: install},
     )
 
 
@@ -130,7 +140,7 @@ async def _case(store: ExecutionStore, root: Path, *, content=None):
     grant = ExecutionGrant(
         schema_version="1", kind="grant", grant_id="image-grant", version=1,
         caller_run_ref="image-run", workspace_ref=f"workspace:{registration['id']}:0",
-        isolation="sandbox", network="none", runtime_profiles=["profile"],
+        isolation="sandbox", network="none", agent_models=["profile"],
         resource_refs=[definition_ref, timeout_ref, budget_ref, image_ref], policy_ref="policy",
         not_before=now - timedelta(minutes=1), expires_at=now + timedelta(minutes=5),
         max_seconds=20, delegation="none",
@@ -139,7 +149,7 @@ async def _case(store: ExecutionStore, root: Path, *, content=None):
     request = AgentExecution(
         schema_version="1", kind="agent", idempotency_key="image-run", caller_run_ref="image-run",
         workspace_ref=f"workspace:{registration['id']}:0", execution_grant_ref=grant_ref,
-        budgets_ref=budget_ref, agent_definition_ref=definition_ref, runtime_profile="profile",
+        budgets_ref=budget_ref, agent_definition_ref=definition_ref, model="profile",
         inputs=[ExecutionInput(kind="image", provenance="project", content_ref=image_ref)],
     )
     return registration, image_ref, request, grant_ref, target
@@ -173,7 +183,7 @@ async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(s
     monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
-    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
     image = snapshot["inputs"][0]
     assert image == {
@@ -199,7 +209,7 @@ async def test_native_executor_forwards_fake_worker_activity(store, tmp_path, mo
     monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path)
     _, _, request, _, _ = await _case(store, tmp_path)
-    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
     attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
     await store.mark_running(attempt["id"])
@@ -220,7 +230,7 @@ async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_p
     monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
-    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
     attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)
     await store.mark_running(attempt["id"])
@@ -251,7 +261,7 @@ async def test_codex_artifact_bytes_reach_actual_cli_fake_api_without_snapshot_o
     config = _config(tmp_path, provider="codex", rootfs=codex_rootfs,
         cli_binary=Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
     _, image_ref, request, _, _ = await _case(store, tmp_path, content=png(large=large))
-    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     snapshot = await admission.resolve("caller-a", config.callers["caller-a"], request)
     assert "base64" not in str(snapshot) and "data:image" not in str(snapshot)
     attempt, _ = await store.admit("caller-a", request.model_dump(mode="json"), snapshot, 2)

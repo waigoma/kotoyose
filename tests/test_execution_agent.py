@@ -23,10 +23,10 @@ from harness.execution_resources import (
     CallerPolicy,
     ExecutionBudget,
     ExecutionError,
+    DriverInstall,
     ExecutionGrant,
     InputText,
     NativeExecutionConfig,
-    NativeRuntimeProfile,
     RepositoryContextPack,
     schema_digest_for,
     TimeoutPolicy,
@@ -75,25 +75,42 @@ async def store() -> ExecutionStore:
         await pool.close()
 
 
+def _ensure_profile_agent() -> None:
+    """DB 付き agent 試験が route と agent を解決できるようにする。既存の chat 設定は残す。"""
+    from harness import config as config_module
+    from harness.config import AgentRoute, AliasAgent, ModelPreset
+
+    current = config_module.get_config()
+    preset = current.models.get("profile-agent")
+    if preset is not None and preset.route and preset.agent is not None:
+        return
+    routes = dict(current.routes)
+    models = dict(current.models)
+    routes["profile-agent"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:AHS_AGENT_PROVIDER_TOKEN",
+    )
+    models["profile-agent"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="profile-agent",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
+    config_module._config = current.model_copy(update={"routes": routes, "models": models})
+
+
 def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | None = None) -> NativeExecutionConfig:
     provenance = ["project", "agent_generated", "external_untrusted", "mixed"]
     if trusted:
         provenance.append("trusted")
-    profile_ref = "profile-agent"
-    profile = NativeRuntimeProfile(
-        provider="claude", model="claude-sonnet-4-5", cli_binary=Path("/usr/bin/sh"),
-        credential_mode="environment", credential_env="AHS_AGENT_PROVIDER_TOKEN",
-        credential_name="ANTHROPIC_API_KEY",
-    )
+    aliases = ["profile-agent"] if caller_profiles is None else caller_profiles
+    _ensure_profile_agent()
     return NativeExecutionConfig(
         schema_version="1", image_id=IMAGE_ID or "sha256:" + "a" * 64,
         callers={"caller-a": CallerPolicy(
             token_env="AHS_AGENT_CALLER_TOKEN", workspace_roots=[root],
-            runtime_profiles=caller_profiles if caller_profiles is not None else [profile_ref],
+            agent_models=aliases, places=["isolated"],
             env_keys=[], provenance=provenance, max_seconds=30, max_memory_bytes=128 * 1024 * 1024,
             max_pids=32, max_cpus=1, max_concurrent=2,
         )},
-        runtime_profiles={profile_ref: profile},
+        drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/sh"))},
     )
 
 
@@ -180,7 +197,7 @@ async def _resources(
         "caller-a", ExecutionGrant(
             schema_version="1", kind="grant", grant_id=str(uuid4()), version=1,
             caller_run_ref="run-agent", workspace_ref=workspace_ref, isolation="sandbox", network="none",
-            command_spec_refs=[], runtime_profiles=grant_profiles if grant_profiles is not None else ["profile-agent"],
+            command_spec_refs=[], agent_models=grant_profiles if grant_profiles is not None else ["profile-agent"],
             resource_refs=[definition, content, budget, timeout, *tools], policy_ref="policy-agent",
             not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=2),
             max_seconds=20, delegation="none",
@@ -189,7 +206,7 @@ async def _resources(
     request = AgentExecution(
         schema_version="1", kind="agent", idempotency_key=str(uuid4()), caller_run_ref="run-agent",
         workspace_ref=workspace_ref, execution_grant_ref=grant, budgets_ref=budget,
-        agent_definition_ref=definition, runtime_profile="profile-agent",
+        agent_definition_ref=definition, model="profile-agent",
         inputs=[ExecutionInput(kind=input_kind, provenance=input_provenance, content_ref=content)],
         tool_refs=tools,
     )
@@ -260,7 +277,7 @@ async def test_agent_profile_must_be_known_and_scoped_before_attempt_or_worker(s
         service, policy, tmp_path / "workspace", grant_profiles=[] if case == "grant_profile" else None,
     )
     if case == "unknown_profile":
-        request = request.model_copy(update={"runtime_profile": "unknown-profile"})
+        request = request.model_copy(update={"model": "unknown-profile", "runtime_profile": None})
     with pytest.raises(ExecutionError):
         await service.dispatch("caller-a", policy, request)
     assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0

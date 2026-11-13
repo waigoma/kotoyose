@@ -25,15 +25,31 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
 async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
     """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
     from harness import config, execution_service, provider_jail
+    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+    from harness.execution_resources import CallerPolicy, DriverInstall
 
-    profile = SimpleNamespace(backend="native", cli_binary=Path("/test/claude"))
+    harness = HarnessConfig(
+        routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth")},
+        models={"claude": ModelPreset(
+            provider="claude", model="claude-sonnet-4-5", route="claude",
+            agent=AliasAgent(place="isolated", surface="none"),
+        )},
+    )
+    policy = CallerPolicy(
+        token_env="SDK_PIN_TOKEN", workspace_roots=[Path("/tmp")], agent_models=["claude"],
+        max_seconds=30, max_memory_bytes=64 * 1024 * 1024, max_pids=8, max_cpus=1, max_concurrent=1,
+    )
     service = ExecutionService.__new__(ExecutionService)
     service.config = SimpleNamespace(
-        validate_credentials=Mock(), runtime_profiles={"claude": profile}, callers={},
+        validate_credentials=Mock(), callers={"caller": policy},
+        drivers={"claude.agent-sdk": DriverInstall(
+            cli_binary=Path("/test/claude"),
+            credentials={"claude-oauth": {"mode": "runtime_managed"}},
+        )},
+        worker_capabilities={},
     )
-    monkeypatch.setattr(execution_service, "resolve_runtime_profile", lambda value: profile)
     monkeypatch.setattr(provider_jail, "build_jail_command", lambda *args: [])
-    monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(models={}))
+    monkeypatch.setattr(config, "get_config", lambda: harness)
     monkeypatch.setattr(execution_service, "version", lambda package: sdk_version)
     monkeypatch.setattr(execution_service.shutil, "which", lambda executable: None)
 

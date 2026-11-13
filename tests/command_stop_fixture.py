@@ -114,7 +114,7 @@ def _agent(tmp_path, monkeypatch, worker, *, database_error=False):
         return await execute_tool(("true",), ".")
 
     executor = object.__new__(AgentExecutor)
-    executor.config = SimpleNamespace(runtime_profiles={})
+    executor.config = SimpleNamespace()
     executor.store = store
     executor.worker = worker
     executor.runtime = SimpleNamespace(execute=runtime)

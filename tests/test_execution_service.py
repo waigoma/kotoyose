@@ -48,7 +48,7 @@ async def native(tmp_path: Path, monkeypatch, request):
             "token_env": "AHS_CONFORMANCE_TOKEN", "workspace_roots": [str(tmp_path)],
             "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32,
             "max_cpus": 1, "max_concurrent": 2,
-            "isolation_modes": [isolation],
+            "places": ["isolated" if isolation == "sandbox" else "host"],
         }},
     })
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))

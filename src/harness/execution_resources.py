@@ -17,10 +17,8 @@ from pydantic import AliasChoices, Field, PrivateAttr, TypeAdapter, field_valida
 import structlog
 
 from .agent_spec import (
-    coding_profile_allowed, driver_manifest, egress_limits_allowed, isolated_mapping_error, isolated_profile_error,
-    mapping_applies, mapping_profile_error, native_bypass_error, alias_sandbox, stores_sdk_sandbox,
-    ISOLATED_REQUIRES_MAPPING, unmapped_backend, published_agent_execution, isolation_ceiling_for,
-    native_caller_requires_worker, sandbox_profile_is_native_codex, execution_environment_error,
+    coding_profile_allowed, driver_manifest, egress_limits_allowed,
+    unmapped_backend, published_agent_execution, native_caller_requires_worker,
     surface_exceeds,
 )
 from .execution_contract import ContractModel, Ref, WorkerRequirements
@@ -360,17 +358,24 @@ class WorkspaceRegistration(ContractModel):
     caller_workspace_ref: Ref
 
 
+def _reject_replaced_keys(value, replacements: dict[str, str]):
+    """ContractModel の extra=forbid より先に、消した key を名前つきで拒む。"""
+    if isinstance(value, dict):
+        for key, replacement in replacements.items():
+            if key in value:
+                raise ValueError(f"{key} was replaced by {replacement}")
+    return value
+
+
 class CallerPolicy(ContractModel):
     """HTTP body から変更できない認証主体の権限上限。"""
 
     token_env: str
     workspace_roots: list[Path] = Field(min_length=1)
-    runtime_profiles: list[str] = Field(default_factory=list)
     agent_models: list[str] = Field(default_factory=list)
     mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
-    isolation_modes: list[Literal["sandbox", "native"]] = Field(default_factory=lambda: ["sandbox"])
-    # 無いときは isolation_modes から今まで通り導く。あるときはこちらが place の上限。
-    places: list[Literal["host", "isolated"]] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # sandbox の既定天井。host を許す Caller は places に host を書く。
+    places: list[Literal["host", "isolated"]] = Field(default_factory=lambda: ["isolated"])
     max_surface: Literal["none", "read", "exec", "write"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
     env_keys: list[str] = Field(default_factory=list)
@@ -382,6 +387,15 @@ class CallerPolicy(ContractModel):
     max_pids: int = Field(ge=1)
     max_cpus: float = Field(gt=0, allow_inf_nan=False)
     max_concurrent: int = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_replaced_caller_keys(cls, value):
+        """消した Caller の key は黙って捨てず、置き換えた先の名前で拒む。"""
+        return _reject_replaced_keys(value, {
+            "runtime_profiles": "agent_models",
+            "isolation_modes": "places",
+        })
 
     @model_serializer(mode="wrap")
     def preserve_legacy_shape(self, handler):
@@ -440,13 +454,49 @@ class DriverCredential(ContractModel):
         return self
 
 
+class DriverCell(ContractModel):
+    """rootfs の種類 1 つ分の材料。種類の名前は agent_spec の rootfs_digest。"""
+
+    rootfs: Path
+    rootfs_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    codex_egress_limits: CodexEgressLimits | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("codex_egress_limits", mode="before")
+    @classmethod
+    def explicit_egress_limits(cls, value):
+        if value is None:
+            raise ValueError("Omit Codex egress limits for the legacy contract; null is invalid")
+        return value
+
+
 class DriverInstall(ContractModel):
-    """この機械に入っている driver。cli が空なら既存の PATH 既定を使う。"""
+    """この機械に入っている driver。cli が空ならその driver は binary を持たない。
+
+    rootfs は cell の種類ごとに 1 つ。jail の standard と coding を同じ欄に畳まない。
+    """
 
     cli_binary: Path | None = Field(default=None, exclude_if=lambda value: value is None)
-    rootfs: Path | None = Field(default=None, exclude_if=lambda value: value is None)
-    rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None)
     credentials: dict[str, DriverCredential] = Field(default_factory=dict)
+    cells: dict[str, DriverCell] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_flat_cell_materials(cls, value):
+        """rootfs を driver 直下に置く形は、cell ごとの材料に置き換えた。"""
+        return _reject_replaced_keys(value, {
+            "rootfs": "cells",
+            "rootfs_digest": "cells",
+            "codex_egress_limits": "cells",
+        })
+
+    @model_validator(mode="after")
+    def cells_match_rootfs_kinds(self) -> "DriverInstall":
+        for kind, cell in self.cells.items():
+            if kind not in {"standard", "coding"}:
+                raise ValueError(f"unknown rootfs cell: {kind}")
+            if kind != "coding" and cell.codex_egress_limits is not None:
+                raise ValueError("codex_egress_limits belong on the coding cell")
+        return self
 
 
 class NativeRuntimeProfile(ContractModel):
@@ -520,7 +570,7 @@ class NativeRuntimeProfile(ContractModel):
 
 
 class ResolvedCodexRuntimeProfile(NativeRuntimeProfile):
-    """Ephemeral alias resolution; never installed back into runtime_profiles."""
+    """Ephemeral alias resolution. It is not written back into config."""
 
     codex_preferences: CodexModelPreferences | None = Field(default=None, exclude_if=lambda value: value is None)
     execution_environment: Literal["isolated"] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -594,8 +644,6 @@ def resolve_runtime_profile(
     if profile.alias not in config.models:
         raise ValueError(f"Unknown models alias: {profile.alias}")
     preset = config.preset_for(profile.alias)
-    if preset.execution_environment == "isolated":
-        raise ValueError(ISOLATED_REQUIRES_MAPPING)
     if unmapped_backend(preset.provider) == "legacy":
         from .legacy_runtime import resolve_legacy_model
         resolve_legacy_model(profile.alias, config)
@@ -644,63 +692,13 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
     if alias not in selected_config.models:
         raise ValueError(f"Unknown models alias: {alias}")
     preset = selected_config.preset_for(alias, resolve_execution_environment=resolve_preferences)
-    if preset.route is not None or preset.agent is not None:
-        from .agent_route import resolve_declared_agent
-        return resolve_declared_agent(
-            alias, preset, settings, selected_config,
-            resolve_preferences=resolve_preferences, resolve_prompts=resolve_prompts,
-        )
-    environment = preset.execution_environment
-    message = execution_environment_error(preset.provider, environment)
-    if message:
-        raise ValueError(message)
-    message = isolated_mapping_error(preset.provider, environment, alias in settings.agent_sandbox_profiles)
-    if message:
-        raise ValueError(message)
-    # The explicit host choice bypasses any old mapping. Authority still belongs
-    # to the existing Caller/Grant checks on the selected legacy backend.
-    if mapping_applies(environment) and alias in settings.agent_sandbox_profiles:
-        profile = settings.runtime_profiles.get(settings.agent_sandbox_profiles[alias])
-        message = mapping_profile_error(preset.provider, preset.model, profile)
-        if message:
-            raise ValueError(message)
-        message = isolated_profile_error(preset.provider, environment, profile)
-        if message:
-            raise ValueError(message)
-        # Execution revalidation checks only security identity. Already-admitted
-        # preferences come from the persisted snapshot, never from today's alias.
-        if not resolve_preferences:
-            if environment == "isolated":
-                return ResolvedCodexRuntimeProfile(**profile.model_dump(), execution_environment="isolated")
-            return profile
-        # Only this explicit SDK sandbox setting is inherited. Approval/cwd/MCP/
-        # credentials remain controller-owned, and bypass flags cannot override it.
-        bypass = preset.codex.get("dangerously_bypass_approvals_and_sandbox")
-        message = native_bypass_error(preset.provider, bypass)
-        if message:
-            raise ValueError(message)
-        # Under the new isolated choice, the SDK sandbox is inactive: the outer
-        # AHS boundary owns effects. Retain only an explicitly saved host choice.
-        sandbox = alias_sandbox(
-            preset.provider, environment, profile.codex_execution_mode, preset.codex.get("sandbox"),
-        )
-        preferences = resolve_codex_preferences(
-            profile.model, preset.effort, preset.codex.get("timeout", preset.timeout_seconds))
-        prompts = resolve_preset_prompts(selected_config, preset) if resolve_prompts else None
-        return ResolvedCodexRuntimeProfile(**profile.model_dump(), codex_preferences=preferences,
-                                          execution_environment=environment,
-                                          codex_sandbox=(sandbox if stores_sdk_sandbox(
-                                              profile.provider, profile.codex_execution_mode) else None),
-                                          preset_prompt_snapshot=prompts)
-    profile = AliasRuntimeProfile(
-        alias=alias,
-        cli_binary=settings.agent_cli_binary,
-        credential_mode=settings.agent_credential_mode,
-        credential_env=settings.agent_credential_env,
-        credential_name=settings.agent_credential_name,
-        compression_mode=settings.agent_compression_mode,
+    if preset.agent is None:
+        raise ValueError("alias has no agent binding")
+    from .agent_route import resolve_declared_agent
+    return resolve_declared_agent(
+        alias, preset, settings, selected_config,
+        resolve_preferences=resolve_preferences, resolve_prompts=resolve_prompts,
     )
-    return resolve_runtime_profile(profile, config=selected_config)
 
 
 def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = None, *, config=None) -> str | None:
@@ -712,48 +710,45 @@ def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = 
     return published_agent_execution(resolved.backend)
 
 
-def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
-                        profiles: dict[str, RuntimeProfile]) -> bool:
-    """明示 allowlist を優先し、旧 profile は alias を持つものだけ写像する。"""
-    if "agent_models" in authority.model_fields_set:
-        return "*" in authority.agent_models or alias in authority.agent_models
-    for name in authority.runtime_profiles:
-        profile = profiles.get(name)
-        if isinstance(profile, AliasRuntimeProfile) and profile.alias == alias:
-            return True
-        if isinstance(profile, LegacyRuntimeProfile) and profile.legacy_model == alias:
-            return True
-    return False
-
-
-def agent_profile_allowed(name: str, authority: CallerPolicy | ExecutionGrant,
-                          profiles: dict[str, RuntimeProfile]) -> bool:
-    """旧 profile 要求も明示 agent_models による拒否を尊重する。"""
+def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant) -> bool:
+    """Caller または Grant の agent_models に alias があるときだけ許す。"""
     if "agent_models" not in authority.model_fields_set:
-        return name in authority.runtime_profiles
-    profile = profiles.get(name)
-    alias = getattr(profile, "alias", getattr(profile, "legacy_model", None))
-    return alias is not None and agent_model_allowed(alias, authority, profiles)
+        return False
+    return "*" in authority.agent_models or alias in authority.agent_models
+
+
+def agent_profile_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
+                          settings: "NativeExecutionConfig | None" = None, *, config=None) -> bool:
+    """alias を agent_models と、Caller なら places と max_surface で許す。"""
+    if not agent_model_allowed(alias, authority):
+        return False
+    places = getattr(authority, "places", None)
+    if places is not None:
+        mode = agent_execution_mode(alias, settings, config=config)
+        if mode is None:
+            return False
+        place = "isolated" if mode == "sandbox" else "host"
+        if place not in places:
+            return False
+    max_surface = getattr(authority, "max_surface", None)
+    if max_surface is not None:
+        if surface_exceeds(_alias_surface_ceiling(alias, settings, config=config), max_surface):
+            return False
+    return True
+
+
+def caller_allows_isolation(policy: CallerPolicy, isolation: str) -> bool:
+    """要求の isolation を Caller の places へ写す。sandbox は isolated、native は host。"""
+    place = "isolated" if isolation == "sandbox" else "host"
+    return place in policy.places
 
 
 def permitted_agent_execution(alias: str, policy: CallerPolicy | None,
                               settings: "NativeExecutionConfig | None", *, config=None) -> str | None:
-    """Caller の alias 許可と isolation 上限を通過した実行 mode だけ返す。"""
-    if policy is None or settings is None or not agent_model_allowed(alias, policy, settings.runtime_profiles):
+    """Caller の alias 許可と place / surface 上限を通過した実行 mode だけ返す。"""
+    if policy is None or settings is None or not agent_profile_allowed(alias, policy, settings, config=config):
         return None
-    mode = agent_execution_mode(alias, settings, config=config)
-    if mode is None:
-        return None
-    if "places" in policy.model_fields_set and policy.places is not None:
-        place = "isolated" if mode == "sandbox" else "host"
-        if place not in policy.places:
-            return None
-    elif isolation_ceiling_for(mode) not in policy.isolation_modes:
-        return None
-    if policy.max_surface is not None and surface_exceeds(
-            _alias_surface_ceiling(alias, settings, config=config), policy.max_surface):
-        return None
-    return mode
+    return agent_execution_mode(alias, settings, config=config)
 
 
 def _alias_surface_ceiling(alias: str, settings, *, config) -> str:
@@ -960,16 +955,8 @@ class NativeExecutionConfig(ContractModel):
     schema_version: Literal["1"]
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
-    runtime_profiles: dict[str, RuntimeProfile] = Field(default_factory=dict)
-    # 管理者設定の明示写像だけが Codex alias を sandbox にする。空なら従来経路。
-    agent_sandbox_profiles: dict[str, str] = Field(default_factory=dict)
-    # 無いときは runtime_profiles と agent_cli_binary から今まで通り導く。
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
-    agent_cli_binary: Path | None = None
     agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
-    agent_credential_mode: Literal["runtime_managed", "environment"] = "runtime_managed"
-    agent_credential_env: str | None = None
-    agent_credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
@@ -986,15 +973,18 @@ class NativeExecutionConfig(ContractModel):
         default_factory=default_worker_capabilities, min_length=1,
     )
 
-    @field_validator("runtime_profiles", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def default_profile_backend(cls, profiles):
-        """backend のない既存 Claude 設定を discriminated union へ移行する。"""
-        if isinstance(profiles, dict):
-            return {key: {"backend": "alias" if "alias" in value else "native", **value}
-                    if isinstance(value, dict) else value
-                    for key, value in profiles.items()}
-        return profiles
+    def reject_replaced_execution_keys(cls, value):
+        """消した実行設定の key は黙って捨てず、置き換えた先の名前で拒む。"""
+        return _reject_replaced_keys(value, {
+            "runtime_profiles": "routes and drivers",
+            "agent_sandbox_profiles": "alias agent",
+            "agent_cli_binary": "drivers",
+            "agent_credential_mode": "drivers.credentials",
+            "agent_credential_env": "route credential",
+            "agent_credential_name": "drivers.credentials",
+        })
 
     @model_validator(mode="after")
     def worker_registry_is_consistent(self) -> NativeExecutionConfig:
@@ -1005,35 +995,18 @@ class NativeExecutionConfig(ContractModel):
                     driver_manifest(name)
                 except KeyError as exc:
                     raise ValueError(f"unknown driver: {name}") from exc
+            claude = self.drivers.get("claude.agent-sdk")
+            if claude is not None and claude.cli_binary is None:
+                # 書かれていなければ、今までどおり起動時に PATH の claude を実体へ解いて固定する。
+                found = shutil.which("claude")
+                if found:
+                    claude.cli_binary = Path(found).resolve()
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
-        for ref in self.agent_sandbox_profiles.values():
-            profile = self.runtime_profiles.get(ref)
-            if not sandbox_profile_is_native_codex(profile):
-                raise ValueError("agent_sandbox_profiles requires native Codex profiles")
         self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
             worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
         ))
-        for name, profile in self.runtime_profiles.items():
-            if isinstance(profile, NativeRuntimeProfile):
-                log.warning("native.runtime_profile.alias_missing", runtime_profile=name)
-        if self.agent_cli_binary is None and "agent_cli_binary" not in self.model_fields_set:
-            found = shutil.which("claude")
-            self.agent_cli_binary = Path(found).resolve() if found else None
-        if self.agent_cli_binary is None:
-            from .config import get_config
-            config = get_config()
-            for policy in self.callers.values():
-                for alias in config.models:
-                    if not agent_model_allowed(alias, policy, self.runtime_profiles):
-                        continue
-                    try:
-                        provider = config.preset_for(alias).provider
-                    except ValueError:
-                        continue
-                    if provider == "claude":
-                        raise ValueError("agent_cli_binary is required for an agent-capable Claude alias; configure it or add claude to PATH")
         return self
 
     def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
@@ -1054,27 +1027,18 @@ class NativeExecutionConfig(ContractModel):
         if not all(tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
-            if "native" in policy.isolation_modes and self.native_worker is None:
+            if "host" in policy.places and self.native_worker is None:
                 from .config import get_config
                 config = get_config()
                 host_alias = any(
-                    agent_model_allowed(alias, policy, self.runtime_profiles)
+                    agent_model_allowed(alias, policy)
                     and agent_execution_mode(alias, self, config=config) == "host"
                     for alias in config.models
                 )
-                legacy_profile = any(
-                    agent_profile_allowed(ref, policy, self.runtime_profiles)
-                    and self.runtime_profiles.get(ref) is not None
-                    and self.runtime_profiles[ref].backend in {"alias", "legacy"}
-                    for ref in policy.runtime_profiles
-                )
                 if native_caller_requires_worker(
-                    isolation_modes=policy.isolation_modes, native_worker=self.native_worker,
-                    publishes_host=host_alias, has_legacy_profile=legacy_profile,
+                    places=policy.places, native_worker=self.native_worker, publishes_host=host_alias,
                 ):
                     raise ValueError("Native caller isolation requires an explicitly configured native worker")
-            if set(policy.runtime_profiles) - self.runtime_profiles.keys():
-                raise ValueError("Caller policy references an unknown runtime profile")
             if set(policy.mcp_servers) - self.mcp_servers.keys():
                 raise ValueError("Caller policy references an unknown MCP server")
             for root in policy.workspace_roots:

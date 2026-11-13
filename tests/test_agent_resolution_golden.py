@@ -1,8 +1,9 @@
 """本番設定の写しに対する agent 解決を黄金値で固定する。
 
 挙動は変えない。各 models alias について、今の解決器が返す
-backend・codex_execution_mode・taskhub 向け /v1/models の agent_execution と、
-agent_spec の driver 表が返す道具・場所を golden.json と比較する。
+backend・codex_execution_mode・execution_environment・codex_sandbox・機械の材料と、
+agent_spec の driver 表が返す道具・場所を golden.json と比較する。材料は旧 profile 写像が渡していた rootfs・digest・egress・
+CLI・認証と同じ値である。この写しの profile は rootfs を持たない。
 
 再生成 (同じ関数が golden.json を上書きする):
 
@@ -19,22 +20,17 @@ from unittest.mock import patch
 
 import yaml
 
-from harness.agent_spec import accepted_runs
+from harness.agent_spec import accepted_runs, rootfs_digest_is_coding
 from harness.config import HarnessConfig
 from harness.execution_resources import (
     NativeExecutionConfig,
-    permitted_agent_execution,
     resolve_agent_model,
 )
 from harness.provider_jail import _trusted_binary as _real_trusted_binary
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agent_resolution"
 GOLDEN = FIXTURE / "golden.json"
-# execution.json は agent_cli_binary を持たない。起動時の which("claude") を
-# 実在の binary に寄せず、存在確認だけを外して同じ解決を走らせる。
-OFFLINE_CLAUDE = "/var/lib/ahs-a0-offline/claude"
 REGEN = "AHS_REGENERATE_AGENT_RESOLUTION_GOLDEN"
-CALLER = "taskhub"
 
 def _offline_claude(value: str) -> Path:
     """CLI の absolute 条件は残し、stat と実行ビットだけを外す。"""
@@ -42,12 +38,6 @@ def _offline_claude(value: str) -> Path:
     if not path.is_absolute():
         return _real_trusted_binary(value)
     return path
-
-
-def _which_claude(name: str, *args, **kwargs):
-    if name == "claude":
-        return OFFLINE_CLAUDE
-    return None
 
 
 def _plugin_dir_present(self: Path) -> bool:
@@ -77,8 +67,7 @@ def load_config() -> HarnessConfig:
 
 def load_settings() -> NativeExecutionConfig:
     data = json.loads(FIXTURE.joinpath("execution.json").read_text(encoding="utf-8"))
-    with patch("harness.execution_resources.shutil.which", _which_claude):
-        return NativeExecutionConfig.model_validate(data)
+    return NativeExecutionConfig.model_validate(data)
 
 
 def _runs(resolved, settings) -> list[dict[str, str]]:
@@ -94,39 +83,75 @@ def _fact(runs: list[dict[str, str]], key: str):
     return values
 
 
-def _row(alias: str, config, settings, policy) -> dict:
+def _blank_materials() -> dict:
+    return {
+        "auth_file": None,
+        "cli_binary": None,
+        "codex_egress_limits": None,
+        "credential_mode": None,
+        "rootfs": None,
+        "rootfs_coding": None,
+        "rootfs_digest": None,
+    }
+
+
+def _materials(resolved) -> dict:
+    """解決された attempt が使う機械の材料。path は fixture に書いたまま出す。"""
+    materials = _blank_materials()
+    if getattr(resolved, "backend", None) != "native":
+        return materials
+    materials["cli_binary"] = str(resolved.cli_binary)
+    materials["credential_mode"] = resolved.credential_mode
+    provider = getattr(resolved, "provider", None)
+    if provider != "codex":
+        return materials
+    rootfs = getattr(resolved, "codex_rootfs", None)
+    digest = getattr(resolved, "codex_rootfs_digest", None)
+    egress = getattr(resolved, "codex_egress_limits", None)
+    auth = getattr(resolved, "codex_auth_file", None)
+    materials["rootfs"] = None if rootfs is None else str(rootfs)
+    materials["rootfs_digest"] = digest
+    materials["rootfs_coding"] = rootfs_digest_is_coding(provider, resolved.codex_execution_mode)
+    materials["codex_egress_limits"] = None if egress is None else egress.model_dump(mode="json")
+    materials["auth_file"] = None if auth is None else str(auth)
+    return materials
+
+
+def _row(alias: str, config, settings) -> dict:
     """/v1/models と同じく prompt 本文は読まない。失敗は例外クラスだけを残す。"""
-    published = permitted_agent_execution(alias, policy, settings, config=config)
     try:
         resolved = resolve_agent_model(alias, settings, config=config, resolve_prompts=False)
     except (OSError, ValueError) as exc:
         return {
             "accepted_tools": None,
-            "agent_execution": published,
             "backend": None,
             "codex_execution_mode": None,
+            "codex_sandbox": None,
             "error": type(exc).__name__,
+            "execution_environment": None,
+            **_blank_materials(),
             "place": None,
         }
     provider = getattr(resolved, "provider", None)
     runs = _runs(resolved, settings)
     return {
         "accepted_tools": _fact(runs, "accepted_tools"),
-        "agent_execution": published,
         "backend": resolved.backend,
         "codex_execution_mode": resolved.codex_execution_mode if provider == "codex" else None,
+        "codex_sandbox": getattr(resolved, "codex_sandbox", None),
         "error": None,
+        "execution_environment": getattr(resolved, "execution_environment", None),
+        **_materials(resolved),
         "place": _fact(runs, "place"),
     }
 
 
 def resolution_table(config=None, settings=None) -> dict:
-    """models の全 alias を名前順で解く。rootfs と auth はここでは読まない。"""
+    """models の全 alias を名前順で解く。材料は解決結果の path をそのまま残す。"""
     config = load_config() if config is None else config
     settings = load_settings() if settings is None else settings
-    policy = settings.callers[CALLER]
     with patch("harness.provider_jail._trusted_binary", _offline_claude):
-        table = {alias: _row(alias, config, settings, policy) for alias in sorted(config.models)}
+        table = {alias: _row(alias, config, settings) for alias in sorted(config.models)}
     if set(table) != set(config.models):
         raise AssertionError("resolution table dropped a models alias")
     return table
@@ -134,6 +159,34 @@ def resolution_table(config=None, settings=None) -> dict:
 
 def _dump(table: dict) -> str:
     return json.dumps(table, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+# origin/main の agent_sandbox_profiles が指す profile。rootfs も egress も無い。
+# coding かどうかだけ execution mode が違う。
+_OLD_CODEX_CLI = (
+    "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex"
+)
+_OLD_CODEX_AUTH = "/opt/fixture/.codex/auth.json"
+_OLD_CODEX_CODING = {
+    "taskhub-codex-subscription": False,
+    "taskhub-coding": True,
+    "taskhub-coding-sol": True,
+    "taskhub-review-terra": False,
+}
+
+
+def test_isolated_codex_materials_match_old_profiles():
+    """旧 profile 写像の材料を、alias ごとにそのまま出す。"""
+    table = resolution_table()
+    for alias, coding in _OLD_CODEX_CODING.items():
+        row = table[alias]
+        assert row["error"] is None
+        assert row["cli_binary"] == _OLD_CODEX_CLI
+        assert row["auth_file"] == _OLD_CODEX_AUTH
+        assert row["credential_mode"] == "chatgpt_subscription"
+        assert row["rootfs"] is None and row["rootfs_digest"] is None
+        assert row["codex_egress_limits"] is None
+        assert row["rootfs_coding"] is coding
 
 
 def test_agent_resolution_matches_golden():

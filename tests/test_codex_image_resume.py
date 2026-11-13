@@ -10,12 +10,14 @@ import pytest
 
 from harness.execution_artifacts import CapturedArtifact
 from harness.execution_contract import ExecutionInput, ResumeRequest, RuntimeAuthenticationResolution
-from harness.execution_resources import AgentDefinition, ExecutionError, NativeRuntimeProfile, content_digest
+from harness.execution_resources import AgentDefinition, ExecutionError, content_digest
 from harness import codex_egress
 from tests.codex_fake_api import fake_api
 from tests.codex_subscription_fixture import subscription_auth
 from tests.test_codex_images import png
-from tests.test_native_codex_postgres import codex_service, terminal, DATABASE_URL, IMAGE_ID  # noqa: F401
+from tests.test_native_codex_postgres import (  # noqa: F401
+    DATABASE_URL, IMAGE_ID, _install, _use_subscription, codex_service, terminal,
+)
 from tests.test_native_codex import provider  # noqa: F401
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 
@@ -47,13 +49,10 @@ async def image_request(service, request, workspace, *, authentication="api"):
     request = request.model_copy(update={"agent_definition_ref": definition, "tool_refs": [],
         "execution_grant_ref": await service.store.put_resource("caller-a", updated),
         "inputs": [ExecutionInput(kind="image", provenance="project", content_ref=ref)]})
-    profile = service.config.runtime_profiles["profile-agent"]
-    values = {**profile.model_dump(), "cli_binary": Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])}
+    _install(service).cli_binary = Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])
     if authentication == "subscription":
         path, _ = subscription_auth(workspace.parent)
-        values.update(credential_mode="chatgpt_subscription", credential_env=None,
-            credential_name="CODEX_CHATGPT_AUTH", codex_auth_file=path)
-    service.config.runtime_profiles["profile-agent"] = NativeRuntimeProfile(**values)
+        _use_subscription(service, path)
     if authentication == "subscription":
         binding = service.resolve_runtime_authentication(service.config.callers["caller-a"],
             RuntimeAuthenticationResolution(schema_version="1", model="automatic"))

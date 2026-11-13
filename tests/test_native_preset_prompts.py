@@ -63,7 +63,13 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
         # registered subscription route's existing binding contract.
         profile = profile.model_copy(update={"credential_mode": "chatgpt_subscription", "credential_env": None,
             "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": Path("/fixture-never-read/auth.json")})
-        settings.runtime_profiles["reviewed"] = profile
+        config.routes["coding"] = config.routes["coding"].model_copy(update={"credential": "codex-chatgpt"})
+        from harness.execution_resources import DriverCredential
+        settings.drivers["codex.app-server"] = settings.drivers["codex.app-server"].model_copy(update={
+            "credentials": {"codex-chatgpt": DriverCredential(
+                mode="chatgpt_subscription", auth_file=profile.codex_auth_file,
+            )},
+        })
         monkeypatch.setattr(codex_subscription, "read_subscription", lambda *args: SimpleNamespace(identity="fixture-identity"))
     monkeypatch.setattr(config_module, "get_config", lambda: config)
     def legacy_rootfs(root, digest, *, coding=False):
@@ -153,7 +159,7 @@ async def test_real_resolver_admission_render_job_and_codex_rpc_contract(tmp_pat
     assert thread["approvalPolicy"] == "never" and thread["sandbox"] == "read-only"
     assert thread["dynamicTools"] == [] and thread["environments"] == [] and thread["cwd"] == "/tmp"
     assert turn["effort"] == "max" and turn["input"][0]["text"] == job.prompt
-    assert h.profile.model_dump() == h.settings.runtime_profiles["reviewed"].model_dump()
+    assert h.snapshot["credential_mode"] == h.profile.credential_mode
     executor.worker.execute.assert_not_awaited()
 
 
@@ -324,7 +330,7 @@ async def test_public_receipt_snapshot_auth_and_catalog_do_not_expose_prompts(tm
     monkeypatch.setattr(config_module, "resolve_prompt_texts", Mock(side_effect=AssertionError("Probe must not read prompts")))
     assert agent_execution_mode(ALIAS, h.settings) == "sandbox"
     assert service._native_alias_available(ALIAS)
-    assert resolve_agent_model(ALIAS, h.settings, resolve_preferences=False) is h.profile
+    assert resolve_agent_model(ALIAS, h.settings, resolve_preferences=False).model_dump() == h.profile.model_dump()
     authentication = service.resolve_runtime_authentication(h.policy, RuntimeAuthenticationResolution(schema_version="1", model=ALIAS))
     serialized = json.dumps([public, receipt, authentication])
     for secret in ["FIRST_PRIVATE_INSTRUCTION", "SECOND_PRIVATE_INSTRUCTION", "private-ref-0", str(h.paths[0])]:

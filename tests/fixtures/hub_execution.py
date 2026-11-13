@@ -174,7 +174,7 @@ class HubHarness:
         body.update(idempotency_key=str(uuid4()), caller_run_ref=request.caller_run_ref)
         body['work'].update(workspace_ref=refs['workspace'], agent_definition_ref=refs['definition'],
             policy_ref='policy-agent', scope_grant_ref=refs['grant'], resource_refs=[refs['budget']],
-            model=None, runtime_profile=request.runtime_profile, required_authentication_mode=None,
+            model=request.model, runtime_profile=request.runtime_profile, required_authentication_mode=None,
             expected_authentication_binding_digest=None, required_provider=None, required_billing_mode=None,
             inputs=[{'kind': x.kind, 'provenance': x.provenance, 'content_ref': x.content_ref,
                      'expected_revocation_epoch': x.expected_revocation_epoch} for x in request.inputs],

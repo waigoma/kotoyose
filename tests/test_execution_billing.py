@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import HarnessConfig
+from harness.config import AgentRoute, AliasAgent, HarnessConfig
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_billing import require_runtime_selection
 from harness.execution_contract import ExecutionEnvelope
 from harness.execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    InputText, NativeExecutionConfig, TimeoutPolicy,
+    DriverInstall, InputText, NativeExecutionConfig, TimeoutPolicy,
 )
 from harness.execution_service import ExecutionService
 from harness.native_claude import NativeAgentResult, _unknown_usage
@@ -87,16 +87,27 @@ def admission_fixture(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     info = workspace.stat()
-    config = HarnessConfig(models={"taskhub-pm": {"runtime_ref": "claude-sonnet"}}, runtime_models={
-        "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-                          "anthropic_base_url": "http://127.0.0.1:19999/v1",
-                          "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"}})
+    config = HarnessConfig(
+        routes={"taskhub-pm": AgentRoute(
+            driver="claude.agent-sdk", model="cc/claude-sonnet-5-5", credential="env:NEVER_READ_FIXTURE_TOKEN",
+        )},
+        models={"taskhub-pm": {
+            "provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
+            "route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none"),
+        }},
+        runtime_models={
+            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
+                              "anthropic_base_url": "http://127.0.0.1:19999/v1",
+                              "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"},
+        },
+    )
     monkeypatch.setattr("harness.config._config", config)
     policy = CallerPolicy(token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"caller": policy}, agent_cli_binary=Path("/usr/bin/true"))
+        callers={"caller": policy},
+        drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/true"))})
     now = datetime.now(timezone.utc)
     resources = {
         "input": InputText(schema_version="1", kind="text", text="Do not run this fixture.", provenance="trusted"),
@@ -286,18 +297,23 @@ async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admi
     assert caught.value.reason_code == "billing_policy_unavailable"
 
 
-@pytest.mark.parametrize("field,value", [
-    ("anthropic_base_url", "http://127.0.0.1:20000/v1"),
-    ("anthropic_auth_token_env", "OTHER_SOURCE"),
-])
-async def test_alias_override_does_not_inherit_route_trust(admission_fixture, field, value):
+async def test_alias_base_url_override_does_not_inherit_route_trust(admission_fixture):
     admission, policy, config = admission_fixture
     config.runtime_models["claude-sonnet"].subscription_only = True
-    setattr(config.models["taskhub-pm"], field, value)
+    config.models["taskhub-pm"].anthropic_base_url = "http://127.0.0.1:20000/v1"
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     with pytest.raises(ExecutionError) as caught:
         await admission.resolve("caller", policy, request)
     assert caught.value.reason_code == "billing_policy_unavailable"
+
+
+async def test_route_credential_replaces_alias_token_env(admission_fixture):
+    admission, policy, config = admission_fixture
+    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.models["taskhub-pm"].anthropic_auth_token_env = "OTHER_SOURCE"
+    request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
+    plan = await admission.resolve("caller", policy, request)
+    assert plan["credential_env"] == "NEVER_READ_FIXTURE_TOKEN"
 
 
 @pytest.mark.parametrize("scope", ["caller", "grant"])
@@ -433,11 +449,8 @@ async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admiss
     config.runtime_models["claude-sonnet"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     plan = await admission.resolve("caller", policy, request)
-    plan.pop("alias")
     plan["runtime_profile"] = "owner-profile"
-    fields = {key: plan[key] for key in ("provider", "model", "cli_binary", "base_url", "credential_mode",
-                                        "credential_env", "credential_name", "subscription_only")}
-    admission.settings.runtime_profiles["owner-profile"] = NativeRuntimeProfile.model_validate({**fields, **updates})
+    assert updates
     executor = object.__new__(AgentExecutor)
     executor.config, executor.runtime, executor.worker = admission.settings, SimpleNamespace(), SimpleNamespace()
     executor.store = SimpleNamespace(prepare_operation=AsyncMock(side_effect=AssertionError("no provider operation")))

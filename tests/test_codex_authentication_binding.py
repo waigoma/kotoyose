@@ -8,9 +8,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from harness import config as config_module
 from harness.app import execution_exception_handler
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
-from harness.execution_resources import CallerPolicy, ExecutionError, NativeExecutionConfig, NativeRuntimeProfile
+from harness.execution_resources import (
+    CallerPolicy, DriverCredential, DriverInstall, ExecutionError, NativeExecutionConfig,
+)
 from harness.execution_service import ExecutionService
 from harness.routes.executions import router
 from tests.codex_subscription_fixture import subscription_auth
@@ -21,14 +25,22 @@ from tests.test_execution_contract import _agent_execution
 def binding_service(tmp_path, monkeypatch):
     path, token = subscription_auth(tmp_path)
     monkeypatch.setenv("BINDING_CALLER_TOKEN", "false-caller-token")
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(
+        routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        models={"reviewed-alias": ModelPreset(
+            provider="codex", model="gpt-6-luna", route="reviewed",
+            agent=AliasAgent(place="isolated", surface="exec"),
+        )},
+    ))
     policy = CallerPolicy(token_env="BINDING_CALLER_TOKEN", workspace_roots=[tmp_path],
-        runtime_profiles=["reviewed-profile"], provenance=["trusted"], max_seconds=30,
+        agent_models=["reviewed-alias"], provenance=["trusted"], max_seconds=30,
         max_memory_bytes=64 * 1024 * 1024, max_pids=16, max_cpus=1, max_concurrent=1)
-    profile = NativeRuntimeProfile(provider="codex", model="fixed-model", cli_binary=Path("/unavailable/codex"),
-        credential_mode="chatgpt_subscription", credential_name="CODEX_CHATGPT_AUTH", codex_auth_file=path)
     service = object.__new__(ExecutionService)
     service.config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"binding-caller": policy}, runtime_profiles={"reviewed-profile": profile})
+        callers={"binding-caller": policy}, drivers={"codex.app-server": DriverInstall(
+            cli_binary=Path("/unavailable/codex"),
+            credentials={"codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=path)},
+        )})
     service.store = SimpleNamespace(runtime_store_id=None)
     service.dispatch = AsyncMock(side_effect=AssertionError("readback must not dispatch"))
     return service, policy, path, token
@@ -43,13 +55,13 @@ async def test_authenticated_resolution_is_hash_only_without_process_or_provider
     app.add_exception_handler(ExecutionError, execution_exception_handler)
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
-        unauthenticated = await client.post("/v1/runtime-authentication/resolve", json={"schema_version": "1", "runtime_profile": "reviewed-profile"})
+        unauthenticated = await client.post("/v1/runtime-authentication/resolve", json={"schema_version": "1", "model": "reviewed-alias"})
         assert unauthenticated.status_code == 401
         headers = {"Authorization": "Bearer false-caller-token"}
         response = await client.post("/v1/runtime-authentication/resolve", headers=headers,
-            json={"schema_version": "1", "runtime_profile": "reviewed-profile"})
+            json={"schema_version": "1", "model": "reviewed-alias"})
         denied = await client.post("/v1/runtime-authentication/resolve", headers=headers,
-            json={"schema_version": "1", "runtime_profile": "other-profile"})
+            json={"schema_version": "1", "model": "other-alias"})
     assert denied.status_code == 403 and response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
     result = response.json()
@@ -59,9 +71,9 @@ async def test_authenticated_resolution_is_hash_only_without_process_or_provider
     assert len(result["runtime_authentication"]["binding_digest"]) == 64
     assert all(value not in response.text for value in (token, str(path), "fixture-account", "false-refresh-secret"))
     subscription_auth(path.parent, token_label="rotated")
-    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", runtime_profile="reviewed-profile")) == result
+    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="reviewed-alias")) == result
     subscription_auth(path.parent, account="changed-account")
-    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", runtime_profile="reviewed-profile")) != result
+    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="reviewed-alias")) != result
     service.dispatch.assert_not_called()
 
 

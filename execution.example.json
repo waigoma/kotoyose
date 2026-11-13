@@ -11,8 +11,8 @@
         "taskhub-coding",
         "taskhub-review"
       ],
-      "isolation_modes": [
-        "sandbox"
+      "places": [
+        "isolated"
       ],
       "env_keys": [
         "TMPDIR"
@@ -33,7 +33,6 @@
     }
   },
   "agent_compression_mode": "runtime_managed",
-  "agent_credential_mode": "runtime_managed",
   "worker_capabilities": {
     "local-docker": {
       "worker_id": "local-docker",

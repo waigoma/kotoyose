@@ -98,12 +98,12 @@ async def test_caller_controlled_profile_is_denied_before_attempt_and_runtime_po
     service = ExecutionService(config, store, _NoopWorker())
     policy = config.callers['caller-a']
     request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
-    config.runtime_profiles['profile-agent'] = config.runtime_profiles['profile-agent'].model_copy(update={'compression_mode': 'caller_controlled'})
+    config.agent_compression_mode = 'caller_controlled'
     with pytest.raises(ExecutionError) as denied:
         await service.admission.resolve('caller-a', policy, request)
     assert denied.value.code == 'unsupported_capability'
     assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
-    config.runtime_profiles['profile-agent'] = config.runtime_profiles['profile-agent'].model_copy(update={'compression_mode': 'runtime_managed'})
+    config.agent_compression_mode = 'runtime_managed'
     snapshot = await service.admission.resolve('caller-a', policy, request)
     assert snapshot['compression_policy']['mode'] == 'runtime_managed'
     assert service.manifest.capabilities['context_observation'].status == 'conditional'

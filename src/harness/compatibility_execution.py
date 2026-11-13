@@ -11,7 +11,7 @@ from .compatibility_store import CompatibilityRequestStore
 from .execution_contract import AgentExecution, ExecutionInput, ExecutionRequirements
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    InputText, WorkspaceRegistration, agent_execution_mode, agent_model_allowed, agent_profile_allowed,
+    InputText, WorkspaceRegistration, agent_execution_mode, agent_model_allowed, caller_allows_isolation,
     canonical_json, content_digest,
 )
 from .execution_service import ExecutionService
@@ -31,16 +31,17 @@ class CompatibilityExecution:
     def profile(self, principal: str, policy: CallerPolicy, model: str) -> CompatibilityProfile:
         """管理者設定と認証済み Caller の共通範囲を確認する。"""
         profile = self.config.profile(principal, model)
+        if not agent_model_allowed(model, policy):
+            raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
         if profile.runtime_profile is not None:
-            if not agent_profile_allowed(profile.runtime_profile, policy, self.service.config.runtime_profiles):
-                raise ExecutionError("permission_denied", "Model is outside Caller runtime profiles", 403)
+            # profile 名の目録は無い。許可は alias の agent_models で見る。実行は admission が model を要求する。
             isolation = "sandbox"
         else:
             mode = agent_execution_mode(model, self.service.config)
-            if mode is None or not agent_model_allowed(model, policy, self.service.config.runtime_profiles):
+            if mode is None:
                 raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
             isolation = "sandbox" if mode == "sandbox" else "native"
-        if isolation not in policy.isolation_modes or "trusted" not in policy.provenance:
+        if not caller_allows_isolation(policy, isolation) or "trusted" not in policy.provenance:
             raise ExecutionError("permission_denied", "Caller cannot issue the configured Agent Definition", 403)
         if (
             profile.timeout.hard_seconds > policy.max_seconds

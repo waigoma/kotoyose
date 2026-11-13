@@ -1,192 +1,138 @@
-"""新しい route / agent / drivers は足すだけ。古い形の解決は変えない。
-
-A0 の写しを新しい形へ変換しても、黄金値の表は旧のまま解いたときと一致する。
-"""
+"""route / agent / drivers だけが agent 実行の形。古い key は読込時に拒む。"""
 
 from __future__ import annotations
 
-import json
-from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
-from harness.agent_config_convert import convert_agent_config, sanction_reasons
-from harness.agent_route import published_agent, resolve_declared_agent
+from harness.agent_route import resolve_declared_agent
+from harness.agent_sanction import sanction_reasons
 from harness.agent_spec import accepted_runs
 from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_resources import (
-    CallerPolicy, DriverInstall, NativeExecutionConfig, NativeRuntimeProfile,
-    permitted_agent_execution, resolve_agent_model,
+    CallerPolicy, CodexEgressLimits, DriverCell, DriverInstall, NativeExecutionConfig, resolve_agent_model,
 )
-from tests.test_agent_resolution_golden import (
-    FIXTURE, GOLDEN, _plugin_dir_present, _plugin_manifest_present, _which_claude, resolution_table,
-)
-
-SECRET = "super-secret-token-value"
-CURSOR_SECRET = "cursor-secret-value"
-
-
-def _fragment():
-    config = yaml_config()
-    execution = json.loads(FIXTURE.joinpath("execution.json").read_text(encoding="utf-8"))
-    return config, execution, convert_agent_config(config, execution)
-
-
-def yaml_config() -> dict:
-    import yaml
-    return yaml.safe_load(FIXTURE.joinpath("config.yml").read_text(encoding="utf-8"))
-
-
-def _apply(config: dict, execution: dict, fragment: dict) -> tuple[dict, dict]:
-    config = deepcopy(config)
-    execution = deepcopy(execution)
-    config["routes"] = fragment["config"]["routes"]
-    for alias, patch in fragment["config"]["models"].items():
-        config["models"][alias].update(patch)
-    execution["drivers"] = fragment["execution"]["drivers"]
-    for name, patch in fragment["execution"]["callers"].items():
-        execution["callers"][name].update(patch)
-    return config, execution
-
-
-def _load_pair(config: dict, execution: dict):
-    with patch.object(Path, "is_dir", _plugin_dir_present), patch.object(Path, "is_file", _plugin_manifest_present):
-        loaded = HarnessConfig.model_validate(config)
-    with patch("harness.execution_resources.shutil.which", _which_claude):
-        settings = NativeExecutionConfig.model_validate(execution)
-    return loaded, settings
 
 
 def _caller(tmp_path, **extra):
     return CallerPolicy(
         token_env="HARNESS_TOKEN", workspace_roots=[tmp_path], agent_models=["*"],
-        isolation_modes=["sandbox", "native"], max_seconds=60, max_memory_bytes=16 * 1024 * 1024,
-        max_pids=16, max_cpus=1, max_concurrent=1, **extra,
+        places=["isolated", "host"], max_surface="write", max_seconds=60,
+        max_memory_bytes=16 * 1024 * 1024, max_pids=16, max_cpus=1, max_concurrent=1, **extra,
     )
 
 
-def test_old_shape_omits_new_keys_and_matches_golden():
-    """古い dump に新しい key は出ない。黄金値は旧の解決のまま。"""
-    assert "route" not in ModelPreset(cwd="/tmp").model_dump()
-    assert "agent" not in ModelPreset(cwd="/tmp").model_dump()
-    assert "routes" not in HarnessConfig().model_dump()
-    table = resolution_table()
-    assert json.loads(GOLDEN.read_text(encoding="utf-8")) == table
-    from tests.test_agent_resolution_golden import load_settings
-    settings = load_settings()
-    dumped = settings.model_dump()
-    assert "drivers" not in dumped
-    assert "places" not in dumped["callers"]["taskhub"]
-    assert "max_surface" not in dumped["callers"]["taskhub"]
-
-
-def test_converted_fixture_matches_golden_from_both_shapes():
-    """変換した写しと、変換前の写しは同じ黄金値になる。"""
-    config, execution, fragment = _fragment()
-    old = resolution_table()
-    merged_config, merged_execution = _apply(config, execution, fragment)
-    loaded, settings = _load_pair(merged_config, merged_execution)
-    new = resolution_table(loaded, settings)
-    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-    assert old == golden
-    assert new == golden
-    policy = settings.callers["taskhub"]
-    assert published_agent("taskhub-coding", policy, settings, config=loaded) == {
-        "place": "isolated", "surface": "write", "provider": "codex",
-        "driver": "codex.app-server", "enforced": True,
+def test_replaced_execution_keys_fail_at_load(tmp_path):
+    """消した key は名前と置き換え先を出して拒む。"""
+    caller = {
+        "token_env": "HARNESS_TOKEN", "workspace_roots": [str(tmp_path)],
+        "max_seconds": 60, "max_memory_bytes": 16 * 1024 * 1024,
+        "max_pids": 16, "max_cpus": 1, "max_concurrent": 1,
     }
-    assert published_agent("taskhub-coding-grok", policy, settings, config=loaded) == {
-        "place": "host", "surface": "write", "provider": "cursor",
-        "driver": "cursor.sdk", "enforced": False,
+    with pytest.raises(ValidationError, match="runtime_profiles was replaced by routes and drivers"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": caller}, "runtime_profiles": {},
+        })
+    with pytest.raises(ValidationError, match="agent_sandbox_profiles was replaced by alias agent"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": caller}, "agent_sandbox_profiles": {},
+        })
+    with pytest.raises(ValidationError, match="agent_cli_binary was replaced by drivers"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": caller}, "agent_cli_binary": "/bin/sh",
+        })
+    with pytest.raises(ValidationError, match="agent_credential_mode was replaced by drivers.credentials"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": caller}, "agent_credential_mode": "runtime_managed",
+        })
+    with pytest.raises(ValidationError, match="isolation_modes was replaced by places"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": {**caller, "isolation_modes": ["sandbox"]}},
+        })
+    with pytest.raises(ValidationError, match="runtime_profiles was replaced by agent_models"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "callers": {"taskhub": {**caller, "runtime_profiles": ["coding"]}},
+        })
+
+
+def test_flat_rootfs_keys_were_replaced_by_cells():
+    """rootfs と egress は driver 直下ではなく cells に置く。"""
+    limits = {
+        "version": 1, "total_bytes": "disabled", "total_connections": "disabled",
+        "request_bytes": 16777216, "response_bytes": 33554432,
     }
-    assert published_agent("taskhub-review-terra", policy, settings, config=loaded)["surface"] == "exec"
+    with pytest.raises(ValidationError, match="rootfs was replaced by cells"):
+        DriverInstall.model_validate({"rootfs": "/opt/fixture/rootfs", "rootfs_digest": "0" * 64})
+    with pytest.raises(ValidationError, match="rootfs_digest was replaced by cells"):
+        DriverInstall.model_validate({"rootfs_digest": "0" * 64})
+    with pytest.raises(ValidationError, match="codex_egress_limits was replaced by cells"):
+        DriverInstall.model_validate({"codex_egress_limits": limits})
+    with pytest.raises(ValidationError, match="coding cell"):
+        DriverInstall(cells={"standard": DriverCell(
+            rootfs=Path("/opt/fixture/std"), rootfs_digest="0" * 64,
+            codex_egress_limits=CodexEgressLimits.model_validate(limits),
+        )})
 
 
-def test_conversion_reports_ack_candidates_and_hides_secrets():
-    """承諾候補は一覧にするだけ。設定に紛れた秘密の値は出さない。"""
-    config, _execution, fragment = _fragment()
-    config = deepcopy(config)
-    config["settings"] = {"anthropic_auth_token": SECRET, "cursor_api_key": CURSOR_SECRET}
-    execution = json.loads(FIXTURE.joinpath("execution.json").read_text(encoding="utf-8"))
-    fragment = convert_agent_config(config, execution)
-    text = json.dumps(fragment)
-    assert SECRET not in text
-    assert CURSOR_SECRET not in text
-    assert {item["alias"] for item in fragment["sanction_acknowledgements"]} == {
-        "harness-oneshot", "taskhub-coding-sonnet",
-    }
-    reasons = {item["alias"]: item["reasons"] for item in fragment["sanction_acknowledgements"]}
-    assert reasons["taskhub-coding-sonnet"] == ["cross_provider_model"]
-    assert reasons["harness-oneshot"] == ["cross_provider_model"]
-    assert fragment["config"]["models"]["taskhub-coding"]["agent"] == {"place": "isolated", "surface": "write"}
-    assert fragment["config"]["models"]["taskhub-review-terra"]["agent"] == {"place": "isolated", "surface": "exec"}
-    assert fragment["config"]["models"]["taskhub-coding-grok"]["agent"] == {"place": "host", "surface": "write"}
-    assert fragment["execution"]["callers"]["taskhub"] == {
-        "places": ["isolated", "host"], "max_surface": "write",
-    }
-    codex = fragment["execution"]["drivers"]["codex.app-server"]
-    assert codex["credentials"]["codex-chatgpt"]["mode"] == "chatgpt_subscription"
-    assert codex["credentials"]["codex-chatgpt"]["auth_file"].endswith("auth.json")
-    assert "claude-oauth" in fragment["execution"]["drivers"]["claude.agent-sdk"]["credentials"]
-    shared = fragment["config"]["models"]["taskhub-review"]["route"]
-    assert fragment["config"]["models"]["taskhub-pm"]["route"] == shared
-    assert sanction_reasons("claude.agent-sdk", "claude-sonnet-5", "https://9router.example/v1") == [
-        "unofficial_endpoint",
-    ]
-    assert sanction_reasons("claude.agent-sdk", "cc/claude-sonnet-5-5", None) == []
-    assert sanction_reasons("cursor.sdk", "grok-4.7", None) == []
-
-
-def test_old_shape_still_rejects_profile_model_mismatch():
-    """古い形の R3 は残す。"""
-    config = HarnessConfig(models={"coding": ModelPreset(
-        provider="codex", model="gpt-6-luna", cwd="/tmp", execution_environment="isolated", effort="max",
-    )})
-    profile = NativeRuntimeProfile(
-        provider="codex", model="gpt-6.1-terra", cli_binary="/tmp/codex",
-        codex_execution_mode="host_native_coding_v1", credential_mode="chatgpt_subscription",
-        credential_name="CODEX_CHATGPT_AUTH", codex_auth_file="/tmp/auth.json",
-    )
-    settings = type("Settings", (), {
-        "agent_sandbox_profiles": {"coding": "reviewed"},
-        "runtime_profiles": {"reviewed": profile},
-        "agent_cli_binary": None,
-        "agent_credential_mode": "runtime_managed",
-        "agent_credential_env": None,
-        "agent_credential_name": "CLAUDE_CODE_OAUTH_TOKEN",
-        "agent_compression_mode": "runtime_managed",
-    })()
-    with pytest.raises(ValueError, match="differs from the reviewed profile"):
-        resolve_agent_model("coding", settings, config=config, resolve_prompts=False)
-
-
-def test_new_shape_skips_profile_model_equality():
-    """route に model がある alias は、古い profile の model と違っても解ける。"""
+def test_a_declared_cell_does_not_stand_in_for_the_other(tmp_path):
+    """coding だけを置いた機械で jail を解くと、その cell が無いと分かる。"""
     config = HarnessConfig(
-        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
-        models={"coding": ModelPreset(
-            provider="codex", model="gpt-6-luna", cwd="/tmp", effort="high", route="terra",
-            agent=AliasAgent(place="isolated", surface="write"),
+        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="env:CODEX_TOKEN")},
+        models={"jail": ModelPreset(
+            provider="codex", cwd="/tmp", route="terra",
+            agent=AliasAgent(place="isolated", surface="exec"),
         )},
     )
-    profile = NativeRuntimeProfile(
-        provider="codex", model="gpt-6-luna", cli_binary="/tmp/codex",
-        codex_execution_mode="host_native_coding_v1", credential_mode="chatgpt_subscription",
-        credential_name="CODEX_CHATGPT_AUTH", codex_auth_file="/tmp/auth.json",
+    settings = type("Settings", (), {
+        "drivers": {"codex.app-server": DriverInstall(
+            cli_binary=Path("/tmp/codex"),
+            cells={"coding": DriverCell(rootfs=Path("/opt/fixture/coding"), rootfs_digest="ab" * 32)},
+        )},
+        "agent_compression_mode": "runtime_managed",
+    })()
+    with pytest.raises(ValueError, match="no standard cell"):
+        resolve_agent_model("jail", settings, config=config, resolve_prompts=False)
+
+
+def test_agent_requires_route_and_drivers(tmp_path):
+    """agent には route が要る。実行には drivers が要る。agent が無い alias は動かさない。"""
+    with pytest.raises(ValidationError, match="agent には route が必要"):
+        HarnessConfig(models={"coding": ModelPreset(
+            cwd="/tmp", agent=AliasAgent(place="isolated", surface="write"),
+        )})
+    config = HarnessConfig(
+        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
+        models={
+            "coding": ModelPreset(
+                provider="codex", cwd="/tmp", route="terra",
+                agent=AliasAgent(place="isolated", surface="write"),
+            ),
+            "chat": ModelPreset(provider="claude", model="claude-sonnet-5", cwd="/tmp"),
+        },
     )
+    bare = type("Settings", (), {"drivers": None, "agent_compression_mode": "runtime_managed"})()
+    with pytest.raises(ValueError, match="agent execution requires drivers"):
+        resolve_agent_model("coding", bare, config=config, resolve_prompts=False)
+    with pytest.raises(ValueError, match="no agent binding"):
+        resolve_agent_model("chat", bare, config=config, resolve_prompts=False)
     settings = type("Settings", (), {
         "drivers": {"codex.app-server": DriverInstall(
             cli_binary=Path("/tmp/codex"),
             credentials={"codex-chatgpt": {"mode": "chatgpt_subscription", "auth_file": "/tmp/auth.json"}},
         )},
-        "agent_sandbox_profiles": {"coding": "reviewed"},
-        "runtime_profiles": {"reviewed": profile},
         "agent_compression_mode": "runtime_managed",
     })()
-    resolved = resolve_agent_model("coding", settings, config=config, resolve_prompts=False)
+    resolved = resolve_agent_model(
+        "coding", settings, config=config, resolve_preferences=False, resolve_prompts=False,
+    )
     assert resolved.model == "gpt-6.1-terra"
     assert resolved.codex_execution_mode == "host_native_coding_v1"
     assert resolved.backend == "native"
@@ -207,13 +153,7 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
         "drivers": {"claude.agent-sdk": DriverInstall(
             cli_binary=Path("/bin/sh"), credentials={"claude-oauth": {"mode": "runtime_managed"}},
         )},
-        "agent_cli_binary": Path("/bin/sh"),
-        "agent_credential_mode": "runtime_managed",
-        "agent_credential_env": None,
-        "agent_credential_name": "CLAUDE_CODE_OAUTH_TOKEN",
         "agent_compression_mode": "runtime_managed",
-        "agent_sandbox_profiles": {},
-        "runtime_profiles": {},
     })()
     wide = resolve_declared_agent(
         "wide", config.preset_for("wide"), settings, config, resolve_preferences=False, resolve_prompts=False,
@@ -232,8 +172,10 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
         )
 
 
-def test_caller_places_replace_isolation_when_present(tmp_path):
-    """places がある Caller は isolation_modes ではなく place で上限を見る。"""
+def test_caller_places_and_surface_bound_publication(tmp_path):
+    """Caller の places と max_surface が /v1/models の agent を決める。"""
+    from harness.agent_route import published_agent
+
     config = HarnessConfig(
         routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
         models={"coding": ModelPreset(
@@ -242,74 +184,36 @@ def test_caller_places_replace_isolation_when_present(tmp_path):
         )},
     )
     settings = type("Settings", (), {
-        "drivers": None,
-        "runtime_profiles": {},
-        "agent_sandbox_profiles": {},
-        "agent_cli_binary": None,
-        "agent_credential_mode": "runtime_managed",
-        "agent_credential_env": None,
-        "agent_credential_name": "CLAUDE_CODE_OAUTH_TOKEN",
+        "drivers": {"cursor.sdk": DriverInstall()},
         "agent_compression_mode": "runtime_managed",
     })()
-    isolated_only = _caller(tmp_path, places=["isolated"], max_surface="write")
-    host_ok = _caller(tmp_path, places=["host"], max_surface="write")
-    assert permitted_agent_execution("coding", isolated_only, settings, config=config) is None
-    assert permitted_agent_execution("coding", host_ok, settings, config=config) == "host"
-    legacy = CallerPolicy(
-        token_env="HARNESS_TOKEN", workspace_roots=[tmp_path], agent_models=["*"],
-        isolation_modes=["native"], max_seconds=60, max_memory_bytes=16 * 1024 * 1024,
-        max_pids=16, max_cpus=1, max_concurrent=1,
-    )
-    assert "places" not in legacy.model_dump()
-    assert permitted_agent_execution("coding", legacy, settings, config=config) == "host"
+    host = _caller(tmp_path)
+    assert published_agent("coding", host, settings, config=config)["place"] == "host"
+    isolated = host.model_copy(update={"places": ["isolated"]})
+    assert published_agent("coding", isolated, settings, config=config) is None
+    narrow = host.model_copy(update={"max_surface": "read"})
+    assert published_agent("coding", narrow, settings, config=config) is None
 
 
-def test_route_without_agent_is_not_an_agent():
-    """route だけで agent が無い alias は chat のままで、agent 実行にはしない。"""
+def test_sanction_reasons_flag_unofficial_and_cross_provider_models():
+    assert sanction_reasons("claude.agent-sdk", "claude-sonnet-5", "https://9router.example/v1") == [
+        "unofficial_endpoint",
+    ]
+    assert sanction_reasons("claude.agent-sdk", "cc/claude-sonnet-5-5", None) == []
+    assert sanction_reasons("cursor.sdk", "grok-4.7", None) == []
+    assert sanction_reasons("claude.agent-sdk", "gcli/grok-4.7", None) == ["cross_provider_model"]
+
+
+def test_host_alias_does_not_need_a_driver_install(tmp_path):
+    """host は機械の driver を使わない。drivers に無くても今までどおり legacy で解く。"""
+    from harness.agent_route import published_agent
+
     config = HarnessConfig(
-        routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", credential="claude-oauth")},
-        models={"chat": ModelPreset(cwd="/tmp", route="sonnet")},
+        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
+        models={"coding": ModelPreset(
+            provider="cursor", model="grok-4.7", cwd="/tmp", route="grok",
+            agent=AliasAgent(place="host", surface="write"),
+        )},
     )
-    settings = type("Settings", (), {})()
-    with pytest.raises(ValueError, match="route and agent"):
-        resolve_agent_model("chat", settings, config=config, resolve_prompts=False)
-
-
-def test_agent_requires_route_and_place_must_fit_the_driver():
-    with pytest.raises(ValidationError, match="agent には route"):
-        HarnessConfig(models={"coding": ModelPreset(
-            cwd="/tmp", agent=AliasAgent(place="host", surface="write"),
-        )})
-    with pytest.raises(ValidationError, match="claude.agent-sdk"):
-        HarnessConfig(
-            routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", credential="claude-oauth")},
-            models={"coding": ModelPreset(
-                cwd="/tmp", route="sonnet", agent=AliasAgent(place="host", surface="write"),
-            )},
-        )
-
-
-def test_convert_script_stdout_lists_ack_without_secrets(tmp_path):
-    import subprocess
-    import sys
-
-    config = yaml_config()
-    config["settings"] = {"anthropic_auth_token": SECRET}
-    config_path = tmp_path / "config.yml"
-    execution_path = tmp_path / "execution.json"
-    import yaml
-    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    execution_path.write_text(FIXTURE.joinpath("execution.json").read_text(encoding="utf-8"), encoding="utf-8")
-    config_out = tmp_path / "routes.yml"
-    execution_out = tmp_path / "drivers.json"
-    result = subprocess.run(
-        [sys.executable, "scripts/convert_agent_config.py", str(config_path), str(execution_path),
-         "--config-out", str(config_out), "--execution-out", str(execution_out)],
-        check=False, capture_output=True, text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert SECRET not in result.stdout
-    assert SECRET not in config_out.read_text(encoding="utf-8")
-    assert SECRET not in execution_out.read_text(encoding="utf-8")
-    payload = json.loads(result.stdout)
-    assert {item["alias"] for item in payload} == {"harness-oneshot", "taskhub-coding-sonnet"}
+    settings = type("Settings", (), {"drivers": {}, "agent_compression_mode": "runtime_managed"})()
+    assert published_agent("coding", _caller(tmp_path), settings, config=config)["place"] == "host"

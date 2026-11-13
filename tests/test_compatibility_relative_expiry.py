@@ -226,7 +226,8 @@ async def test_expired_prepared_request_rejected_by_real_admission(harness, tmp_
     await h.adapter().dispatch('caller', None, h.request, request_key='prepared')
     replay = h.service.dispatch.call_args.args[2]
     monkeypatch.setattr(module, 'datetime', Clock)
-    monkeypatch.setattr(module, 'agent_profile_allowed', lambda *a: True)
+    monkeypatch.setattr(module, 'agent_profile_allowed', lambda *a, **k: True)
+    monkeypatch.setattr('harness.execution_resources.agent_profile_allowed', lambda *a, **k: True)
     path = tmp_path / 'workspace'
     path.mkdir()
     info = path.stat()
@@ -237,9 +238,10 @@ async def test_expired_prepared_request_rejected_by_real_admission(harness, tmp_
     admission._effective_request = lambda request: (request, None)
     admission._select_worker = lambda *a, **k: SimpleNamespace(workspace_locality='local')
     admission._get = AsyncMock(side_effect=lambda principal, ref, cls: h.resources[ref])
-    policy = SimpleNamespace(isolation_modes=['sandbox'], workspace_roots=[tmp_path])
+    policy = SimpleNamespace(places=['isolated'], workspace_roots=[tmp_path])
+    admitted = replay.model_copy(update={'model': 'profile:test', 'runtime_profile': None})
     with pytest.raises(ExecutionError, match='outside its validity interval'):
-        await admission.resolve('caller', policy, replay)
+        await admission.resolve('caller', policy, admitted)
     assert replay == execution
     assert h.service.register_workspace.await_count == 1
 

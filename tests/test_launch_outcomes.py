@@ -135,8 +135,7 @@ async def _check_pre_runtime_refusal(store, app, tmp_path, monkeypatch, state):
         return await finish(*args, **kwargs)
     monkeypatch.setattr(store, 'finish', capture_finish)
     if state == 'not_started':
-        profile = runner.config.runtime_profiles['profile-agent']
-        runner.config.runtime_profiles['profile-agent'] = profile.model_copy(update={'model': 'fixture-other'})
+        attempt['snapshot']['runtime_profile'] = 'retired-route'
         expected = ('request_conflict', 409, 'Runtime profile changed after admission')
     else:
         monkeypatch.delenv('AHS_AGENT_PROVIDER_TOKEN', raising=False)

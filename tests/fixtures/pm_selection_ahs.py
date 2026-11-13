@@ -144,15 +144,20 @@ async def run(args):
     from harness.execution_service import ExecutionService
     from harness.runtime_identity import runtime_identity
     require(Path(registry.__file__).resolve().is_relative_to(args.ahs_root / "src"), "Imported another checkout")
-    registry._config = registry.HarnessConfig(models={"taskhub-pm": {"runtime_ref": "claude-sonnet"}}, runtime_models={
-        "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-            "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN",
-            "subscription_only": True}})
+    registry._config = registry.HarnessConfig(
+        routes={"taskhub-pm": {"driver": "claude.agent-sdk", "model": "cc/claude-sonnet-5-5",
+                               "credential": "env:NEVER_READ_FIXTURE_TOKEN"}},
+        models={"taskhub-pm": {"provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
+                               "route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}},
+        runtime_models={
+            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
+                "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN",
+                "subscription_only": True}})
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted", "project", "verified_fact", "agent_generated", "external_untrusted", "mixed"],
         max_seconds=600, max_memory_bytes=1024 * 1024 * 1024, max_pids=256, max_cpus=4, max_concurrent=4)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={PRINCIPAL: policy},
-                                     agent_cli_binary=Path("/usr/bin/true"))
+                                     drivers={"claude.agent-sdk": {"cli_binary": "/usr/bin/true"}})
     async with isolated_store(args) as store:
         service = ExecutionService(settings, store, ForbiddenWorker())
         service.start = service.dispatch = deny_async

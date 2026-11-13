@@ -14,7 +14,10 @@ import httpx
 
 from harness.checkpoint_contract import CheckpointCapture
 from harness.execution_contract import AgentExecution, ResumeError, ResumeRequest
-from harness.execution_resources import AgentDefinition, ExecutionError, InputText, NativeRuntimeProfile, content_digest
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config
+from harness.execution_resources import (
+    AgentDefinition, DriverCell, DriverInstall, ExecutionError, InputText, content_digest,
+)
 from harness.native_claude import NativeClaudeWorker
 from harness.runtime.resume import ResumeSupport
 from tests.test_execution_service import DATABASE_URL, IMAGE_ID, native, _execution, _terminal
@@ -66,14 +69,21 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     client, workspace, service, isolation = native
     body = (await _execution(client, workspace, ["true"], isolation))["execution"]
     principal = "test-caller"
-    policy = service.config.callers[principal]
-    profile = NativeRuntimeProfile(provider="claude", model="claude-sonnet-4-5", cli_binary=Path("/usr/bin/sh"),
-                                   credential_mode="environment", credential_env="AHS_SAFE_RESUME_PROVIDER_TOKEN",
-                                   credential_name="ANTHROPIC_API_KEY")
+    policy = service.config.callers[principal].model_copy(update={"agent_models": ["profile-agent"]})
+    service.config.callers[principal] = policy
     monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
-    monkeypatch.setattr(service.config, "runtime_profiles", {"profile-agent": profile})
-    monkeypatch.setattr(service.admission, "profiles", service.config.runtime_profiles)
-    monkeypatch.setattr(policy, "runtime_profiles", ["profile-agent"])
+    monkeypatch.setattr("harness.config._config", HarnessConfig(
+        routes={"profile-agent": AgentRoute(
+            driver="claude.agent-sdk", model="claude-sonnet-4-5",
+            credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+        )},
+        models={"profile-agent": ModelPreset(
+            execution="native", provider="claude", model="claude-sonnet-4-5", route="profile-agent",
+            agent=AliasAgent(place="isolated", surface="none"),
+            anthropic_auth_token_env="AHS_SAFE_RESUME_PROVIDER_TOKEN",
+        )},
+    ))
+    service.config.drivers = {"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/sh"))}
     runtime = _ResumeRuntime(modes, retain_session)
     monkeypatch.setattr(service.agent_executor, "runtime", runtime)
     definition = await service.store.put_resource(principal, AgentDefinition(
@@ -85,12 +95,14 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     ))
     grant = await service.store.resource(principal, body["execution_grant_ref"])
     grant_ref = await service.store.put_resource(principal, grant.model_copy(update={
-        "version": 2, "runtime_profiles": ["profile-agent"], "resource_refs": [*grant.resource_refs, definition, content],
+        "version": 2, "agent_models": ["profile-agent"], "resource_refs": [*grant.resource_refs, definition, content],
     }))
     common = {key: value for key, value in body.items() if key in AgentExecution.model_fields}
+    common.pop("runtime_profile", None)
+    common.pop("model", None)
     request = AgentExecution.model_validate({
         **common, "kind": "agent", "execution_grant_ref": grant_ref, "agent_definition_ref": definition,
-        "runtime_profile": "profile-agent", "inputs": [{"kind": "task_request", "provenance": "project", "content_ref": content}],
+        "model": "profile-agent", "inputs": [{"kind": "task_request", "provenance": "project", "content_ref": content}],
     })
     old_id = await service.dispatch(principal, policy, request)
     terminal = await _terminal(client, old_id)
@@ -211,11 +223,21 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
         h.body["execution"]["execution_grant_ref"] = "resource:other-principal"
     elif case == "revoked":
         await h.store.revoke_grant(h.principal, h.body["execution"]["execution_grant_ref"])
-    elif case in {"provider", "runtime"}:
-        profile = h.service.config.runtime_profiles["profile-agent"]
-        h.service.config.runtime_profiles["profile-agent"] = profile.model_copy(update={
-            "provider" if case == "provider" else "model": "changed",
+    elif case == "provider":
+        cfg = get_config()
+        cfg.routes["profile-agent"] = AgentRoute(
+            driver="codex.app-server", model="gpt-6-luna", credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+        )
+        cfg.models["profile-agent"] = cfg.models["profile-agent"].model_copy(update={
+            "provider": "codex", "agent": AliasAgent(place="isolated", surface="exec"),
         })
+        h.service.config.drivers["codex.app-server"] = DriverInstall(
+            cli_binary=Path("/usr/bin/sh"),
+            cells={"standard": DriverCell(rootfs=Path("/fixture/standard-rootfs"), rootfs_digest="0" * 64)},
+        )
+    elif case == "runtime":
+        cfg = get_config()
+        cfg.routes["profile-agent"] = cfg.routes["profile-agent"].model_copy(update={"model": "claude-changed"})
     elif case == "snapshot":
         h.body["predecessor_snapshot_digest"] = "0" * 64
     elif case == "budget":

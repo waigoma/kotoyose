@@ -8,14 +8,17 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harness.capabilities import CapabilityManifest, CapabilitySupport
-from harness.config import HarnessConfig, ModelPreset
-from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.codex_coding_policy import (
+    EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST,
+)
 from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID, stop_recovered_provider_scope
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant, InputText, NativeExecutionConfig,
-    NativeRuntimeProfile, TimeoutPolicy, codex_authentication_binding, codex_profile_authentication, default_worker_capabilities,
+    AgentDefinition, CallerPolicy, DriverCell, DriverCredential, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant,
+    InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, codex_authentication_binding,
+    codex_profile_authentication, default_worker_capabilities,
 )
 from harness.execution_service import ExecutionService
 from harness.codex_rootfs import rootfs_digest
@@ -28,9 +31,13 @@ def admitted(tmp_path, monkeypatch):
     from harness import config as config_module
     from harness.native_worker import NativeLocalWorker
     monkeypatch.setattr(NativeLocalWorker, "_available", lambda self: True)
-    monkeypatch.setattr(config_module, "_config", HarnessConfig(models={
-        "saved-coding": ModelPreset(provider="codex", model="gpt-6-luna", effort="max")
-    }))
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        models={"saved-coding": ModelPreset(
+            provider="codex", model="gpt-6-luna", effort="max", route="coding",
+            agent=AliasAgent(place="isolated", surface="write"),
+        )},
+    ))
     root = reviewed_tree(tmp_path, True)
     auth, _ = subscription_auth(tmp_path)
     runtime = NativeRuntimeProfile(provider="codex", model="gpt-6-luna", cli_binary="/usr/bin/false",
@@ -38,14 +45,19 @@ def admitted(tmp_path, monkeypatch):
         credential_mode="chatgpt_subscription", credential_name="CODEX_CHATGPT_AUTH", codex_auth_file=auth)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    for name in (".codex", ".agents"):
+        (workspace / name).mkdir()
     info = workspace.stat()
     now = datetime.now(timezone.utc)
     policy = CallerPolicy(token_env="FIXTURE", workspace_roots=[tmp_path], agent_models=["saved-coding"],
-        isolation_modes=["sandbox"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+        places=["isolated"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"fixture": policy}, runtime_profiles={"reviewed": runtime}, agent_cli_binary=None,
-        agent_sandbox_profiles={"saved-coding": "reviewed"})
+        callers={"fixture": policy}, drivers={"codex.app-server": DriverInstall(
+            cli_binary=runtime.cli_binary,
+            cells={"coding": DriverCell(rootfs=runtime.codex_rootfs, rootfs_digest=runtime.codex_rootfs_digest)},
+            credentials={"codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=runtime.codex_auth_file)},
+        )})
     grant = ExecutionGrant(schema_version="1", kind="grant", grant_id="grant-1", version=1,
         caller_run_ref="run-1", workspace_ref="workspace:fixture:0", isolation="sandbox", network="none",
         agent_models=["saved-coding"], resource_refs=["definition", "budget", "timeout", "input", HOST_TOOL_REF],
@@ -66,7 +78,7 @@ def admitted(tmp_path, monkeypatch):
         "device": info.st_dev, "inode": info.st_ino, "generation": 0, "caller_ref": "repo-1"}))
     manifest = CapabilityManifest(capabilities={name: CapabilitySupport(status="supported", reason="fixture")
                                                for name in ("native_execution", "sandbox")})
-    admission = ExecutionAdmission(store, manifest, settings.image_id, settings.runtime_profiles, settings=settings)
+    admission = ExecutionAdmission(store, manifest, settings.image_id, settings=settings)
     binding = codex_authentication_binding(codex_profile_authentication(runtime))
     request = AgentExecution(schema_version="1", kind="agent", idempotency_key="dispatch-1", caller_run_ref="run-1",
         workspace_ref="workspace:fixture:0", execution_grant_ref="grant", budgets_ref="budget", agent_definition_ref="definition",
@@ -82,7 +94,10 @@ async def test_saved_alias_host_wire_pins_provider_only_executor(admitted, monke
     plan = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     assert plan["alias"] == "saved-coding" and plan["model"] == "gpt-6-luna"
     assert plan["codex_preferences"]["effort"] == "max"
-    assert plan["codex_execution_mode"] == HOST_MODE and plan["codex_tool_policy_digest"] == TOOL_POLICY_DIGEST
+    assert plan["codex_execution_mode"] == HOST_MODE
+    assert plan["execution_environment"] == "isolated"
+    assert plan["codex_sandbox_policy"] == EXTERNAL_SANDBOX_POLICY
+    assert plan["codex_tool_policy_digest"] == EXTERNAL_TOOL_POLICY_DIGEST
     assert plan["worker_id"] == PROVIDER_WORKER_ID and plan["worker_capabilities"] == CodexProviderExecutor.public_snapshot()
     assert plan["image_id"] is None and plan["isolation"] == "sandbox" and plan["network"] == "none"
     assert plan["client_tools"] == [] and plan["client_key"] is None

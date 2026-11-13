@@ -36,6 +36,9 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert write.tool_refs == frozenset({HOST_TOOL_REF})
     assert "egress" in write.requires and "rootfs" in write.requires and "agent_container" in write.requires
     assert "agent_container" not in write.admission_requires
+    assert write.external_sandbox is True
+    jail = next(cell for cell in codex.surfaces if cell.surface == "exec")
+    assert jail.external_sandbox is False
 
 
 @pytest.mark.parametrize("provider,isolated", [
