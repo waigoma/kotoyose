@@ -1,16 +1,16 @@
 """Explicit execution environments: pure routing, with no provider/auth/OS calls."""
 
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 
-from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, RuntimeModelDefinition
 from harness.execution_resources import (
-    AliasRuntimeProfile, LegacyRuntimeProfile, NativeRuntimeProfile, ResolvedCodexRuntimeProfile,
-    agent_execution_mode, content_digest, resolve_agent_model, resolve_runtime_profile,
+    DriverCredential, DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
 )
 from harness.legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 
@@ -19,19 +19,26 @@ def preset(**changes):
     return ModelPreset(provider="codex", model="gpt-6-luna", cwd="/fixture", **changes)
 
 
-def profile(**changes):
-    values = dict(provider="codex", model="gpt-6-luna", cli_binary="/fixture/codex",
-                  codex_execution_mode="host_native_coding_v1", credential_mode="chatgpt_subscription",
-                  credential_name="CODEX_CHATGPT_AUTH", codex_auth_file="/fixture/auth-not-read.json")
-    return NativeRuntimeProfile(**(values | changes))
-
-
-def settings(reviewed=None, *, mapped=True):
+def agent_settings():
+    """機械の driver。alias の sandbox はここには置かない。"""
     return SimpleNamespace(
-        agent_sandbox_profiles={"coding": "reviewed"} if mapped else {},
-        runtime_profiles={"reviewed": reviewed or profile()}, agent_cli_binary=None,
-        agent_credential_mode="runtime_managed", agent_credential_env=None,
-        agent_credential_name="CLAUDE_CODE_OAUTH_TOKEN", agent_compression_mode="runtime_managed",
+        drivers={"codex.app-server": DriverInstall(
+            cli_binary=Path("/fixture/codex"),
+            credentials={"codex-chatgpt": DriverCredential(
+                mode="chatgpt_subscription", auth_file=Path("/fixture/auth-not-read.json"),
+            )},
+        )},
+        agent_compression_mode="runtime_managed",
+    )
+
+
+def agent_config(**changes):
+    values = {"route": "coding", "agent": AliasAgent(place="isolated", surface="write")}
+    values.update(changes)
+    body = preset(**values)
+    return HarnessConfig(
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        models={"coding": body},
     )
 
 
@@ -100,9 +107,10 @@ def test_new_choice_cannot_bypass_saved_sandbox(choice):
 def test_only_inactive_isolated_preference_accepts_historical_full_access_alias():
     with pytest.raises(ValidationError, match="codex.sandbox requires"):
         preset(execution_environment="host", codex={"sandbox": "full-access"})
-    config = HarnessConfig(models={"coding": preset(execution_environment="isolated", codex={"sandbox": "full-access"})})
-    resolved = resolve_agent_model("coding", settings(), config=config)
+    config = agent_config(execution_environment="isolated", codex={"sandbox": "full-access"})
+    resolved = resolve_agent_model("coding", agent_settings(), config=config)
     assert resolved.codex_sandbox == "danger-full-access"
+    assert resolved.execution_environment == "isolated"
     assert config.models["coding"].codex["sandbox"] == "full-access"
 
 
@@ -115,85 +123,57 @@ def test_explicit_host_disallows_sdk_auto_review_escalation():
 
 
 @pytest.mark.parametrize("sandbox", [None, "read-only", "workspace-write", "danger-full-access"])
-def test_isolated_retains_only_saved_host_preference_and_does_not_mutate_reviewed_profile(sandbox):
+def test_isolated_retains_only_saved_host_preference_and_leaves_it_untouched(sandbox):
     saved = {} if sandbox is None else {"sandbox": sandbox}
-    reviewed = profile()
-    original = reviewed.model_dump()
-    config = HarnessConfig(models={"coding": preset(execution_environment="isolated", codex=saved)})
-    resolved = resolve_agent_model("coding", settings(reviewed), config=config)
-    assert isinstance(resolved, ResolvedCodexRuntimeProfile)
-    assert resolved.execution_environment == "isolated" and resolved.codex_sandbox == sandbox
+    config = agent_config(execution_environment="isolated", codex=saved)
+    resolved = resolve_agent_model("coding", agent_settings(), config=config)
+    assert resolved.execution_environment == "isolated"
+    assert resolved.codex_sandbox == sandbox
     assert resolved.codex_preferences.effort == "low"
-    assert reviewed.model_dump() == original and not hasattr(reviewed, "execution_environment")
     assert config.models["coding"].codex == saved
-    assert agent_execution_mode("coding", settings(reviewed), config=config) == "sandbox"
 
 
-def test_isolated_requires_existing_mapping_and_never_falls_back():
+def test_alias_without_agent_cannot_run_as_agent():
     config = HarnessConfig(models={"coding": preset(execution_environment="isolated")})
-    with pytest.raises(ValueError, match="reviewed agent_sandbox_profiles mapping"):
-        resolve_agent_model("coding", settings(mapped=False), config=config)
-    assert agent_execution_mode("coding", settings(mapped=False), config=config) is None
-    for direct in (AliasRuntimeProfile(alias="coding"), LegacyRuntimeProfile(backend="legacy", legacy_model="coding")):
-        with pytest.raises(ValueError, match="[Ii]solated"):
-            resolve_runtime_profile(direct, config=config)
-
-
-@pytest.mark.parametrize("reviewed", [
-    profile(codex_execution_mode="sandbox_exec_v1"),
-    profile(codex_execution_mode="sandbox_exec_v1", credential_mode="environment",
-            credential_name="OPENAI_API_KEY", credential_env="NOT_READ", codex_auth_file=None),
-    profile(model="different-model"),
-])
-def test_isolated_rejects_unreviewed_mode_credentials_or_model(reviewed):
-    config = HarnessConfig(models={"coding": preset(execution_environment="isolated")})
-    with pytest.raises(ValueError):
-        resolve_agent_model("coding", settings(reviewed), config=config)
+    with pytest.raises(ValueError, match="no agent binding"):
+        resolve_agent_model("coding", agent_settings(), config=config)
 
 
 def test_identity_revalidation_does_not_read_current_preferences_or_prompts(monkeypatch):
-    import harness.execution_resources as resources
-    reviewed = profile()
-    config = HarnessConfig(models={"coding": preset(execution_environment="isolated")})
-    # Later mutable preference edits must not reinterpret an admitted snapshot.
+    import harness.codex_preferences as preferences
+    import harness.preset_prompts as prompts
+    config = agent_config(execution_environment="isolated")
     config.models["coding"].codex = {"sandbox": "future-setting", "timeout": "invalid"}
     config.models["coding"].effort = "invalid"
     config.models["coding"].prompt_file_refs = ["unavailable"]
-    monkeypatch.setattr(resources, "resolve_codex_preferences", Mock(side_effect=AssertionError("preferences read")))
-    monkeypatch.setattr(resources, "resolve_preset_prompts", Mock(side_effect=AssertionError("prompts read")))
-    resolved = resolve_agent_model("coding", settings(reviewed), config=config, resolve_preferences=False)
-    assert resolved.model_dump() == {**reviewed.model_dump(), "execution_environment": "isolated"}
-
-
-def test_historical_mapping_and_identity_are_unchanged():
-    reviewed = profile()
-    config = HarnessConfig(models={"coding": preset()})
-    resolved = resolve_agent_model("coding", settings(reviewed), config=config)
-    assert resolved.execution_environment is None and resolved.codex_sandbox == "workspace-write"
-    assert resolve_agent_model("coding", settings(reviewed), config=config, resolve_preferences=False) is reviewed
-    assert isinstance(resolve_agent_model("coding", settings(mapped=False), config=config), LegacyRuntimeProfile)
+    monkeypatch.setattr(preferences, "resolve_codex_preferences", Mock(side_effect=AssertionError("preferences read")))
+    monkeypatch.setattr(prompts, "resolve_preset_prompts", Mock(side_effect=AssertionError("prompts read")))
+    resolved = resolve_agent_model("coding", agent_settings(), config=config, resolve_preferences=False)
+    assert resolved.model == "gpt-6-luna"
+    assert resolved.execution_environment == "isolated"
+    assert "codex_preferences" not in resolved.model_dump()
+    assert "codex_sandbox" not in resolved.model_dump()
 
 
 @pytest.mark.parametrize("sandbox", ["workspace-write", "danger-full-access"])
-def test_old_sandbox_exec_mode_still_rejects_non_read_only(sandbox):
-    reviewed = profile(codex_execution_mode="sandbox_exec_v1")
-    config = HarnessConfig(models={"coding": preset(codex={"sandbox": sandbox})})
+def test_agent_jail_rejects_non_read_only_sandbox(sandbox):
+    config = agent_config(agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": sandbox})
+    config.routes["coding"] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:OPENAI_API_KEY")
     with pytest.raises(ValueError, match="requires read-only"):
-        resolve_agent_model("coding", settings(reviewed), config=config)
+        resolve_agent_model("coding", agent_settings(), config=config)
 
 
-def test_host_bypasses_mapping_even_when_reviewed_model_differs():
+def test_host_environment_stays_on_the_legacy_chat_path():
     config = HarnessConfig(models={"coding": preset(execution_environment="host")})
-    resolved = resolve_agent_model("coding", settings(profile(model="different-model")), config=config)
-    assert resolved == LegacyRuntimeProfile(backend="legacy", legacy_model="coding")
-    assert agent_execution_mode("coding", settings(), config=config) == "host"
+    with pytest.raises(ValueError, match="no agent binding"):
+        resolve_agent_model("coding", agent_settings(), config=config)
     assert resolve_legacy_model("coding", config)[1].codex["sandbox"] == "workspace-write"
 
 
 @pytest.mark.parametrize("provider", ["cursor", "gemini", "antigravity"])
 def test_other_explicit_host_providers_use_existing_legacy_adapter(provider):
     config = HarnessConfig(models={"coding": ModelPreset(provider=provider, execution_environment="host", cwd="/fixture")})
-    assert isinstance(resolve_agent_model("coding", settings(), config=config), LegacyRuntimeProfile)
+    assert resolve_legacy_model("coding", config)[1].provider == provider
 
 
 def test_legacy_snapshot_pins_explicit_host_and_effective_default(monkeypatch):

@@ -33,7 +33,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
-    agent_model_allowed, agent_profile_allowed, resolve_runtime_profile, resolve_agent_model, agent_execution_mode,
+    agent_model_allowed, resolve_agent_model, agent_execution_mode,
     codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
@@ -87,25 +87,12 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
-        resolved_profiles = []
-        for profile in config.runtime_profiles.values():
-            try:
-                resolved_profiles.append(resolve_runtime_profile(profile))
-            except ValueError:
-                continue
         from .config import get_config
         host_access = any(
-            "native" in policy.isolation_modes and (
-                any(
-                    agent_model_allowed(alias, policy, config.runtime_profiles)
-                    and agent_execution_mode(alias, config, config=get_config()) == "host"
-                    for alias in get_config().models
-                ) or any(
-                    agent_profile_allowed(ref, policy, config.runtime_profiles)
-                    and config.runtime_profiles.get(ref) is not None
-                    and config.runtime_profiles[ref].backend in {"alias", "legacy"}
-                    for ref in policy.runtime_profiles
-                )
+            "host" in policy.places and any(
+                agent_model_allowed(alias, policy)
+                and agent_execution_mode(alias, config, config=get_config()) == "host"
+                for alias in get_config().models
             ) for policy in config.callers.values()
         )
         self.manifest = capability_manifest(legacy_profiles=host_access)
@@ -136,7 +123,7 @@ class ExecutionService:
         native_alias_available = any(
             self._native_alias_available(alias) for alias in get_config().models
         )
-        if native_alias_available or any(profile.backend == "native" for profile in resolved_profiles):
+        if native_alias_available:
             self.manifest.capabilities['runtime_managed_compression'] = CapabilitySupport(
                 status='supported', reason='Pinned profiles permit provider runtime compaction; AHS does not insert summaries.',
             )
@@ -158,7 +145,7 @@ class ExecutionService:
                 reason="Explicit Linux host binaries with systemd cgroups and bubblewrap; workspace-only filesystem and no network.",
             )
         self.admission = ExecutionAdmission(
-            store, self.manifest, config.image_id, config.runtime_profiles,
+            store, self.manifest, config.image_id,
             {key: capability for key, capability in config.worker_capabilities.items()
              if key in self.workers or key == "local-legacy-agent" or capability.workspace_locality == "remote"},
             config.mcp_servers, config,
@@ -212,43 +199,31 @@ class ExecutionService:
     async def start(self) -> None:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
         self.config.validate_credentials()
-        if self.config.runtime_profiles:
-            log.warning("native.runtime_profiles.deprecated", message="Use model aliases and caller agent_models")
         native_profiles = []
         from .provider_jail import build_jail_command
-        for name, profile in self.config.runtime_profiles.items():
-            try:
-                resolved = resolve_runtime_profile(profile)
-                if resolved.backend == "native":
-                    if getattr(resolved, "provider", "claude") == "codex":
-                        from .provider_jail import _trusted_binary
-                        from .codex_rootfs import validate_rootfs
-                        _trusted_binary(str(resolved.cli_binary))
-                        from .agent_spec import rootfs_digest_is_coding
-                        validate_rootfs(
-                            resolved.codex_rootfs, resolved.codex_rootfs_digest,
-                            coding=rootfs_digest_is_coding(resolved.provider, resolved.codex_execution_mode),
-                        )
-                    else:
-                        build_jail_command(resolved.cli_binary, [])
-            except ValueError as exc:
-                if profile.backend == "native":
-                    raise
-                log.error("native.runtime_profile.unresolvable", runtime_profile=name, reason=str(exc))
-                continue
-            if resolved.backend == "native":
-                native_profiles.append(resolved)
         from .config import get_config
         for alias in get_config().models:
-            if not any(agent_model_allowed(alias, policy, self.config.runtime_profiles)
-                       for policy in self.config.callers.values()):
+            if not any(agent_model_allowed(alias, policy) for policy in self.config.callers.values()):
                 continue
             try:
                 resolved = resolve_agent_model(alias, self.config, resolve_prompts=False)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                log.error("native.agent.unresolvable", alias=alias, reason=str(exc))
                 continue
-            if resolved.backend == "native":
-                native_profiles.append(resolved)
+            if resolved.backend != "native":
+                continue
+            if getattr(resolved, "provider", "claude") == "codex":
+                from .provider_jail import _trusted_binary
+                from .codex_rootfs import validate_rootfs
+                from .agent_spec import rootfs_digest_is_coding
+                _trusted_binary(str(resolved.cli_binary))
+                validate_rootfs(
+                    resolved.codex_rootfs, resolved.codex_rootfs_digest,
+                    coding=rootfs_digest_is_coding(resolved.provider, resolved.codex_execution_mode),
+                )
+            else:
+                build_jail_command(resolved.cli_binary, [])
+            native_profiles.append(resolved)
         if any(getattr(profile, "provider", "claude") == "claude" for profile in native_profiles):
             if version("claude-agent-sdk") != NATIVE_CLAUDE_SDK_VERSION:
                 raise RuntimeError(
@@ -545,14 +520,12 @@ class ExecutionService:
 
     def resolve_runtime_authentication(self, policy: CallerPolicy, request: RuntimeAuthenticationResolution) -> dict:
         """Caller 許可内の登録 profile の hash だけを返し、推論も認証更新も行わない。"""
-        allowed = (agent_model_allowed(request.model, policy, self.config.runtime_profiles)
-                   if request.model is not None else
-                   agent_profile_allowed(request.runtime_profile, policy, self.config.runtime_profiles))
-        if not allowed:
+        if request.model is None:
+            raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
+        if not agent_model_allowed(request.model, policy):
             raise ExecutionError("permission_denied", "Runtime is outside caller scope", 403)
         try:
-            profile = (resolve_agent_model(request.model, self.config, resolve_prompts=False) if request.model is not None
-                       else resolve_runtime_profile(self.config.runtime_profiles[request.runtime_profile]))
+            profile = resolve_agent_model(request.model, self.config, resolve_prompts=False)
         except (KeyError, OSError, ValueError):
             raise ExecutionError("unsupported_capability", "Runtime authentication is unavailable", 501) from None
         if profile.backend != "native" or profile.provider != "codex":
@@ -570,14 +543,6 @@ class ExecutionService:
         support = ResumeSupport((), "adapter_unsupported")
         native_available = False
         native_providers = set()
-        for profile in self.config.runtime_profiles.values():
-            try:
-                resolved = resolve_runtime_profile(profile)
-                native_available |= resolved.backend == 'native'
-                if resolved.backend == 'native':
-                    native_providers.add(resolved.provider)
-            except ValueError:
-                continue
         from .config import get_config
         for alias in get_config().models:
             try:
@@ -608,17 +573,9 @@ class ExecutionService:
         if prior:
             return prior["id"]
         self._require_accepting()
-        profile = self.config.runtime_profiles.get(getattr(request.execution, "runtime_profile", None))
-        if profile is not None and profile.backend == "legacy":
-            raise ExecutionError("unsupported_capability", "Legacy runtime profiles do not support resume", 501)
+        if getattr(request.execution, "model", None) is None and getattr(request.execution, "runtime_profile", None):
+            raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
         previous = await self.store.attempt(principal, attempt_id)
-        if profile is not None and profile.backend == "alias" and previous["snapshot"].get("backend") == "native":
-            try:
-                current = resolve_runtime_profile(profile)
-            except ValueError as exc:
-                raise unsafe("runtime_mismatch") from exc
-            if current.backend != "native":
-                raise unsafe("provider_mismatch")
         provider = previous['snapshot'].get('provider', 'claude')
         support = self.resume_support(provider)
         runtime = self.agent_executor.runtime_for(provider)

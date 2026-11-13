@@ -1,5 +1,6 @@
 """Model-free regression for rootfs validation in the real service startup path."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,9 +8,8 @@ import pytest
 
 from harness import config as config_module
 from harness import execution_service
-from harness.codex_coding_policy import HOST_MODE, LEGACY_MODE
 from harness.codex_rootfs import rootfs_digest
-from harness.config import HarnessConfig
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 
@@ -30,35 +30,44 @@ def _rootfs(parent, name, *, coding):
     return root
 
 
-def _profile(root, digest, mode):
-    profile = {
-        "provider": "codex", "model": "gpt-6-luna",
-        "credential_mode": "chatgpt_subscription", "credential_name": "CODEX_CHATGPT_AUTH",
-        "codex_auth_file": str(root.parent / "unused-fixture-auth.json"),
-        "codex_rootfs": str(root), "codex_rootfs_digest": digest,
-    }
-    if mode is not None:
-        profile["codex_execution_mode"] = mode
-    return profile
-
-
 @pytest.fixture
 def startup(tmp_path, monkeypatch):
     """Keep config/resolution/rootfs checks real; replace only external readiness/DB."""
-    monkeypatch.setattr(config_module, "_config", HarnessConfig(models={}))
     monkeypatch.setenv("CODEX_STARTUP_TEST_CALLER_TOKEN", "fixture-only")
     binary = tmp_path / "fixture-cli"
     binary.write_text("fixture only; never executed\n")
     binary.chmod(0o755)
+    auth = tmp_path / "unused-fixture-auth.json"
+    auth.write_text("{}\n")
 
-    def build(profiles):
+    def build(root, digest, surfaces):
+        names = [f"codex-{surface}" for surface in surfaces]
+        routes, models = {}, {}
+        credentials = {}
+        for surface, name in zip(surfaces, names, strict=True):
+            if surface == "write":
+                credential = "codex-chatgpt"
+                credentials[credential] = {"mode": "chatgpt_subscription", "auth_file": str(auth)}
+            else:
+                credential = "env:CODEX_STARTUP_TOKEN"
+            routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
+            models[name] = ModelPreset(
+                provider="codex", model="gpt-6-luna", route=name,
+                agent=AliasAgent(place="isolated", surface=surface),
+            )
+        monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))
+        cells = {}
+        for surface in surfaces:
+            kind = "coding" if surface == "write" else "standard"
+            cells[kind] = {"rootfs": str(root), "rootfs_digest": digest}
         config = NativeExecutionConfig.model_validate({
             "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "runtime_profiles": {name: {**profile, "cli_binary": str(binary)}
-                                 for name, profile in profiles.items()},
+            "drivers": {"codex.app-server": {
+                "cli_binary": str(binary), "cells": cells, "credentials": credentials,
+            }},
             "callers": {"caller": {
                 "token_env": "CODEX_STARTUP_TEST_CALLER_TOKEN", "workspace_roots": [str(tmp_path)],
-                "isolation_modes": ["sandbox"], "runtime_profiles": list(profiles),
+                "places": ["isolated"], "agent_models": names,
                 "provenance": ["trusted", "project"], "max_seconds": 30,
                 "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32, "max_cpus": 1,
                 "max_concurrent": 1,
@@ -114,31 +123,27 @@ async def _assert_rejected(service):
         await service.close()
 
 
-@pytest.mark.parametrize("mode", [None, LEGACY_MODE, HOST_MODE])
-async def test_startup_accepts_rootfs_for_its_profile_mode(tmp_path, startup, mode):
-    coding = mode == HOST_MODE
+@pytest.mark.parametrize("surface", ["exec", "write"])
+async def test_startup_accepts_rootfs_for_its_surface(tmp_path, startup, surface):
+    coding = surface == "write"
     root = _rootfs(tmp_path, "rootfs", coding=coding)
-    profile = _profile(root, rootfs_digest(root, coding=coding), mode)
-    await _assert_ready(startup({"codex": profile}))
+    await _assert_ready(startup(root, rootfs_digest(root, coding=coding), (surface,)))
 
 
-@pytest.mark.parametrize("mode", [None, LEGACY_MODE])
-async def test_startup_legacy_mode_rejects_coding_toolchain(tmp_path, startup, mode):
+async def test_startup_jail_rejects_coding_toolchain(tmp_path, startup):
     root = _rootfs(tmp_path, "rootfs", coding=True)
-    profile = _profile(root, rootfs_digest(root, coding=True), mode)
-    await _assert_rejected(startup({"codex": profile}))
+    await _assert_rejected(startup(root, rootfs_digest(root, coding=True), ("exec",)))
 
 
 async def test_startup_coding_mode_requires_coding_executables(tmp_path, startup):
     root = _rootfs(tmp_path, "rootfs", coding=False)
-    profile = _profile(root, rootfs_digest(root, coding=True), HOST_MODE)
-    await _assert_rejected(startup({"codex": profile}))
+    await _assert_rejected(startup(root, rootfs_digest(root, coding=True), ("write",)))
 
 
-@pytest.mark.parametrize("mode", [None, LEGACY_MODE, HOST_MODE])
+@pytest.mark.parametrize("surface", ["exec", "write"])
 @pytest.mark.parametrize("change", ["digest", "content", "forbidden_path"])
-async def test_startup_keeps_digest_and_inventory_checks(tmp_path, startup, mode, change):
-    coding = mode == HOST_MODE
+async def test_startup_keeps_digest_and_inventory_checks(tmp_path, startup, surface, change):
+    coding = surface == "write"
     root = _rootfs(tmp_path, "rootfs", coding=coding)
     digest = rootfs_digest(root, coding=coding)
     if change == "digest":
@@ -147,18 +152,48 @@ async def test_startup_keeps_digest_and_inventory_checks(tmp_path, startup, mode
         (root / "usr/bin/python3").write_text("changed after approval\n")
     else:
         (root / "home/auth.json").write_text("forbidden fixture content\n")
-    await _assert_rejected(startup({"codex": _profile(root, digest, mode)}))
+    await _assert_rejected(startup(root, digest, (surface,)))
 
 
-@pytest.mark.parametrize("legacy_coding_tree", [False, True])
-async def test_startup_uses_each_profiles_own_mode(tmp_path, startup, legacy_coding_tree):
+async def test_coding_rootfs_in_the_standard_cell_is_rejected(tmp_path, startup):
+    """standard cell に coding rootfs を置くと、jail の coding=False 検査が拒む。"""
+    root = _rootfs(tmp_path, "rootfs", coding=True)
+    await _assert_rejected(startup(root, rootfs_digest(root, coding=True), ("exec", "write")))
+
+
+async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch):
+    """jail は standard を coding=False で、coding は coding=True で検査する。"""
+    from harness import codex_rootfs
+
+    standard = _rootfs(tmp_path, "standard", coding=False)
     coding = _rootfs(tmp_path, "coding", coding=True)
-    legacy = _rootfs(tmp_path, "legacy", coding=legacy_coding_tree)
-    service = startup({
-        "coding": _profile(coding, rootfs_digest(coding, coding=True), HOST_MODE),
-        "legacy": _profile(legacy, rootfs_digest(legacy, coding=legacy_coding_tree), LEGACY_MODE),
-    })
-    if legacy_coding_tree:
-        await _assert_rejected(service)
-    else:
-        await _assert_ready(service)
+    seen = []
+    real = codex_rootfs.validate_rootfs
+
+    def spy(root, digest, *, coding=False):
+        seen.append((Path(root), coding))
+        return real(root, digest, coding=coding)
+
+    monkeypatch.setattr(codex_rootfs, "validate_rootfs", spy)
+    service = startup(coding, rootfs_digest(coding, coding=True), ("write",))
+    service.config.drivers["codex.app-server"].cells["standard"] = type(
+        service.config.drivers["codex.app-server"].cells["coding"],
+    )(rootfs=standard, rootfs_digest=rootfs_digest(standard, coding=False))
+    names = ["codex-exec", "codex-write"]
+    routes, models = {}, {}
+    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+    from harness import config as config_module
+
+    auth = tmp_path / "unused-fixture-auth.json"
+    for surface, name in (("exec", names[0]), ("write", names[1])):
+        credential = "env:CODEX_STARTUP_TOKEN" if surface == "exec" else "codex-chatgpt"
+        routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
+        models[name] = ModelPreset(
+            provider="codex", model="gpt-6-luna", route=name,
+            agent=AliasAgent(place="isolated", surface=surface),
+        )
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))
+    service.config.callers["caller"].agent_models = names
+    await _assert_ready(service)
+    assert (standard, False) in seen
+    assert (coding, True) in seen

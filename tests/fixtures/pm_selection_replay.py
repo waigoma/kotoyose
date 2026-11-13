@@ -25,13 +25,18 @@ async def run_replay(args):
         ExecutionGrant, InputText, NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest)
     from harness.execution_service import ExecutionService
     from harness.execution_snapshot import resolved_attempt_snapshot
-    registry._config = registry.HarnessConfig(models={"taskhub-pm": {"runtime_ref": "claude-sonnet"}}, runtime_models={
-        "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-            "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"}})
+    registry._config = registry.HarnessConfig(
+        routes={"taskhub-pm": {"driver": "claude.agent-sdk", "model": "cc/claude-sonnet-5-5",
+                               "credential": "env:NEVER_READ_FIXTURE_TOKEN"}},
+        models={"taskhub-pm": {"provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
+                               "route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}},
+        runtime_models={
+            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
+                "anthropic_base_url": "http://127.0.0.1:19999/v1", "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"}})
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024, max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={PRINCIPAL: policy},
-                                     agent_cli_binary=Path("/usr/bin/true"))
+                                     drivers={"claude.agent-sdk": {"cli_binary": "/usr/bin/true"}})
     with tempfile.TemporaryDirectory(prefix="pm-replay-", dir=args.workspace_root) as leaf:
         async with isolated_store(args, allow_disposable_admission=True) as store:
             service = ExecutionService(settings, store, ForbiddenWorker())

@@ -347,3 +347,14 @@ models:
 | 401 | 認証失敗 |
 | 500 | Claude SDK 内部エラー |
 | 503 | Claude SDK 接続失敗 |
+
+---
+
+## 10. Agent 実行の設定
+
+chat の alias はこれまでどおり `models` の `runtime_models` と `runtime_ref` を使う。
+Agent Attempt として動かす alias は、それに加えて `route` と `agent`（`place` と `surface`）を宣言する。
+`routes` が driver、model、credential を持ち、機械の `drivers` が CLI と認証ファイルを持つ。Codex の rootfs と egress limits は `cells.standard` と `cells.coding` に分ける。
+Caller は `agent_models`、`places`、`max_surface` で許可する。
+`runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、Caller の `isolation_modes` は読み込めない。
+Codex の `write` cell を `isolated` で解く alias は、容器を境界にして `execution_environment=isolated` を残す。`codex.sandbox` はそのとき働かない SDK 別名として pin し、`full-access` だけ `danger-full-access` に読み替える。jail（`exec`）は `execution_environment` も `codex_sandbox` も持たない。

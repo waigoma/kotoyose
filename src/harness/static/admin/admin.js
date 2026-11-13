@@ -129,6 +129,11 @@ async function api(path,opts){
   return r.json();
 }
 
+function agentLabel(agent){
+  if(!agent)return '—';
+  return agent.place+'/'+agent.surface;
+}
+
 function showErr(msg){
   const b=document.getElementById('err');
   b.textContent='\u26A0 '+msg;b.style.display='flex';
@@ -141,7 +146,7 @@ async function loadConfig(){
     cfg=data[0];cfg.settings=data[1];nativeOptions=data[2];
     if(!nativeOptions.callers.some(function(c){return c.name===agentModeCaller;}))agentModeCaller=(nativeOptions.callers[0]||{}).name||null;
     const modes=await api('/admin/models'+(agentModeCaller?'?caller='+encodeURIComponent(agentModeCaller):''));
-    agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,item.agent_execution];}));
+    agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,agentLabel(item.agent)];}));
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
   }catch(e){showErr(e.message);}
@@ -213,6 +218,25 @@ function updateSidebarCounts(){
   });
 }
 
+function renderAgentExecution(){
+  const list=document.getElementById('agent-execution-list');
+  if(!list)return;
+  while(list.firstChild)list.removeChild(list.firstChild);
+  const routes=(nativeOptions&&nativeOptions.routes)||[];
+  const drivers=(nativeOptions&&nativeOptions.drivers)||[];
+  const agents=(nativeOptions&&nativeOptions.agents)||[];
+  function add(text){
+    const el=document.createElement('div');
+    el.className='sidebar-item';
+    el.textContent=text;
+    list.appendChild(el);
+  }
+  if(!routes.length&&!drivers.length&&!agents.length){add('—');return;}
+  routes.forEach(function(route){add('route '+route.name+' → '+route.driver+' / '+route.model);});
+  drivers.forEach(function(driver){add('driver '+driver.name);});
+  agents.forEach(function(agent){add(agent.alias+' '+agent.place+'/'+agent.surface+' @ '+agent.route);});
+}
+
 function renderSidebar(){
   const list=document.getElementById('models-list');
   while(list.firstChild)list.removeChild(list.firstChild);
@@ -224,7 +248,7 @@ function renderSidebar(){
       try{
         const modes=await api('/admin/models?caller='+encodeURIComponent(caller.value));
         agentModeCaller=caller.value;
-        agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,item.agent_execution];}));
+        agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,agentLabel(item.agent)];}));
         renderSidebar();
         const badge=document.querySelector('.panel-header .agent-mode-badge');
         if(badge&&cur&&cur.type==='model')badge.textContent='Agent: '+(agentModelModes[cur.id]||'—');
@@ -246,6 +270,7 @@ function renderSidebar(){
   renderResourceSidebar('runtime_model','runtime-models-list',cfg.runtime_models||{});
   renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
+  renderAgentExecution();
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
   const settingsEl=document.getElementById('item-settings');

@@ -122,6 +122,20 @@ class AgentExecutor:
         self.legacy_runtime = LegacyAgentWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
 
+    def _require_pinned_route(self, snapshot: dict) -> None:
+        """保存された runtime_profile は、昔の profile 名ではなく今の route 名と一致する。"""
+        pinned = snapshot.get("runtime_profile")
+        if pinned is None:
+            return
+        from .agent_route import route_name_for_alias
+        from .config import get_config
+        try:
+            current = route_name_for_alias(snapshot["alias"], get_config())
+        except (OSError, ValueError) as exc:
+            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409) from exc
+        if pinned != current:
+            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+
     def runtime_for(self, provider: str):
         """実行と再開で同じprovider adapterを選ぶ。未知providerへfallbackしない。"""
         return getattr(self, {'claude': 'runtime', 'codex': 'codex_runtime'}[provider])
@@ -193,30 +207,13 @@ class AgentExecutor:
                 raise ExecutionError("resume_unsafe", "Resume adapter changed after admission", 409,
                                      reason_code="adapter_unsupported")
         command_worker = worker if worker is not None else self.worker
-        profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
-        if "alias" in snapshot:
-            binary = Path(snapshot["cli_binary"]).resolve(strict=True)
-            credential_mode = snapshot["credential_mode"]
-            credential_env = snapshot.get("credential_env")
-            credential_name = snapshot["credential_name"]
-        else:
-            if profile is None or profile.backend != "native" or profile.model != snapshot["model"]:
-                raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
-            if profile.compression_mode != 'runtime_managed':
-                raise ExecutionError('unsupported_capability', 'Runtime compression policy changed after admission', 501)
-            if profile.provider != snapshot["provider"]:
-                raise ExecutionError("request_conflict", "Runtime provider changed after admission", 409)
-            binary = profile.cli_binary.resolve(strict=True)
-            credential_mode = profile.credential_mode
-            credential_env = profile.credential_env
-            credential_name = profile.credential_name
-        if (snapshot.get("provider") == "codex" or snapshot.get("subscription_only") is True) and "alias" not in snapshot:
-            if (profile.credential_mode != snapshot.get("credential_mode")
-                    or profile.credential_env != snapshot.get("credential_env")
-                    or profile.credential_name != snapshot.get("credential_name")
-                    or str(binary) != snapshot.get("cli_binary")
-                    or profile.base_url != snapshot.get("base_url")):
-                raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        if "alias" not in snapshot:
+            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        self._require_pinned_route(snapshot)
+        binary = Path(snapshot["cli_binary"]).resolve(strict=True)
+        credential_mode = snapshot["credential_mode"]
+        credential_env = snapshot.get("credential_env")
+        credential_name = snapshot["credential_name"]
         from .execution_resources import resolve_agent_model
         if "alias" in snapshot and snapshot.get("provider") == "codex":
             try:
@@ -233,7 +230,7 @@ class AgentExecutor:
                 raise ExecutionError("request_conflict", "Runtime binary changed after admission", 409)
         if snapshot.get("provider") == "codex":
             from .codex_rootfs import validate_rootfs
-            selected = current_profile if "alias" in snapshot else profile
+            selected = current_profile
             mode = snapshot.get("codex_execution_mode", LEGACY_MODE)
             try:
                 from .codex_coding_policy import resolve_codex_sandbox, validate_coding_policy, protected_workspace_entries
@@ -347,8 +344,9 @@ class AgentExecutor:
             pinned = codex_authentication_binding(snapshot)
             expected = snapshot.get("expected_authentication_binding_digest", pinned["binding_digest"])
             try:
-                current = (resolve_agent_model(snapshot["alias"], self.config, resolve_preferences=False) if "alias" in snapshot
-                           else self.config.runtime_profiles[snapshot["runtime_profile"]])
+                if "alias" not in snapshot:
+                    raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+                current = resolve_agent_model(snapshot["alias"], self.config, resolve_preferences=False)
                 if current.backend != "native" or current.provider != "codex":
                     raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
                                          reason_code="authentication_binding_mismatch")
@@ -505,10 +503,9 @@ class AgentExecutor:
                               interaction: AgentInteraction | None = None, tracker=None, runtime_entry: RuntimeEntry):
         """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
         snapshot = attempt["snapshot"]
-        profile = self.config.runtime_profiles.get(snapshot.get("runtime_profile"))
-        if "alias" not in snapshot and (profile is None or profile.backend != "legacy"
-                or profile.legacy_model != snapshot["legacy_model"]):
+        if "alias" not in snapshot:
             raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        self._require_pinned_route(snapshot)
         try:
             current = legacy_runtime_snapshot(snapshot["legacy_model"])
             config, _ = resolve_legacy_model(snapshot["legacy_model"])

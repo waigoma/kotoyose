@@ -387,7 +387,7 @@ async def test_native_isolation_requires_caller_permission_and_is_pinned(tmp_pat
     request = _request(requirements={"isolation": "native"})
     with pytest.raises(ExecutionError, match="Isolation mode"):
         await admission.resolve("caller-a", _policy(tmp_path), request)
-    snapshot = await admission.resolve("caller-a", _policy(tmp_path, isolation_modes=["native"]), request)
+    snapshot = await admission.resolve("caller-a", _policy(tmp_path, places=["host"]), request)
     assert snapshot["worker_id"] == "local-systemd-bwrap-v1"
     assert snapshot["isolation"] == "native"
     assert snapshot["image_id"] is None
@@ -421,7 +421,7 @@ def test_native_caller_permission_requires_explicit_worker_configuration(tmp_pat
     """未設定の native Worker を Caller 設定だけで有効化しない。"""
     monkeypatch.setenv("AHS_TEST_TOKEN", "test-only")
     config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-                                   callers={"caller": _policy(tmp_path, isolation_modes=["native"])})
+                                   callers={"caller": _policy(tmp_path, places=["host"])})
     with pytest.raises(ValueError, match="explicitly configured"):
         config.validate_credentials()
     config.native_worker = "systemd-bwrap-v1"

@@ -17,13 +17,13 @@ from harness import config as config_module
 from harness.capabilities import CapabilityManifest, CapabilitySupport
 from harness.codex_coding_policy import HOST_TOOL_REF
 from harness.codex_rootfs import rootfs_digest
-from harness.config import HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
-    AgentContainerConfig, AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionGrant, InputText,
-    NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, canonical_json, codex_authentication_binding,
-    codex_profile_authentication,
+    AgentContainerConfig, AgentDefinition, CallerPolicy, DriverCell, DriverCredential, DriverInstall, ExecutionBudget,
+    ExecutionGrant, InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, canonical_json,
+    codex_authentication_binding, codex_profile_authentication,
 )
 from tests.codex_subscription_fixture import subscription_auth
 from tests.test_codex_host_coding import reviewed_tree
@@ -83,7 +83,7 @@ def _store(workspace: Path, resources: dict):
 def _policy(root: Path) -> CallerPolicy:
     return CallerPolicy(
         token_env="FIXTURE", workspace_roots=[root], agent_models=["alias"],
-        isolation_modes=["sandbox"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+        places=["isolated"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1,
     )
 
@@ -98,33 +98,60 @@ def _request(tool_refs: list[str], **extra) -> AgentExecution:
     )
 
 
-def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *, mapping: bool, container: bool):
+def _route_for(profile: NativeRuntimeProfile) -> tuple[str, str, dict]:
+    """profile が持っていた機械の pin を、route と driver に移す。"""
+    if profile.provider == "claude":
+        return "claude.agent-sdk", "claude-oauth", {"claude-oauth": DriverCredential(mode="runtime_managed")}
+    if profile.credential_mode == "chatgpt_subscription":
+        return "codex.app-server", "codex-chatgpt", {
+            "codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=profile.codex_auth_file),
+        }
+    return "codex.app-server", "env:OPENAI_API_KEY", {}
+
+
+def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *, container: bool):
+    driver, _credential, credentials = _route_for(profile)
+    cells = {}
+    if profile.provider == "codex" and profile.codex_rootfs is not None:
+        kind = "coding" if profile.codex_execution_mode == "host_native_coding_v1" else "standard"
+        payload = {"rootfs": profile.codex_rootfs, "rootfs_digest": profile.codex_rootfs_digest}
+        if profile.codex_egress_limits is not None:
+            payload["codex_egress_limits"] = profile.codex_egress_limits
+        cells[kind] = DriverCell(**payload)
     values = dict(
         schema_version="1", image_id=IMAGE_ID, callers={"fixture": policy},
-        runtime_profiles={"reviewed": profile}, agent_cli_binary=Path(CLI),
+        drivers={driver: DriverInstall(cli_binary=profile.cli_binary, credentials=credentials, cells=cells)},
     )
-    if mapping:
-        values["agent_sandbox_profiles"] = {"alias": "reviewed"}
     if container:
         values["agent_container"] = AgentContainerConfig(agent_root="/var/lib/ahs-agent", home_root="/var/lib/ahs-agent-home")
     return NativeExecutionConfig(**values)
 
 
 async def _admit(tmp_path: Path, name: str, *, provider: str, model: str, profile: NativeRuntimeProfile,
-                 tool_refs: list[str], mapping: bool, container: bool, preset: dict, request_extra: dict,
+                 tool_refs: list[str], surface: str, container: bool, preset: dict, request_extra: dict,
                  monkeypatch) -> dict:
     root = tmp_path / name
     workspace = root / "workspace"
     workspace.mkdir(parents=True)
+    if provider == "codex" and surface == "write":
+        for name in (".codex", ".agents"):
+            (workspace / name).mkdir()
     policy = _policy(root)
     resources = _resources(tool_refs)
+    driver, credential, _credentials = _route_for(profile)
     monkeypatch.setattr(
         config_module, "_config",
-        HarnessConfig(models={"alias": ModelPreset(provider=provider, model=model, **preset)}),
+        HarnessConfig(
+            routes={"alias-route": AgentRoute(driver=driver, model=model, credential=credential)},
+            models={"alias": ModelPreset(
+                provider=provider, model=model, route="alias-route",
+                agent=AliasAgent(place="isolated", surface=surface), **preset,
+            )},
+        ),
     )
-    settings = _settings(root, policy, profile, mapping=mapping, container=container)
+    settings = _settings(root, policy, profile, container=container)
     admission = ExecutionAdmission(
-        _store(workspace, resources), _manifest(), settings.image_id, settings.runtime_profiles, settings=settings,
+        _store(workspace, resources), _manifest(), settings.image_id, settings=settings,
     )
     return await admission.resolve("fixture", policy, _request(tool_refs, **request_extra))
 
@@ -158,7 +185,7 @@ async def representative_snapshots(tmp_path: Path, monkeypatch) -> dict[str, dic
         binding = codex_authentication_binding(codex_profile_authentication(coding_profile))
         coding = await _admit(
             tmp_path, "codex-coding", provider="codex", model="gpt-6-luna", profile=coding_profile,
-            tool_refs=[HOST_TOOL_REF], mapping=True, container=True, preset={"effort": "max"},
+            tool_refs=[HOST_TOOL_REF], surface="write", container=True, preset={"effort": "max"},
             request_extra={
                 "required_provider": "codex", "required_billing_mode": "subscription",
                 "required_authentication_mode": "chatgpt_subscription",
@@ -171,7 +198,7 @@ async def representative_snapshots(tmp_path: Path, monkeypatch) -> dict[str, dic
         sandbox = await _admit(
             tmp_path, "codex-sandbox", provider="codex", model="gpt-6-luna",
             profile=_codex_profile(sandbox_root, coding=False),
-            tool_refs=["builtin:sandbox-exec@1"], mapping=True, container=False, preset={}, request_extra={},
+            tool_refs=["builtin:sandbox-exec@1"], surface="exec", container=False, preset={}, request_extra={},
             monkeypatch=monkeypatch,
         )
         jail = await _admit(
@@ -179,7 +206,7 @@ async def representative_snapshots(tmp_path: Path, monkeypatch) -> dict[str, dic
             profile=NativeRuntimeProfile(
                 provider="claude", model="unused", cli_binary=CLI, credential_mode="runtime_managed",
             ),
-            tool_refs=[], mapping=False, container=False, preset={}, request_extra={},
+            tool_refs=[], surface="none", container=False, preset={}, request_extra={},
             monkeypatch=monkeypatch,
         )
         room = await _admit(
@@ -187,7 +214,7 @@ async def representative_snapshots(tmp_path: Path, monkeypatch) -> dict[str, dic
             profile=NativeRuntimeProfile(
                 provider="claude", model="unused", cli_binary=CLI, credential_mode="runtime_managed",
             ),
-            tool_refs=[HOST_TOOL_REF], mapping=False, container=True, preset={}, request_extra={},
+            tool_refs=[HOST_TOOL_REF], surface="write", container=True, preset={}, request_extra={},
             monkeypatch=monkeypatch,
         )
     finally:
@@ -221,6 +248,13 @@ def stabilize(snapshot: dict, tmp_path: Path) -> dict:
     stable["sdk_version"] = "<sdk_version>"
     assert stable["cli_binary"] == str(Path(CLI).resolve())
     stable["cli_binary"] = "<cli>"
+    protected = stable.get("codex_protected_workspace")
+    if isinstance(protected, list):
+        for entry in protected:
+            assert type(entry["device"]) is int and entry["device"] != 0
+            assert type(entry["inode"]) is int and entry["inode"] != 0
+            entry["device"] = 0
+            entry["inode"] = 0
     if "expected_authentication_binding_digest" in stable:
         assert _HEX.fullmatch(stable["expected_authentication_binding_digest"])
         stable["expected_authentication_binding_digest"] = "<binding_digest>"

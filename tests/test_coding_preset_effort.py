@@ -13,10 +13,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.codex_model_policy import model_catalog
 from harness.codex_preferences import resolve_codex_preferences, CodexModelPreferences
-from harness.execution_resources import NativeRuntimeProfile, resolve_agent_model, ExecutionError, content_digest
+from harness.execution_resources import (
+    DriverCell, DriverCredential, DriverInstall, NativeRuntimeProfile, resolve_agent_model, ExecutionError, content_digest,
+)
 from harness.execution_snapshot import resolved_attempt_snapshot
 from harness.native_claude import NativeAgentJob, NativeAgentResult
 from harness.native_codex import NativeCodexWorker
@@ -27,10 +29,21 @@ from tests.test_execution_resource_pins import _admission
 def setup_alias(effort="max", codex=None):
     profile = NativeRuntimeProfile(provider="codex", model="gpt-6-luna", cli_binary=Path("/bin/sh"),
         credential_mode="environment", credential_env="FIXTURE_ONLY", credential_name="OPENAI_API_KEY",
-        codex_rootfs=Path("/fixture-rootfs-not-created"))
-    config = HarnessConfig(models={"coding": ModelPreset(provider="codex", model="gpt-6-luna",
-        effort=effort, codex=codex or {})})
-    settings = SimpleNamespace(agent_sandbox_profiles={"coding": "reviewed"}, runtime_profiles={"reviewed": profile})
+        codex_rootfs=Path("/fixture-rootfs-not-created"), codex_rootfs_digest="0" * 64)
+    config = HarnessConfig(
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_ONLY")},
+        models={"coding": ModelPreset(
+            provider="codex", model="gpt-6-luna", effort=effort, codex=codex or {}, route="coding",
+            agent=AliasAgent(place="isolated", surface="exec"),
+        )},
+    )
+    settings = SimpleNamespace(
+        drivers={"codex.app-server": DriverInstall(
+            cli_binary=profile.cli_binary,
+            cells={"standard": DriverCell(rootfs=profile.codex_rootfs, rootfs_digest=profile.codex_rootfs_digest)},
+        )},
+        agent_compression_mode="runtime_managed",
+    )
     return profile, config, settings
 
 
@@ -83,7 +96,8 @@ def test_incompatible_sandbox_is_rejected_and_other_security_options_are_not_cop
         resolve_agent_model("coding", settings, config=config)
     config.models["coding"].codex["sandbox"] = "read-only"
     resolved = resolve_agent_model("coding", settings, config=config)
-    assert set(resolved.model_dump()) - set(profile.model_dump()) == {"codex_preferences"}
+    assert "codex_sandbox" not in resolved.model_dump()
+    assert set(resolved.model_dump()) - set(profile.model_dump()) <= {"codex_preferences"}
     assert resolved.codex_preferences.effort == "max"
     assert "danger-full-access" not in json.dumps(resolved.model_dump(mode="json"))
 
@@ -92,7 +106,8 @@ def test_security_revalidation_does_not_reinterpret_later_preset_preferences():
     profile, config, settings = setup_alias()
     saved = resolve_agent_model("coding", settings, config=config).codex_preferences
     config.models["coding"].effort = "unsupported-later-edit"
-    assert resolve_agent_model("coding", settings, config=config, resolve_preferences=False) is profile
+    frozen = resolve_agent_model("coding", settings, config=config, resolve_preferences=False)
+    assert frozen.model_dump() == profile.model_dump()
     assert saved.effort == "max"
     with pytest.raises(ValueError):
         resolve_agent_model("coding", settings, config=config)

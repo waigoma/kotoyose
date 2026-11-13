@@ -13,8 +13,8 @@ import yaml
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import HarnessConfig, ModelPreset, get_config, reload_config, save_config
-from harness.execution_resources import NativeExecutionConfig
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config, reload_config, save_config
+from harness.execution_resources import DriverCredential, DriverInstall, NativeExecutionConfig
 from harness.routes import chat
 
 
@@ -45,7 +45,7 @@ def routing(tmp_path, monkeypatch):
         monkeypatch.setenv(token_env, "alias-token-" + suffix)
         callers["caller-" + suffix] = {
             "token_env": token_env, "workspace_roots": [str(tmp_path)],
-            "runtime_profiles": ["profile-chat"],
+            "agent_models": ["native-chat" if suffix == "a" else "other-native"],
             "provenance": ["trusted", "external_untrusted", "agent_generated"],
             "max_seconds": 600, "max_memory_bytes": 1024 * 1024 * 1024,
             "max_pids": 256, "max_cpus": 1, "max_concurrent": 2,
@@ -53,10 +53,6 @@ def routing(tmp_path, monkeypatch):
     service = SimpleNamespace(
         config=NativeExecutionConfig.model_validate({
             "schema_version": "1", "image_id": "sha256:" + "1" * 64, "callers": callers,
-            "runtime_profiles": {"profile-chat": {
-                "provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/usr/bin/claude",
-                "credential_mode": "runtime_managed",
-            }},
         }),
         store=SimpleNamespace(pool=None),
     )
@@ -160,25 +156,49 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
     response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": name, "object": "model", "owned_by": "local", "agent_execution": None, "agent": None}
+        {"id": name, "object": "model", "owned_by": "local", "agent": None}
         for name in ("legacy-chat", "inactive-native", native_alias)
     ]
 
 
+def _declare_agent_aliases(cfg: HarnessConfig) -> None:
+    cfg.routes["claude-route"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth",
+    )
+    cfg.routes["cursor-route"] = AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor")
+    cfg.models["agent-sandbox"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="claude-route",
+        agent=AliasAgent(place="isolated", surface="write"),
+    )
+    cfg.models["agent-host"] = ModelPreset(
+        provider="cursor", model="grok-test", route="cursor-route",
+        agent=AliasAgent(place="host", surface="write"),
+    )
+
+
+def _install_agent_drivers(settings) -> None:
+    settings.drivers = {
+        "claude.agent-sdk": DriverInstall(
+            cli_binary=Path("/bin/sh"),
+            credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
+        ),
+        "cursor.sdk": DriverInstall(),
+    }
+
+
 def test_models_expose_agent_execution_modes(routing):
     cfg = get_config().model_copy(deep=True)
-    cfg.models["agent-sandbox"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
-    cfg.models["agent-host"] = ModelPreset(provider="cursor", model="grok-test")
+    _declare_agent_aliases(cfg)
     save_config(cfg)
-    routing.service.config.agent_cli_binary = Path("/bin/sh")
-    routing.service.config.callers["caller-a"].agent_models = ["agent-sandbox", "agent-host"]
-    routing.service.config.callers["caller-a"].isolation_modes = ["sandbox", "native"]
+    _install_agent_drivers(routing.service.config)
+    caller = routing.service.config.callers["caller-a"]
+    routing.service.config.callers["caller-a"] = caller.model_copy(update={
+        "agent_models": ["agent-sandbox", "agent-host"],
+        "places": ["isolated", "host"],
+    })
     response = routing.client.get("/v1/models")
     assert response.status_code == 200
-    modes = {item["id"]: item["agent_execution"] for item in response.json()["data"]}
-    assert modes["agent-sandbox"] == "sandbox"
-    assert modes["agent-host"] == "host"
-    assert modes["inactive-native"] is None
+    assert "agent_execution" not in response.json()["data"][0]
     agents = {item["id"]: item["agent"] for item in response.json()["data"]}
     assert agents["agent-sandbox"] == {
         "place": "isolated", "surface": "write", "provider": "claude",
@@ -193,27 +213,30 @@ def test_models_expose_agent_execution_modes(routing):
 
 def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch):
     cfg = get_config().model_copy(deep=True)
-    cfg.models["agent-sandbox"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
-    cfg.models["agent-host"] = ModelPreset(provider="cursor", model="grok-test")
+    _declare_agent_aliases(cfg)
     save_config(cfg)
     settings = routing.service.config
-    settings.agent_cli_binary = Path("/bin/sh")
-    settings.callers["caller-a"].agent_models = ["agent-sandbox", "agent-host"]
-    settings.callers["caller-b"].agent_models = []
+    _install_agent_drivers(settings)
+    settings.callers["caller-a"] = settings.callers["caller-a"].model_copy(update={
+        "agent_models": ["agent-sandbox", "agent-host"],
+    })
+    settings.callers["caller-b"] = settings.callers["caller-b"].model_copy(update={"agent_models": []})
     response = routing.client.get("/v1/models")
-    modes = {item["id"]: item["agent_execution"] for item in response.json()["data"]}
-    assert modes["agent-sandbox"] == "sandbox"
-    assert modes["agent-host"] is None  # Caller A に native isolation はない。
+    agents = {item["id"]: item["agent"] for item in response.json()["data"]}
+    assert agents["agent-sandbox"]["place"] == "isolated"
+    assert agents["agent-host"] is None  # Caller A の places は isolated だけ。
     other = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-b"})
-    assert all(item["agent_execution"] is None for item in other.json()["data"])
+    assert all(item["agent"] is None for item in other.json()["data"])
     admin = routing.client.get("/admin/models?caller=caller-a")
-    assert {item["id"]: item["agent_execution"] for item in admin.json()["data"]}["agent-sandbox"] == "sandbox"
-    assert all(item["agent_execution"] is None for item in routing.client.get("/admin/models?caller=caller-b").json()["data"])
+    assert admin.json()["data"]
+    listed = {item["id"]: item["agent"] for item in admin.json()["data"]}
+    assert listed["agent-sandbox"]["place"] == "isolated"
+    assert all(item["agent"] is None for item in routing.client.get("/admin/models?caller=caller-b").json()["data"])
     monkeypatch.setattr(routing.client.app.state, "execution_service", None)
     disabled = routing.client.get("/v1/models")
     assert disabled.status_code == 200
-    assert all(item["agent_execution"] is None for item in disabled.json()["data"])
-    assert all(item["agent_execution"] is None for item in routing.client.get("/admin/models").json()["data"])
+    assert all(item["agent"] is None for item in disabled.json()["data"])
+    assert all(item["agent"] is None for item in routing.client.get("/admin/models").json()["data"])
 
 
 def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, monkeypatch):
@@ -226,6 +249,10 @@ def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, mon
     }}))
     monkeypatch.setenv("HARNESS_COMPATIBILITY_CONFIG", str(migration))
     cfg = reload_config()
+    caller = h.service.config.callers["caller-a"]
+    h.service.config.callers["caller-a"] = caller.model_copy(update={
+        "agent_models": [*caller.agent_models, "migrated"],
+    })
     assert cfg.compatibility_config.profile("caller-b", "migrated").instructions == "Other Caller policy"
     assert {item["id"] for item in h.client.get("/v1/models").json()["data"]} == {
         "legacy-chat", "inactive-native", "native-chat", "migrated",
@@ -284,6 +311,10 @@ def test_admin_rejects_invalid_native_settings_without_saving(routing, invalid, 
 def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
     h = routing
     assert h.client.get("/v1/models").status_code == 200
+    caller = h.service.config.callers["caller-a"]
+    h.service.config.callers["caller-a"] = caller.model_copy(update={
+        "agent_models": [*caller.agent_models, "legacy-chat", "created-native"],
+    })
     old_adapter = app.state.compatibility_adapter
     native = {**h.native, "instructions": "Updated instruction"}
     response = h.client.put("/admin/models/legacy-chat", json={"execution": "native", "native": native})

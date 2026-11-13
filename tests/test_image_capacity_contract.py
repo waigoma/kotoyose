@@ -15,6 +15,8 @@ from openai_codex import ImageInput
 from openai_codex.generated.v2_all import TurnStartParams
 import pytest
 
+from harness import config as config_module
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.codex_egress import CodexEgress, parse_request
 from harness.codex_images import image_data_uris
 from harness.compatibility_inputs import validate_chat_images
@@ -22,7 +24,9 @@ from harness.execution_admission import ExecutionAdmission
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import AgentExecution, ExecutionInput
 from harness.execution_images import MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES
-from harness.execution_resources import AgentDefinition, ExecutionError, NativeRuntimeProfile
+from harness.execution_resources import (
+    AgentDefinition, DriverInstall, ExecutionError, NativeExecutionConfig,
+)
 from harness.input_artifacts import InputArtifactLimits
 from harness.legacy_runtime import validate_legacy_request
 from harness.models import ChatCompletionRequest
@@ -56,23 +60,37 @@ def case(tmp_path, images):
     resources = _resources()
     resources["definition"] = AgentDefinition(schema_version="1", kind="agent_definition",
         instructions="Review every supplied image.", output_contract="json", max_turns=1, timeout_policy_ref="timeout")
-    resources["grant"] = resources["grant"].model_copy(update={"runtime_profiles": ["profile"],
-        "resource_refs": ["budget", "timeout", "definition", *(item.artifact_ref for item in images)]})
-    profile = NativeRuntimeProfile(provider="codex", model="fixture-model", cli_binary=Path("/usr/bin/sh"),
-        credential_mode="environment", credential_env="UNUSED_FIXTURE_KEY", credential_name="OPENAI_API_KEY")
+    resources["grant"] = resources["grant"].model_copy(update={
+        "agent_models": ["profile"],
+        "resource_refs": ["budget", "timeout", "definition", *(item.artifact_ref for item in images)],
+    })
+    config_module._config = HarnessConfig(
+        routes={"profile": AgentRoute(
+            driver="codex.app-server", model="gpt-6-luna", credential="env:UNUSED_FIXTURE_KEY",
+        )},
+        models={"profile": ModelPreset(
+            provider="codex", model="gpt-6-luna", route="profile",
+            agent=AliasAgent(place="isolated", surface="exec"),
+        )},
+    )
+    policy = _policy(tmp_path, agent_models=["profile"])
+    settings = NativeExecutionConfig(
+        schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller-a": policy},
+        drivers={"codex.app-server": DriverInstall(cli_binary=Path("/usr/bin/sh"))},
+    )
     store = ImageStore(resources, {"id": "workspace-id", "path": str(workspace), "generation": 0,
         "device": workspace.stat().st_dev, "inode": workspace.stat().st_ino})
     store.artifacts = {item.artifact_ref: {"content": item.content, "media_type": item.media_type,
                                          "digest": item.digest} for item in images}
-    admission = ExecutionAdmission(store, _manifest(), "sha256:" + "a" * 64, {"profile": profile})
+    admission = ExecutionAdmission(store, _manifest(), settings.image_id, settings=settings)
     request = AgentExecution(schema_version="1", kind="agent", idempotency_key="key-1", caller_run_ref="run-1",
         workspace_ref="workspace-1", execution_grant_ref="grant", budgets_ref="budget",
-        agent_definition_ref="definition", runtime_profile="profile", inputs=[
+        agent_definition_ref="definition", model="profile", inputs=[
             ExecutionInput(kind="image", provenance="project", content_ref=item.artifact_ref) for item in images])
     # Rendering has no runtime/config dependency and must not initialize or launch one.
     executor = object.__new__(AgentExecutor)
     executor.store = store
-    return admission, _policy(tmp_path, runtime_profiles=["profile"]), request, executor
+    return admission, policy, request, executor
 
 
 def snapshot(images):

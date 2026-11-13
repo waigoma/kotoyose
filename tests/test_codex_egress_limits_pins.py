@@ -11,7 +11,9 @@ import pytest
 
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import ResumeRequest
-from harness.execution_resources import CodexEgressLimits, ExecutionError, content_digest, pinned_codex_egress_limits
+from harness.execution_resources import (
+    CodexEgressLimits, DriverCell, ExecutionError, content_digest, pinned_codex_egress_limits,
+)
 from harness.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
 from harness.native_claude import NativeAgentResult
 from harness import native_codex
@@ -27,10 +29,15 @@ FINITE = {**LIMITS, "total_bytes": 1048576, "total_connections": 5}
 
 
 def select(admitted, limits):
-    values = admitted.runtime.model_dump()
-    if limits is not None:
-        values["codex_egress_limits"] = limits
-    admitted.settings.runtime_profiles["reviewed"] = type(admitted.runtime).model_validate(values)
+    install = admitted.settings.drivers["codex.app-server"]
+    parsed = None if limits is None else CodexEgressLimits.model_validate(limits)
+    cell = install.cells["coding"]
+    payload = {"rootfs": cell.rootfs, "rootfs_digest": cell.rootfs_digest}
+    if parsed is not None:
+        payload["codex_egress_limits"] = parsed
+    admitted.settings.drivers["codex.app-server"] = install.model_copy(update={
+        "cells": {**install.cells, "coding": DriverCell(**payload)},
+    })
 
 
 @pytest.mark.parametrize("limits", [None, LIMITS, FINITE])

@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import HarnessConfig, get_config
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -70,13 +70,13 @@ async def native_chat(tmp_path, monkeypatch):
         workspace.mkdir(parents=True)
         callers["caller-" + suffix] = {
             "token_env": "AHS_COMPAT_CALLER_" + suffix.upper(), "workspace_roots": [str(caller_root)],
-            "runtime_profiles": ["profile-chat"],
+            "agent_models": ["chat-" + suffix], "places": ["isolated"],
             "provenance": ["trusted", "external_untrusted", "agent_generated", "mixed", "project"],
             "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024,
             "max_pids": 32, "max_cpus": 1, "max_concurrent": 2,
         }
         defaults["caller-" + suffix] = {"chat-" + suffix: {
-            "runtime_profile": "profile-chat", "workspace_path": str(workspace),
+            "workspace_path": str(workspace),
             "caller_workspace_ref": "chat-workspace-" + suffix,
             "policy_ref": "policy:chat:1", "policy_version": 1,
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
@@ -89,20 +89,27 @@ async def native_chat(tmp_path, monkeypatch):
         }}
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID, "callers": callers,
-        "runtime_profiles": {"profile-chat": {
-            "provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/usr/bin/sh",
-            "credential_mode": "environment", "credential_env": "AHS_COMPAT_PROVIDER",
-        }},
+        "drivers": {"claude.agent-sdk": {"cli_binary": "/usr/bin/sh"}},
     })
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
     runtime = ObservedRuntime()
     service.agent_executor.runtime = runtime
     await service.start()
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
-    alias_config = HarnessConfig(models={
-        alias: {"execution": "native", "native": {**profile, "callers": [principal]}}
-        for principal, profiles in defaults.items() for alias, profile in profiles.items()
-    })
+    alias_config = HarnessConfig(
+        routes={"profile-chat": AgentRoute(
+            driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:AHS_COMPAT_PROVIDER",
+        )},
+        models={
+            alias: ModelPreset(
+                execution="native", provider="claude", model="claude-sonnet-4-5", route="profile-chat",
+                agent=AliasAgent(place="isolated", surface="none"),
+                anthropic_auth_token_env="AHS_COMPAT_PROVIDER",
+                native={**profile, "callers": [principal]},
+            )
+            for principal, profiles in defaults.items() for alias, profile in profiles.items()
+        },
+    )
     monkeypatch.setattr("harness.config._config", alias_config)
     compatibility_config = alias_config.compatibility_config
     adapter = CompatibilityExecution(service, compatibility_config)
@@ -154,7 +161,8 @@ async def test_chat_uses_native_attempt_grant_artifact_and_real_docker_tool(nati
     attempt_id = result["ahs"]["attempt_id"]
     attempt = await h.service.store.attempt("caller-a", attempt_id)
     assert attempt["snapshot"]["grant"]["network"] == "none"
-    assert attempt["snapshot"]["runtime_profile"] == "profile-chat"
+    assert attempt["snapshot"]["alias"] == "chat-a"
+    assert attempt["snapshot"]["model"] == "claude-sonnet-4-5"
     assert [item["provenance"] for item in attempt["snapshot"]["inputs"]] == [
         "external_untrusted", "agent_generated", "external_untrusted",
     ]
@@ -224,10 +232,6 @@ async def test_chat_defaults_dispatch_agent_model_without_profile(native_chat):
     h = native_chat
     h.adapter.config.callers["caller-a"]["chat-a"].runtime_profile = None
     h.service.config.callers["caller-a"].agent_models = ["chat-a"]
-    h.service.config.agent_cli_binary = Path("/bin/sh")
-    h.service.config.agent_credential_mode = "environment"
-    h.service.config.agent_credential_env = "AHS_COMPAT_PROVIDER"
-    h.service.config.agent_credential_name = "ANTHROPIC_API_KEY"
     get_config().models["chat-a"].model = "claude-sonnet-4-5"
     response = await h.client.post("/v1/chat/completions", json=request_body())
     assert response.status_code == 200, response.text
@@ -241,8 +245,10 @@ async def test_chat_defaults_dispatch_agent_model_without_profile(native_chat):
 async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(native_chat):
     h = native_chat
     assert (await h.client.get("/v1/models")).json()["data"] == [
-        {"id": alias, "object": "model", "owned_by": "local", "agent_execution": None, "agent": None}
-        for alias in ("chat-a",)
+        {"id": "chat-a", "object": "model", "owned_by": "local", "agent": {
+            "place": "isolated", "surface": "none", "provider": "claude",
+            "driver": "claude.agent-sdk", "enforced": True,
+        }}
     ]
     other = {"Authorization": "Bearer compat-caller-b", "X-AHS-Request-Key": "same"}
     denied = await h.client.post("/v1/chat/completions", json=request_body(), headers=other)

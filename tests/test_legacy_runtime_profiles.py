@@ -26,13 +26,12 @@ from harness import db, agent_interactions, activity
 from harness.interactions import list_interactions
 from harness import legacy_agent
 from harness.capabilities import capability_manifest
-from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, RuntimeModelDefinition
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, CommandExecution, ExecutionInput, ExecutionRequirements, ResumeRequest
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
-    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, agent_model_allowed, canonical_json,
-    content_digest, resolve_runtime_profile,
+    AgentDefinition, CallerPolicy, DriverCredential, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
+    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest, resolve_agent_model,
 )
 from harness.execution_resume import build_resume_manifest
 from harness.execution_service import ExecutionService, NATIVE_CLAUDE_SDK_VERSION
@@ -60,18 +59,20 @@ def legacy_config(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(ROOT) + os.pathsep + str(ROOT / "src"))
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("LEGACY_TEST_TOKEN", "test-only")
-    cfg = HarnessConfig(models={"grok": ModelPreset(provider="cursor", model="grok-test")})
+    cfg = HarnessConfig(
+        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor-api-key")},
+        models={"grok": ModelPreset(
+            provider="cursor", model="grok-test", route="grok",
+            agent=AliasAgent(place="host", surface="write"), execution_environment="host",
+        )},
+    )
     monkeypatch.setattr(config_module, "_config", cfg)
-    cli_binary = tmp_path / "claude-test-cli"
-    cli_binary.write_text("#!/bin/sh\nexit 0\n")
-    cli_binary.chmod(0o755)
     return NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-        "agent_cli_binary": str(cli_binary),
-        "runtime_profiles": {"coding": {"backend": "legacy", "legacy_model": "grok"}},
+        "drivers": {"cursor.sdk": {}},
         "callers": {"caller": {
             "token_env": "LEGACY_TEST_TOKEN", "workspace_roots": [str(tmp_path)],
-            "isolation_modes": ["sandbox", "native"], "runtime_profiles": ["coding"],
+            "places": ["isolated", "host"], "agent_models": ["grok"],
             "provenance": ["trusted", "project"], "max_seconds": 30,
             "max_memory_bytes": 512 * 1024 * 1024, "max_pids": 64, "max_cpus": 2, "max_concurrent": 1,
         }},
@@ -95,7 +96,7 @@ def _case(config, workspace):
         "input": InputText(schema_version="1", kind="text", text="task data", provenance="project"),
         "grant": ExecutionGrant(schema_version="1", kind="grant", grant_id="test", version=1,
                                 caller_run_ref="run", workspace_ref="workspace-1", isolation="native", network="none",
-                                runtime_profiles=["coding"], resource_refs=["timeout", "budget", "definition", "input", "builtin:sandbox-exec@1"],
+                                agent_models=["grok"], resource_refs=["timeout", "budget", "definition", "input", "builtin:sandbox-exec@1"],
                                 policy_ref="test", not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=1),
                                 max_seconds=30, delegation="none"),
     }
@@ -107,7 +108,7 @@ def _case(config, workspace):
     service = ExecutionService(config, store, _worker())
     request = AgentExecution(schema_version="1", kind="agent", idempotency_key="one", caller_run_ref="run",
                              workspace_ref="workspace-1", execution_grant_ref="grant", budgets_ref="budget",
-                             agent_definition_ref="definition", runtime_profile="coding",
+                             agent_definition_ref="definition", model="grok",
                              requirements=ExecutionRequirements(isolation="native"),
                              inputs=[ExecutionInput(kind="task_request", provenance="project", content_ref="input")],
                              tool_refs=["builtin:sandbox-exec@1"])
@@ -116,18 +117,21 @@ def _case(config, workspace):
 
 def _model_case(config, workspace, alias):
     service, old_request = _case(config, workspace)
-    service.config.agent_cli_binary = Path("/bin/sh")
-    request = old_request.model_copy(update={
-        "runtime_profile": None, "model": alias, "requirements": ExecutionRequirements(),
-    })
+    request = old_request.model_copy(update={"model": alias, "requirements": ExecutionRequirements()})
     return service, request
 
 
 async def test_agent_model_sandbox_alias_pins_runtime_and_resume_change(legacy_config, tmp_path):
-    config_module.get_config().models["claude-agent"] = ModelPreset(
-        provider="claude", model="claude-sonnet-4-5", anthropic_base_url="https://router.example/v1",
-        anthropic_auth_token_env="ROUTER_TEST_TOKEN",
+    cfg = config_module.get_config()
+    cfg.routes["claude-agent"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:ROUTER_TEST_TOKEN",
     )
+    cfg.models["claude-agent"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="claude-agent",
+        agent=AliasAgent(place="isolated", surface="none"),
+        anthropic_base_url="https://router.example/v1", anthropic_auth_token_env="ROUTER_TEST_TOKEN",
+    )
+    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
     service, request = _model_case(legacy_config, tmp_path / "workspace", "claude-agent")
     service.store.resources["grant"].isolation = "sandbox"
     service.store.resources["grant"].agent_models = ["claude-agent"]
@@ -141,6 +145,9 @@ async def test_agent_model_sandbox_alias_pins_runtime_and_resume_change(legacy_c
     assert snapshot["credential_name"] == "ANTHROPIC_AUTH_TOKEN"
     assert snapshot["cli_binary"] == str(Path("/bin/sh").resolve())
     config_module.get_config().models["claude-agent"].model = "claude-changed"
+    config_module.get_config().routes["claude-agent"] = config_module.get_config().routes["claude-agent"].model_copy(
+        update={"model": "claude-changed"},
+    )
     changed = await service.admission.resolve("caller", policy, request)
     changed["generation"] = snapshot["generation"] + 1
     resume = ResumeRequest(schema_version="1", execution=request,
@@ -174,8 +181,8 @@ async def test_agent_model_isolation_and_allowlist_bounds(legacy_config, tmp_pat
     with pytest.raises(ExecutionError, match="requires isolation=native") as mismatch:
         await service.admission.resolve("caller", policy, explicit)
     assert mismatch.value.status == 422
-    with pytest.raises(ExecutionError, match="Isolation mode is outside caller ceiling"):
-        await service.admission.resolve("caller", policy.model_copy(update={"isolation_modes": ["sandbox"]}), request)
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
+        await service.admission.resolve("caller", policy.model_copy(update={"places": ["isolated"]}), request)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve("caller", policy.model_copy(update={"agent_models": ["other"]}), request)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
@@ -189,36 +196,23 @@ async def test_agent_access_requires_caller_and_grant_authority(legacy_config, t
     old_request = request.model_copy(update={"model": None, "runtime_profile": "coding",
                                      "requirements": ExecutionRequirements(isolation="native")})
     policy = legacy_config.callers["caller"]
-    no_access = policy.model_copy(update={"runtime_profiles": []})
+    no_access = policy.model_copy(update={"agent_models": []})
     with pytest.raises(ExecutionError, match="outside caller or grant scope") as denied:
         await service.admission.resolve("caller", no_access, request)
     assert denied.value.status == 403
-    with pytest.raises(ExecutionError, match="outside caller or grant scope") as denied:
-        await service.admission.resolve("caller", no_access, old_request)
-    assert denied.value.status == 403
+    with pytest.raises(ExecutionError, match="runtime_profile was replaced") as replaced:
+        await service.admission.resolve("caller", policy, old_request)
+    assert replaced.value.status == 422
     grant = service.store.resources["grant"]
-    grant.runtime_profiles = []
-    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
-        await service.admission.resolve("caller", policy, request)
     grant.agent_models = []
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve("caller", policy, request)
 
-    data = legacy_config.model_dump(mode="json")
-    data["callers"]["caller"].pop("runtime_profiles")
-    config = NativeExecutionConfig.model_validate(data)
+    config_module.get_config().models["grok"] = config_module.get_config().models["grok"].model_copy(
+        update={"agent": None, "route": None},
+    )
     with pytest.raises(ValueError, match="explicitly configured native worker"):
-        config.validate_credentials()
-
-    config_module.get_config().models["claude-agent"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
-    monkeypatch.setattr("harness.execution_resources.shutil.which", lambda _: None)
-    data.pop("agent_cli_binary", None)
-    NativeExecutionConfig.model_validate(data)  # Claude alias にアクセス権がない Caller は CLI を要求しない。
-    data["callers"]["caller"]["agent_models"] = ["claude-agent"]
-    with pytest.raises(ValidationError, match="agent_cli_binary is required"):
-        NativeExecutionConfig.model_validate(data)
-    monkeypatch.setattr("harness.execution_resources.shutil.which", lambda _: "/bin/sh")
-    assert NativeExecutionConfig.model_validate(data).agent_cli_binary == Path("/bin/sh").resolve()
+        legacy_config.validate_credentials()
 
 
 async def test_agent_wildcard_still_obeys_isolation_and_grant(legacy_config, tmp_path):
@@ -227,119 +221,38 @@ async def test_agent_wildcard_still_obeys_isolation_and_grant(legacy_config, tmp
     grant = service.store.resources["grant"]
     grant.agent_models = ["*"]
     assert (await service.admission.resolve("caller", policy, request))["backend"] == "legacy"
-    with pytest.raises(ExecutionError, match="Isolation mode is outside caller ceiling"):
+    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve(
-            "caller", policy.model_copy(update={"isolation_modes": ["sandbox"]}), request,
+            "caller", policy.model_copy(update={"places": ["isolated"]}), request,
         )
     grant.agent_models = []
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve("caller", policy, request)
 
 
-async def test_old_runtime_profile_wire_shape_matches_main(legacy_config, tmp_path):
-    service, request = _case(legacy_config, tmp_path / "workspace")
-    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
-    stable = copy.deepcopy(snapshot)
-    stable["workspace_path"] = "<workspace>"
-    stable["workspace_device"] = 0
-    stable["workspace_inode"] = 0
-    stable["deadline"] = "<deadline>"
-    stable["budget"]["deadline"] = "<deadline>"
-    stable["grant"]["not_before"] = "<not_before>"
-    stable["grant"]["expires_at"] = "<expires_at>"
-    stable["sdk_version"] = "<sdk_version>"
-    stable["runtime_config_digest"] = "<runtime_config_digest>"
-    golden = ROOT / "tests" / "fixtures"
-    assert canonical_json(request.model_dump(mode="json")).encode() == (
-        golden / "legacy_runtime_profile_request.json"
-    ).read_bytes()
-    assert canonical_json(stable).encode() == (golden / "legacy_runtime_profile_snapshot.json").read_bytes()
-
-
-def test_runtime_profile_fallback_maps_only_declared_aliases(legacy_config, capsys):
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"].update({
-        "claude-alias": {"alias": "claude-agent", "cli_binary": "/bin/sh"},
-        "orphan": {"provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/bin/sh",
-                   "credential_mode": "runtime_managed"},
-    })
-    data["callers"]["caller"]["runtime_profiles"] = ["coding", "claude-alias", "orphan"]
-    config = NativeExecutionConfig.model_validate(data)
-    policy = config.callers["caller"]
-    assert agent_model_allowed("grok", policy, config.runtime_profiles)
-    assert agent_model_allowed("claude-agent", policy, config.runtime_profiles)
-    assert not agent_model_allowed("orphan", policy, config.runtime_profiles)
-    assert "native.runtime_profile.alias_missing" in capsys.readouterr().out
-
-
-def test_profile_union_preserves_claude_and_validates_aliases(legacy_config, monkeypatch):
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["claude"] = {
-        "provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/bin/sh", "credential_mode": "runtime_managed",
-    }
-    config = NativeExecutionConfig.model_validate_json(json.dumps(data))
-    assert config.runtime_profiles["coding"].backend == "legacy"
-    assert config.runtime_profiles["claude"].backend == "native"
-    for alias in ("missing", "claude"):
-        config_module.get_config().models["claude"] = ModelPreset()
-        data["runtime_profiles"]["coding"]["legacy_model"] = alias
-        parsed = NativeExecutionConfig.model_validate(data)
-        with pytest.raises(ValueError):
-            resolve_runtime_profile(parsed.runtime_profiles["coding"])
-    data["runtime_profiles"]["coding"]["legacy_model"] = "grok"
-    cfg = config_module.get_config()
-    cfg.runtime_models["runtime"] = RuntimeModelDefinition(provider="cursor", model="grok-resolved")
-    cfg.models["grok"] = ModelPreset(runtime_ref="runtime")
-    assert NativeExecutionConfig.model_validate(data).runtime_profiles["coding"].legacy_model == "grok"
-    monkeypatch.delitem(RUNTIME_PROVIDER_REGISTRY, "cursor")
-    with pytest.raises(ValueError, match="adapter"):
-        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["coding"])
-
-
-def test_alias_profile_resolves_provider_and_rejects_bad_references(legacy_config):
-    cfg = config_module.get_config()
-    cfg.models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["review"] = {
-        "alias": "review", "cli_binary": "/bin/sh", "credential_mode": "environment",
-        "credential_env": "PROFILE_TEST_TOKEN",
-    }
-    profiles = NativeExecutionConfig.model_validate(data).runtime_profiles
-    assert profiles["review"].backend == "alias"
-    assert resolve_runtime_profile(profiles["review"]).model == "claude-sonnet-4-5"
-    data["runtime_profiles"]["review"].pop("credential_mode")
-    data["runtime_profiles"]["review"].pop("credential_env")
-    assert resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"]).credential_mode == "runtime_managed"
-    data["runtime_profiles"]["coding"] = {"alias": "grok"}
-    assert resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["coding"]).backend == "legacy"
-    data["runtime_profiles"]["review"]["alias"] = "missing"
-    with pytest.raises(ValueError, match="Unknown models alias"):
-        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"])
-    data["runtime_profiles"]["review"]["alias"] = "review"
-    cfg.models["review"].model = "sonnet"
-    with pytest.raises(ValueError, match="explicit model identifier"):
-        resolve_runtime_profile(NativeExecutionConfig.model_validate(data).runtime_profiles["review"])
-
-
 async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config, tmp_path, monkeypatch):
     cfg = config_module.get_config()
-    cfg.models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
     monkeypatch.setenv("PROFILE_TEST_TOKEN", "test-only")
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["other"] = data["runtime_profiles"]["coding"]
-    data["runtime_profiles"]["coding"] = {
-        "alias": "review", "cli_binary": "/bin/sh", "credential_mode": "environment",
-        "credential_env": "PROFILE_TEST_TOKEN",
-    }
-    config = NativeExecutionConfig.model_validate(data)
+    cfg.routes["review"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:PROFILE_TEST_TOKEN",
+    )
+    cfg.models["review"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="review",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
+    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
+    config = legacy_config
+    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["review"]})
     service, request = _case(config, tmp_path / "workspace")
-    request.requirements.isolation = "sandbox"
+    request = request.model_copy(update={"model": "review", "requirements": ExecutionRequirements()})
     service.store.resources["grant"].isolation = "sandbox"
+    service.store.resources["grant"].agent_models = ["review"]
     snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
         "review", "native", "claude", "claude-sonnet-4-5",
     )
     cfg.models["review"].model = "claude-opus-4-1"
+    cfg.routes["review"] = cfg.routes["review"].model_copy(update={"model": "claude-opus-4-1"})
     changed = await service.admission.resolve("caller", config.callers["caller"], request)
     assert changed["model"] == "claude-opus-4-1" and changed["model"] != snapshot["model"]
     changed["generation"] = snapshot["generation"] + 1
@@ -369,24 +282,33 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
         provider="claude", model="cc/claude-sonnet-5", anthropic_base_url="https://router.example/v1",
         anthropic_auth_token_env="PROFILE_ROUTER_TOKEN",
     )
-    cfg.models["review"] = ModelPreset(provider="claude", model="cc/claude-sonnet-5", runtime_ref="router")
+    cfg.routes["review"] = AgentRoute(
+        driver="claude.agent-sdk", model="cc/claude-sonnet-5", credential="env:PROFILE_ROUTER_TOKEN",
+    )
+    cfg.models["review"] = ModelPreset(
+        provider="claude", model="cc/claude-sonnet-5", runtime_ref="router", route="review",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
     monkeypatch.setenv("PROFILE_ROUTER_TOKEN", "router-secret")
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["other"] = data["runtime_profiles"]["coding"]
-    data["runtime_profiles"]["coding"] = {"alias": "review", "cli_binary": "/bin/sh"}
-    config = NativeExecutionConfig.model_validate(data)
-    resolved = resolve_runtime_profile(config.runtime_profiles["coding"])
+    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
+    config = legacy_config
+    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["review"]})
+    resolved = resolve_agent_model("review", config)
     assert (resolved.model, resolved.base_url, resolved.credential_mode, resolved.credential_env,
             resolved.credential_name) == (
                 "cc/claude-sonnet-5", "https://router.example/v1", "environment", "PROFILE_ROUTER_TOKEN",
                 "ANTHROPIC_AUTH_TOKEN",
             )
-    data["runtime_profiles"]["coding"]["credential_mode"] = "runtime_managed"
-    override = NativeExecutionConfig.model_validate(data)
-    assert resolve_runtime_profile(override.runtime_profiles["coding"]).credential_mode == "environment"
+    cfg.routes["review"] = cfg.routes["review"].model_copy(update={"credential": "claude-oauth"})
+    config.drivers["claude.agent-sdk"] = DriverInstall(
+        cli_binary=Path("/bin/sh"),
+        credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
+    )
+    assert resolve_agent_model("review", config).credential_mode == "environment"
     service, request = _case(config, tmp_path / "workspace")
-    request.requirements.isolation = "sandbox"
+    request = request.model_copy(update={"model": "review", "requirements": ExecutionRequirements()})
     service.store.resources["grant"].isolation = "sandbox"
+    service.store.resources["grant"].agent_models = ["review"]
     snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
     assert snapshot["base_url"] == "https://router.example/v1"
     assert snapshot["credential_env"] == "PROFILE_ROUTER_TOKEN"
@@ -428,15 +350,14 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
 
 
 async def test_alias_legacy_admission_pins_alias_and_model(legacy_config, tmp_path):
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["coding"] = {"alias": "grok"}
-    config = NativeExecutionConfig.model_validate(data)
-    service, request = _case(config, tmp_path / "workspace")
-    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    service, request = _case(legacy_config, tmp_path / "workspace")
+    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
         "grok", "legacy", "cursor", "grok-test",
     )
-    config_module.get_config().models["grok"].model = "changed"
+    cfg = config_module.get_config()
+    cfg.models["grok"].model = "changed"
+    cfg.routes["grok"] = cfg.routes["grok"].model_copy(update={"model": "changed"})
     with pytest.raises(ExecutionError, match="changed after admission"):
         await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
 
@@ -448,7 +369,7 @@ async def test_legacy_admission_requires_explicit_host_and_rejects_unsupported(l
     if case == "sandbox":
         request.requirements.isolation = "sandbox"
     elif case == "policy":
-        policy.isolation_modes = ["sandbox"]
+        policy.places = ["isolated"]
     elif case == "client":
         request.tool_refs = ["client-tool"]
     elif case == "mcp":
@@ -464,7 +385,7 @@ async def test_legacy_admission_requires_explicit_host_and_rejects_unsupported(l
     elif case == "grant":
         service.store.resources["grant"].isolation = "sandbox"
     elif case == "scope":
-        policy.runtime_profiles = []
+        policy.agent_models = []
     elif case == "command":
         request = CommandExecution(schema_version="1", kind="command", idempotency_key="one", caller_run_ref="run",
                                    workspace_ref="workspace-1", execution_grant_ref="grant", budgets_ref="budget",
@@ -506,14 +427,21 @@ async def test_legacy_capabilities_and_startup_need_no_claude_jail(legacy_config
     await service.start()
     await service.close()
     del config_module.get_config().models["grok"]
+    service.config.callers["caller"] = service.config.callers["caller"].model_copy(
+        update={"places": ["isolated"], "agent_models": []},
+    )
     await service.start()
     await service.close()
 
 
 async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(legacy_config, tmp_path, monkeypatch):
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["broken"] = {"alias": "deleted-review", "cli_binary": "/bin/sh"}
-    config = NativeExecutionConfig.model_validate(data)
+    cfg = config_module.get_config()
+    cfg.models["broken"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="deleted-review",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
+    config = legacy_config
+    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["grok", "broken"]})
     store = MagicMock()
     store.initialize = AsyncMock()
     store.active = AsyncMock(return_value=[])
@@ -527,27 +455,33 @@ async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(
     service.hub.start_background = MagicMock()
     await service.start()
     await service.close()
-    assert error_log.call_args.kwargs["runtime_profile"] == "broken"
+    assert error_log.call_args.kwargs["alias"] == "broken"
     assert "deleted-review" in error_log.call_args.kwargs["reason"]
     admission_service, request = _case(config, tmp_path / "workspace")
-    request.runtime_profile = "broken"
-    config.callers["caller"].runtime_profiles.append("broken")
-    admission_service.store.resources["grant"].runtime_profiles.append("broken")
+    request = request.model_copy(update={"model": "broken", "requirements": ExecutionRequirements()})
+    admission_service.store.resources["grant"].agent_models = ["grok", "broken"]
     with pytest.raises(ExecutionError, match="deleted-review") as failure:
         await admission_service.admission.resolve("caller", config.callers["caller"], request)
     assert failure.value.code == "unsupported_capability"
-    request.runtime_profile = "coding"
+    request = request.model_copy(update={"model": "grok", "requirements": ExecutionRequirements(isolation="native")})
+    admission_service.store.resources["grant"].isolation = "native"
     assert (await admission_service.admission.resolve("caller", config.callers["caller"], request))["backend"] == "legacy"
-    data["runtime_profiles"]["broken"]["alias"] = 123
     with pytest.raises(ValidationError):
-        NativeExecutionConfig.model_validate(data)
+        AgentRoute.model_validate({"driver": "claude.agent-sdk", "model": 123, "credential": "env:TOKEN"})
 
 
 async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legacy_config, tmp_path, monkeypatch):
-    config_module.get_config().models["review"] = ModelPreset(provider="claude", model="claude-sonnet-4-5")
-    data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"]["broken"] = {"alias": "review", "cli_binary": str(tmp_path / "missing-cli")}
-    config = NativeExecutionConfig.model_validate(data)
+    cfg = config_module.get_config()
+    cfg.routes["broken"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:TOKEN",
+    )
+    cfg.models["broken"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="broken",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
+    config = legacy_config
+    config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=tmp_path / "missing-cli")
+    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["grok", "broken"]})
     store = MagicMock()
     store.initialize = AsyncMock()
     store.active = AsyncMock(return_value=[])
@@ -564,38 +498,40 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     await service.start()
     await service.close()
     bwrap_lookup.assert_not_called()
-    assert error_log.call_args.kwargs["runtime_profile"] == "broken"
+    assert error_log.call_args.kwargs["alias"] == "broken"
     assert "invalid cli_binary" in error_log.call_args.kwargs["reason"]
     admission_service, request = _case(config, tmp_path / "workspace")
-    request.runtime_profile = "broken"
-    config.callers["caller"].runtime_profiles.append("broken")
-    admission_service.store.resources["grant"].runtime_profiles.append("broken")
+    broken = request.model_copy(update={"model": "broken", "requirements": ExecutionRequirements()})
+    admission_service.store.resources["grant"].agent_models = ["grok", "broken"]
     with pytest.raises(ExecutionError, match="invalid cli_binary") as failure:
-        await admission_service.admission.resolve("caller", config.callers["caller"], request)
+        await admission_service.admission.resolve("caller", config.callers["caller"], broken)
     assert failure.value.code == "unsupported_capability"
-    original_policy = config.callers["caller"].model_copy(deep=True)
-    config.callers["caller"].agent_models = ["*"]
-    monkeypatch.setattr("harness.execution_service.version", lambda _: NATIVE_CLAUDE_SDK_VERSION)
-    with pytest.raises(RuntimeError, match="requires bubblewrap"):
-        await service.start()
-    bwrap_lookup.assert_called_once_with("bwrap")
-    bwrap_lookup.reset_mock()
-    config.callers["caller"] = original_policy.model_copy(update={"runtime_profiles": ["broken"]})
-    with pytest.raises(RuntimeError, match="requires bubblewrap"):
-        await service.start()
-    bwrap_lookup.assert_called_once_with("bwrap")
+    grok = request.model_copy(update={"model": "grok"})
+    admission_service.store.resources["grant"].isolation = "native"
+    assert (await admission_service.admission.resolve("caller", config.callers["caller"], grok))["backend"] == "legacy"
 
 
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
 def test_native_capability_preserves_existing_command_and_claude(legacy_config, tmp_path, legacy, command, expected):
+    cfg = config_module.get_config()
+    cfg.routes["claude"] = AgentRoute(
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth",
+    )
+    cfg.models["claude"] = ModelPreset(
+        provider="claude", model="claude-sonnet-4-5", route="claude",
+        agent=AliasAgent(place="isolated", surface="none"),
+    )
+    if not legacy:
+        cfg.models["grok"] = cfg.models["grok"].model_copy(update={"agent": None, "route": None})
+    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(
+        cli_binary=Path("/bin/sh"),
+        credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
+    )
     data = legacy_config.model_dump(mode="json")
-    data["runtime_profiles"] = {
-        "claude": {"provider": "claude", "model": "claude-sonnet-4-5", "cli_binary": "/bin/sh", "credential_mode": "runtime_managed"},
-        **(data["runtime_profiles"] if legacy else {}),
-    }
+    data["callers"]["caller"]["agent_models"] = ["claude", *(["grok"] if legacy else [])]
     data["native_worker"] = "systemd-bwrap-v1" if command else None
-    cfg = NativeExecutionConfig.model_validate(data)
-    service = ExecutionService(cfg, MagicMock(), _worker(), **({"native_worker": _worker()} if command else {}))
+    loaded = NativeExecutionConfig.model_validate(data)
+    service = ExecutionService(loaded, MagicMock(), _worker(), **({"native_worker": _worker()} if command else {}))
     assert service.manifest.capabilities["native"].status == expected
     if legacy:
         assert "host execution" in service.manifest.capabilities["native"].reason
@@ -608,11 +544,12 @@ async def test_legacy_alias_change_fences_admitted_execution(legacy_config, tmp_
     cfg = config_module.get_config()
     if change.startswith("runtime_"):
         cfg.runtime_models["selected"] = RuntimeModelDefinition(provider="cursor", model="grok-test")
-        cfg.models["grok"] = ModelPreset(runtime_ref="selected")
+        cfg.models["grok"] = cfg.models["grok"].model_copy(update={"runtime_ref": "selected"})
     service, request = _case(legacy_config, tmp_path / "workspace")
     snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
     if change == "model":
         cfg.models["grok"].model = "changed"
+        cfg.routes["grok"] = cfg.routes["grok"].model_copy(update={"model": "changed"})
     elif change == "missing":
         del cfg.models["grok"]
     elif change == "options":

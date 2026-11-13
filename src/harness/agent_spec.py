@@ -18,7 +18,6 @@ CODING_MODE = "host_native_coding_v1"
 # 場所は surface から一意。read/write は部屋、none/exec は jail。host は surface を強制しない。
 _RUNTIME = {"none": "jail", "exec": "jail", "read": "room", "write": "room"}
 
-ISOLATED_REQUIRES_MAPPING = "Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping"
 _SANDBOX_VALUES = "codex.sandbox requires read-only, workspace-write, or danger-full-access"
 _EXPLICIT_BYPASS = (
     "Explicit execution_environment does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox"
@@ -27,9 +26,6 @@ _NATIVE_BYPASS = "Native Codex does not support dangerously_bypass_approvals_and
 _HOST_APPROVAL = "Explicit host execution requires codex.approval_mode=deny_all; auto_review can bypass codex.sandbox"
 _OUTPUT_SCHEMA = "output_schema is supported only by legacy Claude/Codex presets"
 _NATIVE_EXECUTION = "execution='native' is supported only for claude aliases"
-_MAPPING_PROFILE = "Sandbox alias must reference a native Codex profile"
-_MAPPING_MODEL = "Sandbox alias provider/model differs from the reviewed profile"
-_ISOLATED_PROFILE = "Isolated Codex requires a reviewed host_native_coding_v1 subscription profile"
 _CLAUDE_TOOLS = "Claude coding requires the admitted container workspace tool"
 _CODEX_TOOLS = "Codex mode requires its explicitly admitted workspace tool"
 _LEGACY_ISOLATED = "Isolated aliases cannot use the legacy host runtime"
@@ -76,6 +72,8 @@ class SurfaceCell:
     sdk_sandbox_default: str | None = None
     sdk_sandbox_fixed: str | None = None
     sandbox_rejection: str | None = None
+    # isolated では SDK sandbox は働かず、容器が境界になる。
+    external_sandbox: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +203,7 @@ _CODEX_SURFACES = (
         requires=frozenset({"rootfs", "egress", "agent_container", "subscription"}),
         credential_modes=frozenset({"chatgpt_subscription"}), execution_mode=CODING_MODE,
         accepted_tools="exactly host-coding", rejection=_CODEX_TOOLS, rootfs_digest="coding",
-        store_sdk_sandbox=True, sdk_sandbox_default="workspace-write",
+        store_sdk_sandbox=True, sdk_sandbox_default="workspace-write", external_sandbox=True,
     ),
 )
 
@@ -227,7 +225,7 @@ DRIVERS: tuple[DriverManifest, ...] = (
         credential_modes=frozenset({"chatgpt_subscription", "environment", "shared_host"}),
         unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
         allows_legacy_output_schema=True, surface_selector="profile",
-        mapping=MappingRule(profile_backend="native", profile_provider="codex", model_must_match=True),
+        mapping=MappingRule(profile_backend="native", profile_provider="codex", model_must_match=False),
         isolated_explicit=IsolatedExplicit(
             requires_mapping=True, execution_mode=CODING_MODE, credential_mode="chatgpt_subscription",
         ),
@@ -423,60 +421,6 @@ def native_execution_error(provider: str) -> str | None:
     return None
 
 
-def isolated_mapping_error(provider: str, environment: str | None, mapped: bool) -> str | None:
-    """explicit isolated は審査済み mapping が要る。"""
-    if environment != "isolated" or mapped:
-        return None
-    try:
-        rule = _behavior(provider).isolated_explicit
-    except KeyError:
-        rule = None
-    if rule is None or rule.requires_mapping:
-        return ISOLATED_REQUIRES_MAPPING
-    return None
-
-
-def mapping_applies(environment: str | None) -> bool:
-    """明示 host は古い mapping を使わない。"""
-    return environment != "host"
-
-
-def mapping_profile_error(preset_provider: str, preset_model: str | None, profile: object) -> str | None:
-    """mapping 先は native Codex で、alias の provider と model と一致する。"""
-    rule = _behavior("codex").mapping
-    if rule is None:
-        return _MAPPING_PROFILE
-    if (getattr(profile, "backend", None) != rule.profile_backend
-            or getattr(profile, "provider", None) != rule.profile_provider):
-        return _MAPPING_PROFILE
-    if rule.model_must_match and (preset_provider != rule.profile_provider or preset_model != profile.model):
-        return _MAPPING_MODEL
-    return None
-
-
-def sandbox_profile_is_native_codex(profile: object) -> bool:
-    """agent_sandbox_profiles が指してよい profile か。"""
-    rule = _behavior("codex").mapping
-    if rule is None:
-        return False
-    return (getattr(profile, "backend", None) == rule.profile_backend
-            and getattr(profile, "provider", None) == rule.profile_provider)
-
-
-def isolated_profile_error(provider: str, environment: str | None, profile: object) -> str | None:
-    """explicit isolated の profile は coding かつ subscription だけ。"""
-    if environment != "isolated":
-        return None
-    try:
-        rule = _behavior(provider).isolated_explicit
-    except KeyError:
-        rule = None
-    if (rule is None or profile.codex_execution_mode != rule.execution_mode
-            or profile.credential_mode != rule.credential_mode):
-        return _ISOLATED_PROFILE
-    return None
-
-
 def native_bypass_error(provider: str, bypass: object) -> str | None:
     """mapping された Codex は bypass flag を受け取らない。"""
     try:
@@ -531,6 +475,31 @@ def alias_sandbox(provider: str, environment: str | None, mode: str, saved: obje
     return resolve_saved_sandbox(mode, saved)
 
 
+def external_execution_environment(cell: SurfaceCell, place: str) -> str | None:
+    """SDK sandbox が無効な cell は、place が isolated のとき外枠を境界にする。"""
+    if cell.external_sandbox and place == "isolated":
+        return "isolated"
+    return None
+
+
+def resolved_sdk_sandbox(cell: SurfaceCell, place: str, saved: object) -> object:
+    """外部 sandbox の cell は保存された別名だけ換え、それ以外は cell の規則で解く。"""
+    if external_execution_environment(cell, place) == "isolated":
+        if saved is not None and not isinstance(saved, str):
+            policy = _behavior("codex").sdk_sandbox
+            raise ValueError(policy.invalid_saved_message if policy is not None else _SANDBOX_VALUES)
+        rewritten = rewrite_inactive_sandbox("codex", saved)
+        if rewritten is None:
+            return None
+        policy = _behavior("codex").sdk_sandbox
+        if policy is None or not isinstance(rewritten, str) or rewritten not in policy.values:
+            raise ValueError(policy.invalid_saved_message if policy is not None else _SANDBOX_VALUES)
+        return rewritten
+    if cell.execution_mode is None:
+        raise ValueError("invalid_codex_execution_mode")
+    return resolve_saved_sandbox(cell.execution_mode, saved)
+
+
 def stores_sdk_sandbox(provider: str, execution_mode: str | None) -> bool:
     """coding cell だけが SDK sandbox を snapshot に残す。"""
     try:
@@ -576,24 +545,16 @@ def admission_isolation(backend: str) -> str:
     return "sandbox" if place_for_backend(backend) == "isolated" else "native"
 
 
-def isolation_ceiling_for(published: str) -> str:
-    """公開 mode が Caller.isolation_modes に要求する値。"""
-    return "sandbox" if published == "sandbox" else "native"
-
-
-def native_caller_requires_worker(*, isolation_modes, native_worker, publishes_host: bool,
-                                  has_legacy_profile: bool) -> bool:
-    """native を持つ Caller は、native worker か host の alias か legacy profile が要る。"""
-    if "native" not in isolation_modes or native_worker is not None:
+def native_caller_requires_worker(*, places, native_worker, publishes_host: bool) -> bool:
+    """host を許す Caller は、native worker か host の alias が要る。"""
+    if not places or "host" not in places or native_worker is not None:
         return False
-    return not publishes_host and not has_legacy_profile
+    return not publishes_host
 
 
-def native_caller_error(*, isolation_modes, native_worker, publishes_host: bool,
-                        has_legacy_profile: bool) -> str | None:
+def native_caller_error(*, places, native_worker, publishes_host: bool) -> str | None:
     if native_caller_requires_worker(
-        isolation_modes=isolation_modes, native_worker=native_worker,
-        publishes_host=publishes_host, has_legacy_profile=has_legacy_profile,
+        places=places, native_worker=native_worker, publishes_host=publishes_host,
     ):
         return _NATIVE_CALLER
     return None

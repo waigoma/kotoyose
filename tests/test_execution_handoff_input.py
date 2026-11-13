@@ -26,7 +26,7 @@ async def _resolve(store, tmp_path, monkeypatch, *, content, mutate=None):
     request = request.model_copy(update={"inputs": [
         ExecutionInput(kind="handoff", provenance="agent_generated", content_ref=ref),
     ]})
-    admission = ExecutionAdmission(store, _manifest(), config.image_id, config.runtime_profiles)
+    admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     return ref, await admission.resolve("caller-a", config.callers["caller-a"], request), request, admission, config
 
 

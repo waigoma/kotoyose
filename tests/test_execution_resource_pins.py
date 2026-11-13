@@ -7,17 +7,20 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from harness import config as config_module
 from harness.capabilities import CapabilitySupport, capability_manifest
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, ExecutionInput
 from harness.execution_resources import (
     AgentDefinition,
     CallerPolicy,
+    DriverInstall,
     ExecutionBudget,
     ExecutionError,
     ExecutionGrant,
     InputText,
-    NativeRuntimeProfile,
+    NativeExecutionConfig,
     RepositoryContextPack,
     SkillResource,
     TimeoutPolicy,
@@ -102,7 +105,7 @@ def _admission(resources, root: Path, *, grant_refs):
     grant = ExecutionGrant(
         schema_version="1", kind="grant", grant_id="grant", version=1,
         caller_run_ref="run-1", workspace_ref="workspace-1", isolation="sandbox", network="none",
-        runtime_profiles=["profile"], resource_refs=grant_refs, policy_ref="policy",
+        agent_models=["profile"], runtime_profiles=["profile"], resource_refs=grant_refs, policy_ref="policy",
         not_before=now - timedelta(minutes=1), expires_at=now + timedelta(minutes=1),
         max_seconds=20, delegation="none",
     )
@@ -110,15 +113,28 @@ def _admission(resources, root: Path, *, grant_refs):
     request = AgentExecution(
         schema_version="1", kind="agent", idempotency_key="key", caller_run_ref="run-1",
         workspace_ref="workspace-1", execution_grant_ref="grant", budgets_ref="budget",
-        agent_definition_ref="definition", runtime_profile="profile",
+        agent_definition_ref="definition", model="profile",
         inputs=[ExecutionInput(kind="repository_context", provenance="project", content_ref="pack")],
         skill_refs=["skill"],
     )
     policy = CallerPolicy(
-        token_env="TOKEN", workspace_roots=[Path("/tmp")], runtime_profiles=["profile"],
-        isolation_modes=["sandbox"], provenance=["project", "agent_generated", "mixed"],
+        token_env="TOKEN", workspace_roots=[Path("/tmp")], agent_models=["profile"],
+        places=["isolated"], provenance=["project", "agent_generated", "mixed"],
         max_seconds=30, max_memory_bytes=128 * 1024 * 1024, max_pids=16, max_cpus=1,
         max_concurrent=2,
+    )
+    config_module._config = HarnessConfig(
+        routes={"profile": AgentRoute(
+            driver="claude.agent-sdk", model="claude-haiku-4-5-20251001", credential="env:TOKEN",
+        )},
+        models={"profile": ModelPreset(
+            provider="claude", model="claude-haiku-4-5-20251001", route="profile",
+            agent=AliasAgent(place="isolated", surface="none"),
+        )},
+    )
+    settings = NativeExecutionConfig(
+        schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller-a": policy},
+        drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh"))},
     )
     manifest = capability_manifest()
     for name in ("native_execution", "sandbox"):
@@ -129,11 +145,7 @@ def _admission(resources, root: Path, *, grant_refs):
             "device": (root / "workspace").stat().st_dev,
             "inode": (root / "workspace").stat().st_ino, "generation": 0,
         }),
-        manifest, "sha256:" + "a" * 64,
-        {"profile": NativeRuntimeProfile(
-            provider="claude", model="claude-haiku-4-5-20251001", cli_binary=Path("/bin/sh"),
-            credential_mode="environment", credential_env="TOKEN",
-        )},
+        manifest, settings.image_id, settings=settings,
     ), policy, request
 
 

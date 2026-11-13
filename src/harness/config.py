@@ -136,7 +136,7 @@ class ModelPreset(BaseModel):
     # existing routing, SDK defaults, and serialized configuration digests.
     execution_environment: Literal["isolated", "host"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
-    # どちらも無い alias は下の古い field から今まで通り導く。route だけなら chat で、agent は動かさない。
+    # route だけなら chat。agent には route が要る。agent が無い alias は agent として動かさない。
     route: str | None = Field(default=None, exclude_if=lambda value: value is None)
     agent: AliasAgent | None = Field(default=None, exclude_if=lambda value: value is None)
     # legacy でも検証・保存し、Native への切替時に設定値を復元できるようにする。

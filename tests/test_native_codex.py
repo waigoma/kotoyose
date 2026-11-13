@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.config import HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
 from harness.execution_jobs import WorkerResult
 from harness.execution_resources import NativeRuntimeProfile, NativeExecutionConfig, resolve_agent_model, agent_execution_mode
 from harness.native_codex import NativeCodexWorker
@@ -537,27 +537,32 @@ def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
     execve.assert_not_called()
 
 
-def test_only_explicit_sandbox_mapping_changes_codex_alias_execution(tmp_path):
-    profile = NativeRuntimeProfile(provider="codex", model="gpt-6-luna", cli_binary=Path("/usr/bin/sh"),
-                                   credential_mode="environment", credential_env="FIXTURE_CODEX_TOKEN",
-                                   credential_name="OPENAI_API_KEY")
-    config = HarnessConfig(models={"normal": ModelPreset(provider="codex", model="gpt-6-luna"),
-                                   "automatic": ModelPreset(provider="codex", model="gpt-6-luna",
-                                                            codex={"sandbox": "read-only"})})
+def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
+    config = HarnessConfig(
+        routes={"reviewed": AgentRoute(
+            driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_CODEX_TOKEN",
+        )},
+        models={
+            "normal": ModelPreset(provider="codex", model="gpt-6-luna"),
+            "automatic": ModelPreset(
+                provider="codex", model="gpt-6-luna", route="reviewed",
+                agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": "read-only"},
+            ),
+        },
+    )
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
         callers={"fixture": {"token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
                             "agent_models": ["automatic"], "env_keys": [], "provenance": ["project"],
                             "max_seconds": 10, "max_memory_bytes": 64*1024*1024, "max_pids": 10,
                             "max_cpus": 1, "max_concurrent": 1}},
-        runtime_profiles={"reviewed": profile}, agent_sandbox_profiles={"automatic": "reviewed"}, agent_cli_binary=None)
+        drivers={"codex.app-server": {"cli_binary": "/usr/bin/sh"}})
     resolved = resolve_agent_model("automatic", settings, config=config)
-    assert resolved.model_dump(exclude={"codex_preferences"}) == profile.model_dump()
+    assert resolved.provider == "codex" and resolved.model == "gpt-6-luna"
+    assert resolved.codex_sandbox is None
     assert resolved.codex_preferences.requested_effort is None
     assert resolved.codex_preferences.effort == "low"
     assert agent_execution_mode("automatic", settings, config=config) == "sandbox"
-    assert agent_execution_mode("normal", settings, config=config) == "host"
-    config.models["automatic"].model = "other"
-    assert agent_execution_mode("automatic", settings, config=config) is None
+    assert agent_execution_mode("normal", settings, config=config) is None
 
 
 @pytest.mark.parametrize("values", [{"credential_mode": "runtime_managed", "credential_env": None},

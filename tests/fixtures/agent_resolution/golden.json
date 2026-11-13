@@ -4,399 +4,679 @@
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "airi-test": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "harness-oneshot": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "ow-secretary-chat": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "ow-secretary-chat-gpt": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-briefing": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-chat": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-classify": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-classify-subscription": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-cron": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "secretary-triage": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-codex-subscription": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "sandbox",
+    "auth_file": "/opt/fixture/.codex/auth.json",
     "backend": "native",
+    "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+    "codex_egress_limits": null,
     "codex_execution_mode": "sandbox_exec_v1",
+    "codex_sandbox": null,
+    "credential_mode": "chatgpt_subscription",
     "error": null,
-    "place": "jail"
+    "execution_environment": null,
+    "place": "jail",
+    "rootfs": null,
+    "rootfs_coding": false,
+    "rootfs_digest": null
   },
   "taskhub-coding": {
     "accepted_tools": "exactly host-coding",
-    "agent_execution": "sandbox",
+    "auth_file": "/opt/fixture/.codex/auth.json",
     "backend": "native",
+    "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+    "codex_egress_limits": null,
     "codex_execution_mode": "host_native_coding_v1",
+    "codex_sandbox": "danger-full-access",
+    "credential_mode": "chatgpt_subscription",
     "error": null,
-    "place": "room"
+    "execution_environment": "isolated",
+    "place": "room",
+    "rootfs": null,
+    "rootfs_coding": true,
+    "rootfs_digest": null
   },
   "taskhub-coding-grok": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-coding-sol": {
     "accepted_tools": "exactly host-coding",
-    "agent_execution": "sandbox",
+    "auth_file": "/opt/fixture/.codex/auth.json",
     "backend": "native",
+    "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+    "codex_egress_limits": null,
     "codex_execution_mode": "host_native_coding_v1",
+    "codex_sandbox": "danger-full-access",
+    "credential_mode": "chatgpt_subscription",
     "error": null,
-    "place": "room"
+    "execution_environment": "isolated",
+    "place": "room",
+    "rootfs": null,
+    "rootfs_coding": true,
+    "rootfs_digest": null
   },
   "taskhub-coding-sonnet": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-decomposer": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-maid-subscription": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-pm": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-review": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-review-judge": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-review-terra": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "sandbox",
+    "auth_file": "/opt/fixture/.codex/auth.json",
     "backend": "native",
+    "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
+    "codex_egress_limits": null,
     "codex_execution_mode": "sandbox_exec_v1",
+    "codex_sandbox": null,
+    "credential_mode": "chatgpt_subscription",
     "error": null,
-    "place": "jail"
+    "execution_environment": null,
+    "place": "jail",
+    "rootfs": null,
+    "rootfs_coding": false,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-bugs-max": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-bugs-std": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-quality-max": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-quality-std": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-tests-max": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-reviewer-tests-std": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-sidecar-consult": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-sidecar-prepare": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-sidecar-research": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-sidecar-review": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-sidecar-risk": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-structurer": {
     "accepted_tools": "sandbox-exec subset",
-    "agent_execution": "host",
+    "auth_file": null,
     "backend": "legacy",
+    "cli_binary": null,
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": null,
     "error": null,
-    "place": "host"
+    "execution_environment": null,
+    "place": "host",
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   },
   "taskhub-task-agent": {
     "accepted_tools": [
       "none",
       "exactly host-coding"
     ],
-    "agent_execution": "sandbox",
+    "auth_file": null,
     "backend": "native",
+    "cli_binary": "/var/lib/ahs-a0-offline/claude",
+    "codex_egress_limits": null,
     "codex_execution_mode": null,
+    "codex_sandbox": null,
+    "credential_mode": "runtime_managed",
     "error": null,
+    "execution_environment": null,
     "place": [
       "jail",
       "room"
-    ]
+    ],
+    "rootfs": null,
+    "rootfs_coding": null,
+    "rootfs_digest": null
   }
 }
