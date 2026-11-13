@@ -1,7 +1,6 @@
 """今日の driver を plugin manifest と同じ宣言データで持つ。
 
 判断は行の参照で行う。provider 名の分岐をここに増やさない。
-設定の形、alias、profile、snapshot、Hub 向け API はこの段では変えない。
 read と Claude の exec は表に置くが admitted ではない (A3 と未確認の exec)。
 R17 は Hub 側のまま。Hub が読む値は published_agent_execution が今まで通り出す。
 """
@@ -48,6 +47,11 @@ _NATIVE_CALLER = "Native caller isolation requires an explicitly configured nati
 
 SurfaceName = Literal["none", "read", "exec", "write"]
 PlaceName = Literal["host", "isolated"]
+DriverName = Literal[
+    "claude.agent-sdk", "codex.app-server", "cursor.sdk", "gemini.cli", "antigravity.agy", "antigravity.sdk",
+]
+# alias の surface は上限。要求の道具はこの順で下に収まる。
+SURFACE_RANK = {"none": 0, "read": 1, "exec": 2, "write": 3}
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,6 +290,26 @@ def _check_table() -> None:
 
 
 _check_table()
+
+
+def driver_manifest(driver: str) -> DriverManifest:
+    """driver 名の行。未知の名前は KeyError。"""
+    for row in DRIVERS:
+        if row.driver == driver:
+            return row
+    raise KeyError(driver)
+
+
+def driver_name_for_provider(provider: str, *, interface: str | None = None) -> str:
+    """古い provider から既定の driver 名を返す。antigravity の sdk だけ interface で選ぶ。"""
+    if provider == "antigravity" and interface == "sdk":
+        return "antigravity.sdk"
+    return _behavior(provider).driver
+
+
+def surface_exceeds(surface: str, ceiling: str) -> bool:
+    """surface が alias または Caller の上限を超えるか。"""
+    return SURFACE_RANK[surface] > SURFACE_RANK[ceiling]
 
 
 def _behavior(provider: str) -> DriverManifest:
@@ -640,9 +664,13 @@ def accepted_runs(resolved, *, agent_container: bool) -> list[dict[str, str]]:
             raise AssertionError(f"unclassified resolved backend: {resolved.backend}")
         return [_run(cell)]
     if manifest.surface_selector == "request":
+        # 宣言の無い解決は今まで通り両方を出す。宣言した surface は上限で、それより上は出さない。
+        ceiling = getattr(resolved, "_agent_surface", None)
         runs = []
         for cell in manifest.surfaces:
             if not cell.admitted:
+                continue
+            if ceiling is not None and surface_exceeds(cell.surface, ceiling):
                 continue
             if "agent_container" in cell.admission_requires and not agent_container:
                 continue

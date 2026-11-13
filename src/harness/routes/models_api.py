@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Request
 from ..execution_http import authorize_execution
 from ..compatibility_http import compatibility_adapter
 from ..config import get_config
+from ..agent_route import published_agent
 from ..execution_resources import agent_model_allowed, agent_profile_allowed, permitted_agent_execution
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
@@ -38,6 +39,9 @@ async def list_models(request: Request):
         "data": [
             {"id": m, "object": "model", "owned_by": "local",
              "agent_execution": permitted_agent_execution(m, policy, service.config, config=config)
+             if service is not None and m in config.models else None,
+             # Hub は agent があればこちらを使い、無ければ agent_execution を使う。
+             "agent": published_agent(m, policy, service.config, config=config)
              if service is not None and m in config.models else None}
             for m in model_ids
         ],

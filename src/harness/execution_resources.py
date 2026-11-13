@@ -13,14 +13,15 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, TypeAdapter, field_validator, model_serializer, model_validator
+from pydantic import AliasChoices, Field, PrivateAttr, TypeAdapter, field_validator, model_serializer, model_validator
 import structlog
 
 from .agent_spec import (
-    coding_profile_allowed, egress_limits_allowed, isolated_mapping_error, isolated_profile_error,
+    coding_profile_allowed, driver_manifest, egress_limits_allowed, isolated_mapping_error, isolated_profile_error,
     mapping_applies, mapping_profile_error, native_bypass_error, alias_sandbox, stores_sdk_sandbox,
     ISOLATED_REQUIRES_MAPPING, unmapped_backend, published_agent_execution, isolation_ceiling_for,
     native_caller_requires_worker, sandbox_profile_is_native_codex, execution_environment_error,
+    surface_exceeds,
 )
 from .execution_contract import ContractModel, Ref, WorkerRequirements
 from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
@@ -368,6 +369,10 @@ class CallerPolicy(ContractModel):
     agent_models: list[str] = Field(default_factory=list)
     mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
     isolation_modes: list[Literal["sandbox", "native"]] = Field(default_factory=lambda: ["sandbox"])
+    # 無いときは isolation_modes から今まで通り導く。あるときはこちらが place の上限。
+    places: list[Literal["host", "isolated"]] | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_surface: Literal["none", "read", "exec", "write"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     env_keys: list[str] = Field(default_factory=list)
     provenance: list[Provenance] = Field(
         default_factory=lambda: ["project", "agent_generated", "external_untrusted", "mixed"],
@@ -384,6 +389,10 @@ class CallerPolicy(ContractModel):
         data = handler(self)
         if "agent_models" not in self.model_fields_set:
             data.pop("agent_models", None)
+        if "places" not in self.model_fields_set:
+            data.pop("places", None)
+        if "max_surface" not in self.model_fields_set:
+            data.pop("max_surface", None)
         return data
 
 
@@ -415,9 +424,35 @@ def pinned_codex_egress_limits(snapshot: dict) -> CodexEgressLimits | None:
     return CodexEgressLimits.model_validate(snapshot["codex_egress_limits"])
 
 
+class DriverCredential(ContractModel):
+    """driver に置いた認証の参照。値そのものは env かファイルに残す。"""
+
+    mode: Literal["runtime_managed", "environment", "chatgpt_subscription"]
+    auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def subscription_file_only(self) -> "DriverCredential":
+        if self.mode == "chatgpt_subscription":
+            if self.auth_file is None or not self.auth_file.is_absolute():
+                raise ValueError("chatgpt_subscription requires an absolute auth_file")
+        elif self.auth_file is not None:
+            raise ValueError("auth_file is only valid for chatgpt_subscription")
+        return self
+
+
+class DriverInstall(ContractModel):
+    """この機械に入っている driver。cli が空なら既存の PATH 既定を使う。"""
+
+    cli_binary: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    rootfs: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None)
+    credentials: dict[str, DriverCredential] = Field(default_factory=dict)
+
+
 class NativeRuntimeProfile(ContractModel):
     """隔離 adapter が解釈する固定 profile。Caller domain は内容を解釈しない。"""
 
+    _agent_surface: str | None = PrivateAttr(default=None)
     backend: Literal["native"] = "native"
     provider: Literal["claude", "codex"]
     codex_rootfs: Path | None = None
@@ -526,6 +561,7 @@ def codex_profile_authentication(profile: NativeRuntimeProfile) -> dict:
 class LegacyRuntimeProfile(ContractModel):
     """管理者の models alias を host で実行する明示的な opt-in。"""
 
+    _agent_surface: str | None = PrivateAttr(default=None)
     backend: Literal["legacy"]
     legacy_model: str = Field(min_length=1)
 
@@ -608,6 +644,12 @@ def resolve_agent_model(alias: str, settings: "NativeExecutionConfig | None" = N
     if alias not in selected_config.models:
         raise ValueError(f"Unknown models alias: {alias}")
     preset = selected_config.preset_for(alias, resolve_execution_environment=resolve_preferences)
+    if preset.route is not None or preset.agent is not None:
+        from .agent_route import resolve_declared_agent
+        return resolve_declared_agent(
+            alias, preset, settings, selected_config,
+            resolve_preferences=resolve_preferences, resolve_prompts=resolve_prompts,
+        )
     environment = preset.execution_environment
     message = execution_environment_error(preset.provider, environment)
     if message:
@@ -700,9 +742,34 @@ def permitted_agent_execution(alias: str, policy: CallerPolicy | None,
     if policy is None or settings is None or not agent_model_allowed(alias, policy, settings.runtime_profiles):
         return None
     mode = agent_execution_mode(alias, settings, config=config)
-    if mode is None or isolation_ceiling_for(mode) not in policy.isolation_modes:
+    if mode is None:
+        return None
+    if "places" in policy.model_fields_set and policy.places is not None:
+        place = "isolated" if mode == "sandbox" else "host"
+        if place not in policy.places:
+            return None
+    elif isolation_ceiling_for(mode) not in policy.isolation_modes:
+        return None
+    if policy.max_surface is not None and surface_exceeds(
+            _alias_surface_ceiling(alias, settings, config=config), policy.max_surface):
         return None
     return mode
+
+
+def _alias_surface_ceiling(alias: str, settings, *, config) -> str:
+    """Caller の max_surface と比べる上限。宣言が無ければ今の解決から導く。"""
+    preset = config.preset_for(alias, resolve_execution_environment=False)
+    if preset.agent is not None:
+        return preset.agent.surface
+    try:
+        resolved = resolve_agent_model(alias, settings, config=config, resolve_prompts=False)
+    except (OSError, ValueError):
+        return "write"
+    if getattr(resolved, "provider", None) != "codex":
+        return "write"
+    if getattr(resolved, "codex_execution_mode", None) == "sandbox_exec_v1":
+        return "exec"
+    return "write"
 
 
 class SharedWorkspaceBinding(ContractModel):
@@ -896,6 +963,8 @@ class NativeExecutionConfig(ContractModel):
     runtime_profiles: dict[str, RuntimeProfile] = Field(default_factory=dict)
     # 管理者設定の明示写像だけが Codex alias を sandbox にする。空なら従来経路。
     agent_sandbox_profiles: dict[str, str] = Field(default_factory=dict)
+    # 無いときは runtime_profiles と agent_cli_binary から今まで通り導く。
+    drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
     agent_cli_binary: Path | None = None
     agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
     agent_credential_mode: Literal["runtime_managed", "environment"] = "runtime_managed"
@@ -930,6 +999,12 @@ class NativeExecutionConfig(ContractModel):
     @model_validator(mode="after")
     def worker_registry_is_consistent(self) -> NativeExecutionConfig:
         """設定 key と Worker identity を一致させ、未実装 backend を登録しない。"""
+        if self.drivers is not None:
+            for name in self.drivers:
+                try:
+                    driver_manifest(name)
+                except KeyError as exc:
+                    raise ValueError(f"unknown driver: {name}") from exc
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")

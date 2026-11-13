@@ -160,7 +160,7 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
     response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": name, "object": "model", "owned_by": "local", "agent_execution": None}
+        {"id": name, "object": "model", "owned_by": "local", "agent_execution": None, "agent": None}
         for name in ("legacy-chat", "inactive-native", native_alias)
     ]
 
@@ -179,6 +179,16 @@ def test_models_expose_agent_execution_modes(routing):
     assert modes["agent-sandbox"] == "sandbox"
     assert modes["agent-host"] == "host"
     assert modes["inactive-native"] is None
+    agents = {item["id"]: item["agent"] for item in response.json()["data"]}
+    assert agents["agent-sandbox"] == {
+        "place": "isolated", "surface": "write", "provider": "claude",
+        "driver": "claude.agent-sdk", "enforced": True,
+    }
+    assert agents["agent-host"] == {
+        "place": "host", "surface": "write", "provider": "cursor",
+        "driver": "cursor.sdk", "enforced": False,
+    }
+    assert agents["inactive-native"] is None
 
 
 def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch):

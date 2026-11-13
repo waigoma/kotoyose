@@ -2190,10 +2190,10 @@ function collectPreset(){
   // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。(existing は preset 定義より前で解決済み)
   if(existing){
     // tools / require_isolation を落とすと、tools: [] (ツール一切不可) が null
-    // (制限なし) へ黙って緩む。tests/test_admin_ui_field_parity.py が
-    // ModelPreset の全 field を「収集する or ここで保持する」のどちらかに
-    // 収まっているか検査するので、field を足したらどちらかへ入れること。
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema'].forEach(function(key){
+    // (制限なし) へ黙って緩む。route / agent は専用 UI が無い新しい形なので、
+    // 既存値を残す。tests/test_admin_ui_field_parity.py が ModelPreset の全
+    // field を「収集する or ここで保持する」のどちらかに収まっているか検査する。
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema','route','agent'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
