@@ -327,3 +327,23 @@ async def test_actual_resume_keeps_environment_and_external_policy_immutable(adm
         )
     assert error.value.reason_code == "runtime_mismatch"
     assert snapshot == original
+
+
+async def test_read_room_also_delegates_to_external_sandbox(tmp_path):
+    """閲覧部屋も容器が境界。SDK の read-only では容器内で command が動かないので externalSandbox へ委譲する。"""
+    from dataclasses import replace
+
+    from harness.codex_coding_policy import READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST
+
+    current = replace(job(tmp_path), codex_execution_mode="room_read_v1",
+                      tool_refs=["builtin:workspace-read@1"], execution_environment="isolated",
+                      codex_sandbox="read-only", codex_sandbox_policy=READ_SANDBOX_POLICY,
+                      codex_tool_policy_digest=READ_TOOL_POLICY_DIGEST)
+    rpc = ExternalRPC()
+    assert await NativeCodexWorker()._run(rpc, current, asyncio.Event(), AsyncMock(), {}, {}, {}) == b"repaired"
+    methods = [name for name, _ in rpc.requests]
+    assert methods == ["initialize", "thread/start", "thread/settings/update", "turn/start"]
+    assert dict(rpc.requests)["thread/start"]["cwd"] == "/workspace"
+    assert dict(rpc.requests)["thread/settings/update"]["sandboxPolicy"] == {
+        "type": "externalSandbox", "networkAccess": "restricted",
+    }
