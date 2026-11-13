@@ -646,15 +646,13 @@ class NativeCodexWorker:
         external = coding and validate_coding_policy(
             job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest,
             mode=job.codex_execution_mode)
-        from .agent_spec import admitted_execution_cell
-        cell = admitted_execution_cell("codex", job.codex_execution_mode)
-        # write は externalSandbox へ委譲する。read は cell が固定した read-only のままにする。
-        delegates = bool(external and (cell is None or cell.sdk_sandbox_fixed is None))
+        # 部屋 (write と read) は externalSandbox へ委譲する。容器に bubblewrap が無く、
+        # SDK 内の sandbox では command が動かないため。read の書き込み禁止は /workspace の
+        # ro mount が担う (SDK の read-only に頼らない)。
+        delegates = bool(external)
         if delegates:
             # No model input is sent before official external delegation is applied.
             sandbox = "read-only"
-        elif cell is not None and cell.sdk_sandbox_fixed is not None:
-            sandbox = cell.sdk_sandbox_fixed
         resuming = job.resume_mode == 'native'
         if resuming and (not job.session_scope or not job.provider_session_ref
                          or not await self.can_resume_session(job.session_scope, job.provider_session_ref)):
