@@ -174,9 +174,10 @@ class AgentExecutor:
                 and snapshot['provider_session_storage'] != retention_binding(self.config, snapshot.get('provider', 'claude'))):
             raise ExecutionError('request_conflict', 'Provider session storage changed after admission', 409)
         try:
+            from .agent_spec import egress_limits_allowed
             egress_limits = pinned_codex_egress_limits(snapshot)
-            if egress_limits is not None and (snapshot.get("provider") != "codex"
-                    or snapshot.get("codex_execution_mode") != HOST_MODE):
+            if egress_limits is not None and not egress_limits_allowed(
+                    snapshot.get("provider"), snapshot.get("codex_execution_mode")):
                 raise ValueError("invalid_codex_egress_limits")
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc

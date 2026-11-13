@@ -2,7 +2,7 @@
 
 挙動は変えない。各 models alias について、今の解決器が返す
 backend・codex_execution_mode・taskhub 向け /v1/models の agent_execution と、
-R8/R9 と設計 1.1 から導く道具・場所を golden.json と比較する。
+agent_spec の driver 表が返す道具・場所を golden.json と比較する。
 
 再生成 (同じ関数が golden.json を上書きする):
 
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import yaml
 
-from harness.codex_coding_policy import HOST_MODE
+from harness.agent_spec import accepted_runs
 from harness.config import HarnessConfig
 from harness.execution_resources import (
     NativeExecutionConfig,
@@ -35,12 +35,6 @@ GOLDEN = FIXTURE / "golden.json"
 OFFLINE_CLAUDE = "/var/lib/ahs-a0-offline/claude"
 REGEN = "AHS_REGENERATE_AGENT_RESOLUTION_GOLDEN"
 CALLER = "taskhub"
-
-# admission が agent 要求に許す道具の形。語彙は R8/R9。
-TOOLS_NONE = "none"
-TOOLS_SANDBOX = "sandbox-exec subset"
-TOOLS_HOST = "exactly host-coding"
-
 
 def _offline_claude(value: str) -> Path:
     """CLI の absolute 条件は残し、stat と実行ビットだけを外す。"""
@@ -88,27 +82,8 @@ def load_settings() -> NativeExecutionConfig:
 
 
 def _runs(resolved, settings) -> list[dict[str, str]]:
-    """解決済み profile から、admission が許す道具と走る場所を導く。
-
-    場所は設計 1.1 の host / jail / room。Codex は profile の mode が場所を決め (R8)、
-    Claude は要求が場所を決める (R9)。legacy は host の process group で、
-    道具 ref の制限だけが sandbox-exec の部分集合になる。
-    Claude の非 coding は host-coding を含まない要求なので none / jail。
-    R8 の部分集合は Codex native にだけ掛かる。
-    """
-    if resolved.backend == "legacy":
-        return [{"accepted_tools": TOOLS_SANDBOX, "place": "host"}]
-    if resolved.backend == "native" and resolved.provider == "codex":
-        if resolved.codex_execution_mode == HOST_MODE:
-            return [{"accepted_tools": TOOLS_HOST, "place": "room"}]
-        return [{"accepted_tools": TOOLS_SANDBOX, "place": "jail"}]
-    if resolved.backend == "native" and resolved.provider == "claude":
-        # agent_container が無いとちょうど host-coding の要求は断られる。
-        runs = [{"accepted_tools": TOOLS_NONE, "place": "jail"}]
-        if settings.agent_container is not None:
-            runs.append({"accepted_tools": TOOLS_HOST, "place": "room"})
-        return runs
-    raise AssertionError(f"unclassified resolved backend: {resolved.backend}")
+    """道具と場所は agent_spec の driver 表から導く。黄金値の形は変えない。"""
+    return accepted_runs(resolved, agent_container=settings.agent_container is not None)
 
 
 def _fact(runs: list[dict[str, str]], key: str):

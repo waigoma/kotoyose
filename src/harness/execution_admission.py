@@ -17,7 +17,10 @@ from .execution_artifacts import ArtifactCaptureSpec, MAX_ARTIFACT_BYTES, MAX_TO
 from .local_artifact_store import LocalArtifactStore
 from .artifact_blob_store import ArtifactStorageError
 from .native_sessions import retention_binding
-from .codex_coding_policy import HOST_MODE, HOST_TOOL_REF
+from .agent_spec import (
+    admission_isolation, agent_workspace_tool_error, requests_room, room_requires_host_scope,
+    rootfs_digest_is_coding, stamped_execution_mode,
+)
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
     ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource, RepositoryContextPack,
@@ -61,12 +64,6 @@ def workspace_path(policy: CallerPolicy, value: str) -> Path:
     if not any(path != root and path.is_relative_to(root) for root in roots):
         raise ExecutionError("permission_denied", "Workspace is outside caller roots", 403)
     return path
-
-
-def _claude_coding(request, profile) -> bool:
-    """Claude coding は builtin:host-coding@1 を明示した Agent だけが per-Run container へ入る。"""
-    return (isinstance(request, AgentExecution) and profile is not None and profile.backend == "native"
-            and profile.provider == "claude" and HOST_TOOL_REF in request.tool_refs)
 
 
 class ExecutionAdmission:
@@ -127,13 +124,18 @@ class ExecutionAdmission:
         if (info.st_dev, info.st_ino) != (workspace["device"], workspace["inode"]):
             raise ExecutionError("request_conflict", "Workspace directory was replaced", 409)
         grant = await self._get(principal, request.execution_grant_ref, ExecutionGrant)
-        host_coding = ((profile is not None and profile.backend == "native" and profile.provider == "codex"
-                        and profile.codex_execution_mode == "host_native_coding_v1")
-                       or _claude_coding(request, profile))
+        host_coding = profile is not None and requests_room(
+            is_agent=isinstance(request, AgentExecution), backend=profile.backend,
+            provider=getattr(profile, "provider", None),
+            execution_mode=getattr(profile, "codex_execution_mode", None),
+            tool_refs=getattr(request, "tool_refs", ()),
+        )
         if host_coding:
             from .codex_provider_scope import admit_provider_executor
-            worker = admit_provider_executor(request.requirements.worker_requirements,
-                                             require_host_scope=not _claude_coding(request, profile))
+            worker = admit_provider_executor(
+                request.requirements.worker_requirements,
+                require_host_scope=room_requires_host_scope(getattr(profile, "provider", None), host_coding),
+            )
         else:
             worker = self._select_worker(
                 request.requirements.worker_requirements, grant.isolation,
@@ -198,7 +200,7 @@ class ExecutionAdmission:
             profile = resolve_agent_model(request.model, self.settings, resolve_prompts=resolve_prompts)
         except (OSError, ValueError) as exc:
             raise ExecutionError("unsupported_capability", f"Agent model '{request.model}' is unavailable: {exc}", 422) from exc
-        isolation = "sandbox" if profile.backend == "native" else "native"
+        isolation = admission_isolation(profile.backend)
         if "isolation" in request.requirements.model_fields_set and request.requirements.isolation != isolation:
             raise ExecutionError("invalid_request", f"Model '{request.model}' requires isolation={isolation}", 422)
         requirements = request.requirements.model_copy(update={"isolation": isolation})
@@ -418,19 +420,19 @@ class ExecutionAdmission:
             validate_legacy_request(request)
         elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
-        claude_coding = _claude_coding(request, profile)
-        if claude_coding and (request.requirements.isolation != "sandbox" or set(request.tool_refs) != {HOST_TOOL_REF}
-                              or request.mcp_refs or request.approval_bindings
-                              or getattr(self.settings, "agent_container", None) is None):
-            raise ExecutionError("unsupported_capability", "Claude coding requires the admitted container workspace tool", 501)
-        host_coding = claude_coding or (profile.backend == "native" and profile.provider == "codex"
-                                        and profile.codex_execution_mode == "host_native_coding_v1")
-        if profile.backend == "native" and profile.provider == "codex":
-            allowed_tools = {"builtin:host-coding@1"} if host_coding else {"builtin:sandbox-exec@1"}
-            if (request.requirements.isolation != "sandbox" or request.mcp_refs or request.approval_bindings
-                    or set(request.tool_refs) - allowed_tools
-                    or host_coding and set(request.tool_refs) != allowed_tools):
-                raise ExecutionError("unsupported_capability", "Codex mode requires its explicitly admitted workspace tool", 501)
+        host_coding = requests_room(
+            is_agent=True, backend=profile.backend, provider=getattr(profile, "provider", None),
+            execution_mode=getattr(profile, "codex_execution_mode", None), tool_refs=request.tool_refs,
+        )
+        message = agent_workspace_tool_error(
+            backend=profile.backend, provider=getattr(profile, "provider", None),
+            execution_mode=getattr(profile, "codex_execution_mode", None),
+            isolation=request.requirements.isolation, tool_refs=request.tool_refs,
+            has_mcp=bool(request.mcp_refs), has_approval=bool(request.approval_bindings),
+            agent_container=getattr(self.settings, "agent_container", None) is not None,
+        )
+        if message:
+            raise ExecutionError("unsupported_capability", message, 501)
         self._scope(grant, request.mcp_refs)
         if request.mcp_refs and not self.mcp_resolver.servers:
             raise ExecutionError('unsupported_capability', 'External MCP transport is not configured', 501)
@@ -611,7 +613,10 @@ class ExecutionAdmission:
         if profile.backend == "native" and profile.provider == "codex":
             from .codex_rootfs import validate_rootfs
             try:
-                rootfs = validate_rootfs(profile.codex_rootfs, profile.codex_rootfs_digest, coding=host_coding)
+                rootfs = validate_rootfs(
+                    profile.codex_rootfs, profile.codex_rootfs_digest,
+                    coding=rootfs_digest_is_coding(profile.provider, profile.codex_execution_mode),
+                )
             except (ValueError, OSError) as exc:
                 raise ExecutionError("unsupported_capability", "Reviewed Codex rootfs is unavailable", 501) from exc
             runtime.update({"codex_rootfs": str(rootfs), "codex_rootfs_digest": profile.codex_rootfs_digest})
@@ -636,9 +641,10 @@ class ExecutionAdmission:
                 runtime.update(codex_profile_authentication(profile))
             except ValueError as exc:
                 raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from exc
-        if claude_coding:
+        stamped = stamped_execution_mode(provider=getattr(profile, "provider", None), host_coding=host_coding)
+        if stamped is not None:
             # 名前は Codex 由来のまま残す。この値だけが NativeAgentJob に container 経路を選ばせる。
-            runtime["codex_execution_mode"] = HOST_MODE
+            runtime["codex_execution_mode"] = stamped
         if request.model is not None or (configured_profile is not None and configured_profile.backend == "alias"):
             runtime["alias"] = request.model if request.model is not None else configured_profile.alias
             if profile.backend == "native":

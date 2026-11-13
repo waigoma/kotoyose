@@ -1,0 +1,752 @@
+"""今日の driver を plugin manifest と同じ宣言データで持つ。
+
+判断は行の参照で行う。provider 名の分岐をここに増やさない。
+設定の形、alias、profile、snapshot、Hub 向け API はこの段では変えない。
+read と Claude の exec は表に置くが admitted ではない (A3 と未確認の exec)。
+R17 は Hub 側のまま。Hub が読む値は published_agent_execution が今まで通り出す。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+SANDBOX_EXEC = "builtin:sandbox-exec@1"
+HOST_CODING = "builtin:host-coding@1"
+JAIL_MODE = "sandbox_exec_v1"
+CODING_MODE = "host_native_coding_v1"
+
+# 場所は surface から一意。read/write は部屋、none/exec は jail。host は surface を強制しない。
+_RUNTIME = {"none": "jail", "exec": "jail", "read": "room", "write": "room"}
+
+ISOLATED_REQUIRES_MAPPING = "Isolated aliases require an explicitly reviewed agent_sandbox_profiles mapping"
+_SANDBOX_VALUES = "codex.sandbox requires read-only, workspace-write, or danger-full-access"
+_EXPLICIT_BYPASS = (
+    "Explicit execution_environment does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox"
+)
+_NATIVE_BYPASS = "Native Codex does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox"
+_HOST_APPROVAL = "Explicit host execution requires codex.approval_mode=deny_all; auto_review can bypass codex.sandbox"
+_OUTPUT_SCHEMA = "output_schema is supported only by legacy Claude/Codex presets"
+_NATIVE_EXECUTION = "execution='native' is supported only for claude aliases"
+_MAPPING_PROFILE = "Sandbox alias must reference a native Codex profile"
+_MAPPING_MODEL = "Sandbox alias provider/model differs from the reviewed profile"
+_ISOLATED_PROFILE = "Isolated Codex requires a reviewed host_native_coding_v1 subscription profile"
+_CLAUDE_TOOLS = "Claude coding requires the admitted container workspace tool"
+_CODEX_TOOLS = "Codex mode requires its explicitly admitted workspace tool"
+_LEGACY_ISOLATED = "Isolated aliases cannot use the legacy host runtime"
+_LEGACY_CLAUDE = "Claude aliases must use the native backend"
+_ENVIRONMENT_VALUES = "execution_environment requires isolated or host"
+_SAVED_SANDBOX = (
+    "codex.sandbox requires read-only, workspace-write, or danger-full-access; "
+    "externalSandbox is a separate app-server policy and is not supported by this runtime"
+)
+_JAIL_SANDBOX = (
+    "sandbox_exec_v1 requires read-only provider sandbox; "
+    "select an explicitly admitted host-coding profile for other codex.sandbox modes"
+)
+_NATIVE_CALLER = "Native caller isolation requires an explicitly configured native worker"
+
+SurfaceName = Literal["none", "read", "exec", "write"]
+PlaceName = Literal["host", "isolated"]
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceCell:
+    """isolated の 1 surface。plugin が宣言する道具と、動かすための条件。"""
+
+    surface: SurfaceName
+    admitted: bool
+    tool_refs: frozenset[str] = frozenset()
+    tool_match: Literal["exact", "subset", "without"] = "exact"
+    allow_mcp: bool = False
+    allow_approval: bool = False
+    # 受付で欠けると断る。launch だけで見る条件は requires に置く。
+    admission_requires: frozenset[str] = frozenset()
+    requires: frozenset[str] = frozenset()
+    credential_modes: frozenset[str] = frozenset()
+    execution_mode: str | None = None
+    accepted_tools: str = ""
+    rejection: str | None = None
+    rootfs_digest: Literal["standard", "coding"] | None = None
+    store_sdk_sandbox: bool = False
+    sdk_sandbox_default: str | None = None
+    sdk_sandbox_fixed: str | None = None
+    sandbox_rejection: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HostCell:
+    """host は surface を強制しない。道具の上限と driver 設定だけを宣言する。"""
+
+    tool_refs: frozenset[str]
+    tool_match: Literal["subset"]
+    allow_mcp: bool
+    allow_approval: bool
+    approval_mode: str | None
+    default_sandbox: str | None
+    credential_mode: str
+    accepted_tools: str
+    surface_enforced: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SdkSandboxPolicy:
+    """Codex の SDK sandbox。isolated では外枠が効果を持つので別名だけ残す。"""
+
+    values: frozenset[str]
+    host_approval_mode: str
+    host_default: str
+    inactive_alias: tuple[tuple[str, str], ...]
+    bypass_forbidden: bool
+    invalid_saved_message: str
+
+
+@dataclass(frozen=True, slots=True)
+class MappingRule:
+    """審査済み profile への写像。A2 で外すまで、今の拒否をここに置く。"""
+
+    profile_backend: str
+    profile_provider: str
+    model_must_match: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IsolatedExplicit:
+    """alias が execution_environment=isolated と書いたときの追加条件。"""
+
+    requires_mapping: bool
+    execution_mode: str
+    credential_mode: str
+
+
+@dataclass(frozen=True, slots=True)
+class DriverManifest:
+    """plugin manifest が後で足す行と同じ項目。今日の 6 driver。"""
+
+    driver: str
+    provider: str
+    official_interfaces: tuple[str, ...]
+    places: frozenset[PlaceName]
+    # config の execution_environment に書いてよい値。空はフィールド自体を拒否する。
+    explicit_environments: frozenset[str]
+    surfaces: tuple[SurfaceCell, ...]
+    host: HostCell | None
+    credential_modes: frozenset[str]
+    unmapped_backend: Literal["native", "legacy"]
+    legacy_allowed: bool
+    allows_execution_native: bool
+    allows_legacy_output_schema: bool
+    # request: 要求の道具が surface を選ぶ。profile: 審査済み mode が選ぶ。
+    surface_selector: Literal["request", "profile", "none"]
+    mapping: MappingRule | None = None
+    isolated_explicit: IsolatedExplicit | None = None
+    sdk_sandbox: SdkSandboxPolicy | None = None
+    # (mode, credential)。無い driver が coding mode を名乗ることは拒否する。
+    coding_profile: tuple[str, frozenset[str]] | None = None
+
+
+def _closed(surface: SurfaceName) -> SurfaceCell:
+    return SurfaceCell(surface=surface, admitted=False)
+
+
+_CLOSED = (_closed("none"), _closed("read"), _closed("exec"), _closed("write"))
+
+_HOST_LEGACY = HostCell(
+    tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
+    approval_mode=None, default_sandbox=None, credential_mode="shared_host",
+    accepted_tools="sandbox-exec subset", surface_enforced=False,
+)
+_HOST_CODEX = HostCell(
+    tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
+    approval_mode="deny_all", default_sandbox="workspace-write", credential_mode="shared_host",
+    accepted_tools="sandbox-exec subset", surface_enforced=False,
+)
+_CODEX_SANDBOX = SdkSandboxPolicy(
+    values=frozenset({"read-only", "workspace-write", "danger-full-access"}),
+    host_approval_mode="deny_all", host_default="workspace-write",
+    inactive_alias=(("full-access", "danger-full-access"),), bypass_forbidden=True,
+    invalid_saved_message=_SAVED_SANDBOX,
+)
+
+_CLAUDE_SURFACES = (
+    SurfaceCell(
+        "none", True, tool_refs=frozenset({HOST_CODING}), tool_match="without",
+        allow_mcp=True, allow_approval=True, accepted_tools="none",
+    ),
+    _closed("read"),
+    SurfaceCell(
+        "exec", False, tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset",
+        accepted_tools="sandbox-exec subset",
+    ),
+    SurfaceCell(
+        "write", True, tool_refs=frozenset({HOST_CODING}), tool_match="exact",
+        admission_requires=frozenset({"agent_container"}), requires=frozenset({"agent_container"}),
+        credential_modes=frozenset({"runtime_managed", "environment"}), execution_mode=CODING_MODE,
+        accepted_tools="exactly host-coding", rejection=_CLAUDE_TOOLS,
+    ),
+)
+_CODEX_SURFACES = (
+    # 道具なしの review は exec の部分集合のまま。none には分けない。
+    _closed("none"),
+    _closed("read"),
+    SurfaceCell(
+        "exec", True, tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset",
+        requires=frozenset({"rootfs"}), credential_modes=frozenset({"environment", "chatgpt_subscription"}),
+        execution_mode=JAIL_MODE, accepted_tools="sandbox-exec subset", rejection=_CODEX_TOOLS,
+        rootfs_digest="standard", sdk_sandbox_default="read-only", sdk_sandbox_fixed="read-only",
+        sandbox_rejection=_JAIL_SANDBOX,
+    ),
+    SurfaceCell(
+        "write", True, tool_refs=frozenset({HOST_CODING}), tool_match="exact",
+        requires=frozenset({"rootfs", "egress", "agent_container", "subscription"}),
+        credential_modes=frozenset({"chatgpt_subscription"}), execution_mode=CODING_MODE,
+        accepted_tools="exactly host-coding", rejection=_CODEX_TOOLS, rootfs_digest="coding",
+        store_sdk_sandbox=True, sdk_sandbox_default="workspace-write",
+    ),
+)
+
+DRIVERS: tuple[DriverManifest, ...] = (
+    DriverManifest(
+        driver="claude.agent-sdk", provider="claude",
+        official_interfaces=("agent-sdk", "oauth", "api-key"),
+        places=frozenset({"isolated"}), explicit_environments=frozenset(),
+        surfaces=_CLAUDE_SURFACES, host=None,
+        credential_modes=frozenset({"runtime_managed", "environment"}),
+        unmapped_backend="native", legacy_allowed=False, allows_execution_native=True,
+        allows_legacy_output_schema=True, surface_selector="request",
+    ),
+    DriverManifest(
+        driver="codex.app-server", provider="codex",
+        official_interfaces=("cli", "sdk", "chatgpt-subscription", "api-key"),
+        places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
+        surfaces=_CODEX_SURFACES, host=_HOST_CODEX,
+        credential_modes=frozenset({"chatgpt_subscription", "environment", "shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=True, surface_selector="profile",
+        mapping=MappingRule(profile_backend="native", profile_provider="codex", model_must_match=True),
+        isolated_explicit=IsolatedExplicit(
+            requires_mapping=True, execution_mode=CODING_MODE, credential_mode="chatgpt_subscription",
+        ),
+        sdk_sandbox=_CODEX_SANDBOX,
+        coding_profile=(CODING_MODE, frozenset({"chatgpt_subscription"})),
+    ),
+    DriverManifest(
+        driver="cursor.sdk", provider="cursor", official_interfaces=("api-key",),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
+        driver="gemini.cli", provider="gemini", official_interfaces=("gemini-cli",),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
+        driver="antigravity.agy", provider="antigravity", official_interfaces=("agy", "google-login"),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
+        driver="antigravity.sdk", provider="antigravity", official_interfaces=("api-key", "vertex"),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=False, surface_selector="none",
+    ),
+)
+
+_BEHAVIOR_FIELDS = tuple(
+    name for name in DriverManifest.__dataclass_fields__ if name not in {"driver", "official_interfaces"}
+)
+
+
+def _check_table() -> None:
+    """同じ provider の行は、公式 interface 以外で矛盾しない。"""
+    names = [row.driver for row in DRIVERS]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate driver")
+    by_provider: dict[str, list[DriverManifest]] = {}
+    for row in DRIVERS:
+        if tuple(cell.surface for cell in row.surfaces) != ("none", "read", "exec", "write"):
+            raise ValueError(f"{row.driver} must declare none/read/exec/write")
+        if any(cell.admitted and cell.surface == "read" for cell in row.surfaces):
+            raise ValueError(f"{row.driver} cannot admit read yet")
+        by_provider.setdefault(row.provider, []).append(row)
+    for provider, rows in by_provider.items():
+        first = rows[0]
+        for row in rows[1:]:
+            for name in _BEHAVIOR_FIELDS:
+                if getattr(row, name) != getattr(first, name):
+                    raise ValueError(f"{provider} drivers disagree on {name}")
+
+
+_check_table()
+
+
+def _behavior(provider: str) -> DriverManifest:
+    rows = [row for row in DRIVERS if row.provider == provider]
+    if not rows:
+        raise KeyError(provider)
+    return rows[0]
+
+
+def _cell(manifest: DriverManifest, surface: str) -> SurfaceCell | None:
+    for cell in manifest.surfaces:
+        if cell.surface == surface:
+            return cell
+    return None
+
+
+def _admitted_mode_cell(manifest: DriverManifest, mode: str | None) -> SurfaceCell | None:
+    # execution_mode を持たない cell は要求が選ぶ。None との一致で拾わない。
+    if mode is None:
+        return None
+    for cell in manifest.surfaces:
+        if cell.admitted and cell.execution_mode == mode:
+            return cell
+    return None
+
+
+def runtime_for(surface: str) -> str:
+    """isolated の surface が jail か部屋かを返す。"""
+    try:
+        return _RUNTIME[surface]
+    except KeyError as exc:
+        raise ValueError(f"unknown surface: {surface}") from exc
+
+
+def may_be_isolated(provider: str) -> bool:
+    """この provider が isolated (jail または部屋) で走れるか。"""
+    try:
+        return "isolated" in _behavior(provider).places
+    except KeyError:
+        return False
+
+
+def execution_environment_error(provider: str, choice: str | None) -> str | None:
+    """alias に書いた execution_environment を、driver の explicit_environments で拒む。"""
+    if choice is None:
+        return None
+    if choice not in {"isolated", "host"}:
+        return _ENVIRONMENT_VALUES
+    try:
+        allowed = _behavior(provider).explicit_environments
+    except KeyError:
+        allowed = frozenset()
+    if choice not in allowed:
+        return f"execution_environment={choice!r} is not supported for {provider}"
+    return None
+
+
+def explicit_sandbox_error(provider: str, choice: str | None, *, sandbox: object, approval_mode: object,
+                           bypass: object) -> str | None:
+    """明示した execution_environment の Codex sandbox と approval を表から拒む。"""
+    if choice is None:
+        return None
+    try:
+        policy = _behavior(provider).sdk_sandbox
+    except KeyError:
+        return None
+    if policy is None:
+        return None
+    inactive = choice == "isolated" and sandbox == "full-access"
+    if sandbox is not None and not inactive and (not isinstance(sandbox, str) or sandbox not in policy.values):
+        return _SANDBOX_VALUES
+    if policy.bypass_forbidden and bypass is not None and bypass is not False:
+        return _EXPLICIT_BYPASS
+    if choice == "host" and approval_mode not in (None, policy.host_approval_mode):
+        return _HOST_APPROVAL
+    return None
+
+
+def host_sandbox_default(provider: str, choice: str | None, sandbox: object) -> str | None:
+    """明示 host で sandbox が空のとき、driver が宣言した既定を返す。保存値は書き換えない。"""
+    if choice != "host" or sandbox is not None:
+        return None
+    try:
+        policy = _behavior(provider).sdk_sandbox
+    except KeyError:
+        return None
+    if policy is None:
+        return None
+    return policy.host_default
+
+
+def output_schema_error(execution: str, provider: str) -> str | None:
+    """legacy の Claude / Codex 以外の output_schema を拒む。"""
+    try:
+        allowed = _behavior(provider).allows_legacy_output_schema
+    except KeyError:
+        allowed = False
+    if execution == "native" or not allowed:
+        return _OUTPUT_SCHEMA
+    return None
+
+
+def native_execution_error(provider: str) -> str | None:
+    """execution=native を宣言できない driver を拒む。"""
+    try:
+        allowed = _behavior(provider).allows_execution_native
+    except KeyError:
+        allowed = False
+    if not allowed:
+        return _NATIVE_EXECUTION
+    return None
+
+
+def isolated_mapping_error(provider: str, environment: str | None, mapped: bool) -> str | None:
+    """explicit isolated は審査済み mapping が要る。"""
+    if environment != "isolated" or mapped:
+        return None
+    try:
+        rule = _behavior(provider).isolated_explicit
+    except KeyError:
+        rule = None
+    if rule is None or rule.requires_mapping:
+        return ISOLATED_REQUIRES_MAPPING
+    return None
+
+
+def mapping_applies(environment: str | None) -> bool:
+    """明示 host は古い mapping を使わない。"""
+    return environment != "host"
+
+
+def mapping_profile_error(preset_provider: str, preset_model: str | None, profile: object) -> str | None:
+    """mapping 先は native Codex で、alias の provider と model と一致する。"""
+    rule = _behavior("codex").mapping
+    if rule is None:
+        return _MAPPING_PROFILE
+    if (getattr(profile, "backend", None) != rule.profile_backend
+            or getattr(profile, "provider", None) != rule.profile_provider):
+        return _MAPPING_PROFILE
+    if rule.model_must_match and (preset_provider != rule.profile_provider or preset_model != profile.model):
+        return _MAPPING_MODEL
+    return None
+
+
+def sandbox_profile_is_native_codex(profile: object) -> bool:
+    """agent_sandbox_profiles が指してよい profile か。"""
+    rule = _behavior("codex").mapping
+    if rule is None:
+        return False
+    return (getattr(profile, "backend", None) == rule.profile_backend
+            and getattr(profile, "provider", None) == rule.profile_provider)
+
+
+def isolated_profile_error(provider: str, environment: str | None, profile: object) -> str | None:
+    """explicit isolated の profile は coding かつ subscription だけ。"""
+    if environment != "isolated":
+        return None
+    try:
+        rule = _behavior(provider).isolated_explicit
+    except KeyError:
+        rule = None
+    if (rule is None or profile.codex_execution_mode != rule.execution_mode
+            or profile.credential_mode != rule.credential_mode):
+        return _ISOLATED_PROFILE
+    return None
+
+
+def native_bypass_error(provider: str, bypass: object) -> str | None:
+    """mapping された Codex は bypass flag を受け取らない。"""
+    try:
+        policy = _behavior(provider).sdk_sandbox
+    except KeyError:
+        return None
+    if policy is None or not policy.bypass_forbidden:
+        return None
+    if bypass is not None and bypass is not False:
+        return _NATIVE_BYPASS
+    return None
+
+
+def resolve_saved_sandbox(mode: str, value: object = None) -> str:
+    """保存された SDK sandbox を、その mode の cell が許す値へ解く。"""
+    manifest = _behavior("codex")
+    known = {cell.execution_mode for cell in manifest.surfaces if cell.admitted and cell.execution_mode}
+    if mode not in known:
+        raise ValueError("invalid_codex_execution_mode")
+    cell = _admitted_mode_cell(manifest, mode)
+    policy = manifest.sdk_sandbox
+    if cell is None or policy is None or cell.sdk_sandbox_default is None:
+        raise ValueError("invalid_codex_execution_mode")
+    if value is None:
+        return cell.sdk_sandbox_default
+    if not isinstance(value, str) or value not in policy.values:
+        raise ValueError(policy.invalid_saved_message)
+    if cell.sdk_sandbox_fixed is not None and value != cell.sdk_sandbox_fixed:
+        if cell.sandbox_rejection is None:
+            raise ValueError("invalid_codex_execution_mode")
+        raise ValueError(cell.sandbox_rejection)
+    return value
+
+
+def rewrite_inactive_sandbox(provider: str, sandbox: object) -> object:
+    """SDK sandbox が働かない isolated では、保存された別名だけを残す。"""
+    if sandbox is None:
+        return None
+    try:
+        policy = _behavior(provider).sdk_sandbox
+    except KeyError:
+        return sandbox
+    if policy is None:
+        return sandbox
+    return dict(policy.inactive_alias).get(sandbox, sandbox)
+
+
+def alias_sandbox(provider: str, environment: str | None, mode: str, saved: object) -> object:
+    """isolated は検証せず別名だけ換え、それ以外は mode の cell で解く。"""
+    if environment == "isolated":
+        return rewrite_inactive_sandbox(provider, saved)
+    return resolve_saved_sandbox(mode, saved)
+
+
+def stores_sdk_sandbox(provider: str, execution_mode: str | None) -> bool:
+    """coding cell だけが SDK sandbox を snapshot に残す。"""
+    try:
+        cell = _admitted_mode_cell(_behavior(provider), execution_mode)
+    except KeyError:
+        return False
+    return cell is not None and cell.store_sdk_sandbox
+
+
+def unmapped_backend(provider: str) -> str:
+    """mapping が無い alias の backend。Claude だけ native。"""
+    try:
+        return _behavior(provider).unmapped_backend
+    except KeyError:
+        return "legacy"
+
+
+def legacy_alias_error(provider: str, environment: str | None) -> str | None:
+    """legacy host は isolated と Claude を受け取らない。"""
+    if environment == "isolated":
+        return _LEGACY_ISOLATED
+    try:
+        allowed = _behavior(provider).legacy_allowed
+    except KeyError:
+        return None
+    if not allowed:
+        return _LEGACY_CLAUDE
+    return None
+
+
+def place_for_backend(backend: str) -> str:
+    """native は isolated、legacy は host。jail と部屋は外へ出さない。"""
+    return "isolated" if backend == "native" else "host"
+
+
+def published_agent_execution(backend: str) -> str:
+    """/v1/models の agent_execution。isolated は sandbox、host は host。"""
+    return "sandbox" if place_for_backend(backend) == "isolated" else "host"
+
+
+def admission_isolation(backend: str) -> str:
+    """受付が要求へ書く isolation。host の wire 名は native。"""
+    return "sandbox" if place_for_backend(backend) == "isolated" else "native"
+
+
+def isolation_ceiling_for(published: str) -> str:
+    """公開 mode が Caller.isolation_modes に要求する値。"""
+    return "sandbox" if published == "sandbox" else "native"
+
+
+def native_caller_requires_worker(*, isolation_modes, native_worker, publishes_host: bool,
+                                  has_legacy_profile: bool) -> bool:
+    """native を持つ Caller は、native worker か host の alias か legacy profile が要る。"""
+    if "native" not in isolation_modes or native_worker is not None:
+        return False
+    return not publishes_host and not has_legacy_profile
+
+
+def native_caller_error(*, isolation_modes, native_worker, publishes_host: bool,
+                        has_legacy_profile: bool) -> str | None:
+    if native_caller_requires_worker(
+        isolation_modes=isolation_modes, native_worker=native_worker,
+        publishes_host=publishes_host, has_legacy_profile=has_legacy_profile,
+    ):
+        return _NATIVE_CALLER
+    return None
+
+
+def coding_profile_allowed(provider: str, execution_mode: str, credential_mode: str) -> bool:
+    """coding mode を名乗れるのは、その mode と credential を宣言した driver だけ。"""
+    try:
+        rule = _behavior(provider).coding_profile
+    except KeyError:
+        rule = None
+    if rule is None:
+        return execution_mode != CODING_MODE
+    expected, credentials = rule
+    if execution_mode != expected:
+        return True
+    return credential_mode in credentials
+
+
+def egress_limits_allowed(provider: str | None, execution_mode: str | None) -> bool:
+    """egress limits は coding cell の requires に egress があるときだけ。"""
+    if not provider:
+        return False
+    try:
+        cell = _admitted_mode_cell(_behavior(provider), execution_mode)
+    except KeyError:
+        return False
+    return cell is not None and "egress" in cell.requires
+
+
+def rootfs_digest_is_coding(provider: str | None, execution_mode: str | None) -> bool:
+    """rootfs digest の coding 計算は、coding と宣言した cell だけが使う。"""
+    if not provider:
+        return False
+    try:
+        cell = _admitted_mode_cell(_behavior(provider), execution_mode)
+    except KeyError:
+        return False
+    return cell is not None and cell.rootfs_digest == "coding"
+
+
+def _host_accepted_tools() -> str:
+    labels = {row.host.accepted_tools for row in DRIVERS if row.host is not None}
+    if len(labels) != 1:
+        raise AssertionError("host tool policy is not uniform")
+    return next(iter(labels))
+
+
+def _run(cell: SurfaceCell) -> dict[str, str]:
+    return {"accepted_tools": cell.accepted_tools, "place": runtime_for(cell.surface)}
+
+
+def accepted_runs(resolved, *, agent_container: bool) -> list[dict[str, str]]:
+    """解決済み profile に対し、受付が許す道具の形と場所を返す。
+
+    Claude は要求で none と write に分かれる。Codex は profile の mode が 1 つを選ぶ。
+    legacy は host で、道具は sandbox-exec の部分集合。
+    """
+    if resolved.backend == "legacy":
+        return [{"accepted_tools": _host_accepted_tools(), "place": "host"}]
+    try:
+        manifest = _behavior(resolved.provider)
+    except KeyError as exc:
+        raise AssertionError(f"unclassified resolved backend: {resolved.backend}") from exc
+    if manifest.surface_selector == "profile":
+        cell = _admitted_mode_cell(manifest, getattr(resolved, "codex_execution_mode", None))
+        if cell is None:
+            raise AssertionError(f"unclassified resolved backend: {resolved.backend}")
+        return [_run(cell)]
+    if manifest.surface_selector == "request":
+        runs = []
+        for cell in manifest.surfaces:
+            if not cell.admitted:
+                continue
+            if "agent_container" in cell.admission_requires and not agent_container:
+                continue
+            runs.append(_run(cell))
+        if not runs:
+            raise AssertionError(f"unclassified resolved backend: {resolved.backend}")
+        return runs
+    raise AssertionError(f"unclassified resolved backend: {resolved.backend}")
+
+
+def requests_room(*, is_agent: bool, backend: str | None, provider: str | None,
+                  execution_mode: str | None, tool_refs) -> bool:
+    """部屋へ入る要求か。Codex は profile の mode、Claude は host-coding の有無。"""
+    if not is_agent or backend != "native" or not provider:
+        return False
+    try:
+        manifest = _behavior(provider)
+    except KeyError:
+        return False
+    if manifest.surface_selector == "profile":
+        cell = _admitted_mode_cell(manifest, execution_mode)
+        return cell is not None and cell.surface == "write"
+    if manifest.surface_selector == "request":
+        write = _cell(manifest, "write")
+        return bool(write is not None and write.admitted and set(write.tool_refs) & set(tool_refs))
+    return False
+
+
+def room_requires_host_scope(provider: str | None, host_coding: bool) -> bool:
+    """profile が場所を決める部屋は host scope を要求する。要求が決める部屋は container 側。"""
+    if not host_coding or not provider:
+        return True
+    try:
+        return _behavior(provider).surface_selector != "request"
+    except KeyError:
+        return True
+
+
+def _rejects(cell: SurfaceCell, *, isolation: str, tools: set[str], has_mcp: bool, has_approval: bool,
+             agent_container: bool) -> bool:
+    if isolation != "sandbox":
+        return True
+    if cell.tool_match == "exact" and tools != set(cell.tool_refs):
+        return True
+    if cell.tool_match == "subset" and tools - set(cell.tool_refs):
+        return True
+    if not cell.allow_mcp and has_mcp:
+        return True
+    if not cell.allow_approval and has_approval:
+        return True
+    if "agent_container" in cell.admission_requires and not agent_container:
+        return True
+    return False
+
+
+UNDECLARED_DRIVER_REJECTION = "Agent driver or mode is not declared in the driver table"
+
+
+def agent_workspace_tool_error(*, backend: str | None, provider: str | None, execution_mode: str | None,
+                               isolation: str, tool_refs, has_mcp: bool, has_approval: bool,
+                               agent_container: bool) -> str | None:
+    """native agent の道具が、選ばれた cell の宣言から外れていれば今の文言を返す。"""
+    if backend != "native" or not provider:
+        return None
+    try:
+        manifest = _behavior(provider)
+    except KeyError:
+        # 表に無い native provider は断る。plugin が行を足し忘れても、黙って広げない。
+        return UNDECLARED_DRIVER_REJECTION
+    tools = set(tool_refs)
+    if manifest.surface_selector == "request":
+        write = _cell(manifest, "write")
+        if write is None or not write.admitted or not (set(write.tool_refs) & tools) or write.rejection is None:
+            return None
+        if _rejects(write, isolation=isolation, tools=tools, has_mcp=has_mcp, has_approval=has_approval,
+                    agent_container=agent_container):
+            return write.rejection
+        return None
+    if manifest.surface_selector == "profile":
+        cell = _admitted_mode_cell(manifest, execution_mode)
+        if cell is None:
+            # 表に admitted の cell が無い mode は断る (同じ driver の既存の文言を使う)。
+            known = next((c.rejection for c in manifest.surfaces if c.rejection is not None), None)
+            return known or UNDECLARED_DRIVER_REJECTION
+        if cell.rejection is None:
+            return None
+        if _rejects(cell, isolation=isolation, tools=tools, has_mcp=has_mcp, has_approval=has_approval,
+                    agent_container=agent_container):
+            return cell.rejection
+        return None
+    return None
+
+
+def stamped_execution_mode(*, provider: str | None, host_coding: bool) -> str | None:
+    """要求が部屋を選ぶ driver だけ、container 経路の mode を snapshot に書く。"""
+    if not host_coding or not provider:
+        return None
+    try:
+        manifest = _behavior(provider)
+    except KeyError:
+        return None
+    if manifest.surface_selector != "request":
+        return None
+    write = _cell(manifest, "write")
+    if write is None or not write.admitted:
+        return None
+    return write.execution_mode
