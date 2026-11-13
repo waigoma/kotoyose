@@ -31,10 +31,10 @@ def legacy_runtime_snapshot(alias: str) -> dict:
     """認証値を保存せず、alias と設定世代および取得可能な SDK 版を固定する。"""
     config, preset = resolve_legacy_model(alias)
     declared_preset = config.models[alias]
-    runtime_definition = config.runtime_models.get(declared_preset.runtime_ref)
+    route = config.routes.get(declared_preset.route)
     runtime_config = {
         "preset": declared_preset.model_dump(mode="json"),
-        "runtime_model": runtime_definition.model_dump(mode="json") if runtime_definition is not None else None,
+        "runtime_model": route.model_dump(mode="json") if route is not None else None,
     }
     if preset.execution_environment == "host" and preset.provider == "codex":
         runtime_config["effective_codex_sandbox"] = preset.codex["sandbox"]
@@ -47,7 +47,7 @@ def legacy_runtime_snapshot(alias: str) -> dict:
             pass
     snapshot = {
         "backend": "legacy", "legacy_model": alias, "provider": preset.provider,
-        "model": preset.model, "runtime_ref": preset.runtime_ref,
+        "model": preset.model, "runtime_ref": preset.route,  # snapshot key stores the route name
         "runtime_config_digest": content_digest(runtime_config),
         "sdk_version": sdk_version, "cli_version": None,
         "isolation": "native", "credential_mode": "shared_host",

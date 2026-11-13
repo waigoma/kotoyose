@@ -58,7 +58,7 @@ def pin_pm_saved_preset(
 ) -> PinnedChatSelection:
     """Resolve an exact registered PM alias once, preserving its whole recipe.
 
-    Owner policy is read only from runtime_models, and inherited only by its
+    Owner policy is read only from routes, and inherited only by its
     identical resolved endpoint/source. The client may request a guarantee,
     never assert a guarantee or supply an alternative route.
     """
@@ -77,16 +77,18 @@ def pin_pm_saved_preset(
     if config.models[request.model].execution != "legacy":
         raise ExecutionError("unsupported_capability", "Saved PM preset does not support ordinary chat", 501,
                              reason_code="pm_chat_transport_unavailable")
+    declared = config.models[request.model]
+    if declared.route is not None and any(
+        key in declared.model_fields_set
+        for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env")
+    ):
+        raise ExecutionError("invalid_request", "Saved PM preset contains fields owned by its route", 422,
+                             reason_code="pm_saved_preset_invalid")
     preset = config.preset_for(request.model)
     if preset.provider != requirements.provider:
         raise ExecutionError("permission_denied", "Saved PM preset provider does not meet request", 403,
                              reason_code="runtime_provider_mismatch")
-    definition = config.runtime_models.get(preset.runtime_ref)
-    subscription_only = bool(
-        definition is not None and definition.subscription_only and definition.provider == "claude"
-        and preset.anthropic_base_url == definition.anthropic_base_url
-        and preset.anthropic_auth_token_env == definition.anthropic_auth_token_env
-    )
+    subscription_only = preset.route is not None and preset.subscription_only and preset.provider == "claude"
     runtime = {
         "backend": "legacy", "provider": preset.provider, "model": preset.model,
         "base_url": preset.anthropic_base_url, "credential_mode": "environment",

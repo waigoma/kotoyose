@@ -33,7 +33,7 @@ def setup_alias(effort="max", codex=None):
     config = HarnessConfig(
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_ONLY")},
         models={"coding": ModelPreset(
-            provider="codex", model="gpt-6-luna", effort=effort, codex=codex or {}, route="coding",
+            effort=effort, codex=codex or {}, route="coding",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
     )

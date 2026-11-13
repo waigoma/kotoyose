@@ -102,7 +102,7 @@ def test_models_publish_isolated_read_surface(tmp_path):
     config = HarnessConfig(
         routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
         models={"taskhub-review-read": ModelPreset(
-            provider="codex", model="gpt-6.1-terra", route="terra", effort="high",
+            route="terra", effort="high",
             agent=AliasAgent(place="isolated", surface="read"),
         )},
     )

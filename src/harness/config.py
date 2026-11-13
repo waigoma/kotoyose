@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
 import structlog
 import yaml
 
@@ -94,6 +94,36 @@ class AgentRoute(BaseModel):
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
     credential: str = Field(min_length=1)
     pool: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    # Codex chat だけ。alias の codex.model_provider が無いとき、preset_for がここを使う。
+    model_provider: str | dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    # この endpoint と credential の組についての owner の断言。model 名や参照名からは推測しない。
+    subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def _validate_chat_source(self) -> "AgentRoute":
+        """model_provider と subscription_only は、driver から決まる provider に縛る。"""
+        provider = driver_manifest(self.driver).provider
+        if self.model_provider is not None and provider != "codex":
+            raise ValueError("model_provider は provider='codex' の場合だけ指定できます")
+        if self.subscription_only:
+            endpoint = urlsplit(self.endpoint or "")
+            env_name = self.credential.removeprefix("env:") if self.credential.startswith("env:") else ""
+            if (provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
+                    or endpoint.username is not None or endpoint.password is not None
+                    or endpoint.query or endpoint.fragment
+                    or any(character.isspace() or character == "\x00" for character in (self.endpoint or ""))
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name)):
+                raise ValueError(
+                    "subscription_only requires an explicit Claude endpoint and credential environment source"
+                )
+        return self
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("model は空白だけにできません")
+        return value
 
     @field_validator("endpoint")
     @classmethod
@@ -143,9 +173,10 @@ class ModelPreset(BaseModel):
     native: NativeAliasSettings | None = None
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
-    runtime_ref: str | None = None  # HarnessConfig.runtime_models の参照名
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None
+    # route がある alias では route の値が勝つ。route が無い alias の既定は false。
+    subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
     # codex 専用の隔離弁。bare (= project_doc_max_bytes: 0) が塞ぐのは *project* の
     # AGENTS.md だけで、$CODEX_HOME/AGENTS.md と $CODEX_HOME/plugins は塞げない
@@ -300,10 +331,31 @@ class ModelPreset(BaseModel):
         if message:
             raise ValueError(message)
 
+    @model_serializer(mode="wrap")
+    def _serialize_route_preset(self, handler):
+        result = handler(self)
+        if self.route is not None:
+            for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env", "subscription_only"):
+                result.pop(key, None)
+        return result
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_runtime_ref(cls, value: object) -> object:
+        """runtime_ref は route に置き換えた。黙って捨てると、接続先が消えたように見える。"""
+        if isinstance(value, dict):
+            if "runtime_ref" in value:
+                raise ValueError("runtime_ref comes from route")
+            if value.get("route") is not None:
+                for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env"):
+                    if key in value:
+                        raise ValueError(f"{key} comes from route")
+        return value
+
     @model_validator(mode="after")
     def _validate_execution_environment(self) -> "ModelPreset":
-        # runtime_ref owns the effective provider and is resolved by HarnessConfig.
-        if self.runtime_ref is None:
+        # route があるとき、実効 provider は driver から HarnessConfig が決める。
+        if self.route is None:
             self.validate_execution_environment(self.provider)
         return self
 
@@ -543,56 +595,6 @@ class McpDefinition(BaseModel):
         return ModelPreset(mcp_servers={"resource": value}).mcp_servers["resource"]
 
 
-class RuntimeModelDefinition(BaseModel):
-    """Model から参照する provider / model と接続先の定義。"""
-
-    provider: str
-    model: str
-    model_provider: str | dict | None = None
-    anthropic_base_url: str | None = None
-    anthropic_auth_token_env: str | None = None
-    # Owner assertion about this exact endpoint/source, including auth/quota failures.
-    # This is not inferred from a model ID or from the credential's name/value.
-    subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
-
-    @field_validator("provider")
-    @classmethod
-    def _validate_provider(cls, value: str) -> str:
-        """runtime adapter が実装済みの provider だけを受け付ける。"""
-        supported = {"claude", "codex", "cursor", "gemini", "antigravity"}
-        if value not in supported:
-            raise ValueError(f"provider は次のいずれかで指定してください: {', '.join(sorted(supported))}")
-        return value
-
-    @field_validator("model")
-    @classmethod
-    def _validate_model(cls, value: str) -> str:
-        """空の model ID は adapter 起動時まで遅延させず設定保存時に拒否する。"""
-        if not value.strip():
-            raise ValueError("model は空白だけにできません")
-        return value
-
-    @model_validator(mode="after")
-    def _validate_provider_fields(self) -> "RuntimeModelDefinition":
-        """provider 固有値を別 adapter が黙って無視する設定事故を拒否する。"""
-        if self.provider != "codex" and self.model_provider is not None:
-            raise ValueError("model_provider は provider='codex' の場合だけ指定できます")
-        if self.provider != "claude" and (
-            self.anthropic_base_url is not None or self.anthropic_auth_token_env is not None
-        ):
-            raise ValueError(
-                "anthropic_base_url / anthropic_auth_token_env は provider='claude' の場合だけ指定できます"
-            )
-        if self.subscription_only:
-            endpoint = urlsplit(self.anthropic_base_url or "")
-            if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
-                    or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment
-                    or any(character.isspace() or character == "\x00" for character in self.anthropic_base_url or "")
-                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.anthropic_auth_token_env or "")):
-                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment source")
-        return self
-
-
 class PromptFileDefinition(BaseModel):
     """説明付きで再利用する system prompt file の定義。"""
 
@@ -621,7 +623,6 @@ class HarnessConfig(BaseModel):
 
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
-    runtime_models: dict[str, RuntimeModelDefinition] = Field(default_factory=dict)
     # 空なら保存しない。古い config.yml の dump に routes を足さない。
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
@@ -630,6 +631,13 @@ class HarnessConfig(BaseModel):
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
     _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_replaced_models(cls, value: object) -> object:
+        if isinstance(value, dict) and "runtime_models" in value:
+            raise ValueError("runtime_models has been replaced by routes")
+        return value
 
     @property
     def compatibility_config(self) -> CompatibilityConfig:
@@ -647,10 +655,6 @@ class HarnessConfig(BaseModel):
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
-            if preset.runtime_ref is not None and preset.runtime_ref not in self.runtime_models:
-                raise ValueError(
-                    f"{preset_name}.runtime_ref: 不明な runtime model '{preset.runtime_ref}' です"
-                )
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
             if preset.agent is not None and preset.route is None:
@@ -663,15 +667,9 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}.agent.place={preset.agent.place!r} は {manifest.driver} では使えません"
                     )
-            if (preset.execution == "native" and preset.runtime_ref is not None
-                    and self.runtime_models[preset.runtime_ref].provider != "claude"):
+            provider = route_provider if route_provider is not None else preset.provider
+            if preset.execution == "native" and provider != "claude":
                 raise ValueError("execution='native' is supported only for claude aliases")
-            if route_provider is not None:
-                provider = route_provider
-            elif preset.runtime_ref is not None:
-                provider = self.runtime_models[preset.runtime_ref].provider
-            else:
-                provider = preset.provider
             preset.validate_execution_environment(provider)
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
@@ -716,58 +714,24 @@ class HarnessConfig(BaseModel):
         if route is None:
             raise ValueError(f"不明な route '{preset.route}' です")
         provider = driver_manifest(route.driver).provider
-        update: dict[str, object] = {"provider": provider, "model": route.model}
-        if provider == "claude" and route.endpoint is not None:
+        codex = dict(preset.codex)
+        if route.model_provider is not None and "model_provider" not in codex:
+            codex["model_provider"] = route.model_provider
+        update: dict[str, object] = {
+            "provider": provider, "model": route.model, "codex": codex,
+            "subscription_only": route.subscription_only,
+        }
+        if provider == "claude":
             update["anthropic_base_url"] = route.endpoint
-        if provider == "claude" and route.credential.startswith("env:"):
-            update["anthropic_auth_token_env"] = route.credential.removeprefix("env:")
+            update["anthropic_auth_token_env"] = (
+                route.credential.removeprefix("env:") if route.credential.startswith("env:") else None
+            )
         return preset.model_copy(update=update)
 
     def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
-        """モデル名に対応する preset を返し、runtime model 参照を解決する。"""
-        preset = self.models.get(model, self.defaults)
-        if preset.runtime_ref is None:
-            resolved = preset
-        else:
-            definition = self.runtime_models.get(preset.runtime_ref)
-            if definition is None:
-                raise ValueError(f"不明な runtime model '{preset.runtime_ref}' です")
-
-            for field in ("provider", "model"):
-                preset_value = getattr(preset, field)
-                definition_value = getattr(definition, field)
-                if field in preset.model_fields_set and preset_value != definition_value:
-                    log.warning(
-                        "preset.runtime_ref.override",
-                        preset=model,
-                        runtime_ref=preset.runtime_ref,
-                        field=field,
-                        preset_value=preset_value,
-                        runtime_value=definition_value,
-                    )
-
-            codex = dict(preset.codex)
-            if definition.model_provider is not None and "model_provider" not in codex:
-                codex["model_provider"] = definition.model_provider
-            resolved = preset.model_copy(
-                update={
-                    "provider": definition.provider,
-                    "model": definition.model,
-                    "codex": codex,
-                    "anthropic_base_url": (
-                        preset.anthropic_base_url
-                        if preset.anthropic_base_url is not None
-                        else definition.anthropic_base_url
-                    ),
-                    "anthropic_auth_token_env": (
-                        preset.anthropic_auth_token_env
-                        if preset.anthropic_auth_token_env is not None
-                        else definition.anthropic_auth_token_env
-                    ),
-                }
-            )
-            resolved._validate_output_schema()
-        resolved = self._apply_route(resolved)
+        """モデル名に対応する preset と route を解決する。"""
+        resolved = self._apply_route(self.models.get(model, self.defaults))
+        resolved._validate_output_schema()
         return resolved.with_execution_environment() if resolve_execution_environment else resolved
 
     def resolve_resources(

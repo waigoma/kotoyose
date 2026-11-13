@@ -545,7 +545,7 @@ def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
         models={
             "normal": ModelPreset(provider="codex", model="gpt-6-luna"),
             "automatic": ModelPreset(
-                provider="codex", model="gpt-6-luna", route="reviewed",
+                route="reviewed",
                 agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": "read-only"},
             ),
         },

@@ -102,9 +102,8 @@ async def native_chat(tmp_path, monkeypatch):
         )},
         models={
             alias: ModelPreset(
-                execution="native", provider="claude", model="claude-sonnet-4-5", route="profile-chat",
+                execution="native", route="profile-chat",
                 agent=AliasAgent(place="isolated", surface="none"),
-                anthropic_auth_token_env="AHS_COMPAT_PROVIDER",
                 native={**profile, "callers": [principal]},
             )
             for principal, profiles in defaults.items() for alias, profile in profiles.items()

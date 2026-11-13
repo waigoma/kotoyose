@@ -1,0 +1,326 @@
+{
+  "airi-nahida": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "airi-test": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "harness-oneshot": {
+    "provider": "claude",
+    "model": "light-combo",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "ow-secretary-chat": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "ow-secretary-chat-gpt": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-briefing": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-chat": {
+    "provider": "claude",
+    "model": "cc/claude-opus-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-classify": {
+    "provider": "claude",
+    "model": "cc/claude-haiku-4-5-20251001",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-classify-subscription": {
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-cron": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "secretary-triage": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-codex-subscription": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-coding": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-coding-grok": {
+    "provider": "cursor",
+    "model": "grok-4.7",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-coding-sol": {
+    "provider": "codex",
+    "model": "gpt-6.1-terra",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-coding-sonnet": {
+    "provider": "claude",
+    "model": "gcli/grok-4.7",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-decomposer": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-maid-subscription": {
+    "provider": "claude",
+    "model": "claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-pm": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-review": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-review-judge": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-review-read": {
+    "provider": "codex",
+    "model": "gpt-6.1-terra",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-review-terra": {
+    "provider": "codex",
+    "model": "gpt-6.1-terra",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-bugs-max": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-bugs-std": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-quality-max": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-quality-std": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-tests-max": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-reviewer-tests-std": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-sidecar-consult": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-sidecar-prepare": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-sidecar-research": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-sidecar-review": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-sidecar-risk": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-structurer": {
+    "provider": "codex",
+    "model": "gpt-6-luna",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  },
+  "taskhub-task-agent": {
+    "provider": "claude",
+    "model": "cc/claude-sonnet-5-5",
+    "anthropic_base_url": null,
+    "anthropic_auth_token_env": null,
+    "model_provider": null,
+    "subscription_only": false,
+    "execution": "legacy"
+  }
+}

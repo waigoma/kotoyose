@@ -144,7 +144,7 @@ async def _admit(tmp_path: Path, name: str, *, provider: str, model: str, profil
         HarnessConfig(
             routes={"alias-route": AgentRoute(driver=driver, model=model, credential=credential)},
             models={"alias": ModelPreset(
-                provider=provider, model=model, route="alias-route",
+                route="alias-route",
                 agent=AliasAgent(place="isolated", surface=surface), **preset,
             )},
         ),

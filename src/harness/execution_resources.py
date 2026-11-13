@@ -665,14 +665,10 @@ def resolve_runtime_profile(
         credential_mode = profile.credential_mode or "runtime_managed"
         credential_env = profile.credential_env
         credential_name = profile.credential_name
-    definition = config.runtime_models.get(preset.runtime_ref)
-    # Trust belongs to the owner-declared route, never an alias label or a
-    # caller override. Copy it during this one resolution, before any await.
-    subscription_only = bool(
-        definition is not None and definition.subscription_only and definition.provider == "claude"
-        and preset.anthropic_base_url == definition.anthropic_base_url
-        and preset.anthropic_auth_token_env == definition.anthropic_auth_token_env
-    )
+    subscription_only = preset.route is not None and preset.subscription_only and preset.provider == "claude"
+    declared = config.models.get(profile.alias)
+    if declared is not None and declared.anthropic_base_url is not None:
+        subscription_only = subscription_only and declared.anthropic_base_url == preset.anthropic_base_url
     return NativeRuntimeProfile(
         provider="claude", model=preset.model or "", cli_binary=profile.cli_binary,
         base_url=preset.anthropic_base_url,

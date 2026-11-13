@@ -271,11 +271,11 @@ def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
     tmp_path, monkeypatch
 ):
     """共通 agent の model tier を Codex runtime model ID と read-only role へ変換する。"""
-    from harness.config import HarnessConfig, ModelPreset, RuntimeModelDefinition
+    from harness.config import AgentRoute, HarnessConfig, ModelPreset
 
     cfg = HarnessConfig(
-        runtime_models={
-            "codex-luna": RuntimeModelDefinition(provider="codex", model="gpt-test-luna")
+        routes={
+            "codex-luna": AgentRoute(driver="codex.app-server", model="gpt-test-luna", credential="codex-host")
         }
     )
     preset = ModelPreset(

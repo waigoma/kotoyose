@@ -174,7 +174,7 @@ cp config.example.yml config.yml
 | `prompt_files` | 共有 system prompt file。`prompt_file_refs` で参照 |
 | `skill_definitions` | 共有 Skill 定義。`skill_refs` で参照 |
 | `agent_definitions` | 共有 subagent 定義。`agent_refs` で参照 |
-| `runtime_models` | provider + model + 接続先の組。`runtime_ref` で参照 |
+| `routes` | driver・model・接続先・credential の組。alias の `route` で参照 |
 | `settings` | provider 認証情報。Admin UI の Settings 画面が書き込む |
 
 共有リソースは `*_refs` に**記載した順**で合成され、preset 内の inline 設定が最後に勝ちます。

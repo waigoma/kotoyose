@@ -70,15 +70,16 @@ prompt_files:
     description: Cursor でも常時適用できる Task Hub git 運用の最小規範
     path: ./prompts/task-hub/task-hub-coding-git.md
 
-# runtime_ref で参照する。provider + model + 接続先の組に名前を付ける。
-# definition 側の provider / model が preset の同名フィールドを上書きする。
-runtime_models:
+# route は chat と agent の接続先を共通に定義する。
+routes:
   claude-sonnet:
-    provider: claude
+    driver: claude.agent-sdk
     model: claude-sonnet-5
+    credential: claude-oauth
   codex-default:
-    provider: codex
+    driver: codex.app-server
     model: gpt-5.1-codex
+    credential: codex-chatgpt
 
 # ---------------------------------------------------------------------------
 # defaults — models に "無い" モデル名が来たときの fallback preset
@@ -101,8 +102,7 @@ models:
 
   # --- claude: 最小構成 -----------------------------------------------------
   harness-chat:
-    provider: claude
-    model: claude-sonnet-5
+    route: claude-sonnet
     cwd: ~/harness-workspace
     bare: true
     permission_mode: bypassPermissions
@@ -121,8 +121,6 @@ models:
     agent_refs: [researcher]       # 参照名 = subagent 名
     mcp_refs: [example-mcp]
     prompt_file_refs: [example-prompt]
-    # runtime_ref を使うと provider / model をここに書かずに済む
-    # runtime_ref: claude-sonnet
 
   # --- claude: 一発分類 preset の例 (secretary-core) -------------------------
   # secretary-core (app/classifier.py) が捕捉した一言ごとに 1 回だけ叩く

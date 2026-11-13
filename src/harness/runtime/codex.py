@@ -694,7 +694,7 @@ def _codex_agent_sandbox(tools: list[str] | None) -> str | None:
     return None
 
 
-_CODEX_AGENT_RUNTIME_REFS = {
+_CODEX_AGENT_ROUTE_NAMES = {
     "haiku": "codex-luna",
     "sonnet": "codex-terra",
     "opus": "codex-sol",
@@ -702,14 +702,14 @@ _CODEX_AGENT_RUNTIME_REFS = {
 
 
 def _resolve_codex_agent_models(config: Any, agents: dict[str, Any]) -> dict[str, str]:
-    """provider 共通の agent tier を Codex runtime model 定義へ解決する。"""
+    """provider 共通の agent tier を Codex route 定義へ解決する。"""
     resolved: dict[str, str] = {}
     for name, agent in agents.items():
         if agent.model == "inherit":
             continue
-        runtime_ref = _CODEX_AGENT_RUNTIME_REFS[agent.model]
-        definition = config.runtime_models.get(runtime_ref)
-        if definition is not None and definition.provider == "codex":
+        route_name = _CODEX_AGENT_ROUTE_NAMES[agent.model]
+        definition = config.routes.get(route_name)
+        if definition is not None and definition.driver == "codex.app-server":
             resolved[name] = definition.model
     return resolved
 

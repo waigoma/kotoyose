@@ -68,16 +68,16 @@ async def run_contract(wire: dict) -> dict:
         (root / "memory.txt").write_text("Synthetic Memory Gateway instructions.")
         config = HarnessConfig.model_validate({
             "models": {"neutral-registered-alias": {
-                "runtime_ref": "existing-owner-route", "cwd": str(root),
+                "route": "existing-owner-route", "cwd": str(root),
                 "tools": ["Read", "Grep", "Agent"], "mcp_refs": ["memory-taskhub"],
                 "prompt_file_refs": ["taskhub-pm", "memory-gateway-discipline"],
                 "required_request_headers": ["X-Pm-Mcp-Token"], "skills": ["fixture-skill"],
                 "system_prompt_snapshot": False,
             }},
-            "runtime_models": {"existing-owner-route": {
-                "provider": "claude", "model": "synthetic/pm-model", "subscription_only": True,
-                "anthropic_base_url": "https://synthetic-router.invalid/v1",
-                "anthropic_auth_token_env": "SYNTHETIC_PAIR_TOKEN",
+            "routes": {"existing-owner-route": {
+                "driver": "claude.agent-sdk", "model": "synthetic/pm-model", "subscription_only": True,
+                "endpoint": "https://synthetic-router.invalid/v1",
+                "credential": "env:SYNTHETIC_PAIR_TOKEN",
             }},
             "mcps": {"memory-taskhub": {"server": {
                 "type": "http", "url": "https://synthetic-memory.invalid/mcp",
@@ -129,12 +129,12 @@ async def run_contract(wire: dict) -> dict:
                 cached = await send(wire["body"])
                 assert cached.status_code == 200 and cached.headers["X-Session-Event"] == "cache_hit"
                 assert len(clients) == 1
-                config.runtime_models["existing-owner-route"].anthropic_base_url = "https://changed-router.invalid/v1"
+                config.routes["existing-owner-route"].endpoint = "https://changed-router.invalid/v1"
                 changed = await send(wire["body"])
                 assert changed.status_code == 200 and changed.headers["X-Session-Event"] == "created"
                 assert len(clients) == 2
                 clients[0].disconnect.assert_awaited_once()
-                config.runtime_models["existing-owner-route"].subscription_only = False
+                config.routes["existing-owner-route"].subscription_only = False
                 removed = await send(wire["body"])
                 assert removed.status_code == 501 and removed.json()["error"]["reason_code"] == "billing_policy_unavailable"
                 missing_body = copy.deepcopy(wire["body"])

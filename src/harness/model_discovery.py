@@ -270,7 +270,7 @@ def _models_url_candidates(base_url: str) -> list[str]:
     しまう。/v1 で終わらない場合は {base}/v1/models も候補に加えて試す。
 
     Args:
-        base_url: Runtime Model に指定された endpoint の base URL。
+        base_url: route に指定された endpoint の base URL。
 
     Returns:
         試行順の候補 URL 一覧。
@@ -302,8 +302,8 @@ async def _discover_endpoint_models(
     """OpenAI 互換 endpoint の /models から model ID 候補を取得する。
 
     Args:
-        provider: Runtime Model の Provider ID。
-        base_url: Runtime Model に明示された endpoint の base URL。
+        provider: route の Provider ID。
+        base_url: route に明示された endpoint の base URL。
         token: endpoint の認証 token。認証不要の場合は None。
 
     Returns:
@@ -357,7 +357,7 @@ async def _discover_claude_models(
     (urllib, timeout 10s) を伴うため、event loop を止めないよう to_thread で
     worker thread に逃がす。
 
-    Runtime Model の endpoint が明示されていればそこへ OpenAI 互換の /models を
+    route の endpoint が明示されていればそこへ OpenAI 互換の /models を
     照会し、未指定なら Settings の endpoint、api.anthropic.com の順で解決する。
     ANTHROPIC_BASE_URL 環境変数は discovery の入力として参照しない。
     認証情報がない・全候補 URL の取得に失敗した場合は bundled catalog へ
@@ -366,7 +366,7 @@ async def _discover_claude_models(
     ある) を使わず、素直に bundled catalog へ fallback する。
 
     Args:
-        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_base_url: route に明示された endpoint の base URL。
         endpoint_api_key_env: endpoint の token を読む環境変数名。
 
     Returns:
@@ -411,7 +411,7 @@ def _codex_discovery_config(preset: ModelPreset | None) -> CodexConfig:
     """Use the runtime's exact config/provider serialization, without creating a thread.
 
     Discovery does not need prompt files, skills, MCP connections or agent role files.
-    The caller must resolve runtime_ref before supplying a selected preset.
+    The caller must resolve the route before supplying a selected preset.
     """
     if preset is None:
         return CodexConfig()
@@ -723,9 +723,9 @@ async def discover_models(
 
     Args:
         provider: 対象 Provider ID。
-        endpoint_base_url: Runtime Model に明示された endpoint の base URL。
+        endpoint_base_url: route に明示された endpoint の base URL。
         endpoint_api_key_env: endpoint の token を読む環境変数名。
-        preset: 選択 alias の runtime_ref を解決した設定。Codex SDK の実効 catalog に使う。
+        preset: 選択 alias の route を解決した設定。Codex SDK の実効 catalog に使う。
 
     Returns:
         provider、models、source、fetched_at、warning を含む辞書。

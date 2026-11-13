@@ -70,9 +70,13 @@ def _seed(admin_client, *, environment=_OMITTED, provider="codex", sandbox="read
         "prompt_files": {"review-prompt": {"description": "Fixture prompt", "path": str(prompt)}},
     }
     if runtime_provider is not None:
-        data["runtime_models"] = {"review-runtime": {"provider": runtime_provider, "model": "runtime-model"}}
-        data["defaults"]["runtime_ref"] = "review-runtime"
-        data["models"]["review"]["runtime_ref"] = "review-runtime"
+        driver = {"claude": "claude.agent-sdk", "codex": "codex.app-server", "cursor": "cursor.sdk",
+                  "gemini": "gemini.cli", "antigravity": "antigravity.agy"}[runtime_provider]
+        data["routes"] = {"review-route": {"driver": driver, "model": "runtime-model", "credential": "host"}}
+        for preset in (data["defaults"], data["models"]["review"]):
+            preset.pop("provider")
+            preset.pop("model")
+            preset["route"] = "review-route"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     _reload(client)
     return data
@@ -163,13 +167,13 @@ def test_historical_omission_survives_model_and_defaults_round_trip(admin_client
 
 
 @pytest.mark.parametrize("environment", ["isolated", "host"])
-def test_runtime_reference_round_trip_uses_effective_codex_provider(admin_client, environment):
+def test_route_round_trip_uses_effective_codex_provider(admin_client, environment):
     client, _ = admin_client
     _seed(admin_client, environment=environment, provider="claude", runtime_provider="codex")
     before = _get_config(client)
     projected = before["models"]["review"]
-    assert projected["provider"] == "claude"
-    assert projected["runtime_ref"] == "review-runtime"
+    assert "provider" not in projected
+    assert projected["route"] == "review-route"
     assert projected["execution_environment"] == environment
     response = client.put("/admin/models/review", json=projected)
     assert response.status_code == 200, response.text
@@ -218,17 +222,17 @@ def test_unrelated_settings_and_preset_saves_do_not_reset_environment(admin_clie
     ("claude", "isolated"), ("claude", "host"), ("cursor", "isolated"),
     ("gemini", "isolated"), ("antigravity", "isolated"), ("codex", "invalid-mode"),
 ])
-@pytest.mark.parametrize("use_runtime_ref", [False, True], ids=["direct-provider", "runtime-provider"])
-def test_invalid_effective_provider_or_mode_is_rejected_without_mutation(admin_client, provider, environment, use_runtime_ref):
+@pytest.mark.parametrize("use_route", [False, True], ids=["direct-provider", "runtime-provider"])
+def test_invalid_effective_provider_or_mode_is_rejected_without_mutation(admin_client, provider, environment, use_route):
     client, path = admin_client
     # The baseline must itself be valid. For Claude runtime references, start
     # with a historical (unspecified) environment and try to enable it via PUT.
-    baseline_environment = _OMITTED if use_runtime_ref and provider == "claude" else "host"
-    _seed(admin_client, environment=baseline_environment, runtime_provider=provider if use_runtime_ref else None)
+    baseline_environment = _OMITTED if use_route and provider == "claude" else "host"
+    _seed(admin_client, environment=baseline_environment, runtime_provider=provider if use_route else None)
     before = _get_config(client)
     payload = deepcopy(before["models"]["review"])
     payload["execution_environment"] = environment
-    if not use_runtime_ref:
+    if not use_route:
         payload["provider"] = provider
     prior_bytes = path.read_bytes()
     response = client.put("/admin/models/review", json=payload)

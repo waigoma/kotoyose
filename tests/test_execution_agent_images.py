@@ -65,7 +65,7 @@ def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr
     config_module._config = HarnessConfig(
         routes={"profile": AgentRoute(driver=driver, model=model, credential="env:AHS_IMAGE_PROVIDER_TOKEN")},
         models={"profile": ModelPreset(
-            provider=provider, model=model, route="profile",
+            route="profile",
             agent=AliasAgent(place="isolated", surface=surface),
         )},
     )

@@ -89,17 +89,10 @@ def admission_fixture(tmp_path, monkeypatch):
     info = workspace.stat()
     config = HarnessConfig(
         routes={"taskhub-pm": AgentRoute(
-            driver="claude.agent-sdk", model="cc/claude-sonnet-5-5", credential="env:NEVER_READ_FIXTURE_TOKEN",
+            driver="claude.agent-sdk", model="cc/claude-sonnet-5-5",
+            endpoint="http://127.0.0.1:19999/v1", credential="env:NEVER_READ_FIXTURE_TOKEN",
         )},
-        models={"taskhub-pm": {
-            "provider": "claude", "model": "cc/claude-sonnet-5-5", "runtime_ref": "claude-sonnet",
-            "route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none"),
-        }},
-        runtime_models={
-            "claude-sonnet": {"provider": "claude", "model": "cc/claude-sonnet-5-5",
-                              "anthropic_base_url": "http://127.0.0.1:19999/v1",
-                              "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN"},
-        },
+        models={"taskhub-pm": {"route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none")}},
     )
     monkeypatch.setattr("harness.config._config", config)
     policy = CallerPolicy(token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
@@ -138,7 +131,7 @@ async def test_actual_registry_and_admission_resolve_saved_alias_once(admission_
     # Change global registry only after _effective_request has resolved the alias.
     original_workspace = admission.store.workspace
     async def workspace(*args):
-        config.runtime_models["claude-sonnet"].model = "changed-after-resolution"
+        config.routes["taskhub-pm"].model = "changed-after-resolution"
         return await original_workspace(*args)
     admission.store.workspace = workspace
     monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(side_effect=AssertionError("no process")))
@@ -196,9 +189,18 @@ async def test_existing_idempotent_attempt_is_returned_without_new_resolution(ad
 
 
 def owner_route(**updates):
-    return {"provider": "claude", "model": "opaque-model", "subscription_only": True,
-            "anthropic_base_url": "http://127.0.0.1:19999/v1",
-            "anthropic_auth_token_env": "NEVER_READ_FIXTURE_TOKEN", **updates}
+    values = {"driver": "claude.agent-sdk", "model": "opaque-model", "subscription_only": True,
+              "endpoint": "http://127.0.0.1:19999/v1", "credential": "env:NEVER_READ_FIXTURE_TOKEN"}
+    for key, value in updates.items():
+        if key == "provider":
+            values["driver"] = "codex.app-server" if value == "codex" else value
+        elif key == "anthropic_base_url":
+            values["endpoint"] = value
+        elif key == "anthropic_auth_token_env":
+            values["credential"] = "env:" + value if value is not None else ""
+        else:
+            values[key] = value
+    return values
 
 
 @pytest.mark.parametrize("updates", [
@@ -211,15 +213,15 @@ def owner_route(**updates):
     {"anthropic_auth_token_env": None}, {"anthropic_auth_token_env": " "},
 ])
 def test_owner_route_assertion_requires_explicit_valid_source(updates):
-    from harness.config import RuntimeModelDefinition
+    from harness.config import AgentRoute
     with pytest.raises(ValueError):
-        RuntimeModelDefinition.model_validate(owner_route(**updates))
+        AgentRoute.model_validate(owner_route(**updates))
 
 
 def test_owner_route_false_is_omitted_from_existing_config_wire():
-    from harness.config import RuntimeModelDefinition
+    from harness.config import AgentRoute
     from harness.execution_resources import NativeRuntimeProfile
-    assert "subscription_only" not in RuntimeModelDefinition(provider="claude", model="explicit-model").model_dump(mode="json")
+    assert "subscription_only" not in AgentRoute(driver="claude.agent-sdk", model="explicit-model", credential="claude-oauth").model_dump(mode="json")
     profile = NativeRuntimeProfile(provider="claude", model="explicit-model", cli_binary=Path("/usr/bin/true"),
                                    credential_mode="runtime_managed")
     assert "subscription_only" not in profile.model_dump(mode="json")
@@ -259,7 +261,7 @@ async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admi
     from harness.execution_resources import content_digest
     from harness.execution_snapshot import resolved_attempt_snapshot
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     original_resolve = module.resolve_agent_model
     resolutions = []
     def resolve(*args, **kwargs):
@@ -269,10 +271,10 @@ async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admi
     monkeypatch.setattr(module, "resolve_agent_model", resolve)
     original_workspace = admission.store.workspace
     async def workspace(*args):
-        config.runtime_models["claude-sonnet"].model = "changed-after-resolution"
-        config.runtime_models["claude-sonnet"].anthropic_base_url = "http://127.0.0.1:20000/v1"
-        config.runtime_models["claude-sonnet"].anthropic_auth_token_env = "OTHER_SOURCE"
-        config.runtime_models["claude-sonnet"].subscription_only = False
+        config.routes["taskhub-pm"].model = "changed-after-resolution"
+        config.routes["taskhub-pm"].endpoint = "http://127.0.0.1:20000/v1"
+        config.routes["taskhub-pm"].credential = "env:OTHER_SOURCE"
+        config.routes["taskhub-pm"].subscription_only = False
         return await original_workspace(*args)
     admission.store.workspace = workspace
     monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(side_effect=AssertionError("no process")))
@@ -299,7 +301,7 @@ async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admi
 
 async def test_alias_base_url_override_does_not_inherit_route_trust(admission_fixture):
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     config.models["taskhub-pm"].anthropic_base_url = "http://127.0.0.1:20000/v1"
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     with pytest.raises(ExecutionError) as caught:
@@ -309,7 +311,7 @@ async def test_alias_base_url_override_does_not_inherit_route_trust(admission_fi
 
 async def test_route_credential_replaces_alias_token_env(admission_fixture):
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     config.models["taskhub-pm"].anthropic_auth_token_env = "OTHER_SOURCE"
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     plan = await admission.resolve("caller", policy, request)
@@ -319,7 +321,7 @@ async def test_route_credential_replaces_alias_token_env(admission_fixture):
 @pytest.mark.parametrize("scope", ["caller", "grant"])
 async def test_confirmed_route_cannot_expand_alias_authority(admission_fixture, scope):
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     if scope == "caller":
         policy.agent_models = ["different-alias"]
     else:
@@ -336,7 +338,7 @@ async def test_known_confirmed_receipt_replays_after_route_policy_removed(admiss
     from harness.execution_resources import content_digest
     from harness.execution_snapshot import resolved_attempt_snapshot
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     service = object.__new__(ExecutionService)
     service._accepting, service.admission = True, admission
@@ -357,13 +359,13 @@ async def test_known_confirmed_receipt_replays_after_route_policy_removed(admiss
     assert await service.dispatch("caller", policy, request) == "saved-attempt"
     original = resolved_attempt_snapshot(saved[request.idempotency_key]).model_dump(mode="json")
     assert original["runtime_billing"]["mode"] == "subscription"
-    config.runtime_models["claude-sonnet"].subscription_only = False
+    config.routes["taskhub-pm"].subscription_only = False
     fresh = request.model_copy(update={"idempotency_key": "fresh-attempt"})
     with pytest.raises(ExecutionError) as caught:
         await service.dispatch("caller", policy, fresh)
     assert caught.value.reason_code == "billing_policy_unavailable"
     config.models.clear()
-    config.runtime_models.clear()
+    config.routes.clear()
     service.admission.resolve = AsyncMock(side_effect=AssertionError("replay re-resolved removed registry"))
     service._accepting = False
     assert await service.dispatch("caller", policy, request) == "saved-attempt"
@@ -400,11 +402,11 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
     from harness.native_claude import _build_options
     from harness.provider_jail import provider_environment
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     plan = await admission.resolve("caller", policy, request)
     config.models.clear()
-    config.runtime_models.clear()
+    config.routes.clear()
     monkeypatch.setenv("NEVER_READ_FIXTURE_TOKEN", "synthetic-route-token")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-forbidden-alternative")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-forbidden-alternative")
@@ -446,7 +448,7 @@ async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admiss
     from harness.execution_agent import AgentExecutor
     from harness.execution_resources import NativeRuntimeProfile
     admission, policy, config = admission_fixture
-    config.runtime_models["claude-sonnet"].subscription_only = True
+    config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
     plan = await admission.resolve("caller", policy, request)
     plan["runtime_profile"] = "owner-profile"
