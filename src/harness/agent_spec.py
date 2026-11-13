@@ -1,7 +1,7 @@
 """今日の driver を plugin manifest と同じ宣言データで持つ。
 
 判断は行の参照で行う。provider 名の分岐をここに増やさない。
-read と Claude の exec は表に置くが admitted ではない (A3 と未確認の exec)。
+Claude の read と exec は表に置くが admitted ではない。Codex の read は閲覧部屋。
 R17 は Hub 側のまま。Hub が読む値は published_agent_execution が今まで通り出す。
 """
 
@@ -10,10 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from .codex_coding_policy import (
+    EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST,
+    TOOL_POLICY_DIGEST,
+)
+
 SANDBOX_EXEC = "builtin:sandbox-exec@1"
 HOST_CODING = "builtin:host-coding@1"
+WORKSPACE_READ = "builtin:workspace-read@1"
 JAIL_MODE = "sandbox_exec_v1"
 CODING_MODE = "host_native_coding_v1"
+READ_MODE = "room_read_v1"
 
 # 場所は surface から一意。read/write は部屋、none/exec は jail。host は surface を強制しない。
 _RUNTIME = {"none": "jail", "exec": "jail", "read": "room", "write": "room"}
@@ -74,6 +81,13 @@ class SurfaceCell:
     sandbox_rejection: str | None = None
     # isolated では SDK sandbox は働かず、容器が境界になる。
     external_sandbox: bool = False
+    # 部屋の /workspace。read だけ ro。home は容器側の別 mount で、ここには書かない。
+    workspace_readonly: bool = False
+    # coding は Hub が用意した .codex/.agents を要求する。閲覧 clone は無くてよい。
+    protected_entries_required: bool = False
+    sandbox_policy: str | None = None
+    isolated_tool_policy_digest: str | None = None
+    host_tool_policy_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +204,15 @@ _CLAUDE_SURFACES = (
 _CODEX_SURFACES = (
     # 道具なしの review は exec の部分集合のまま。none には分けない。
     _closed("none"),
-    _closed("read"),
+    SurfaceCell(
+        "read", True, tool_refs=frozenset({WORKSPACE_READ}), tool_match="exact",
+        requires=frozenset({"rootfs", "egress", "agent_container", "subscription"}),
+        credential_modes=frozenset({"chatgpt_subscription"}), execution_mode=READ_MODE,
+        accepted_tools="exactly workspace-read", rejection=_CODEX_TOOLS, rootfs_digest="coding",
+        store_sdk_sandbox=True, sdk_sandbox_default="read-only", sdk_sandbox_fixed="read-only",
+        external_sandbox=True, workspace_readonly=True,
+        sandbox_policy=READ_SANDBOX_POLICY, isolated_tool_policy_digest=READ_TOOL_POLICY_DIGEST,
+    ),
     SurfaceCell(
         "exec", True, tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset",
         requires=frozenset({"rootfs"}), credential_modes=frozenset({"environment", "chatgpt_subscription"}),
@@ -204,6 +226,8 @@ _CODEX_SURFACES = (
         credential_modes=frozenset({"chatgpt_subscription"}), execution_mode=CODING_MODE,
         accepted_tools="exactly host-coding", rejection=_CODEX_TOOLS, rootfs_digest="coding",
         store_sdk_sandbox=True, sdk_sandbox_default="workspace-write", external_sandbox=True,
+        protected_entries_required=True, sandbox_policy=EXTERNAL_SANDBOX_POLICY,
+        isolated_tool_policy_digest=EXTERNAL_TOOL_POLICY_DIGEST, host_tool_policy_digest=TOOL_POLICY_DIGEST,
     ),
 )
 
@@ -276,7 +300,7 @@ def _check_table() -> None:
     for row in DRIVERS:
         if tuple(cell.surface for cell in row.surfaces) != ("none", "read", "exec", "write"):
             raise ValueError(f"{row.driver} must declare none/read/exec/write")
-        if any(cell.admitted and cell.surface == "read" for cell in row.surfaces):
+        if row.provider != "codex" and any(cell.admitted and cell.surface == "read" for cell in row.surfaces):
             raise ValueError(f"{row.driver} cannot admit read yet")
         by_provider.setdefault(row.provider, []).append(row)
     for provider, rows in by_provider.items():
@@ -322,6 +346,66 @@ def _cell(manifest: DriverManifest, surface: str) -> SurfaceCell | None:
         if cell.surface == surface:
             return cell
     return None
+
+
+def admitted_execution_cell(provider: str | None, mode: str | None) -> SurfaceCell | None:
+    """provider の admitted cell のうち、execution_mode が一致するもの。"""
+    if not provider:
+        return None
+    try:
+        return _admitted_mode_cell(_behavior(provider), mode)
+    except KeyError:
+        return None
+
+
+def mode_requests_room(mode: str | None, *, provider: str | None = None) -> bool:
+    """この mode の cell が部屋か。provider が無ければ、表のどれかが部屋なら True。"""
+    if not mode:
+        return False
+    if provider is not None:
+        cell = admitted_execution_cell(provider, mode)
+        return cell is not None and runtime_for(cell.surface) == "room"
+    seen: set[str] = set()
+    for row in DRIVERS:
+        if row.provider in seen:
+            continue
+        seen.add(row.provider)
+        cell = admitted_execution_cell(row.provider, mode)
+        if cell is not None and runtime_for(cell.surface) == "room":
+            return True
+    return False
+
+
+def room_execution_modes() -> frozenset[str]:
+    """部屋の execution mode。容量は write と read を同じ集合で数える。"""
+    modes = {
+        cell.execution_mode
+        for row in DRIVERS
+        for cell in row.surfaces
+        if cell.admitted and cell.execution_mode and runtime_for(cell.surface) == "room"
+    }
+    return frozenset(modes)
+
+
+def room_builtin_tools(*, provider: str | None, execution_mode: str | None, tool_refs) -> frozenset[str]:
+    """部屋に入る要求が builtin として持つ道具。client tool の解決から外す。"""
+    if not provider:
+        return frozenset()
+    try:
+        manifest = _behavior(provider)
+    except KeyError:
+        return frozenset()
+    if manifest.surface_selector == "profile":
+        cell = _admitted_mode_cell(manifest, execution_mode)
+        if cell is not None and runtime_for(cell.surface) == "room":
+            return cell.tool_refs
+        return frozenset()
+    if manifest.surface_selector == "request":
+        requested = set(tool_refs)
+        for cell in manifest.surfaces:
+            if cell.admitted and runtime_for(cell.surface) == "room" and set(cell.tool_refs) & requested:
+                return cell.tool_refs
+    return frozenset()
 
 
 def _admitted_mode_cell(manifest: DriverManifest, mode: str | None) -> SurfaceCell | None:
@@ -489,11 +573,17 @@ def resolved_sdk_sandbox(cell: SurfaceCell, place: str, saved: object) -> object
             policy = _behavior("codex").sdk_sandbox
             raise ValueError(policy.invalid_saved_message if policy is not None else _SANDBOX_VALUES)
         rewritten = rewrite_inactive_sandbox("codex", saved)
+        if cell.sdk_sandbox_fixed is not None and rewritten is None:
+            return cell.sdk_sandbox_fixed
         if rewritten is None:
             return None
         policy = _behavior("codex").sdk_sandbox
         if policy is None or not isinstance(rewritten, str) or rewritten not in policy.values:
             raise ValueError(policy.invalid_saved_message if policy is not None else _SANDBOX_VALUES)
+        if cell.sdk_sandbox_fixed is not None and rewritten != cell.sdk_sandbox_fixed:
+            if cell.sandbox_rejection is None:
+                raise ValueError("invalid_codex_execution_mode")
+            raise ValueError(cell.sandbox_rejection)
         return rewritten
     if cell.execution_mode is None:
         raise ValueError("invalid_codex_execution_mode")
@@ -563,9 +653,16 @@ def native_caller_error(*, places, native_worker, publishes_host: bool) -> str |
 def coding_profile_allowed(provider: str, execution_mode: str, credential_mode: str) -> bool:
     """coding mode を名乗れるのは、その mode と credential を宣言した driver だけ。"""
     try:
-        rule = _behavior(provider).coding_profile
+        manifest = _behavior(provider)
     except KeyError:
-        rule = None
+        manifest = None
+    if manifest is not None:
+        cell = _admitted_mode_cell(manifest, execution_mode)
+        # CODING_MODE の資格は下の coding_profile が決める。それ以外の部屋は cell の宣言に従う。
+        if (cell is not None and cell.credential_modes and cell.execution_mode != CODING_MODE
+                and runtime_for(cell.surface) == "room"):
+            return credential_mode in cell.credential_modes
+    rule = None if manifest is None else manifest.coding_profile
     if rule is None:
         return execution_mode != CODING_MODE
     expected, credentials = rule
@@ -653,7 +750,7 @@ def requests_room(*, is_agent: bool, backend: str | None, provider: str | None,
         return False
     if manifest.surface_selector == "profile":
         cell = _admitted_mode_cell(manifest, execution_mode)
-        return cell is not None and cell.surface == "write"
+        return cell is not None and runtime_for(cell.surface) == "room"
     if manifest.surface_selector == "request":
         write = _cell(manifest, "write")
         return bool(write is not None and write.admitted and set(write.tool_refs) & set(tool_refs))

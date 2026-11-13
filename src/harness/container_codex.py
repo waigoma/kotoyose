@@ -22,9 +22,9 @@ from pathlib import Path
 
 from . import native_codex as _native
 from .agent_container import JOB_ID_RE, AgentContainerSpec
+from .agent_spec import admitted_execution_cell, runtime_for
 from .codex_coding_policy import (
-    EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_TOOL_REF,
-    protected_workspace_entries, resolve_codex_sandbox, validate_coding_policy, validate_mode, validate_workspace,
+    protected_workspace_entries, resolve_codex_sandbox, validate_coding_policy, validate_workspace,
 )
 from .codex_images import image_data_uris
 from .codex_model_policy import model_catalog, validate_reasoning_effort
@@ -60,17 +60,22 @@ def _container_job_id(job: NativeAgentJob) -> str:
 
 
 def _validate_job(worker, job: NativeAgentJob, settings) -> list[dict]:
-    """coding の入力を launch 前に検証し、保護する workspace entry を返す。"""
-    validate_mode(job.codex_execution_mode)
+    """部屋の入力を launch 前に検証し、保護する workspace entry を返す。"""
+    cell = admitted_execution_cell("codex", job.codex_execution_mode)
+    if cell is None or runtime_for(cell.surface) != "room":
+        raise ValueError("invalid_job")
     if job.codex_egress_limits is not None:
         CodexEgressLimits.model_validate(job.codex_egress_limits)
     resolve_codex_sandbox(job.codex_execution_mode, job.codex_sandbox)
     subscription = job.credential_name == AUTH_NAME
-    if not subscription or set(job.tool_refs) != {HOST_TOOL_REF}:
+    if not subscription or set(job.tool_refs) != set(cell.tool_refs):
         raise ValueError("invalid_job")
-    external = validate_coding_policy(job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest)
+    external = validate_coding_policy(
+        job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest,
+        mode=job.codex_execution_mode,
+    )
     validate_workspace(job.workspace, device=job.workspace_device, inode=job.workspace_inode)
-    if external and job.codex_protected_workspace is None:
+    if cell.protected_entries_required and external and job.codex_protected_workspace is None:
         raise ValueError("invalid_job")
     # 存在する entry だけを pin 検証して read-only にする。無い entry は mount せず job も失敗させない。
     protected = protected_workspace_entries(job.workspace, job.codex_protected_workspace, optional=True) if (
@@ -208,6 +213,7 @@ async def execute_container_coding(
             (home / ".codex" / "sessions").mkdir()
             rw_dirs[_CONTAINER_SESSIONS] = session_dir
         ro_dirs = {f"/workspace/{entry['name']}": job.workspace / entry["name"] for entry in protected}
+        cell = admitted_execution_cell("codex", job.codex_execution_mode)
         spec = AgentContainerSpec(
             job_id=job_id,
             image_id=image_id,
@@ -223,15 +229,19 @@ async def execute_container_coding(
             ro_files={_CONTAINER_CODEX: Path(job.cli_binary).resolve(strict=True), _CONTAINER_RELAY: _RELAY_PATH},
             rw_dirs=rw_dirs,
             ro_dirs=ro_dirs,
+            workspace_readonly=bool(cell and cell.workspace_readonly),
         )
         argv = ["python3", _CONTAINER_RELAY, _CONTAINER_SOCKET, "--",
                 _CONTAINER_CODEX, "app-server", "--listen", "stdio://",
                 "--config", f'model_catalog_json="{_CONTAINER_CATALOG}"',
                 *_native._bool_config_args(config)]
         stream_limit = job.output_limit_bytes + _native._PROTOCOL_OVERHEAD + sum(len(uri.encode("ascii")) for uri in image_uris)
-        # container の外で外部 sandbox を適用する。image に bubblewrap が無いため SDK 内の sandbox は使わない。
-        run_job = replace(job, execution_environment="isolated", codex_sandbox_policy=EXTERNAL_SANDBOX_POLICY,
-                          codex_tool_policy_digest=EXTERNAL_TOOL_POLICY_DIGEST)
+        # container の外で cell の sandbox pin を適用する。image に bubblewrap が無いため SDK 内の sandbox は使わない。
+        # read と write で pin が違うので、ここで write の digest に揃え直さない。
+        if cell is None or cell.sandbox_policy is None or cell.isolated_tool_policy_digest is None:
+            raise ValueError("invalid_job")
+        run_job = replace(job, execution_environment="isolated", codex_sandbox_policy=cell.sandbox_policy,
+                          codex_tool_policy_digest=cell.isolated_tool_policy_digest)
         if job.validate_start is not None:
             await job.validate_start()
         if cancel.is_set():

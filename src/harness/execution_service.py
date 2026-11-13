@@ -994,29 +994,34 @@ class ExecutionService:
                                    process=process, settled_in_process=egress_settled_in_process)
 
     def _worker_for(self, snapshot: dict) -> CommandWorker | None:
-        if snapshot.get("codex_execution_mode") == "host_native_coding_v1":
-            from .codex_coding_policy import HOST_TOOL_REF, resolve_codex_sandbox, validate_coding_policy
+        from .agent_spec import admitted_execution_cell, mode_requests_room
+        mode = snapshot.get("codex_execution_mode")
+        if mode_requests_room(mode):
+            from .codex_coding_policy import resolve_codex_sandbox, validate_coding_policy
             from .codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
-            if snapshot.get("provider") == "claude":
+            provider = snapshot.get("provider")
+            cell = admitted_execution_cell(provider, mode) if isinstance(provider, str) else None
+            expected = set(cell.tool_refs) if cell is not None else set()
+            if provider == "claude":
                 # Claude coding は Codex の sandbox / tool policy の pin を持たない。container の中で動く。
                 if (snapshot.get("kind") != "agent" or snapshot.get("backend") != "native"
                         or snapshot.get("worker_id") != PROVIDER_WORKER_ID
-                        or set(snapshot.get("tool_refs", [])) != {HOST_TOOL_REF}
+                        or set(snapshot.get("tool_refs", [])) != expected
                         or snapshot.get("image_id") is not None
                         or snapshot.get("worker_capabilities") != CodexProviderExecutor.public_snapshot()):
                     raise ExecutionError("request_conflict", "Pinned host coding executor changed", 409)
                 return None
             try:
-                resolve_codex_sandbox(snapshot["codex_execution_mode"], snapshot.get("codex_sandbox"))
+                resolve_codex_sandbox(mode, snapshot.get("codex_sandbox"))
                 validate_coding_policy(snapshot.get("execution_environment"), snapshot.get("codex_sandbox_policy"),
-                                       snapshot.get("codex_tool_policy_digest"))
+                                       snapshot.get("codex_tool_policy_digest"), mode=mode)
             except ValueError as exc:
                 if str(exc) == "invalid_codex_coding_policy":
                     raise ExecutionError("request_conflict", "Pinned host coding executor changed", 409) from exc
                 raise ExecutionError("request_conflict", "Pinned host coding sandbox is unsupported", 409) from exc
             if (snapshot.get("kind") != "agent" or snapshot.get("backend") != "native"
-                    or snapshot.get("provider") != "codex" or snapshot.get("worker_id") != PROVIDER_WORKER_ID
-                    or set(snapshot.get("tool_refs", [])) != {HOST_TOOL_REF}
+                    or provider != "codex" or snapshot.get("worker_id") != PROVIDER_WORKER_ID
+                    or set(snapshot.get("tool_refs", [])) != expected
                     or snapshot.get("image_id") is not None
                     or snapshot.get("worker_capabilities") != CodexProviderExecutor.public_snapshot()):
                 raise ExecutionError("request_conflict", "Pinned host coding executor changed", 409)

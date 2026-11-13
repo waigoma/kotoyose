@@ -644,10 +644,17 @@ class NativeCodexWorker:
         coding = validate_mode(job.codex_execution_mode)
         sandbox = resolve_codex_sandbox(job.codex_execution_mode, job.codex_sandbox)
         external = coding and validate_coding_policy(
-            job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest)
-        if external:
+            job.execution_environment, job.codex_sandbox_policy, job.codex_tool_policy_digest,
+            mode=job.codex_execution_mode)
+        from .agent_spec import admitted_execution_cell
+        cell = admitted_execution_cell("codex", job.codex_execution_mode)
+        # write は externalSandbox へ委譲する。read は cell が固定した read-only のままにする。
+        delegates = bool(external and (cell is None or cell.sdk_sandbox_fixed is None))
+        if delegates:
             # No model input is sent before official external delegation is applied.
             sandbox = "read-only"
+        elif cell is not None and cell.sdk_sandbox_fixed is not None:
+            sandbox = cell.sdk_sandbox_fixed
         resuming = job.resume_mode == 'native'
         if resuming and (not job.session_scope or not job.provider_session_ref
                          or not await self.can_resume_session(job.session_scope, job.provider_session_ref)):
@@ -679,7 +686,7 @@ class NativeCodexWorker:
             rpc.session_ref = (job.provider_session_ref if resuming else
                                self.sessions.reference(thread_id, thread['thread'].get('path'),
                                                        home='/home/agent' if coding else '/home/ahs'))
-        if external:
+        if delegates:
             await self._apply_external_policy(rpc, thread_id)
         turn = await rpc.request("turn/start", {"threadId": thread_id,
             **({"effort": job.reasoning_effort} if job.reasoning_effort is not None else {}),

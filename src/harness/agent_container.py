@@ -98,6 +98,8 @@ class AgentContainerSpec:
     rw_dirs: Mapping[str, Path] = field(default_factory=dict)
     # container の絶対 path → host の directory。read-only。/workspace/<name> の単一要素のみ。
     ro_dirs: Mapping[str, Path] = field(default_factory=dict)
+    # 閲覧部屋は /workspace を ro にする。home (/home/agent) は別の rw mount のまま。
+    workspace_readonly: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,7 +512,7 @@ class AgentContainer:
             "--read-only",
             "--tmpfs", _CONTAINER_TMPFS,
         ))
-        argv.extend(_bind_mount(workspace, _CONTAINER_WORKSPACE, readonly=False))
+        argv.extend(_bind_mount(workspace, _CONTAINER_WORKSPACE, readonly=spec.workspace_readonly))
         argv.extend(_bind_mount(home, _CONTAINER_HOME, readonly=False))
         if agent_root is not None:
             argv.extend(_bind_mount(agent_root, _CONTAINER_AGENT_ROOT, readonly=True))
