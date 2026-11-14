@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
-from ..config import AgentRoute, PoolAlias, RiskAck, get_config
+from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_config
 from ..plugins.registry import registry
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
@@ -46,6 +46,66 @@ class RouteRenameRequest(BaseModel):
 
 class AckRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
+
+
+def _connection_routes(cfg, conn_id: str) -> list[str]:
+    """指定 connection を参照する route 名一覧。"""
+    return sorted(route_name for route_name, route in cfg.routes.items() if route.connection == conn_id)
+
+
+def _connection_view(cfg, conn_id: str, conn: Connection) -> dict[str, Any]:
+    data = conn.model_dump(mode="json")
+    if conn.kind == "subscription":
+        data.setdefault("home", conn.home or "default")
+    return {
+        "id": conn_id,
+        **data,
+        "routes": _connection_routes(cfg, conn_id),
+    }
+
+
+@router.get("/connections", summary="connection 一覧")
+async def list_connections():
+    cfg = get_config()
+    return {
+        "connections": [
+            _connection_view(cfg, conn_id, conn)
+            for conn_id, conn in sorted(cfg.connections.items())
+        ]
+    }
+
+
+@router.post("/connections/{conn_id}", summary="connection 追加")
+async def create_connection(conn_id: str, connection: Connection):
+    result = await _save_resource("connections", conn_id, connection, False)
+    log.info("admin.connection.created", connection=conn_id)
+    cfg = get_config()
+    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id])}
+
+
+@router.put("/connections/{conn_id}", summary="connection 更新")
+async def update_connection(conn_id: str, connection: Connection):
+    result = await _save_resource("connections", conn_id, connection, True)
+    log.info("admin.connection.updated", connection=conn_id)
+    cfg = get_config()
+    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id])}
+
+
+@router.delete("/connections/{conn_id}", summary="connection 削除")
+async def delete_connection(conn_id: str):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    if references := _connection_routes(cfg, conn_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"connection '{conn_id}' is referenced by routes: {', '.join(references)}",
+        )
+    new_cfg = cfg.model_copy(deep=True)
+    del new_cfg.connections[conn_id]
+    _save_config_or_422(new_cfg)
+    log.info("admin.connection.deleted", connection=conn_id)
+    return {"status": "ok", "id": conn_id}
 
 
 def _route_references(cfg, name: str) -> list[str]:
@@ -119,10 +179,11 @@ async def acknowledge_route(name: str, body: AckRequest, user: str = Depends(adm
     route = cfg.routes.get(name)
     if route is None:
         raise HTTPException(status_code=404, detail=f"route '{name}' not found")
-    reasons = route_reasons(route)
+    connection = cfg.connections.get(route.connection)
+    reasons = route_reasons(route, connection)
     if not reasons:
         raise HTTPException(status_code=409, detail=f"route '{name}' is official; no acknowledgement is needed")
-    digest = route_digest(route)
+    digest = route_digest(route, connection)
     if any(ack.route == name and ack.digest == digest for ack in cfg.risk_acks):
         raise HTTPException(status_code=409, detail=f"route '{name}' is already acknowledged")
     new_cfg = cfg.model_copy(deep=True)
@@ -293,15 +354,7 @@ async def _probe_cli_version(cli_binary: Path | str | None) -> dict[str, str | N
 
 
 def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> dict[str, Any]:
-    """Safe view of DriverInstall: paths, modes, digest prefixes; never file contents or token values."""
-    credentials: dict[str, dict[str, Any]] = {}
-    for cred_name, cred in sorted((getattr(install, "credentials", None) or {}).items()):
-        entry: dict[str, Any] = {"mode": cred.mode}
-        auth_file = getattr(cred, "auth_file", None)
-        if auth_file is not None:
-            entry["auth_file"] = str(auth_file)
-        credentials[cred_name] = entry
-
+    """Safe view of DriverInstall: paths, digest prefixes; never file contents or token values."""
     cells: dict[str, dict[str, Any]] = {}
     for cell_name, cell in sorted((getattr(install, "cells", None) or {}).items()):
         egress = getattr(cell, "codex_egress_limits", None)
@@ -317,7 +370,6 @@ def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> d
         "cli_binary": str(cli_binary) if cli_binary is not None else None,
         "cli_version": version_info.get("version"),
         "cli_version_note": version_info.get("note"),
-        "credentials": credentials,
         "cells": cells,
     }
 

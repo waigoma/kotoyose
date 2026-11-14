@@ -16,7 +16,7 @@ from cursor_sdk import (
     TokenUsage, UserMessage,
 )
 
-from ..config import get_config, parse_secret_reference
+from ..config import get_config
 from ..logging_setup import log
 from ..secret_store import SecretStoreError, resolve_secret_async
 from .base import (
@@ -363,16 +363,20 @@ class CursorRuntimeSession:
         if self._agent is not None:
             return self._agent
         cfg = get_config()
-        secret_name = parse_secret_reference(cfg.settings.cursor_api_key)
-        if secret_name is not None:
+        conn = cfg.cursor_connection()
+        if conn is not None and conn.secret_name:
             try:
-                api_key = await resolve_secret_async(secret_name)
+                api_key = await resolve_secret_async(conn.secret_name)
             except SecretStoreError as exc:
-                raise RuntimeError(f"Cursor SDK の secret '{secret_name}' を解決できません: {exc}") from exc
+                raise RuntimeError(f"Cursor SDK の secret '{conn.secret_name}' を解決できません: {exc}") from exc
+        elif conn is not None and conn.env_name:
+            api_key = os.environ.get(conn.env_name) or None
         else:
-            api_key = cfg.resolve_setting("cursor_api_key", "CURSOR_API_KEY")
+            api_key = os.environ.get("CURSOR_API_KEY") or None
         if not api_key:
-            raise RuntimeError("Cursor SDK の API key が未設定です。Settings 画面または CURSOR_API_KEY で設定してください")
+            raise RuntimeError(
+                "Cursor SDK の API key が未設定です。Connections 画面 (cursor connection) または CURSOR_API_KEY で設定してください"
+            )
         epoch = self._connection_epoch
         client = await AsyncClient.launch_bridge(workspace=self.cwd)
         if epoch != self._connection_epoch:

@@ -25,11 +25,12 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
 async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
     """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
     from harness import config, execution_service, provider_jail
-    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
     from harness.execution_resources import CallerPolicy, DriverInstall
 
     harness = HarnessConfig(
-        routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+        routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth")},
         models={"claude": ModelPreset(
             route="claude",
             agent=AliasAgent(place="isolated", surface="none"),
@@ -44,7 +45,6 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
         validate_credentials=Mock(), callers={"caller": policy},
         drivers={"claude.agent-sdk": DriverInstall(
             cli_binary=Path("/test/claude"),
-            credentials={"claude-oauth": {"mode": "runtime_managed"}},
         )},
         worker_capabilities={},
     )

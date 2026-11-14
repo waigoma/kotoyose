@@ -16,7 +16,7 @@ from openai_codex.generated.v2_all import TurnStartParams
 import pytest
 
 from harness import config as config_module
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.codex_egress import CodexEgress, parse_request
 from harness.codex_images import image_data_uris
 from harness.compatibility_inputs import validate_chat_images
@@ -65,8 +65,9 @@ def case(tmp_path, images):
         "resource_refs": ["budget", "timeout", "definition", *(item.artifact_ref for item in images)],
     })
     config_module._config = HarnessConfig(
+        connections={"unused-conn": Connection(provider="codex", kind="api_key", secret="env:UNUSED_FIXTURE_KEY")},
         routes={"profile": AgentRoute(
-            driver="codex.app-server", model="gpt-6-luna", credential="env:UNUSED_FIXTURE_KEY",
+            driver="codex.app-server", model="gpt-6-luna", connection="unused-conn",
         )},
         models={"profile": ModelPreset(
             route="profile",

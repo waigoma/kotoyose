@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_jobs import WorkerResult
 from harness.execution_resources import NativeRuntimeProfile, NativeExecutionConfig, resolve_agent_model, agent_execution_mode
 from harness.native_codex import NativeCodexWorker
@@ -539,8 +539,9 @@ def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
 
 def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
     config = HarnessConfig(
+        connections={"reviewed-conn": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"reviewed": AgentRoute(
-            driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_CODEX_TOKEN",
+            driver="codex.app-server", model="gpt-6-luna", connection="reviewed-conn",
         )},
         models={
             "normal": ModelPreset(provider="codex", model="gpt-6-luna"),

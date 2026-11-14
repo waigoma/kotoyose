@@ -159,6 +159,13 @@ def _config_to_dict() -> dict[str, Any]:
         "prompt_root": str(_prompt_root()),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
+        "connections": {
+            name: {
+                **conn.model_dump(mode="json"),
+                **({"home": conn.home or "default"} if conn.kind == "subscription" else {}),
+            }
+            for name, conn in cfg.connections.items()
+        },
         "routes": {name: route.model_dump(mode="json") for name, route in cfg.routes.items()},
         "route_sanctions": {name: _route_sanction_dict(cfg, name) for name in cfg.routes},
         "pools": {name: pool.model_dump(mode="json") for name, pool in cfg.pools.items()},
@@ -278,7 +285,6 @@ async def native_options(request: Request):
 class UpdateSettingsRequest(BaseModel):
     """Settings の部分更新。未指定の field は保存済み値を維持する。"""
 
-    cursor_api_key: str | None = None
     anthropic_auth_token: str | None = None
     anthropic_base_url: str | None = None
 

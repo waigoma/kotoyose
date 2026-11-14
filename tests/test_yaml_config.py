@@ -21,6 +21,7 @@ from harness.config import (
     ModelPreset,
     PromptFileDefinition,
     AgentRoute,
+    Connection,
     SkillDefinition,
     resolve_prompt_texts,
     save_config,
@@ -29,22 +30,27 @@ from harness.config import (
 
 def test_route_definition_validates_provider_specific_fields():
     with pytest.raises(ValueError, match="driver"):
-        AgentRoute(driver="unknown", model="example", credential="x")
+        AgentRoute(driver="unknown", model="example", connection="x")
     with pytest.raises(ValueError, match="model"):
-        AgentRoute(driver="claude.agent-sdk", model="  ", credential="x")
+        AgentRoute(driver="claude.agent-sdk", model="  ", connection="x")
     with pytest.raises(ValueError, match="model_provider"):
-        AgentRoute(driver="claude.agent-sdk", model="example", credential="x", model_provider="proxy")
+        AgentRoute(driver="claude.agent-sdk", model="example", connection="x", model_provider="proxy")
     with pytest.raises(ValueError, match="anthropic_base_url"):
-        AgentRoute(driver="codex.app-server", model="example", credential="x", anthropic_base_url="https://proxy.example/v1")
+        AgentRoute(driver="codex.app-server", model="example", connection="x", anthropic_base_url="https://proxy.example/v1")
 
 
 def test_route_resolves_definition_and_preserves_inline_priority():
     config = HarnessConfig(
+        connections={
+            "codex-host": Connection(provider="codex", kind="subscription"),
+            "claude-router": Connection(provider="claude", kind="endpoint",
+                                        endpoint="https://shared-claude.example/v1", secret="env:SHARED_CLAUDE_TOKEN"),
+        },
         routes={
-            "codex-daily": {"driver": "codex.app-server", "credential": "codex-host", "model": "gpt-runtime",
+            "codex-daily": {"driver": "codex.app-server", "connection": "codex-host", "model": "gpt-runtime",
                             "model_provider": {"id": "shared", "base_url": "https://shared.example/v1"}},
-            "claude-daily": {"driver": "claude.agent-sdk", "credential": "env:SHARED_CLAUDE_TOKEN",
-                             "model": "claude-runtime", "endpoint": "https://shared-claude.example/v1"},
+            "claude-daily": {"driver": "claude.agent-sdk", "connection": "claude-router",
+                             "model": "claude-runtime"},
         },
         models={"codex-shared": {"route": "codex-daily"},
                 "codex-inline": {"route": "codex-daily", "codex": {"model_provider": "inline"}},
@@ -60,7 +66,8 @@ def test_route_resolves_definition_and_preserves_inline_priority():
     assert "model_provider" not in config.models["codex-shared"].codex
     for field in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env"):
         with pytest.raises(ValueError, match=field + " comes from route"):
-            HarnessConfig(routes=config.routes, models={"conflicting": {"route": "claude-daily", field: "conflicting"}})
+            HarnessConfig(connections=config.connections, routes=config.routes,
+                          models={"conflicting": {"route": "claude-daily", field: "conflicting"}})
 
 
 def test_route_validation_and_unreferenced_preset_behavior():
@@ -69,7 +76,8 @@ def test_route_validation_and_unreferenced_preset_behavior():
     with pytest.raises(ValueError, match="defaults.route"):
         HarnessConfig(defaults={"route": "missing"})
     default_config = HarnessConfig(
-        routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "credential": "host"}},
+        connections={"host": Connection(provider="gemini", kind="subscription")},
+        routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "connection": "host"}},
         defaults={"route": "daily"},
     )
     assert default_config.preset_for("unknown").provider == "gemini"
@@ -126,14 +134,14 @@ def test_defaults_when_no_config(tmp_path):
 def test_settings_roundtrip_and_resolution_priority(tmp_path):
     """Settings の値は YAML 保存後も保たれ、環境変数より優先される。"""
     yaml_file = tmp_path / "config.yml"
-    config = HarnessConfig(settings={"cursor_api_key": "settings-cursor-key"})
+    config = HarnessConfig(settings={"anthropic_auth_token": "settings-anthropic-key"})
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         save_config(config)
         reloaded = _load_yaml_config()
-    assert reloaded.settings.cursor_api_key == "settings-cursor-key"
-    assert reloaded.resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "settings-cursor-key"
-    with patch.dict(os.environ, {"CURSOR_API_KEY": "env-cursor-key"}):
-        assert reloaded.resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "settings-cursor-key"
+    assert reloaded.settings.anthropic_auth_token == "settings-anthropic-key"
+    assert reloaded.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN") == "settings-anthropic-key"
+    with patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "env-anthropic-key"}):
+        assert reloaded.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN") == "settings-anthropic-key"
 
 
 def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
@@ -2118,9 +2126,10 @@ def test_replaced_configuration_keys_are_rejected():
 
 def test_route_preset_round_trip_does_not_write_derived_fields():
     config = HarnessConfig.model_validate({
+        "connections": {"router-conn": {"provider": "claude", "kind": "endpoint",
+                                        "endpoint": "https://example.invalid/v1", "secret": "env:ROUTE_TOKEN"}},
         "routes": {"router": {"driver": "claude.agent-sdk", "model": "fixture",
-                              "endpoint": "https://example.invalid/v1", "credential": "env:ROUTE_TOKEN",
-                              "subscription_only": True}},
+                              "connection": "router-conn", "subscription_only": True}},
         "models": {"alias": {"route": "router"}},
     })
     encoded = config.model_dump(mode="json")

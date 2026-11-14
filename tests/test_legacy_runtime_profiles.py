@@ -26,11 +26,11 @@ from harness import db, agent_interactions, activity
 from harness.interactions import list_interactions
 from harness import legacy_agent
 from harness.capabilities import capability_manifest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, CommandExecution, ExecutionInput, ExecutionRequirements, ResumeRequest
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, DriverCredential, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
+    AgentDefinition, CallerPolicy, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant, InputText,
     NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest, resolve_agent_model,
 )
 from harness.execution_resume import build_resume_manifest
@@ -60,7 +60,8 @@ def legacy_config(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("LEGACY_TEST_TOKEN", "test-only")
     cfg = HarnessConfig(
-        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor-api-key")},
+        connections={"cursor-api-key": Connection(provider="cursor", kind="api_key", secret="env:CURSOR_API_KEY")},
+        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-test", connection="cursor-api-key")},
         models={"grok": ModelPreset(
             route="grok",
             agent=AliasAgent(place="host", surface="write"), execution_environment="host",
@@ -123,9 +124,11 @@ def _model_case(config, workspace, alias):
 
 async def test_agent_model_sandbox_alias_pins_runtime_and_resume_change(legacy_config, tmp_path):
     cfg = config_module.get_config()
+    cfg.connections["router-conn"] = Connection(
+        provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:ROUTER_TEST_TOKEN",
+    )
     cfg.routes["claude-agent"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:ROUTER_TEST_TOKEN",
-        endpoint="https://router.example/v1",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="router-conn",
     )
     cfg.models["claude-agent"] = ModelPreset(
         route="claude-agent",
@@ -233,8 +236,9 @@ async def test_agent_wildcard_still_obeys_isolation_and_grant(legacy_config, tmp
 async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config, tmp_path, monkeypatch):
     cfg = config_module.get_config()
     monkeypatch.setenv("PROFILE_TEST_TOKEN", "test-only")
+    cfg.connections["profile-test"] = Connection(provider="claude", kind="api_key", secret="env:PROFILE_TEST_TOKEN")
     cfg.routes["review"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:PROFILE_TEST_TOKEN",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="profile-test",
     )
     cfg.models["review"] = ModelPreset(
         route="review",
@@ -278,9 +282,11 @@ async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config,
 
 async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy_config, tmp_path, monkeypatch):
     cfg = config_module.get_config()
+    cfg.connections["router-ep"] = Connection(
+        provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:PROFILE_ROUTER_TOKEN",
+    )
     cfg.routes["review"] = AgentRoute(
-        driver="claude.agent-sdk", model="cc/claude-sonnet-5", credential="env:PROFILE_ROUTER_TOKEN",
-        endpoint="https://router.example/v1",
+        driver="claude.agent-sdk", model="cc/claude-sonnet-5", connection="router-ep",
     )
     cfg.models["review"] = ModelPreset(
         route="review",
@@ -296,14 +302,8 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
                 "cc/claude-sonnet-5", "https://router.example/v1", "environment", "PROFILE_ROUTER_TOKEN",
                 "ANTHROPIC_AUTH_TOKEN",
             )
-    cfg.routes["review"] = cfg.routes["review"].model_copy(update={"credential": "claude-oauth"})
-    config.drivers["claude.agent-sdk"] = DriverInstall(
-        cli_binary=Path("/bin/sh"),
-        credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
-    )
-    with pytest.raises(ValueError, match="custom endpoint requires anthropic_auth_token_env"):
-        resolve_agent_model("review", config)
-    cfg.routes["review"].credential = "env:PROFILE_ROUTER_TOKEN"
+    with pytest.raises(ValidationError, match="endpoint connection requires secret"):
+        Connection(provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret=None)
     service, request = _case(config, tmp_path / "workspace")
     request = request.model_copy(update={"model": "review", "requirements": ExecutionRequirements()})
     service.store.resources["grant"].isolation = "sandbox"
@@ -311,7 +311,7 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
     snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
     assert snapshot["base_url"] == "https://router.example/v1"
     assert snapshot["credential_env"] == "PROFILE_ROUTER_TOKEN"
-    cfg.routes["review"].endpoint = "https://other-router.example/v1"
+    cfg.connections["router-ep"] = cfg.connections["router-ep"].model_copy(update={"endpoint": "https://other-router.example/v1"})
     service.store.prepare_operation = AsyncMock(return_value="operation")
     service.store.resolve_operation = AsyncMock()
     service.store.append_event = AsyncMock()
@@ -466,13 +466,14 @@ async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(
     admission_service.store.resources["grant"].isolation = "native"
     assert (await admission_service.admission.resolve("caller", config.callers["caller"], request))["backend"] == "legacy"
     with pytest.raises(ValidationError):
-        AgentRoute.model_validate({"driver": "claude.agent-sdk", "model": 123, "credential": "env:TOKEN"})
+        AgentRoute.model_validate({"driver": "claude.agent-sdk", "model": 123, "connection": "env-token"})
 
 
 async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legacy_config, tmp_path, monkeypatch):
     cfg = config_module.get_config()
+    cfg.connections["env-token"] = Connection(provider="claude", kind="api_key", secret="env:TOKEN")
     cfg.routes["broken"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:TOKEN",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="env-token",
     )
     cfg.models["broken"] = ModelPreset(
         route="broken",
@@ -513,8 +514,9 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
 def test_native_capability_preserves_existing_command_and_claude(legacy_config, tmp_path, legacy, command, expected):
     cfg = config_module.get_config()
+    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription")
     cfg.routes["claude"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth",
     )
     cfg.models["claude"] = ModelPreset(
         route="claude",
@@ -522,10 +524,7 @@ def test_native_capability_preserves_existing_command_and_claude(legacy_config, 
     )
     if not legacy:
         cfg.models["grok"] = cfg.models["grok"].model_copy(update={"agent": None, "route": None, "provider": "cursor", "model": "grok-test"})
-    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(
-        cli_binary=Path("/bin/sh"),
-        credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
-    )
+    legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
     data = legacy_config.model_dump(mode="json")
     data["callers"]["caller"]["agent_models"] = ["claude", *(["grok"] if legacy else [])]
     data["native_worker"] = "systemd-bwrap-v1" if command else None
@@ -542,7 +541,7 @@ def test_native_capability_preserves_existing_command_and_claude(legacy_config, 
 async def test_legacy_alias_change_fences_admitted_execution(legacy_config, tmp_path, change):
     cfg = config_module.get_config()
     if change.startswith("runtime_"):
-        cfg.routes["selected"] = AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor-api-key")
+        cfg.routes["selected"] = AgentRoute(driver="cursor.sdk", model="grok-test", connection="cursor-api-key")
         cfg.models["grok"] = cfg.models["grok"].model_copy(update={"route": "selected"})
     service, request = _case(legacy_config, tmp_path / "workspace")
     snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
@@ -556,13 +555,18 @@ async def test_legacy_alias_change_fences_admitted_execution(legacy_config, tmp_
     elif change == "runtime_model":
         cfg.routes["selected"].model = "changed"
     elif change == "runtime_options":
-        cfg.routes["selected"].endpoint = "https://provider.invalid"
+        cfg.connections["cursor-other"] = Connection(
+            provider="cursor", kind="endpoint", endpoint="https://provider.invalid", secret="env:CURSOR_API_KEY",
+        )
+        cfg.routes["selected"].connection = "cursor-other"
     elif change == "settings":
-        cfg.settings.cursor_api_key = "rotated-test-secret"
+        cfg.connections["cursor-api-key"] = Connection(
+            provider="cursor", kind="api_key", secret="rotated-test-secret",
+        )
     elif change == "other_alias":
         cfg.models["other"] = ModelPreset(provider="cursor", model="other-model")
     elif change == "other_runtime":
-        cfg.routes["other"] = AgentRoute(driver="cursor.sdk", model="other-model", credential="cursor-api-key")
+        cfg.routes["other"] = AgentRoute(driver="cursor.sdk", model="other-model", connection="cursor-api-key")
     if change in {"settings", "other_alias", "other_runtime"}:
         assert legacy_runtime_snapshot("grok")["runtime_config_digest"] == snapshot["runtime_config_digest"]
         result = NativeAgentResult(status="succeeded", reason="completed", content=b"result",

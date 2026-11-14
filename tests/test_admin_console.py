@@ -14,7 +14,6 @@ from harness.execution_resources import (
     CallerPolicy,
     CodexEgressLimits,
     DriverCell,
-    DriverCredential,
     DriverInstall,
     NativeExecutionConfig,
 )
@@ -334,13 +333,9 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
             ),
         },
         drivers={
-            "claude.agent-sdk": DriverInstall(
-                cli_binary=fake_cli,
-                credentials={"oauth": DriverCredential(mode="runtime_managed")},
-            ),
+            "claude.agent-sdk": DriverInstall(cli_binary=fake_cli),
             "codex.app-server": DriverInstall(
                 cli_binary=tmp_path / "missing-codex",
-                credentials={"codex-host": DriverCredential(mode="chatgpt_subscription", auth_file=auth_file)},
                 cells={
                     "coding": DriverCell(
                         rootfs=tmp_path / "rootfs",
@@ -391,10 +386,8 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
     assert body["drivers"]["claude.agent-sdk"]["cli_version"] == "fake-cli 1.2.3"
     assert body["drivers"]["codex.app-server"]["cli_version"] is None
     assert body["drivers"]["codex.app-server"]["cli_version_note"]
-    assert body["drivers"]["codex.app-server"]["credentials"]["codex-host"] == {
-        "mode": "chatgpt_subscription",
-        "auth_file": str(auth_file),
-    }
+    assert "credentials" not in body["drivers"]["claude.agent-sdk"]
+    assert "credentials" not in body["drivers"]["codex.app-server"]
     assert body["drivers"]["codex.app-server"]["cells"]["coding"]["rootfs_digest_prefix"] == "a" * 12
     assert body["callers"] == [
         {

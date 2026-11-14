@@ -13,14 +13,14 @@ function suggestSecretName(raw) {
 
 function collectFallbackUnmanaged(config) {
   const items = [];
-  for (const [routeName, route] of Object.entries(config?.routes || {}).sort()) {
-    if (route?.credential && route.credential.startsWith("env:")) {
-      const envName = route.credential.slice(4);
+  for (const [connName, conn] of Object.entries(config?.connections || {}).sort()) {
+    if (conn?.secret && conn.secret.startsWith("env:")) {
+      const envName = conn.secret.slice(4);
       items.push({
-        kind: "route",
-        target: routeName,
-        label: `route:${routeName} (${route.driver || ""})`,
-        current: route.credential,
+        kind: "connection",
+        target: connName,
+        label: `connection:${connName} (${conn.provider || ""})`,
+        current: conn.secret,
         suggested_name: suggestSecretName(envName),
       });
     }

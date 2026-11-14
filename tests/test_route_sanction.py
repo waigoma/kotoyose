@@ -19,7 +19,7 @@ from harness.agent_sanction import (
     alias_route_sanction, reset_warned_routes, route_digest, route_sanction, sanction_reasons,
     with_sanction,
 )
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, RiskAck
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, RiskAck
 from harness.execution_contract import ResumeRequest
 from harness.execution_resources import ExecutionError, content_digest
 from harness.runtime.resume import ResumeSupport
@@ -28,19 +28,24 @@ from tests.test_codex_host_admission import admitted as admitted  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "sanction_candidates.py"
-ROUTER = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "credential": "env:ROUTER_KEY",
-          "endpoint": "https://router.example/v1"}
+ROUTER_CONN = Connection(provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:ROUTER_KEY")
+OFFICIAL_CONN = Connection(provider="claude", kind="subscription")
+ROUTER = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "router-conn"}
 
 
-def _ack(name: str, route: AgentRoute, **extra) -> dict:
-    return {"route": name, "digest": route_digest(route), "reasons": ["unofficial_endpoint"],
+def _ack(name: str, route: AgentRoute, connection: Connection | None = None, **extra) -> dict:
+    return {"route": name, "digest": route_digest(route, connection), "reasons": ["unofficial_endpoint"],
             "acknowledged_by": "owner", "at": "2026-11-14T00:00:00+00:00", **extra}
 
 
-def _config(*, acks=None, route=None) -> HarnessConfig:
+def _config(*, acks=None, router_conn=None) -> HarnessConfig:
     return HarnessConfig(
-        routes={"router": AgentRoute(**(route or ROUTER)),
-                "official": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", credential="claude-oauth")},
+        connections={
+            "router-conn": router_conn or ROUTER_CONN,
+            "claude-oauth": OFFICIAL_CONN,
+        },
+        routes={"router": AgentRoute(**ROUTER),
+                "official": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
         models={"routed": ModelPreset(cwd="/tmp", route="router", agent=AliasAgent(place="isolated", surface="write")),
                 "plain": ModelPreset(cwd="/tmp", route="official", agent=AliasAgent(place="isolated", surface="write"))},
         risk_acks=acks or [],
@@ -54,35 +59,49 @@ def test_custom_model_provider_is_a_reason():
 
 
 def test_digest_is_stable_and_changes_on_each_field():
-    base = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:A",
-                      endpoint="https://e.example/v1", model_provider="p")
-    assert len(route_digest(base)) == 64
-    assert route_digest(base) == route_digest(base.model_copy())
-    # credential は種類だけ。env 変数名を変えても digest は動かない。
-    assert route_digest(base) == route_digest(base.model_copy(update={"credential": "env:B"}))
-    for change in ({"model": "gpt-6-sol"},
-                   {"endpoint": "https://other.example/v1"}, {"endpoint": None},
-                   {"credential": "codex-chatgpt"}, {"model_provider": "q"}, {"model_provider": {"k": 1}},
-                   {"model_provider": None}):
-        assert route_digest(base.model_copy(update=change)) != route_digest(base), change
+    conn = Connection(provider="codex", kind="endpoint", endpoint="https://e.example/v1", secret="env:A")
+    base = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-ep", model_provider="p")
+    assert len(route_digest(base, conn)) == 64
+    assert route_digest(base, conn) == route_digest(base.model_copy(), conn)
+    # connection は kind と endpoint だけ。env 変数名を変えても digest は動かない。
+    assert route_digest(base, conn) == route_digest(base, conn.model_copy(update={"secret": "env:B"}))
+    for change in ({"model": "gpt-6-sol"}, {"model_provider": "q"},
+                   {"model_provider": {"k": 1}}, {"model_provider": None}):
+        assert route_digest(base.model_copy(update=change), conn) != route_digest(base, conn), change
+    for conn_change in (
+        Connection(provider="codex", kind="endpoint", endpoint="https://other.example/v1", secret="env:A"),
+        Connection(provider="codex", kind="subscription"),
+        Connection(provider="codex", kind="api_key", secret="env:A"),
+    ):
+        assert route_digest(base, conn_change) != route_digest(base, conn), conn_change
     claude = AgentRoute(**ROUTER)
-    assert route_digest(claude) != route_digest(claude.model_copy(update={"driver": "claude.agent-sdk", "model": "x"}))
-    assert route_digest(claude) != route_digest(AgentRoute(
-        driver="cursor.sdk", model="claude-sonnet-5", credential="env:ROUTER_KEY", endpoint=ROUTER["endpoint"]))
+    assert route_digest(claude, ROUTER_CONN) != route_digest(
+        claude.model_copy(update={"driver": "claude.agent-sdk", "model": "x"}), ROUTER_CONN
+    )
+    assert route_digest(claude, ROUTER_CONN) != route_digest(
+        AgentRoute(driver="cursor.sdk", model="claude-sonnet-5", connection="router-conn"), ROUTER_CONN
+    )
 
 
 def test_ack_matches_only_the_same_route_and_digest():
     route = AgentRoute(**ROUTER)
     assert route_sanction(_config(), "router").status == "needs_ack"
     assert route_sanction(_config(), "official").status == "official"
-    acked = _config(acks=[_ack("router", route)])
+    acked = _config(acks=[_ack("router", route, ROUTER_CONN)])
     result = route_sanction(acked, "router")
     assert (result.status, result.reasons) == ("acknowledged", ("unofficial_endpoint",))
-    # route を編集すると ack は外れる。
-    edited = _config(acks=[_ack("router", route)], route={**ROUTER, "endpoint": "https://elsewhere.example/v1"})
+    # connection の endpoint を編集すると ack は外れる。
+    edited = _config(
+        acks=[_ack("router", route, ROUTER_CONN)],
+        router_conn=ROUTER_CONN.model_copy(update={"endpoint": "https://elsewhere.example/v1"}),
+    )
     assert route_sanction(edited, "router").status == "needs_ack"
     # 別 route 名への流用は効かない。
-    other = HarnessConfig(routes={"a": route, "b": route}, risk_acks=[_ack("a", route)])
+    other = HarnessConfig(
+        connections={"router-conn": ROUTER_CONN},
+        routes={"a": route, "b": route},
+        risk_acks=[_ack("a", route, ROUTER_CONN)],
+    )
     assert route_sanction(other, "a").status == "acknowledged"
     assert route_sanction(other, "b").status == "needs_ack"
 
@@ -90,15 +109,15 @@ def test_ack_matches_only_the_same_route_and_digest():
 def test_risk_acks_shape_is_strict():
     route = AgentRoute(**ROUTER)
     with pytest.raises(ValidationError, match="不明な route"):
-        _config(acks=[_ack("ghost", route)])
+        _config(acks=[_ack("ghost", route, ROUTER_CONN)])
     for bad in ({"digest": "short"}, {"reasons": []}, {"reasons": ["nope"]}, {"at": "yesterday"},
                 {"acknowledged_by": ""}, {"extra": 1}):
         with pytest.raises(ValidationError):
-            _config(acks=[{**_ack("router", route), **bad}])
-    ack = RiskAck.model_validate({**_ack("router", route), "at": datetime(2026, 11, 14, tzinfo=timezone.utc)})
+            _config(acks=[{**_ack("router", route, ROUTER_CONN), **bad}])
+    ack = RiskAck.model_validate({**_ack("router", route, ROUTER_CONN), "at": datetime(2026, 11, 14, tzinfo=timezone.utc)})
     assert ack.at.startswith("2026-11-14")
     assert "risk_acks" not in _config().model_dump(mode="json")
-    assert _config(acks=[_ack("router", route)]).model_dump(mode="json")["risk_acks"][0]["route"] == "router"
+    assert _config(acks=[_ack("router", route, ROUTER_CONN)]).model_dump(mode="json")["risk_acks"][0]["route"] == "router"
 
 
 def test_alias_without_route_is_not_judged():
@@ -114,9 +133,10 @@ def _set_config(monkeypatch, config):
     monkeypatch.setattr(config_module, "_config", config)
 
 
-def _codex_config(*, acks=None, model_provider="custom") -> HarnessConfig:
+def _codex_config(*, acks=None, model_provider="custom", auth_file=None) -> HarnessConfig:
     return HarnessConfig(
-        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt",
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=auth_file)},
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt",
                                      model_provider=model_provider)},
         models={"saved-coding": ModelPreset(effort="max", route="coding",
                                             agent=AliasAgent(place="isolated", surface="write"))},
@@ -125,20 +145,24 @@ def _codex_config(*, acks=None, model_provider="custom") -> HarnessConfig:
 
 
 async def test_attempt_snapshot_records_sanction(admitted, monkeypatch):  # noqa: F811
-    _set_config(monkeypatch, _codex_config())
+    auth_file = admitted.runtime.codex_auth_file
+    _set_config(monkeypatch, _codex_config(auth_file=auth_file))
     snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     assert snapshot["sanction"] == {"status": "needs_ack", "reasons": ["custom_model_provider"]}
-    route = config_module.get_config().routes["coding"]
-    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, reasons=["custom_model_provider"])]))
+    cfg = config_module.get_config()
+    route = cfg.routes["coding"]
+    conn = cfg.connections[route.connection]
+    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, conn, reasons=["custom_model_provider"])], auth_file=auth_file))
     assert (await admitted.admission.resolve("fixture", admitted.policy, admitted.request))["sanction"][
         "status"] == "acknowledged"
-    _set_config(monkeypatch, _codex_config(model_provider=None))
+    _set_config(monkeypatch, _codex_config(model_provider=None, auth_file=auth_file))
     assert "sanction" not in await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
 
 
 async def test_resume_ignores_the_sanction_key(admitted, monkeypatch):  # noqa: F811
     """後から ack を足しても、resume の同一性比較 (execution_resume.py の key 一覧) は動かない。"""
-    _set_config(monkeypatch, _codex_config())
+    auth_file = admitted.runtime.codex_auth_file
+    _set_config(monkeypatch, _codex_config(auth_file=auth_file))
     snapshot = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     assert snapshot["sanction"]["status"] == "needs_ack"
     previous = {"id": "previous", "snapshot": snapshot, "request": admitted.request.model_dump(mode="json"),
@@ -149,8 +173,10 @@ async def test_resume_ignores_the_sanction_key(admitted, monkeypatch):  # noqa: 
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"workspace_ref": request.workspace_ref})
     admitted.admission.store.workspace.return_value = {**admitted.admission.store.workspace.return_value, "generation": 1}
     admitted.admission.store.operations = AsyncMock(return_value=[])
-    route = config_module.get_config().routes["coding"]
-    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, reasons=["custom_model_provider"])]))
+    cfg = config_module.get_config()
+    route = cfg.routes["coding"]
+    conn = cfg.connections[route.connection]
+    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, conn, reasons=["custom_model_provider"])], auth_file=auth_file))
     resume = ResumeRequest(schema_version="1", execution=request, predecessor_snapshot_digest=content_digest(snapshot))
     result = await admitted.admission.resolve_resume(
         "fixture", admitted.policy, previous, resume,
@@ -161,7 +187,7 @@ async def test_resume_ignores_the_sanction_key(admitted, monkeypatch):  # noqa: 
 
 @pytest.mark.parametrize("mode,refused", [("off", False), ("agent", True), ("all", True)])
 async def test_agent_enforcement(admitted, monkeypatch, mode, refused):  # noqa: F811
-    _set_config(monkeypatch, _codex_config())
+    _set_config(monkeypatch, _codex_config(auth_file=admitted.runtime.codex_auth_file))
     admitted.settings.sanction_enforcement = mode
     if not refused:
         assert (await admitted.admission.resolve("fixture", admitted.policy, admitted.request))["sanction"]
@@ -173,8 +199,11 @@ async def test_agent_enforcement(admitted, monkeypatch, mode, refused):  # noqa:
 
 
 async def test_acknowledged_route_passes_enforcement(admitted, monkeypatch):  # noqa: F811
-    route = _codex_config().routes["coding"]
-    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, reasons=["custom_model_provider"])]))
+    auth_file = admitted.runtime.codex_auth_file
+    cfg = _codex_config(auth_file=auth_file)
+    route = cfg.routes["coding"]
+    conn = cfg.connections[route.connection]
+    _set_config(monkeypatch, _codex_config(acks=[_ack("coding", route, conn, reasons=["custom_model_provider"])], auth_file=auth_file))
     admitted.settings.sanction_enforcement = "all"
     assert (await admitted.admission.resolve("fixture", admitted.policy, admitted.request))["sanction"][
         "status"] == "acknowledged"
@@ -234,8 +263,12 @@ def test_script_prints_candidates_without_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("ROUTER_KEY", "sk-super-secret-value")
     path = tmp_path / "config.yml"
     path.write_text(yaml.safe_dump({
+        "connections": {
+            "router-conn": ROUTER_CONN.model_dump(mode="json"),
+            "claude-oauth": OFFICIAL_CONN.model_dump(mode="json"),
+        },
         "routes": {"router": ROUTER, "official": {"driver": "claude.agent-sdk", "model": "claude-sonnet-5",
-                                                     "credential": "claude-oauth"}},
+                                                     "connection": "claude-oauth"}},
         "models": {"routed": {"cwd": "/tmp", "route": "router", "agent": {"place": "isolated", "surface": "write"}},
                    "routed2": {"cwd": "/tmp", "route": "router", "agent": {"place": "isolated", "surface": "write"}},
                    "plain": {"cwd": "/tmp", "route": "official", "agent": {"place": "isolated", "surface": "write"}}},
@@ -246,7 +279,7 @@ def test_script_prints_candidates_without_secrets(tmp_path, monkeypatch):
     assert "routed, routed2" in done.stdout and "official" not in done.stdout.replace("unofficial_endpoint", "")
     entries = yaml.safe_load(done.stdout)["risk_acks"]
     assert len(entries) == 1
-    expected = route_digest(AgentRoute(**ROUTER))
+    expected = route_digest(AgentRoute(**ROUTER), ROUTER_CONN)
     assert entries[0]["route"] == "router" and entries[0]["digest"] == expected
     assert entries[0]["reasons"] == ["unofficial_endpoint"]
     assert entries[0]["acknowledged_by"].startswith("REPLACE") and entries[0]["at"].startswith("REPLACE")
@@ -271,16 +304,17 @@ def test_models_api_publishes_sanction(monkeypatch):
 
 def test_v1_models_and_admin_publish_sanction(routing):
     from harness.config import get_config, save_config
-    from harness.execution_resources import DriverCredential, DriverInstall
+    from harness.execution_resources import DriverInstall
     cfg = get_config().model_copy(deep=True)
+    cfg.connections["router-conn"] = ROUTER_CONN
+    cfg.connections["claude-oauth"] = OFFICIAL_CONN
     cfg.routes["claude-route"] = AgentRoute(**ROUTER)
-    cfg.routes["safe-route"] = AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", credential="claude-oauth")
+    cfg.routes["safe-route"] = AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")
     cfg.models["agent-routed"] = ModelPreset(cwd="/tmp", route="claude-route", agent=AliasAgent(place="isolated", surface="write"))
     cfg.models["agent-safe"] = ModelPreset(cwd="/tmp", route="safe-route", agent=AliasAgent(place="isolated", surface="write"))
     save_config(cfg)
     settings = routing.service.config
-    settings.drivers = {"claude.agent-sdk": DriverInstall(
-        cli_binary=Path("/bin/sh"), credentials={"claude-oauth": DriverCredential(mode="runtime_managed")})}
+    settings.drivers = {"claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh"))}
     caller = settings.callers["caller-a"]
     settings.callers["caller-a"] = caller.model_copy(update={
         "agent_models": ["agent-routed", "agent-safe"], "places": ["isolated"]})

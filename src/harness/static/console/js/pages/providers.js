@@ -1,11 +1,279 @@
-// Providers: read-only view of drivers declared in machine settings joined with configured routes and sanctions.
+// Providers: manage Connections (accounts & endpoints) and inspect installed machine drivers.
 
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
 import { bytesLabel, sanctionOf } from "../format.js";
 
+const NEW_CONNECTION = "new";
+const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
+const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
+
 export function providerHash(driver) {
   return `#/providers/${encodeURIComponent(driver)}`;
+}
+
+export function connectionHash(id) {
+  return `#/providers/connection/${encodeURIComponent(id)}`;
+}
+
+function routesUsingConnection(config, connId) {
+  return Object.entries(config.routes || {})
+    .filter(([, route]) => route && route.connection === connId)
+    .map(([name]) => name)
+    .sort();
+}
+
+export function normalizeConnections(config, connResponse) {
+  if (connResponse && Array.isArray(connResponse.connections)) {
+    return connResponse.connections;
+  }
+  return Object.entries(config.connections || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, conn]) => ({
+      id,
+      ...conn,
+      routes: routesUsingConnection(config, id),
+    }));
+}
+
+export function connectionBody(values) {
+  const body = {
+    provider: values.provider.trim(),
+    kind: values.kind,
+  };
+  if (values.kind === "subscription") {
+    const home = values.home.trim();
+    if (home) body.home = home;
+    const authFile = values.authFile.trim();
+    if (authFile) body.auth_file = authFile;
+  } else if (values.kind === "api_key") {
+    body.secret = values.secret.trim();
+  } else if (values.kind === "endpoint") {
+    body.endpoint = values.endpoint.trim();
+    body.secret = values.secret.trim();
+  }
+  return body;
+}
+
+function field(label, control, { wide = false, hint = null } = {}) {
+  return el("label", { class: `field${wide ? " wide" : ""}` },
+    el("span", { class: "field-label" }, label),
+    control,
+    hint);
+}
+
+function connectionRow(conn, selected) {
+  const routes = conn.routes || [];
+  const subParts = [conn.provider, conn.kind];
+  if (conn.endpoint) subParts.push(conn.endpoint);
+  if (conn.secret) subParts.push(`secret: ${conn.secret}`);
+  else if (conn.auth_file) subParts.push(`auth: ${conn.auth_file}`);
+  else if (conn.home && conn.home !== "default") subParts.push(`home: ${conn.home}`);
+
+  const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
+  return el("a", {
+    class: "row route-row",
+    href: connectionHash(conn.id),
+    "aria-current": selected ? "true" : null,
+  },
+  el("div", { class: "row-main" },
+    el("span", { class: "row-title mono" }, conn.id),
+    el("span", { class: "row-sub" }, subParts.join(" · ")),
+    routes.length
+      ? el("div", { class: "chips chips-top" }, routes.map((r) => el("span", { class: "chip" }, r)))
+      : null),
+  el("span", { class: "row-status mono small" },
+    dot(routes.length > 0 ? "positive" : ""),
+    routeLabel));
+}
+
+function connectionsListCard(connections, selectedConnId) {
+  return el("section", { class: "card", "aria-label": "Connection list" },
+    el("div", { class: "card-head" },
+      el("h2", { class: "card-title" }, "Connections"),
+      el("span", { class: "mono small muted" }, String(connections.length))),
+    connections.length === 0
+      ? el("p", { class: "card-body muted" }, "No connections yet. Create an account or endpoint connection.")
+      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId))));
+}
+
+function deleteConnectionControl(id, setBusy, status) {
+  let armed = false;
+  const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete connection");
+  button.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true;
+      button.textContent = "Confirm delete";
+      status.textContent = "";
+      return;
+    }
+    status.textContent = "";
+    setBusy(true);
+    try {
+      await api.deleteConnection(id);
+      location.hash = "#/providers";
+    } catch (failure) {
+      status.textContent = failure.message;
+      setBusy(false);
+      armed = false;
+      button.textContent = "Delete connection";
+    }
+  });
+  return button;
+}
+
+function connectionForm(conn, isNew, secretNames, refresh) {
+  const start = isNew ? { provider: "claude", kind: "subscription", home: "default" } : conn;
+  const status = el("p", { class: "error", role: "alert" });
+
+  const idInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    value: isNew ? "" : start.id,
+    placeholder: "claude-oauth",
+    required: true,
+    disabled: !isNew,
+    "aria-label": "Connection ID",
+  });
+
+  const providerOptions = [...new Set([...KNOWN_PROVIDERS, ...(start.provider ? [start.provider] : [])])];
+  const providerSelect = el("select", { class: "input", "aria-label": "Provider" },
+    providerOptions.map((p) => el("option", { value: p }, p)));
+  providerSelect.value = start.provider || "claude";
+
+  const kindSelect = el("select", { class: "input", "aria-label": "Kind" },
+    CONNECTION_KINDS.map((k) => el("option", { value: k }, k)));
+  kindSelect.value = start.kind || "subscription";
+
+  const homeInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    value: start.home || "default",
+    placeholder: "default",
+    "aria-label": "Home directory",
+  });
+  const authFileInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    value: start.auth_file || "",
+    placeholder: "/path/to/.codex/auth.json (optional)",
+    "aria-label": "Auth file",
+  });
+  const endpointInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    value: start.endpoint || "",
+    placeholder: "https://example.invalid/v1",
+    "aria-label": "Endpoint URL",
+  });
+  const secretList = el("datalist", { id: "connection-secret-options" },
+    secretNames.map((name) => el("option", { value: name })));
+  const secretInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    list: "connection-secret-options",
+    value: start.secret || "",
+    placeholder: "secret-name or env:VAR_NAME",
+    "aria-label": "Secret",
+  });
+
+  const homeField = field("Home", homeInput, { hint: el("span", { class: "hint" }, "Account profile label (default: default)") });
+  const authFileField = field("Auth file", authFileInput, { wide: true, hint: el("span", { class: "hint" }, "Absolute path for Codex subscription auth.json") });
+  const endpointField = field("Endpoint", endpointInput, { wide: true });
+  const secretField = field("Secret name or env:VAR", el("div", { class: "field-stack" }, secretInput, secretList), { wide: true });
+
+  const syncVisibility = () => {
+    const k = kindSelect.value;
+    homeField.hidden = k !== "subscription";
+    authFileField.hidden = k !== "subscription";
+    endpointField.hidden = k !== "endpoint";
+    secretField.hidden = k === "subscription";
+    endpointInput.required = k === "endpoint";
+    secretInput.required = k !== "subscription";
+  };
+  syncVisibility();
+  kindSelect.addEventListener("change", syncVisibility);
+
+  const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
+  const remove = isNew ? null : deleteConnectionControl(start.id, (busy) => setBusy(busy), status);
+  const controls = [save, remove].filter(Boolean);
+  const setBusy = (busy) => controls.forEach((c) => { c.disabled = busy; });
+
+  const submit = async (event) => {
+    event.preventDefault();
+    status.textContent = "";
+    const targetId = idInput.value.trim();
+    if (!targetId) {
+      status.textContent = "Connection ID is required.";
+      return;
+    }
+    const body = connectionBody({
+      provider: providerSelect.value,
+      kind: kindSelect.value,
+      home: homeInput.value,
+      authFile: authFileInput.value,
+      endpoint: endpointInput.value,
+      secret: secretInput.value,
+    });
+    setBusy(true);
+    try {
+      if (isNew) {
+        if (targetId === NEW_CONNECTION) throw new Error('"new" is reserved.');
+        await api.createConnection(targetId, body);
+        location.hash = connectionHash(targetId);
+        return;
+      }
+      await api.updateConnection(start.id, body);
+      await refresh();
+    } catch (failure) {
+      status.textContent = failure.message;
+      setBusy(false);
+    }
+  };
+
+  return el("form", { class: "form", onsubmit: submit },
+    el("div", { class: "form-grid" },
+      field("Connection ID", idInput, { wide: true }),
+      field("Provider", providerSelect),
+      field("Kind", kindSelect),
+      homeField,
+      authFileField,
+      endpointField,
+      secretField),
+    status,
+    el("div", { class: "form-actions" },
+      el("span", { class: "hint" }, "Never paste raw tokens here; reference a stored secret name or env:NAME."),
+      el("div", { class: "form-actions-end" }, remove, save)));
+}
+
+function connectionDetailCard(connections, selectedConnId, secretNames, refresh) {
+  const panel = (...children) => el("aside", { class: "card", "aria-label": "Connection detail" }, ...children);
+  if (selectedConnId === null) {
+    return panel(el("div", { class: "card-body muted" },
+      "Select a connection to inspect or edit it, or click New connection."));
+  }
+  const isNew = selectedConnId === NEW_CONNECTION;
+  const conn = isNew ? null : connections.find((c) => c.id === selectedConnId);
+  if (!isNew && !conn) {
+    return panel(el("div", { class: "card-body stack" },
+      el("p", { class: "error", role: "alert" }, `Connection "${selectedConnId}" was not found.`),
+      el("a", { href: "#/providers" }, "Back to providers")));
+  }
+  const routes = isNew ? [] : (conn.routes || []);
+  const sections = [connectionForm(conn, isNew, secretNames, refresh)];
+  if (!isNew) {
+    sections.push(el("div", { class: "field-stack" },
+      el("span", { class: "field-label" }, "Routes using this connection"),
+      routes.length
+        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/routes/${encodeURIComponent(r)}` }, r)))
+        : el("span", { class: "hint" }, "No route references this connection.")));
+  }
+  return panel(
+    el("div", { class: "card-head" },
+      el("div", { class: "title-stack" },
+        el("h2", { class: "card-title mono" }, isNew ? "New connection" : conn.id),
+        el("span", { class: "small muted" }, isNew ? "Account login, API key secret, or custom endpoint" : `${conn.provider} · ${conn.kind}`))),
+    el("div", { class: "card-body detail-body" }, sections));
 }
 
 function collectDrivers(config, machine) {
@@ -41,7 +309,7 @@ function driverStatusDot(install, routes, machineOk) {
   if (routes.some((r) => r.sanction && r.sanction.sanction === "needs_ack")) {
     return dot("ring-warning");
   }
-  if (install && (install.cli_binary || Object.keys(install.credentials || {}).length > 0)) {
+  if (install && install.cli_binary) {
     return dot("positive");
   }
   if (machineOk && routes.length > 0) {
@@ -66,12 +334,8 @@ function driverSummarySub(catalogEntry, install, machine) {
 }
 
 function providerRow(driver, catalogEntry, install, routes, machine, machineOk, selected) {
-  const credEntries = Object.entries((install && install.credentials) || {});
   const cellKeys = Object.keys((install && install.cells) || {});
-  const chips = [
-    ...credEntries.map(([name, cred]) => el("span", { class: "chip" }, `${name} (${cred.mode})`)),
-    ...cellKeys.map((cell) => el("span", { class: "chip" }, `cell:${cell}`)),
-  ];
+  const chips = cellKeys.map((cell) => el("span", { class: "chip" }, `cell:${cell}`));
   const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
   return el("a", {
     class: "row route-row",
@@ -132,20 +396,6 @@ function renderCellsDetail(cells) {
   }));
 }
 
-function renderCredentialsDetail(credentials) {
-  const entries = Object.entries(credentials || {});
-  if (entries.length === 0) {
-    return el("span", { class: "muted" }, "None declared");
-  }
-  return el("div", { class: "driver-list" }, entries.map(([name, cred]) => {
-    const meta = [cred.mode];
-    if (cred.auth_file) meta.push(`auth_file: ${cred.auth_file}`);
-    return el("div", { class: "sub-card" },
-      el("span", { class: "mono small" }, name),
-      el("span", { class: "small secondary mono" }, meta.join(" · ")));
-  }));
-}
-
 function renderInstallSection(install, machine, machineError) {
   if (machineError) {
     return el("div", { class: "sub-section" },
@@ -172,8 +422,6 @@ function renderInstallSection(install, machine, machineError) {
       el("dd", { class: "mono" }, install.cli_binary || "None"),
       el("dt", {}, "CLI version"),
       el("dd", { class: install.cli_version ? "mono" : "muted" }, versionText),
-      el("dt", {}, "Credentials"),
-      el("dd", {}, renderCredentialsDetail(install.credentials)),
       el("dt", {}, "Rootfs cells"),
       el("dd", {}, renderCellsDetail(install.cells))));
 }
@@ -194,14 +442,12 @@ function renderRoutesSection(routes) {
           el("dl", { class: "kv" },
             el("dt", {}, "Model"),
             el("dd", { class: "mono" }, route.model || "—"),
-            el("dt", {}, "Credential"),
-            el("dd", { class: "mono" }, route.credential || "—"),
-            route.endpoint ? el("dt", {}, "Endpoint") : null,
-            route.endpoint ? el("dd", { class: "mono" }, route.endpoint) : null,
-            route.pool ? el("dt", {}, "Pool") : null,
-            route.pool ? el("dd", { class: "mono" }, route.pool) : null),
+            el("dt", {}, "Connection"),
+            el("dd", { class: "mono" }, route.connection
+              ? el("a", { href: connectionHash(route.connection) }, route.connection)
+              : "—")),
           sanction && sanction.ack_stale
-            ? el("p", { class: "error" }, "Acknowledgement is out of date after route edits.")
+            ? el("p", { class: "error" }, "Acknowledgement is out of date after route or connection edits.")
             : null);
       })));
 }
@@ -210,7 +456,7 @@ function detailCard(drivers, selected, config, machine, machineError) {
   const panel = (...children) => el("aside", { class: "card", "aria-label": "Provider detail" }, ...children);
   if (selected === null) {
     return panel(el("div", { class: "card-body muted" },
-      "Select a driver to inspect its installation, credentials, rootfs cells, and routes."));
+      "Select a driver to inspect its installation, rootfs cells, and routes."));
   }
   if (!drivers.includes(selected)) {
     return panel(el("div", { class: "card-body stack" },
@@ -235,26 +481,39 @@ function detailCard(drivers, selected, config, machine, machineError) {
       renderRoutesSection(routes)));
 }
 
-export async function renderProviders(main, { config, rest }) {
-  const selected = rest[0] || null;
-  let machine = null;
-  let machineError = null;
-  try {
-    machine = await api.machine();
-  } catch (error) {
-    machineError = error;
-  }
+export async function renderProviders(main, { config, rest, refresh }) {
+  const selectedConnId = rest[0] === "connection" ? (rest[1] || null) : null;
+  const selectedDriver = rest[0] && rest[0] !== "connection" ? rest[0] : null;
+
+  const [machineResult, connResult, secretResult] = await Promise.allSettled([
+    api.machine(),
+    api.connections(),
+    api.secrets(),
+  ]);
   if (!main.isConnected) return;
 
+  const machine = machineResult.status === "fulfilled" ? machineResult.value : null;
+  const machineError = machineResult.status === "rejected" ? machineResult.reason : null;
+  const connResponse = connResult.status === "fulfilled" ? connResult.value : null;
+  const secretNames = secretResult.status === "fulfilled"
+    ? ((secretResult.value && secretResult.value.secrets) || []).map((s) => s.name)
+    : [];
+
+  const connections = normalizeConnections(config, connResponse);
   const drivers = collectDrivers(config, machine);
+
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, "Providers"),
         el("p", { class: "page-sub" },
-          "Read-only view of drivers installed on this machine, credentials, rootfs cells, and configured routes."))),
+          "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
+      el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION) }, "New connection")),
     el("div", { class: "split" },
-      listCard(drivers, config, machine, !machineError, selected),
-      detailCard(drivers, selected, config, machine, machineError)),
+      connectionsListCard(connections, selectedConnId),
+      connectionDetailCard(connections, selectedConnId, secretNames, refresh)),
+    el("div", { class: "split" },
+      listCard(drivers, config, machine, !machineError, selectedDriver),
+      detailCard(drivers, selectedDriver, config, machine, machineError)),
   );
 }

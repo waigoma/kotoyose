@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_billing import require_runtime_selection
 from harness.execution_contract import ExecutionEnvelope
@@ -88,9 +88,11 @@ def admission_fixture(tmp_path, monkeypatch):
     workspace.mkdir()
     info = workspace.stat()
     config = HarnessConfig(
+        connections={"pm-conn": Connection(
+            provider="claude", kind="endpoint", endpoint="http://127.0.0.1:19999/v1", secret="env:NEVER_READ_FIXTURE_TOKEN",
+        )},
         routes={"taskhub-pm": AgentRoute(
-            driver="claude.agent-sdk", model="cc/claude-sonnet-5-5",
-            endpoint="http://127.0.0.1:19999/v1", credential="env:NEVER_READ_FIXTURE_TOKEN",
+            driver="claude.agent-sdk", model="cc/claude-sonnet-5-5", connection="pm-conn",
         )},
         models={"taskhub-pm": {"route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none")}},
     )
@@ -189,18 +191,19 @@ async def test_existing_idempotent_attempt_is_returned_without_new_resolution(ad
 
 
 def owner_route(**updates):
-    values = {"driver": "claude.agent-sdk", "model": "opaque-model", "subscription_only": True,
-              "endpoint": "http://127.0.0.1:19999/v1", "credential": "env:NEVER_READ_FIXTURE_TOKEN"}
+    route = {"driver": "claude.agent-sdk", "model": "opaque-model", "subscription_only": True, "connection": "owner-conn"}
+    conn = {"provider": "claude", "kind": "endpoint",
+            "endpoint": "http://127.0.0.1:19999/v1", "secret": "env:NEVER_READ_FIXTURE_TOKEN"}
     for key, value in updates.items():
         if key == "provider":
-            values["driver"] = "codex.app-server" if value == "codex" else value
+            route["driver"] = "codex.app-server" if value == "codex" else value
         elif key == "anthropic_base_url":
-            values["endpoint"] = value
+            conn["endpoint"] = value
         elif key == "anthropic_auth_token_env":
-            values["credential"] = "env:" + value if value is not None else ""
+            conn["secret"] = "env:" + value if value is not None else ""
         else:
-            values[key] = value
-    return values
+            route[key] = value
+    return {"connections": {"owner-conn": conn}, "routes": {"owner": route}}
 
 
 @pytest.mark.parametrize("updates", [
@@ -213,15 +216,13 @@ def owner_route(**updates):
     {"anthropic_auth_token_env": None}, {"anthropic_auth_token_env": " "},
 ])
 def test_owner_route_assertion_requires_explicit_valid_source(updates):
-    from harness.config import AgentRoute
     with pytest.raises(ValueError):
-        AgentRoute.model_validate(owner_route(**updates))
+        HarnessConfig.model_validate(owner_route(**updates))
 
 
 def test_owner_route_false_is_omitted_from_existing_config_wire():
-    from harness.config import AgentRoute
     from harness.execution_resources import NativeRuntimeProfile
-    assert "subscription_only" not in AgentRoute(driver="claude.agent-sdk", model="explicit-model", credential="claude-oauth").model_dump(mode="json")
+    assert "subscription_only" not in AgentRoute(driver="claude.agent-sdk", model="explicit-model", connection="claude-oauth").model_dump(mode="json")
     profile = NativeRuntimeProfile(provider="claude", model="explicit-model", cli_binary=Path("/usr/bin/true"),
                                    credential_mode="runtime_managed")
     assert "subscription_only" not in profile.model_dump(mode="json")
@@ -272,8 +273,8 @@ async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admi
     original_workspace = admission.store.workspace
     async def workspace(*args):
         config.routes["taskhub-pm"].model = "changed-after-resolution"
-        config.routes["taskhub-pm"].endpoint = "http://127.0.0.1:20000/v1"
-        config.routes["taskhub-pm"].credential = "env:OTHER_SOURCE"
+        config.connections["pm-conn"].endpoint = "http://127.0.0.1:20000/v1"
+        config.connections["pm-conn"].secret = "env:OTHER_SOURCE"
         config.routes["taskhub-pm"].subscription_only = False
         return await original_workspace(*args)
     admission.store.workspace = workspace

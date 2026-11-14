@@ -106,8 +106,11 @@ async def test_discover_cursor_models_uses_settings_key_over_environment(monkeyp
         captured["api_key"] = api_key
         return []
 
+    from harness.config import Connection, HarnessConfig
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
-    monkeypatch.setattr("harness.model_discovery.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
     monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
     monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
     await discover_models("cursor")
@@ -116,8 +119,8 @@ async def test_discover_cursor_models_uses_settings_key_over_environment(monkeyp
 
 @pytest.mark.asyncio
 async def test_discover_cursor_models_uses_settings_key_without_environment(monkeypatch):
-    """環境変数がなくても Settings の key だけでモデル一覧を取得できる。"""
-    from harness.config import HarnessConfig
+    """CURSOR_API_KEY がなくても cursor connection の key だけでモデル一覧を取得できる。"""
+    from harness.config import Connection, HarnessConfig
 
     captured = {}
 
@@ -133,7 +136,9 @@ async def test_discover_cursor_models_uses_settings_key_without_environment(monk
         return []
 
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
-    monkeypatch.setattr("harness.model_discovery.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
     monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
     monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
     await discover_models("cursor")

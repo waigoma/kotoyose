@@ -186,10 +186,9 @@ def test_native_alias_admin_save_round_trip(isolated_config, expiry):
 
 def test_settings_api_masks_secrets_and_updates_partially(isolated_config):
     """GET は秘密値を返さず、PUT は省略・削除・上書きを区別する。"""
-    secret = "cursor-secret-1234"
+    secret = "anthropic-secret-5678"
     response = client.put("/admin/settings", json={
-        "cursor_api_key": secret,
-        "anthropic_auth_token": "anthropic-secret-5678",
+        "anthropic_auth_token": secret,
         "anthropic_base_url": "https://proxy.example/v1",
     })
     assert response.status_code == 200
@@ -197,15 +196,13 @@ def test_settings_api_masks_secrets_and_updates_partially(isolated_config):
     config = client.get("/admin/config")
     for response in (settings, config):
         assert secret not in response.text
-        assert "anthropic-secret-5678" not in response.text
-    assert settings.json()["cursor_api_key"] == {"set": True, "hint": "…1234"}
     assert settings.json()["anthropic_auth_token"] == {"set": True, "hint": "…5678"}
     assert settings.json()["anthropic_base_url"] == "https://proxy.example/v1"
-    assert config.json()["settings"]["cursor_api_key"] == {"set": True, "hint": "…1234"}
+    assert config.json()["settings"]["anthropic_auth_token"] == {"set": True, "hint": "…5678"}
     assert client.put("/admin/settings", json={"anthropic_base_url": "https://new.example/v1"}).status_code == 200
-    assert client.get("/admin/settings").json()["cursor_api_key"] == {"set": True, "hint": "…1234"}
-    assert client.put("/admin/settings", json={"cursor_api_key": ""}).status_code == 200
-    assert client.get("/admin/settings").json()["cursor_api_key"] == {"set": False}
+    assert client.get("/admin/settings").json()["anthropic_auth_token"] == {"set": True, "hint": "…5678"}
+    assert client.put("/admin/settings", json={"anthropic_auth_token": ""}).status_code == 200
+    assert client.get("/admin/settings").json()["anthropic_auth_token"] == {"set": False}
 
 
 def test_antigravity_diagnostics_returns_safe_structured_probe(monkeypatch):
@@ -505,9 +502,15 @@ def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(
 
 def test_routes_are_listed_in_admin_config(isolated_config):
     """route の編集は /admin/routes に移った (tests/test_admin_routes.py)。一覧は /admin/config に残る。"""
-    definition = {"driver": "codex.app-server", "model": "gpt-runtime", "credential": "codex-host",
+    definition = {"driver": "codex.app-server", "model": "gpt-runtime", "connection": "codex-host",
                   "model_provider": {"id": "proxy", "base_url": "https://proxy.example/v1"}}
-    isolated_config.write_text(yaml.safe_dump({"routes": {"daily": definition}}), encoding="utf-8")
+    isolated_config.write_text(
+        yaml.safe_dump({
+            "connections": {"codex-host": {"provider": "codex", "kind": "subscription"}},
+            "routes": {"daily": definition},
+        }),
+        encoding="utf-8",
+    )
     reload_config()
     config = client.get("/admin/config")
     assert config.status_code == 200

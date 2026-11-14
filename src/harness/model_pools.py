@@ -26,11 +26,11 @@ _SANCTION_ORDER = {"official": 0, "acknowledged": 1, "needs_ack": 2}
 
 
 def pool_name(config, alias: str) -> str | None:
-    """alias の route が属する pool。route に pool が無ければ route 名。route の無い alias は None。"""
+    """alias の route が使う connection ID。route が共有する接続先を pool 状態キーにする。"""
     preset = config.models.get(alias)
     if preset is None or preset.route is None or preset.route not in config.routes:
         return None
-    return config.routes[preset.route].pool or preset.route
+    return config.routes[preset.route].connection
 
 
 def pool_names_in_use(config) -> set[str]:

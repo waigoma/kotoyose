@@ -13,11 +13,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.codex_model_policy import model_catalog
 from harness.codex_preferences import resolve_codex_preferences, CodexModelPreferences
 from harness.execution_resources import (
-    DriverCell, DriverCredential, DriverInstall, NativeRuntimeProfile, resolve_agent_model, ExecutionError, content_digest,
+    DriverCell, DriverInstall, NativeRuntimeProfile, resolve_agent_model, ExecutionError, content_digest,
 )
 from harness.execution_snapshot import resolved_attempt_snapshot
 from harness.native_claude import NativeAgentJob, NativeAgentResult
@@ -31,7 +31,8 @@ def setup_alias(effort="max", codex=None):
         credential_mode="environment", credential_env="FIXTURE_ONLY", credential_name="OPENAI_API_KEY",
         codex_rootfs=Path("/fixture-rootfs-not-created"), codex_rootfs_digest="0" * 64)
     config = HarnessConfig(
-        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_ONLY")},
+        connections={"fixture-only": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_ONLY")},
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="fixture-only")},
         models={"coding": ModelPreset(
             effort=effort, codex=codex or {}, route="coding",
             agent=AliasAgent(place="isolated", surface="exec"),

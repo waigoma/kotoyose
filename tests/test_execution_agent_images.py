@@ -57,13 +57,14 @@ async def store() -> ExecutionStore:
 
 def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr/bin/sh")) -> NativeExecutionConfig:
     from harness import config as config_module
-    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 
     model = "gpt-6-luna" if provider == "codex" else "claude-sonnet-4-5"
     driver = "codex.app-server" if provider == "codex" else "claude.agent-sdk"
     surface = "exec" if provider == "codex" else "none"
     config_module._config = HarnessConfig(
-        routes={"profile": AgentRoute(driver=driver, model=model, credential="env:AHS_IMAGE_PROVIDER_TOKEN")},
+        connections={"img-conn": Connection(provider=provider, kind="api_key", secret="env:AHS_IMAGE_PROVIDER_TOKEN")},
+        routes={"profile": AgentRoute(driver=driver, model=model, connection="img-conn")},
         models={"profile": ModelPreset(
             route="profile",
             agent=AliasAgent(place="isolated", surface=surface),

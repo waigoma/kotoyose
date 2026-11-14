@@ -13,11 +13,11 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
 from harness.codex_rootfs import rootfs_digest
 from harness.execution_contract import ResumeRequest, RuntimeAuthenticationResolution
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, DriverCell, DriverCredential, DriverInstall, ExecutionError,
+    AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionError,
     ExecutionGrant, NativeExecutionConfig, content_digest,
 )
 from harness.execution_service import ExecutionService
@@ -46,19 +46,21 @@ def _cell(service):
 
 
 def _use_subscription(service, auth_file, *, cli_binary=None):
-    """jail の standard cell はそのまま、認証だけ subscription の credential に切り替える。"""
+    """jail の standard cell はそのまま、認証だけ subscription の connection に切り替える。"""
     install = _install(service)
     if cli_binary is not None:
         install.cli_binary = cli_binary
-    install.credentials["codex-chatgpt"] = DriverCredential(mode="chatgpt_subscription", auth_file=auth_file)
     cfg = get_config()
-    cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"credential": "codex-chatgpt"})
-    return install.credentials["codex-chatgpt"]
+    conn = Connection(provider="codex", kind="subscription", auth_file=auth_file)
+    cfg.connections["codex-chatgpt"] = conn
+    cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"connection": "codex-chatgpt"})
+    return conn
 
 
 def _use_api(service):
     cfg = get_config()
-    cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"credential": "env:FIXTURE_CODEX_TOKEN"})
+    cfg.connections["codex-api"] = Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")
+    cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"connection": "codex-api"})
 
 
 @pytest_asyncio.fixture
@@ -66,8 +68,9 @@ async def codex_service(tmp_path, monkeypatch, provider):
     monkeypatch.setenv("FIXTURE_CALLER_TOKEN", "fake-caller")
     monkeypatch.setenv("FIXTURE_CODEX_TOKEN", "fake-provider-secret")
     monkeypatch.setattr("harness.config._config", HarnessConfig(
+        connections={"codex-api": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"automatic": AgentRoute(
-            driver="codex.app-server", model="gpt-6-luna", credential="env:FIXTURE_CODEX_TOKEN",
+            driver="codex.app-server", model="gpt-6-luna", connection="codex-api",
         )},
         models={"automatic": ModelPreset(
             route="automatic",

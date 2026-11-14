@@ -17,11 +17,11 @@ from harness import config as config_module
 from harness.capabilities import CapabilityManifest, CapabilitySupport
 from harness.codex_coding_policy import HOST_TOOL_REF
 from harness.codex_rootfs import rootfs_digest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
-    AgentContainerConfig, AgentDefinition, CallerPolicy, DriverCell, DriverCredential, DriverInstall, ExecutionBudget,
+    AgentContainerConfig, AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionBudget,
     ExecutionGrant, InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, canonical_json,
     codex_authentication_binding, codex_profile_authentication,
 )
@@ -98,19 +98,19 @@ def _request(tool_refs: list[str], **extra) -> AgentExecution:
     )
 
 
-def _route_for(profile: NativeRuntimeProfile) -> tuple[str, str, dict]:
-    """profile が持っていた機械の pin を、route と driver に移す。"""
+def _route_for(profile: NativeRuntimeProfile) -> tuple[str, str, Connection]:
+    """profile が持っていた pin を、route と connection に移す。"""
     if profile.provider == "claude":
-        return "claude.agent-sdk", "claude-oauth", {"claude-oauth": DriverCredential(mode="runtime_managed")}
+        return "claude.agent-sdk", "claude-oauth", Connection(provider="claude", kind="subscription")
     if profile.credential_mode == "chatgpt_subscription":
-        return "codex.app-server", "codex-chatgpt", {
-            "codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=profile.codex_auth_file),
-        }
-    return "codex.app-server", "env:OPENAI_API_KEY", {}
+        return "codex.app-server", "codex-chatgpt", Connection(
+            provider="codex", kind="subscription", auth_file=profile.codex_auth_file,
+        )
+    return "codex.app-server", "openai-env", Connection(provider="codex", kind="api_key", secret="env:OPENAI_API_KEY")
 
 
 def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *, container: bool):
-    driver, _credential, credentials = _route_for(profile)
+    driver, _conn_id, _conn = _route_for(profile)
     cells = {}
     if profile.provider == "codex" and profile.codex_rootfs is not None:
         kind = "coding" if profile.codex_execution_mode == "host_native_coding_v1" else "standard"
@@ -120,7 +120,7 @@ def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *
         cells[kind] = DriverCell(**payload)
     values = dict(
         schema_version="1", image_id=IMAGE_ID, callers={"fixture": policy},
-        drivers={driver: DriverInstall(cli_binary=profile.cli_binary, credentials=credentials, cells=cells)},
+        drivers={driver: DriverInstall(cli_binary=profile.cli_binary, cells=cells)},
     )
     if container:
         values["agent_container"] = AgentContainerConfig(agent_root="/var/lib/ahs-agent", home_root="/var/lib/ahs-agent-home")
@@ -138,11 +138,12 @@ async def _admit(tmp_path: Path, name: str, *, provider: str, model: str, profil
             (workspace / name).mkdir()
     policy = _policy(root)
     resources = _resources(tool_refs)
-    driver, credential, _credentials = _route_for(profile)
+    driver, conn_id, conn = _route_for(profile)
     monkeypatch.setattr(
         config_module, "_config",
         HarnessConfig(
-            routes={"alias-route": AgentRoute(driver=driver, model=model, credential=credential)},
+            connections={conn_id: conn},
+            routes={"alias-route": AgentRoute(driver=driver, model=model, connection=conn_id)},
             models={"alias": ModelPreset(
                 route="alias-route",
                 agent=AliasAgent(place="isolated", surface=surface), **preset,

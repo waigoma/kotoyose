@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from harness import pool_strategies
 from harness.agent_sanction import route_digest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config, save_config
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, save_config
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_limits import ProviderUsageLimit
@@ -27,10 +27,14 @@ NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 
 
 def _config(**pool) -> HarnessConfig:
+    connections = {
+        "a": {"provider": "claude", "kind": "api_key", "secret": "env:A"},
+        "shared": {"provider": "claude", "kind": "api_key", "secret": "env:B"},
+    }
     routes = {
-        "a": {"driver": "claude.agent-sdk", "model": "claude-x", "credential": "env:A"},
-        "b": {"driver": "claude.agent-sdk", "model": "claude-y", "credential": "env:B", "pool": "shared"},
-        "c": {"driver": "claude.agent-sdk", "model": "claude-z", "credential": "env:C", "pool": "shared"},
+        "a": {"driver": "claude.agent-sdk", "model": "claude-x", "connection": "a"},
+        "b": {"driver": "claude.agent-sdk", "model": "claude-y", "connection": "shared"},
+        "c": {"driver": "claude.agent-sdk", "model": "claude-z", "connection": "shared"},
     }
     agent = {"place": "isolated", "surface": "write"}
     models = {
@@ -38,7 +42,7 @@ def _config(**pool) -> HarnessConfig:
         "m-c": {"route": "c", "agent": agent},
         "coding": {"candidates": ["m-a", "m-b"], "policy": "first_available", **pool},
     }
-    return HarnessConfig.model_validate({"routes": routes, "models": models})
+    return HarnessConfig.model_validate({"connections": connections, "routes": routes, "models": models})
 
 
 def _limit(reset=None, detected=NOW) -> ProviderUsageLimit:
@@ -243,8 +247,10 @@ async def test_balanced_spreads_and_is_stable_under_concurrency(pools_db):
 
 
 def _acked(config: HarnessConfig, route: str) -> None:
-    config.routes[route] = AgentRoute(driver="claude.agent-sdk", model="claude-x", credential="env:A",
-                                      endpoint="https://router.example/v1")
+    config.connections["a-ep"] = Connection(
+        provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:A",
+    )
+    config.routes[route] = AgentRoute(driver="claude.agent-sdk", model="claude-x", connection="a-ep")
 
 
 async def test_needs_ack_candidate_is_skipped_only_when_enforcement_would_refuse(pools_db):
@@ -253,7 +259,9 @@ async def test_needs_ack_candidate_is_skipped_only_when_enforcement_would_refuse
     pools = _pools(pools_db)
     assert (await pools.select(config, "coding", refuse_needs_ack=False))[0] == "m-a"
     assert (await pools.select(config, "coding", refuse_needs_ack=True)) == ["m-b"]
-    config.risk_acks.append(SimpleNamespace(route="a", digest=route_digest(config.routes["a"])))
+    config.risk_acks.append(SimpleNamespace(
+        route="a", digest=route_digest(config.routes["a"], config.connections[config.routes["a"].connection]),
+    ))
     assert (await pools.select(config, "coding", refuse_needs_ack=True))[0] == "m-a"
 
 
@@ -369,6 +377,7 @@ class FakeView:
 def _publish_setup(routing, view=True):
     cfg = get_config().model_copy(deep=True)
     base = _config()
+    cfg.connections.update(base.connections)
     cfg.routes.update(base.routes)
     cfg.models.update(base.models)
     cfg.pools.update(base.pools)

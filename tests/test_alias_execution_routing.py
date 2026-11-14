@@ -13,8 +13,8 @@ import yaml
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config, reload_config, save_config
-from harness.execution_resources import DriverCredential, DriverInstall, NativeExecutionConfig
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, reload_config, save_config
+from harness.execution_resources import DriverInstall, NativeExecutionConfig
 from harness.routes import chat
 
 
@@ -162,10 +162,12 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
 
 
 def _declare_agent_aliases(cfg: HarnessConfig) -> None:
+    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription")
+    cfg.connections["cursor"] = Connection(provider="cursor", kind="api_key", secret="env:CURSOR_API_KEY")
     cfg.routes["claude-route"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="claude-oauth",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth",
     )
-    cfg.routes["cursor-route"] = AgentRoute(driver="cursor.sdk", model="grok-test", credential="cursor")
+    cfg.routes["cursor-route"] = AgentRoute(driver="cursor.sdk", model="grok-test", connection="cursor")
     cfg.models["agent-sandbox"] = ModelPreset(
         route="claude-route",
         agent=AliasAgent(place="isolated", surface="write"),
@@ -178,10 +180,7 @@ def _declare_agent_aliases(cfg: HarnessConfig) -> None:
 
 def _install_agent_drivers(settings) -> None:
     settings.drivers = {
-        "claude.agent-sdk": DriverInstall(
-            cli_binary=Path("/bin/sh"),
-            credentials={"claude-oauth": DriverCredential(mode="runtime_managed")},
-        ),
+        "claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh")),
         "cursor.sdk": DriverInstall(),
     }
 

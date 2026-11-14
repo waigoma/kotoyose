@@ -29,24 +29,11 @@
   },
   "drivers": {
     "claude.agent-sdk": {
-      "credentials": {
-        "claude-oauth": {
-          "mode": "runtime_managed"
-        }
-      },
       "cli_binary": "/var/lib/ahs-a0-offline/claude"
     },
     "codex.app-server": {
-      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex",
-      "credentials": {
-        "codex-chatgpt": {
-          "mode": "chatgpt_subscription",
-          "auth_file": "/opt/fixture/.codex/auth.json"
-        }
-      }
+      "cli_binary": "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex"
     },
-    "cursor.sdk": {
-      "credentials": {}
-    }
+    "cursor.sdk": {}
   }
 }

@@ -93,10 +93,12 @@ async def test_native_bypass_flag_cannot_override_saved_setting(admitted, value)
 
 @pytest.mark.parametrize("saved", [None, "read-only", "workspace-write", "danger-full-access"])
 def test_new_legacy_admission_preserves_omission_but_refuses_incompatible_selection(admitted, saved):
+    from harness.config import Connection
     cfg = config_module._config
     cfg.models["saved-coding"].agent = AliasAgent(place="isolated", surface="exec")
     cfg.models["saved-coding"].codex = {} if saved is None else {"sandbox": saved}
-    cfg.routes["coding"] = cfg.routes["coding"].model_copy(update={"credential": "env:FIXTURE"})
+    cfg.connections["codex-env"] = Connection(provider="codex", kind="api_key", secret="env:FIXTURE")
+    cfg.routes["coding"] = cfg.routes["coding"].model_copy(update={"connection": "codex-env"})
     install = admitted.settings.drivers["codex.app-server"]
     admitted.settings.drivers["codex.app-server"] = install.model_copy(update={"cells": {
         **install.cells,

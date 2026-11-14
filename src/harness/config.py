@@ -78,7 +78,6 @@ SESSION_TTL_SECONDS: int = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
 
 
 SECRET_SETTING_FIELDS: frozenset[str] = frozenset({
-    "cursor_api_key",
     "anthropic_auth_token",
 })
 
@@ -145,6 +144,99 @@ class AliasAgent(BaseModel):
     surface: SurfaceName
 
 
+def _validate_http_endpoint(value: str | None, *, label: str = "endpoint") -> str | None:
+    """空の endpoint は公式の既定。書くなら userinfo の無い絶対 HTTP(S) URL。"""
+    if value is None:
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or any(character.isspace() or character == "\x00" for character in value)
+    ):
+        raise ValueError(f"{label} は userinfo の無い絶対 HTTP(S) URL です")
+    return value
+
+
+def _validate_connection_secret_ref(value: str | None) -> str | None:
+    """Connection.secret は env:変数名 または secret ストア名。生値は置かない。"""
+    if value is None:
+        return None
+    if value.startswith("env:"):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value.removeprefix("env:")):
+            raise ValueError("env: の後は環境変数名です")
+        return value
+    return validate_secret_name(value)
+
+
+class Connection(BaseModel):
+    """1 つのアカウント login または接続先 endpoint。秘密の値そのものは持たない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: str = Field(min_length=1)
+    kind: Literal["subscription", "api_key", "endpoint"]
+    home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
+    auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def env_name(self) -> str | None:
+        if self.secret and self.secret.startswith("env:"):
+            return self.secret.removeprefix("env:")
+        return None
+
+    @property
+    def secret_name(self) -> str | None:
+        if self.secret and not self.secret.startswith("env:"):
+            return self.secret
+        return None
+
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        if not value.strip() or any(ch.isspace() for ch in value):
+            raise ValueError("provider は空白を含められません")
+        return value
+
+    @field_validator("endpoint")
+    @classmethod
+    def _validate_endpoint(cls, value: str | None) -> str | None:
+        return _validate_http_endpoint(value, label="connection endpoint")
+
+    @field_validator("secret")
+    @classmethod
+    def _validate_secret(cls, value: str | None) -> str | None:
+        return _validate_connection_secret_ref(value)
+
+    @model_validator(mode="after")
+    def _validate_kind_fields(self) -> "Connection":
+        if self.kind == "subscription":
+            if self.endpoint is not None or self.secret is not None:
+                raise ValueError("subscription connection cannot specify endpoint or secret")
+            if self.home is None:
+                self.home = "default"
+            elif not self.home.strip():
+                raise ValueError("home は空白だけにできません")
+            if self.auth_file is not None and not self.auth_file.is_absolute():
+                raise ValueError("auth_file must be an absolute path")
+        elif self.kind == "api_key":
+            if self.endpoint is not None or self.auth_file is not None or self.home is not None:
+                raise ValueError("api_key connection cannot specify endpoint, home, or auth_file")
+            if not self.secret:
+                raise ValueError("api_key connection requires secret")
+        elif self.kind == "endpoint":
+            if self.auth_file is not None or self.home is not None:
+                raise ValueError("endpoint connection cannot specify home or auth_file")
+            if not self.endpoint:
+                raise ValueError("endpoint connection requires endpoint")
+            if not self.secret:
+                raise ValueError("endpoint connection requires secret")
+        return self
+
+
 class AgentRoute(BaseModel):
     """名前の意味。接続先と model はここだけに書き、alias は route を指す。"""
 
@@ -152,13 +244,24 @@ class AgentRoute(BaseModel):
     # builtin の driver 名か、起動時に読み込まれた plugin の driver 名。registry が唯一の根拠。
     driver: str
     model: str = Field(min_length=1)
-    endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    credential: str = Field(min_length=1)
-    pool: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    connection: str = Field(min_length=1)
     # Codex chat だけ。alias の codex.model_provider が無いとき、preset_for がここを使う。
     model_provider: str | dict | None = Field(default=None, exclude_if=lambda value: value is None)
-    # この endpoint と credential の組についての owner の断言。model 名や参照名からは推測しない。
+    # この connection の組についての owner の断言。model 名や参照名からは推測しない。
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_replaced_route_keys(cls, value: object) -> object:
+        if isinstance(value, dict):
+            for old_key, replacement in (
+                ("credential", "connection"),
+                ("endpoint", "connection"),
+                ("pool", "connection"),
+            ):
+                if old_key in value:
+                    raise ValueError(f"{old_key} was replaced by {replacement}")
+        return value
 
     @field_validator("driver")
     @classmethod
@@ -173,54 +276,15 @@ class AgentRoute(BaseModel):
         provider = driver_manifest(self.driver).provider
         if self.model_provider is not None and provider != "codex":
             raise ValueError("model_provider は provider='codex' の場合だけ指定できます")
-        if self.subscription_only:
-            endpoint = urlsplit(self.endpoint or "")
-            env_name = self.credential.removeprefix("env:") if self.credential.startswith("env:") else ""
-            has_env = bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name))
-            has_secret = parse_secret_reference(self.credential) is not None
-            if (provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
-                    or endpoint.username is not None or endpoint.password is not None
-                    or endpoint.query or endpoint.fragment
-                    or any(character.isspace() or character == "\x00" for character in (self.endpoint or ""))
-                    or (not has_env and not has_secret)):
-                raise ValueError(
-                    "subscription_only requires an explicit Claude endpoint and credential environment or secret source"
-                )
+        if self.subscription_only and provider != "claude":
+            raise ValueError("subscription_only requires a Claude driver and endpoint connection")
         return self
 
-    @field_validator("model")
+    @field_validator("model", "connection")
     @classmethod
-    def _validate_model(cls, value: str) -> str:
+    def _validate_non_blank(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("model は空白だけにできません")
-        return value
-
-    @field_validator("endpoint")
-    @classmethod
-    def absolute_http_endpoint(cls, value: str | None) -> str | None:
-        """空の endpoint は公式の既定。書くなら userinfo の無い絶対 URL。"""
-        if value is None:
-            return None
-        parsed = urlsplit(value)
-        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or any(character.isspace() or character == "\x00" for character in value)):
-            raise ValueError("route endpoint は userinfo の無い絶対 HTTP(S) URL です")
-        return value
-
-    @field_validator("credential")
-    @classmethod
-    def credential_reference(cls, value: str) -> str:
-        """値そのものは置かない。env:変数名、secret:秘密名、または drivers.credentials の参照名。"""
-        if value.startswith("env:"):
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value.removeprefix("env:")):
-                raise ValueError("env: の後は環境変数名です")
-            return value
-        if value.startswith("secret:"):
-            parse_secret_reference(value)
-            return value
-        if not value.strip() or ":" in value:
-            raise ValueError("credential は参照名、env:変数名、または secret:名前 です")
+            raise ValueError("空白だけにできません")
         return value
 
 
@@ -742,11 +806,17 @@ class RiskAck(BaseModel):
 class HarnessSettings(BaseModel):
     """管理 UI から更新できる provider 認証・接続設定。"""
 
-    cursor_api_key: str | None = None
     anthropic_auth_token: str | None = None
     anthropic_base_url: str | None = None
 
-    @field_validator("cursor_api_key", "anthropic_auth_token")
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_replaced_settings_keys(cls, value: object) -> object:
+        if isinstance(value, dict) and "cursor_api_key" in value:
+            raise ValueError("cursor_api_key was replaced by connections")
+        return value
+
+    @field_validator("anthropic_auth_token")
     @classmethod
     def _validate_secret_setting(cls, value: str | None) -> str | None:
         if isinstance(value, str) and value.startswith("secret:"):
@@ -784,6 +854,8 @@ class HarnessConfig(BaseModel):
     models: dict[str, ModelPreset] = {}
     # models に書いた pool alias。読込時に models から分け、保存時に models へ戻す。
     pools: dict[str, PoolAlias] = Field(default_factory=dict, exclude=True)
+    # アカウントと接続先。空なら保存しない。
+    connections: dict[str, Connection] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # 空なら保存しない。古い config.yml の dump に routes を足さない。
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # route を公式の口の外で使う承諾。空なら保存しない。
@@ -848,10 +920,9 @@ class HarnessConfig(BaseModel):
         def add_user(secret_name: str, label: str) -> None:
             users.setdefault(secret_name, set()).add(label)
 
-        for route_name, route in self.routes.items():
-            secret_name = parse_secret_reference(route.credential)
-            if secret_name:
-                add_user(secret_name, f"route:{route_name}")
+        for conn_name, conn in self.connections.items():
+            if conn.secret_name:
+                add_user(conn.secret_name, f"connection:{conn_name}")
 
         for mcp_name, mcp_def in self.mcps.items():
             for secret_name in collect_mcp_secret_names({"mcp": mcp_def.server}):
@@ -907,9 +978,45 @@ class HarnessConfig(BaseModel):
         existing = {row["name"] for row in await target.list()}
         self.validate_secret_references(known_secrets=existing)
 
+    def cursor_connection(self) -> Connection | None:
+        """Cursor SDK が使う api_key connection を返す (`cursor` 優先)。"""
+        direct = self.connections.get("cursor")
+        if direct is not None and direct.provider == "cursor":
+            return direct
+        for conn in self.connections.values():
+            if conn.provider == "cursor":
+                return conn
+        return None
+
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
+        for route_name, route in self.routes.items():
+            conn = self.connections.get(route.connection)
+            if conn is None:
+                raise ValueError(f"routes.{route_name}.connection: 不明な connection '{route.connection}' です")
+            driver_provider = driver_manifest(route.driver).provider
+            if conn.provider != driver_provider:
+                raise ValueError(
+                    f"routes.{route_name}: driver '{route.driver}' と connection '{route.connection}' "
+                    f"(provider={conn.provider}) が一致しません"
+                )
+            if route.subscription_only:
+                endpoint = urlsplit(conn.endpoint or "")
+                if (
+                    driver_provider != "claude"
+                    or conn.kind != "endpoint"
+                    or endpoint.scheme not in {"http", "https"}
+                    or not endpoint.hostname
+                    or endpoint.username is not None
+                    or endpoint.password is not None
+                    or endpoint.query
+                    or endpoint.fragment
+                    or not conn.secret
+                ):
+                    raise ValueError(
+                        "subscription_only requires an explicit Claude endpoint connection and credential environment or secret source"
+                    )
         for ack in self.risk_acks:
             if ack.route not in self.routes:
                 raise ValueError(f"risk_acks: 不明な route '{ack.route}' です")
@@ -989,6 +1096,9 @@ class HarnessConfig(BaseModel):
         route = self.routes.get(preset.route)
         if route is None:
             raise ValueError(f"不明な route '{preset.route}' です")
+        conn = self.connections.get(route.connection)
+        if conn is None:
+            raise ValueError(f"不明な connection '{route.connection}' です")
         provider = driver_manifest(route.driver).provider
         codex = dict(preset.codex)
         if route.model_provider is not None and "model_provider" not in codex:
@@ -998,11 +1108,9 @@ class HarnessConfig(BaseModel):
             "subscription_only": route.subscription_only,
         }
         if provider == "claude":
-            update["anthropic_base_url"] = route.endpoint
-            update["anthropic_auth_token_env"] = (
-                route.credential.removeprefix("env:") if route.credential.startswith("env:") else None
-            )
-            update["anthropic_auth_token_secret"] = parse_secret_reference(route.credential)
+            update["anthropic_base_url"] = conn.endpoint if conn.kind == "endpoint" else None
+            update["anthropic_auth_token_env"] = conn.env_name
+            update["anthropic_auth_token_secret"] = conn.secret_name
         return preset.model_copy(update=update)
 
     def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
@@ -1443,9 +1551,16 @@ def collect_preset_secret_names(cfg: object, preset: ModelPreset) -> set[str]:
         _, _, mcp_servers = cfg.resolve_resources(preset)
         names.update(collect_mcp_secret_names(mcp_servers))
         if preset.route and preset.route in cfg.routes:
-            route_secret = parse_secret_reference(cfg.routes[preset.route].credential)
-            if route_secret:
-                names.add(route_secret)
+            conn = cfg.connections.get(cfg.routes[preset.route].connection)
+            if conn is not None and conn.secret_name:
+                names.add(conn.secret_name)
+        resolved_provider = preset.provider
+        if preset.route and preset.route in cfg.routes:
+            resolved_provider = driver_manifest(cfg.routes[preset.route].driver).provider
+        if resolved_provider == "cursor":
+            cursor_conn = cfg.cursor_connection()
+            if cursor_conn is not None and cursor_conn.secret_name:
+                names.add(cursor_conn.secret_name)
     elif isinstance(getattr(preset, "mcp_servers", None), Mapping):
         names.update(collect_mcp_secret_names(preset.mcp_servers))
     return names

@@ -78,22 +78,24 @@ async def store() -> ExecutionStore:
 def _ensure_profile_agent() -> None:
     """DB 付き agent 試験が route と agent を解決できるようにする。既存の chat 設定は残す。"""
     from harness import config as config_module
-    from harness.config import AgentRoute, AliasAgent, ModelPreset
+    from harness.config import AgentRoute, AliasAgent, Connection, ModelPreset
 
     current = config_module.get_config()
     preset = current.models.get("profile-agent")
     if preset is not None and preset.route and preset.agent is not None:
         return
+    connections = dict(current.connections)
     routes = dict(current.routes)
     models = dict(current.models)
+    connections["profile-conn"] = Connection(provider="claude", kind="api_key", secret="env:AHS_AGENT_PROVIDER_TOKEN")
     routes["profile-agent"] = AgentRoute(
-        driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:AHS_AGENT_PROVIDER_TOKEN",
+        driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="profile-conn",
     )
     models["profile-agent"] = ModelPreset(
         route="profile-agent",
         agent=AliasAgent(place="isolated", surface="none"),
     )
-    config_module._config = current.model_copy(update={"routes": routes, "models": models})
+    config_module._config = current.model_copy(update={"connections": connections, "routes": routes, "models": models})
 
 
 def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | None = None) -> NativeExecutionConfig:
