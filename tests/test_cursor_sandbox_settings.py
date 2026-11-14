@@ -99,9 +99,11 @@ async def test_sdk_local_options_receive_sandbox_and_native_sources(monkeypatch)
         captured["api_key"] = api_key
         return fake_agent
 
+    from harness.config import Connection
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     monkeypatch.setattr(
         "harness.runtime.cursor.get_config",
-        lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}),
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     monkeypatch.setattr(
         "harness.runtime.cursor.AsyncClient.launch_bridge",

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from harness import config as config_module
 from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, ExecutionInput
 from harness.execution_resources import (
@@ -124,8 +124,9 @@ def _admission(resources, root: Path, *, grant_refs):
         max_concurrent=2,
     )
     config_module._config = HarnessConfig(
+        connections={"token-conn": Connection(provider="claude", kind="api_key", secret="env:TOKEN")},
         routes={"profile": AgentRoute(
-            driver="claude.agent-sdk", model="claude-haiku-4-5-20251001", credential="env:TOKEN",
+            driver="claude.agent-sdk", model="claude-haiku-4-5-20251001", connection="token-conn",
         )},
         models={"profile": ModelPreset(
             route="profile",

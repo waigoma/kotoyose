@@ -31,33 +31,29 @@ def _install_for(settings, route):
     return found if isinstance(found, DriverInstall) else DriverInstall.model_validate(found)
 
 
-def _claude_credential(route, install) -> tuple[str, str | None, str]:
-    """env:/secret: は preset 側で解決する。名前付きの runtime_managed は機械の既定名を使う。"""
-    if route.credential.startswith(("env:", "secret:")):
-        return "runtime_managed", None, "CLAUDE_CODE_OAUTH_TOKEN"
-    spec = install.credentials.get(route.credential)
-    if spec is None:
-        raise ValueError(f"unknown credential: {route.credential}")
-    if spec.mode == "environment":
-        raise ValueError("environment credentials must be declared as env:NAME")
-    if spec.mode != "runtime_managed":
-        raise ValueError("Claude alias cannot use a Codex credential")
+def _claude_credential(route, conn) -> tuple[str, str | None, str]:
+    """env:/secret:/endpoint は preset 側で解決する。subscription (runtime_managed) は機械の既定名を使う。"""
+    if conn is None:
+        raise ValueError(f"unknown connection: {route.connection}")
+    if conn.provider != "claude":
+        raise ValueError("Claude alias cannot use a non-Claude connection")
     return "runtime_managed", None, "CLAUDE_CODE_OAUTH_TOKEN"
 
 
-def _codex_credential(route, install) -> tuple[str, str | None, str | None, str, object]:
-    if route.credential.startswith("env:"):
-        return "environment", route.credential.removeprefix("env:"), None, "OPENAI_API_KEY", None
-    if route.credential.startswith("secret:"):
-        return "secret", None, route.credential.removeprefix("secret:"), "OPENAI_API_KEY", None
-    spec = install.credentials.get(route.credential)
-    if spec is None:
-        raise ValueError(f"unknown credential: {route.credential}")
-    if spec.mode == "environment":
-        raise ValueError("environment credentials must be declared as env:NAME")
-    if spec.mode == "chatgpt_subscription":
-        return "chatgpt_subscription", None, None, "CODEX_CHATGPT_AUTH", spec.auth_file
-    raise ValueError("Codex route credential is not a subscription or env reference")
+def _codex_credential(route, conn) -> tuple[str, str | None, str | None, str, object]:
+    if conn is None:
+        raise ValueError(f"unknown connection: {route.connection}")
+    if conn.provider != "codex":
+        raise ValueError("Codex route connection is not for codex")
+    if conn.kind == "subscription":
+        if conn.auth_file is None:
+            raise ValueError(f"Codex subscription connection '{route.connection}' requires auth_file")
+        return "chatgpt_subscription", None, None, "CODEX_CHATGPT_AUTH", conn.auth_file
+    if conn.env_name:
+        return "environment", conn.env_name, None, "OPENAI_API_KEY", None
+    if conn.secret_name:
+        return "secret", None, conn.secret_name, "OPENAI_API_KEY", None
+    raise ValueError("Codex route connection is not a subscription or secret/env reference")
 
 
 def _resolve_claude(alias, preset, settings, config, route, install):
@@ -66,7 +62,8 @@ def _resolve_claude(alias, preset, settings, config, route, install):
     cli = install.cli_binary
     if cli is None:
         raise ValueError("claude cli_binary is not configured")
-    mode, env_name, name = _claude_credential(route, install)
+    conn = config.connections.get(route.connection)
+    mode, env_name, name = _claude_credential(route, conn)
     profile = AliasRuntimeProfile(
         alias=alias, cli_binary=cli, credential_mode=mode, credential_env=env_name, credential_name=name,
         compression_mode=getattr(settings, "agent_compression_mode", "runtime_managed"),
@@ -87,7 +84,8 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
     message = native_bypass_error("codex", preset.codex.get("dangerously_bypass_approvals_and_sandbox"))
     if message:
         raise ValueError(message)
-    cred_mode, cred_env, cred_secret, cred_name, auth_file = _codex_credential(route, install)
+    conn = config.connections.get(route.connection)
+    cred_mode, cred_env, cred_secret, cred_name, auth_file = _codex_credential(route, conn)
     cli = install.cli_binary
     if cli is None:
         raise ValueError("codex cli_binary is not configured")

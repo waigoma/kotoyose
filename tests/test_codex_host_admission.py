@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harness.capabilities import CapabilityManifest, CapabilitySupport
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST,
 )
@@ -16,7 +16,7 @@ from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, DriverCell, DriverCredential, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant,
+    AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant,
     InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, codex_authentication_binding,
     codex_profile_authentication, default_worker_capabilities,
 )
@@ -31,15 +31,16 @@ def admitted(tmp_path, monkeypatch):
     from harness import config as config_module
     from harness.native_worker import NativeLocalWorker
     monkeypatch.setattr(NativeLocalWorker, "_available", lambda self: True)
+    root = reviewed_tree(tmp_path, True)
+    auth, _ = subscription_auth(tmp_path)
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
-        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=auth)},
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"saved-coding": ModelPreset(
             effort="max", route="coding",
             agent=AliasAgent(place="isolated", surface="write"),
         )},
     ))
-    root = reviewed_tree(tmp_path, True)
-    auth, _ = subscription_auth(tmp_path)
     runtime = NativeRuntimeProfile(provider="codex", model="gpt-6-luna", cli_binary="/usr/bin/false",
         codex_execution_mode=HOST_MODE, codex_rootfs=root, codex_rootfs_digest=rootfs_digest(root, coding=True),
         credential_mode="chatgpt_subscription", credential_name="CODEX_CHATGPT_AUTH", codex_auth_file=auth)
@@ -56,7 +57,6 @@ def admitted(tmp_path, monkeypatch):
         callers={"fixture": policy}, drivers={"codex.app-server": DriverInstall(
             cli_binary=runtime.cli_binary,
             cells={"coding": DriverCell(rootfs=runtime.codex_rootfs, rootfs_digest=runtime.codex_rootfs_digest)},
-            credentials={"codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=runtime.codex_auth_file)},
         )})
     grant = ExecutionGrant(schema_version="1", kind="grant", grant_id="grant-1", version=1,
         caller_run_ref="run-1", workspace_ref="workspace:fixture:0", isolation="sandbox", network="none",

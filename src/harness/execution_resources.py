@@ -441,22 +441,6 @@ def pinned_codex_egress_limits(snapshot: dict) -> CodexEgressLimits | None:
     return CodexEgressLimits.model_validate(snapshot["codex_egress_limits"])
 
 
-class DriverCredential(ContractModel):
-    """driver に置いた認証の参照。値そのものは env かファイルに残す。"""
-
-    mode: Literal["runtime_managed", "environment", "chatgpt_subscription"]
-    auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
-
-    @model_validator(mode="after")
-    def subscription_file_only(self) -> "DriverCredential":
-        if self.mode == "chatgpt_subscription":
-            if self.auth_file is None or not self.auth_file.is_absolute():
-                raise ValueError("chatgpt_subscription requires an absolute auth_file")
-        elif self.auth_file is not None:
-            raise ValueError("auth_file is only valid for chatgpt_subscription")
-        return self
-
-
 class DriverCell(ContractModel):
     """rootfs の種類 1 つ分の材料。種類の名前は agent_spec の rootfs_digest。"""
 
@@ -479,14 +463,14 @@ class DriverInstall(ContractModel):
     """
 
     cli_binary: Path | None = Field(default=None, exclude_if=lambda value: value is None)
-    credentials: dict[str, DriverCredential] = Field(default_factory=dict)
     cells: dict[str, DriverCell] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="before")
     @classmethod
     def reject_flat_cell_materials(cls, value):
-        """rootfs を driver 直下に置く形は、cell ごとの材料に置き換えた。"""
+        """rootfs を driver 直下に置く形は、cell ごとの材料に置き換え、credentials は connections へ移した。"""
         return _reject_replaced_keys(value, {
+            "credentials": "connections",
             "rootfs": "cells",
             "rootfs_digest": "cells",
             "codex_egress_limits": "cells",
@@ -1020,9 +1004,9 @@ class NativeExecutionConfig(ContractModel):
             "runtime_profiles": "routes and drivers",
             "agent_sandbox_profiles": "alias agent",
             "agent_cli_binary": "drivers",
-            "agent_credential_mode": "drivers.credentials",
-            "agent_credential_env": "route credential",
-            "agent_credential_name": "drivers.credentials",
+            "agent_credential_mode": "connections",
+            "agent_credential_env": "connections",
+            "agent_credential_name": "connections",
         })
 
     @model_validator(mode="after")

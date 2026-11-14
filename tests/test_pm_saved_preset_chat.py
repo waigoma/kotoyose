@@ -45,10 +45,13 @@ def owner(tmp_path, monkeypatch):
     memory = tmp_path / "memory-gateway-discipline.md"
     memory.write_text("Synthetic Memory Gateway discipline.")
     config = HarnessConfig.model_validate({
+        "connections": {"pm-conn": {
+            "provider": "claude", "kind": "endpoint",
+            "endpoint": "https://router.invalid/v1", "secret": "env:SYNTHETIC_PM_TOKEN",
+        }},
         "routes": {"existing-route": {
             "driver": "claude.agent-sdk", "model": "synthetic/pm-model",
-            "endpoint": "https://router.invalid/v1",
-            "credential": "env:SYNTHETIC_PM_TOKEN", "subscription_only": True,
+            "connection": "pm-conn", "subscription_only": True,
         }},
         "models": {"saved-pm": {
             "route": "existing-route", "cwd": str(tmp_path),
@@ -196,10 +199,11 @@ def test_actual_route_resources_and_authority_bind_session_identity(owner, monke
     first = pin_pm_saved_preset(owner, request(), HEADERS)
     headers = dict(HEADERS)
     definition = owner.routes["existing-route"]
+    conn = owner.connections[definition.connection]
     if change == "endpoint":
-        definition.endpoint = "https://updated.invalid/v1"
+        conn.endpoint = "https://updated.invalid/v1"
     elif change == "source":
-        definition.credential = "env:ALTERNATE_PM_TOKEN"
+        conn.secret = "env:ALTERNATE_PM_TOKEN"
     elif change == "model":
         definition.model = "synthetic/new-model"
     elif change == "mcp":
@@ -259,7 +263,7 @@ async def test_changed_alias_disconnects_old_client_and_does_not_resume(owner, s
     first = pin_pm_saved_preset(owner, request(), HEADERS)
     await session.get_or_resume_client("synthetic-key", "saved-pm", selection=first)
     session.lookup_session.reset_mock()
-    owner.routes["existing-route"].endpoint = "https://new-route.invalid/v1"
+    owner.connections[owner.routes["existing-route"].connection].endpoint = "https://new-route.invalid/v1"
     second = pin_pm_saved_preset(owner, request(), HEADERS)
     await session.get_or_resume_client("synthetic-key", "saved-pm", selection=second)
     sdk[0].disconnect.assert_awaited_once()

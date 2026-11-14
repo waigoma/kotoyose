@@ -9,7 +9,7 @@ import pytest
 from harness import config as config_module
 from harness import execution_service
 from harness.codex_rootfs import rootfs_digest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 
@@ -42,20 +42,20 @@ def startup(tmp_path, monkeypatch):
 
     def build(root, digest, surfaces):
         names = [f"codex-{surface}" for surface in surfaces]
-        routes, models = {}, {}
-        credentials = {}
+        connections, routes, models = {}, {}, {}
         for surface, name in zip(surfaces, names, strict=True):
             if surface == "write":
-                credential = "codex-chatgpt"
-                credentials[credential] = {"mode": "chatgpt_subscription", "auth_file": str(auth)}
+                conn_name = "codex-chatgpt"
+                connections[conn_name] = Connection(provider="codex", kind="subscription", auth_file=auth)
             else:
-                credential = "env:CODEX_STARTUP_TOKEN"
-            routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
+                conn_name = "codex-env"
+                connections[conn_name] = Connection(provider="codex", kind="api_key", secret="env:CODEX_STARTUP_TOKEN")
+            routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection=conn_name)
             models[name] = ModelPreset(
                 route=name,
                 agent=AliasAgent(place="isolated", surface=surface),
             )
-        monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))
+        monkeypatch.setattr(config_module, "_config", HarnessConfig(connections=connections, routes=routes, models=models))
         cells = {}
         for surface in surfaces:
             kind = "coding" if surface == "write" else "standard"
@@ -63,7 +63,7 @@ def startup(tmp_path, monkeypatch):
         config = NativeExecutionConfig.model_validate({
             "schema_version": "1", "image_id": "sha256:" + "a" * 64,
             "drivers": {"codex.app-server": {
-                "cli_binary": str(binary), "cells": cells, "credentials": credentials,
+                "cli_binary": str(binary), "cells": cells,
             }},
             "callers": {"caller": {
                 "token_env": "CODEX_STARTUP_TEST_CALLER_TOKEN", "workspace_roots": [str(tmp_path)],
@@ -180,19 +180,21 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
         service.config.drivers["codex.app-server"].cells["coding"],
     )(rootfs=standard, rootfs_digest=rootfs_digest(standard, coding=False))
     names = ["codex-exec", "codex-write"]
-    routes, models = {}, {}
-    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+    connections, routes, models = {}, {}, {}
+    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
     from harness import config as config_module
 
     auth = tmp_path / "unused-fixture-auth.json"
+    connections["codex-env"] = Connection(provider="codex", kind="api_key", secret="env:CODEX_STARTUP_TOKEN")
+    connections["codex-chatgpt"] = Connection(provider="codex", kind="subscription", auth_file=auth)
     for surface, name in (("exec", names[0]), ("write", names[1])):
-        credential = "env:CODEX_STARTUP_TOKEN" if surface == "exec" else "codex-chatgpt"
-        routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential=credential)
+        conn_name = "codex-env" if surface == "exec" else "codex-chatgpt"
+        routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection=conn_name)
         models[name] = ModelPreset(
             route=name,
             agent=AliasAgent(place="isolated", surface=surface),
         )
-    monkeypatch.setattr(config_module, "_config", HarnessConfig(routes=routes, models=models))
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(connections=connections, routes=routes, models=models))
     service.config.callers["caller"].agent_models = names
     await _assert_ready(service)
     assert (standard, False) in seen

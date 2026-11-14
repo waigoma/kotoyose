@@ -70,15 +70,14 @@ def _unmanaged_references() -> list[dict[str, str]]:
     cfg = get_config()
     items: list[dict[str, str]] = []
 
-    for route_name, route in sorted(cfg.routes.items()):
-        if route.credential.startswith("env:"):
-            env_name = route.credential.removeprefix("env:")
+    for conn_name, conn in sorted(cfg.connections.items()):
+        if conn.env_name:
             items.append({
-                "kind": "route",
-                "target": route_name,
-                "label": f"route:{route_name} ({route.driver})",
-                "current": route.credential,
-                "suggested_name": _suggest_secret_name(env_name),
+                "kind": "connection",
+                "target": conn_name,
+                "label": f"connection:{conn_name} ({conn.provider})",
+                "current": conn.secret,
+                "suggested_name": _suggest_secret_name(conn.env_name),
             })
 
     def scan_mcp(owner_label: str, mcp_name: str, server: dict[str, Any]) -> None:

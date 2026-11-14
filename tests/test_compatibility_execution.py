@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -97,8 +97,9 @@ async def native_chat(tmp_path, monkeypatch):
     await service.start()
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
     alias_config = HarnessConfig(
+        connections={"compat-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_COMPAT_PROVIDER")},
         routes={"profile-chat": AgentRoute(
-            driver="claude.agent-sdk", model="claude-sonnet-4-5", credential="env:AHS_COMPAT_PROVIDER",
+            driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="compat-conn",
         )},
         models={
             alias: ModelPreset(

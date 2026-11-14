@@ -66,7 +66,6 @@ function driversCard(machine) {
       entries.length === 0
         ? el("p", { class: "muted" }, "No drivers declared in machine settings.")
         : el("div", { class: "driver-list" }, entries.map(([name, install]) => {
-          const credEntries = Object.entries(install.credentials || {});
           const cellEntries = Object.entries(install.cells || {});
           const versionText = install.cli_version || install.cli_version_note || "—";
           return el("div", { class: "sub-card" },
@@ -78,13 +77,6 @@ function driversCard(machine) {
               el("dd", { class: "mono" }, install.cli_binary || "None"),
               el("dt", {}, "CLI version"),
               el("dd", { class: install.cli_version ? "mono" : "muted" }, versionText),
-              el("dt", {}, "Credentials"),
-              el("dd", {}, credEntries.length === 0
-                ? el("span", { class: "muted" }, "None")
-                : el("div", { class: "chips" }, credEntries.map(([credName, cred]) => {
-                  const text = cred.auth_file ? `${credName} (${cred.mode}: ${cred.auth_file})` : `${credName} (${cred.mode})`;
-                  return el("span", { class: "chip" }, text);
-                }))),
               el("dt", {}, "Cells"),
               el("dd", {}, cellEntries.length === 0
                 ? el("span", { class: "muted" }, "None")

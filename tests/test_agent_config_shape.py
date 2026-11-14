@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from harness.agent_route import resolve_declared_agent
 from harness.agent_sanction import sanction_reasons
 from harness.agent_spec import accepted_runs
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import (
     CallerPolicy, CodexEgressLimits, DriverCell, DriverInstall, NativeExecutionConfig, resolve_agent_model,
 )
@@ -46,7 +46,7 @@ def test_replaced_execution_keys_fail_at_load(tmp_path):
             "schema_version": "1", "image_id": "sha256:" + "a" * 64,
             "callers": {"taskhub": caller}, "agent_cli_binary": "/bin/sh",
         })
-    with pytest.raises(ValidationError, match="agent_credential_mode was replaced by drivers.credentials"):
+    with pytest.raises(ValidationError, match="agent_credential_mode was replaced by connections"):
         NativeExecutionConfig.model_validate({
             "schema_version": "1", "image_id": "sha256:" + "a" * 64,
             "callers": {"taskhub": caller}, "agent_credential_mode": "runtime_managed",
@@ -85,7 +85,8 @@ def test_flat_rootfs_keys_were_replaced_by_cells():
 def test_a_declared_cell_does_not_stand_in_for_the_other(tmp_path):
     """coding だけを置いた機械で jail を解くと、その cell が無いと分かる。"""
     config = HarnessConfig(
-        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="env:CODEX_TOKEN")},
+        connections={"codex-env": Connection(provider="codex", kind="api_key", secret="env:CODEX_TOKEN")},
+        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", connection="codex-env")},
         models={"jail": ModelPreset(
             cwd="/tmp", route="terra",
             agent=AliasAgent(place="isolated", surface="exec"),
@@ -109,7 +110,10 @@ def test_agent_requires_route_and_drivers(tmp_path):
             cwd="/tmp", agent=AliasAgent(place="isolated", surface="write"),
         )})
     config = HarnessConfig(
-        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
+        connections={"codex-chatgpt": Connection(
+            provider="codex", kind="subscription", auth_file=Path("/tmp/auth.json"),
+        )},
+        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", connection="codex-chatgpt")},
         models={
             "coding": ModelPreset(
                 cwd="/tmp", route="terra",
@@ -124,10 +128,7 @@ def test_agent_requires_route_and_drivers(tmp_path):
     with pytest.raises(ValueError, match="no agent binding"):
         resolve_agent_model("chat", bare, config=config, resolve_prompts=False)
     settings = type("Settings", (), {
-        "drivers": {"codex.app-server": DriverInstall(
-            cli_binary=Path("/tmp/codex"),
-            credentials={"codex-chatgpt": {"mode": "chatgpt_subscription", "auth_file": "/tmp/auth.json"}},
-        )},
+        "drivers": {"codex.app-server": DriverInstall(cli_binary=Path("/tmp/codex"))},
         "agent_compression_mode": "runtime_managed",
     })()
     resolved = resolve_agent_model(
@@ -142,7 +143,8 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
     """Claude の surface は選ばれた 1 面ではなく上限。read はまだ受付しない。"""
     monkeypatch.setattr("harness.provider_jail._trusted_binary", lambda value: Path(value))
     config = HarnessConfig(
-        routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", credential="claude-oauth")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+        routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
         models={
             "wide": ModelPreset(cwd="/tmp", route="sonnet", agent=AliasAgent(place="isolated", surface="write")),
             "narrow": ModelPreset(cwd="/tmp", route="sonnet", agent=AliasAgent(place="isolated", surface="none")),
@@ -150,9 +152,7 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
         },
     )
     settings = type("Settings", (), {
-        "drivers": {"claude.agent-sdk": DriverInstall(
-            cli_binary=Path("/bin/sh"), credentials={"claude-oauth": {"mode": "runtime_managed"}},
-        )},
+        "drivers": {"claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh"))},
         "agent_compression_mode": "runtime_managed",
     })()
     wide = resolve_declared_agent(
@@ -177,7 +177,8 @@ def test_caller_places_and_surface_bound_publication(tmp_path):
     from harness.agent_route import published_agent
 
     config = HarnessConfig(
-        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
+        connections={"cursor-api-key": Connection(provider="cursor", kind="api_key", secret="env:CURSOR_API_KEY")},
+        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", connection="cursor-api-key")},
         models={"coding": ModelPreset(
             cwd="/tmp", route="grok",
             agent=AliasAgent(place="host", surface="write"),
@@ -209,7 +210,8 @@ def test_host_alias_does_not_need_a_driver_install(tmp_path):
     from harness.agent_route import published_agent
 
     config = HarnessConfig(
-        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", credential="cursor-api-key")},
+        connections={"cursor-api-key": Connection(provider="cursor", kind="api_key", secret="env:CURSOR_API_KEY")},
+        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", connection="cursor-api-key")},
         models={"coding": ModelPreset(
             cwd="/tmp", route="grok",
             agent=AliasAgent(place="host", surface="write"),

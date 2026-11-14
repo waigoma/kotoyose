@@ -196,18 +196,18 @@ async def test_api_never_returns_values_and_delete_protection(isolated_harness):
         assert put_resp.json()["version"] == 1
         assert put_resp.json()["last4"] == "4242"
 
-        # Reference it from route, MCP, and settings.cursor_api_key.
-        route_resp = await client.post(
-            "/admin/routes/custom-claude",
+        # Reference it from connection, MCP, and settings.anthropic_auth_token.
+        conn_resp = await client.post(
+            "/admin/connections/claude-conn",
             auth=auth_tuple,
             json={
-                "driver": "claude.agent-sdk",
-                "model": "claude-sonnet-4-6",
+                "provider": "claude",
+                "kind": "endpoint",
                 "endpoint": "https://gateway.example.invalid",
-                "credential": "secret:claude-gateway",
+                "secret": "claude-gateway",
             },
         )
-        assert route_resp.status_code == 200
+        assert conn_resp.status_code == 200
 
         mcp_resp = await client.post(
             "/admin/mcps/ext-mcp",
@@ -226,7 +226,7 @@ async def test_api_never_returns_values_and_delete_protection(isolated_harness):
         settings_resp = await client.put(
             "/admin/settings",
             auth=auth_tuple,
-            json={"cursor_api_key": "secret:claude-gateway"},
+            json={"anthropic_auth_token": "secret:claude-gateway"},
         )
         assert settings_resp.status_code == 200
 
@@ -237,9 +237,9 @@ async def test_api_never_returns_values_and_delete_protection(isolated_harness):
         entry = next(item for item in list_json["secrets"] if item["name"] == "claude-gateway")
         assert entry["set"] is True
         assert entry["last4"] == "4242"
-        assert "route:custom-claude" in entry["used_by"]
+        assert "connection:claude-conn" in entry["used_by"]
         assert "mcp:ext-mcp" in entry["used_by"]
-        assert "settings.cursor_api_key" in entry["used_by"]
+        assert "settings.anthropic_auth_token" in entry["used_by"]
 
         cfg_resp = await client.get("/admin/config", auth=auth_tuple)
         assert cfg_resp.status_code == 200
@@ -248,20 +248,20 @@ async def test_api_never_returns_values_and_delete_protection(isolated_harness):
         get_settings_resp = await client.get("/admin/settings", auth=auth_tuple)
         assert get_settings_resp.status_code == 200
         assert plaintext not in json.dumps(get_settings_resp.json())
-        assert get_settings_resp.json()["cursor_api_key"]["secret"] == "claude-gateway"
+        assert get_settings_resp.json()["anthropic_auth_token"]["secret"] == "claude-gateway"
 
         # Deleting while referenced is refused with 409 listing users.
         del_blocked = await client.delete("/admin/secrets/claude-gateway", auth=auth_tuple)
         assert del_blocked.status_code == 409
         detail = del_blocked.json()["detail"]
-        assert "route:custom-claude" in detail
+        assert "connection:claude-conn" in detail
         assert "mcp:ext-mcp" in detail
-        assert "settings.cursor_api_key" in detail
+        assert "settings.anthropic_auth_token" in detail
 
         # Clear references, then delete succeeds.
-        assert (await client.delete("/admin/routes/custom-claude", auth=auth_tuple)).status_code == 200
+        assert (await client.delete("/admin/connections/claude-conn", auth=auth_tuple)).status_code == 200
         assert (await client.delete("/admin/mcps/ext-mcp", auth=auth_tuple)).status_code == 200
-        assert (await client.put("/admin/settings", auth=auth_tuple, json={"cursor_api_key": ""})).status_code == 200
+        assert (await client.put("/admin/settings", auth=auth_tuple, json={"anthropic_auth_token": ""})).status_code == 200
 
         del_ok = await client.delete("/admin/secrets/claude-gateway", auth=auth_tuple)
         assert del_ok.status_code == 200
@@ -300,11 +300,12 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
     # Config save/validation rejects unknown secret names.
     bad_cfg = HarnessConfig.model_validate(
         {
-            "routes": {
-                "bad-route": {
-                    "driver": "claude.agent-sdk",
-                    "model": "claude-sonnet-4-6",
-                    "credential": "secret:does-not-exist",
+            "connections": {
+                "bad-conn": {
+                    "provider": "claude",
+                    "kind": "endpoint",
+                    "endpoint": "https://api.example.invalid",
+                    "secret": "does-not-exist",
                 }
             }
         }
@@ -314,25 +315,26 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
 
     # Loading a YAML file referencing an unknown secret rejects clearly.
     cfg_path.write_text(
-        "routes:\n"
-        "  bad-route:\n"
-        "    driver: claude.agent-sdk\n"
-        "    model: claude-sonnet-4-6\n"
-        "    credential: secret:missing-at-load\n",
+        "connections:\n"
+        "  bad-conn:\n"
+        "    provider: claude\n"
+        "    kind: endpoint\n"
+        "    endpoint: https://api.example.invalid\n"
+        "    secret: missing-at-load\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="missing-at-load"):
         reload_config()
 
-    # Admin API rejects route/MCP referencing an unknown secret.
+    # Admin API rejects connection referencing an unknown secret.
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         r = await client.post(
-            "/admin/routes/bad-route",
+            "/admin/connections/bad-conn",
             auth=auth_tuple,
             json={
-                "driver": "claude.agent-sdk",
-                "model": "claude-sonnet-4-6",
-                "credential": "secret:not-created-yet",
+                "provider": "claude",
+                "kind": "api_key",
+                "secret": "not-created-yet",
             },
         )
         assert r.status_code == 422
@@ -342,12 +344,19 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
     await store.set("ephemeral-secret", "fake-ephemeral-1234")
     cfg = HarnessConfig.model_validate(
         {
+            "connections": {
+                "r1-conn": {
+                    "provider": "claude",
+                    "kind": "endpoint",
+                    "endpoint": "https://api.example.invalid",
+                    "secret": "ephemeral-secret",
+                }
+            },
             "routes": {
                 "r1": {
                     "driver": "claude.agent-sdk",
                     "model": "claude-sonnet-4-6",
-                    "endpoint": "https://api.example.invalid",
-                    "credential": "secret:ephemeral-secret",
+                    "connection": "r1-conn",
                 }
             },
             "models": {"chat-alias": {"route": "r1"}},
@@ -372,13 +381,24 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
 
     cfg = HarnessConfig.model_validate(
         {
-            "settings": {"cursor_api_key": "secret:cursor-token"},
+            "connections": {
+                "cursor": {
+                    "provider": "cursor",
+                    "kind": "api_key",
+                    "secret": "cursor-token",
+                },
+                "claude-gw": {
+                    "provider": "claude",
+                    "kind": "endpoint",
+                    "endpoint": "https://gateway.example.invalid",
+                    "secret": "route-token",
+                },
+            },
             "routes": {
                 "claude-sec": {
                     "driver": "claude.agent-sdk",
                     "model": "claude-sonnet-4-6",
-                    "endpoint": "https://gateway.example.invalid",
-                    "credential": "secret:route-token",
+                    "connection": "claude-gw",
                 }
             },
             "mcps": {
@@ -426,8 +446,9 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
     assert translated.mcp_servers["remote-http"]["headers"]["Authorization"] == "fake-mcp-header-v1"
     assert translated.mcp_servers["local-stdio"]["env"]["SERVICE_TOKEN"] == "fake-mcp-env-v1"
 
-    # 3. Cursor setting secret resolves cleanly.
-    assert get_config().resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "fake-cursor-token-v1"
+    # 3. Cursor connection secret resolves cleanly.
+    from harness.secret_store import resolve_secret_async
+    assert await resolve_secret_async(get_config().cursor_connection().secret_name) == "fake-cursor-token-v1"
 
     # 4. Replace secrets via Admin API and verify immediate effect WITHOUT restart.
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -444,7 +465,7 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
     opts_v2 = build_options("claude-alias")
     assert opts_v2.env["ANTHROPIC_API_KEY"] == "fake-route-token-v2"
     assert opts_v2.mcp_servers["remote-http"]["headers"]["Authorization"] == "fake-mcp-header-v2"
-    assert get_config().resolve_setting("cursor_api_key", "CURSOR_API_KEY") == "fake-cursor-token-v2"
+    assert await resolve_secret_async(get_config().cursor_connection().secret_name) == "fake-cursor-token-v2"
 
     # 5. Auth env direct helper check and Cursor _ensure_agent async check.
     env_v2 = build_auth_env(get_config().preset_for("claude-alias"), get_config(), lambda: None)
@@ -650,12 +671,19 @@ async def test_cached_session_rebuilds_when_secret_version_changes(isolated_harn
 
     cfg = HarnessConfig.model_validate(
         {
+            "connections": {
+                "claude-gw": {
+                    "provider": "claude",
+                    "kind": "endpoint",
+                    "endpoint": "https://gateway.example.invalid",
+                    "secret": "route-token",
+                }
+            },
             "routes": {
                 "claude-sec": {
                     "driver": "claude.agent-sdk",
                     "model": "claude-sonnet-4-6",
-                    "endpoint": "https://gateway.example.invalid",
-                    "credential": "secret:route-token",
+                    "connection": "claude-gw",
                 }
             },
             "mcps": {
@@ -753,7 +781,7 @@ async def test_mask_last4_threshold_16_chars(isolated_harness):
 
     cfg = HarnessConfig.model_validate(
         {
-            "settings": {"cursor_api_key": "short-setting15"},
+            "settings": {"anthropic_auth_token": "short-setting15"},
             "mcps": {
                 "short-mcp": {
                     "server": {
@@ -774,7 +802,7 @@ async def test_mask_last4_threshold_16_chars(isolated_harness):
         resp = await client.get("/admin/secrets", auth=auth_tuple)
         assert resp.status_code == 200
         unmanaged = {item["target"]: item["current"] for item in resp.json()["unmanaged"]}
-        assert unmanaged["settings.cursor_api_key"] == "literal (••••)"
+        assert unmanaged["settings.anthropic_auth_token"] == "literal (••••)"
         assert unmanaged["mcp:short-mcp.headers.X-Short"] == "literal (••••)"
         assert unmanaged["mcp:short-mcp.headers.X-Long"] == "literal (••••9876)"
 

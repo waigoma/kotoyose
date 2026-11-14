@@ -6,14 +6,20 @@ from fastapi.testclient import TestClient
 
 from harness.agent_sanction import route_digest
 from harness.app import app
-from harness.config import AgentRoute, get_config, reload_config
+from harness.config import AgentRoute, Connection, get_config, reload_config
 
 client = TestClient(app)
 
-OFFICIAL = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "credential": "env:ANTHROPIC_AUTH_TOKEN"}
-RISKY = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "credential": "env:ROUTER_TOKEN",
-         "endpoint": "https://9router.example/v1"}
-CODEX = {"driver": "codex.app-server", "model": "gpt-5", "credential": "codex-host"}
+CONNECTIONS = {
+    "main-env": {"provider": "claude", "kind": "api_key", "secret": "env:ANTHROPIC_AUTH_TOKEN"},
+    "router-conn": {"provider": "claude", "kind": "endpoint", "endpoint": "https://9router.example/v1", "secret": "env:ROUTER_TOKEN"},
+    "other-router-conn": {"provider": "claude", "kind": "endpoint", "endpoint": "https://other-router.example/v1", "secret": "env:OTHER_NAME"},
+    "codex-host": {"provider": "codex", "kind": "subscription"},
+    "cursor-conn": {"provider": "cursor", "kind": "api_key", "secret": "env:CURSOR_API_KEY"},
+}
+OFFICIAL = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "main-env"}
+RISKY = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "router-conn"}
+CODEX = {"driver": "codex.app-server", "model": "gpt-5", "connection": "codex-host"}
 AGENT = {"place": "isolated", "surface": "write"}
 
 
@@ -34,6 +40,7 @@ def config_path(tmp_path, monkeypatch):
     monkeypatch.setattr("harness.auth.API_KEY", None)
     _write(path, {
         "defaults": {"cwd": "/work"},
+        "connections": CONNECTIONS,
         "routes": {"main": OFFICIAL, "router": RISKY, "codex": CODEX},
         "models": {
             "chat-a": {"route": "main", "agent": AGENT, "effort": "high"},
@@ -70,18 +77,17 @@ def test_create_update_route_preserves_unrelated_content(config_path):
     assert data["models"]["pool-x"]["candidates"] == ["chat-a", "chat-b"]
     assert _unrelated() == before
 
-    updated = client.put("/admin/routes/second", json={**OFFICIAL, "model": "claude-opus-5", "pool": "shared"})
+    updated = client.put("/admin/routes/second", json={**OFFICIAL, "model": "claude-opus-5"})
     assert updated.status_code == 200
     assert _read(config_path)["routes"]["second"]["model"] == "claude-opus-5"
-    assert _read(config_path)["routes"]["second"]["pool"] == "shared"
     assert _unrelated() == before
 
 
 def test_route_validation_errors_and_conflicts(config_path):
     assert client.post("/admin/routes/main", json=OFFICIAL).status_code == 409
     assert client.put("/admin/routes/missing", json=OFFICIAL).status_code == 404
-    assert client.post("/admin/routes/bad", json={**OFFICIAL, "credential": "has:colon"}).status_code == 422
-    assert client.post("/admin/routes/bad", json={**OFFICIAL, "credential": "env:1bad"}).status_code == 422
+    assert client.post("/admin/routes/bad", json={**OFFICIAL, "connection": "missing-conn"}).status_code == 422
+    assert client.post("/admin/routes/bad", json={**OFFICIAL, "credential": "env:ANTHROPIC_AUTH_TOKEN"}).status_code == 422
     assert client.post("/admin/routes/bad", json={**OFFICIAL, "driver": "nope.sdk"}).status_code == 422
     assert client.post("/admin/routes/bad", json={**OFFICIAL, "endpoint": "https://u:p@h/"}).status_code == 422
     assert client.post("/admin/routes/bad", json={**OFFICIAL, "model_provider": "x"}).status_code == 422
@@ -90,7 +96,7 @@ def test_route_validation_errors_and_conflicts(config_path):
 
 def test_update_route_to_driver_that_rejects_alias_place_is_refused(config_path):
     # chat-a は isolated を宣言する。cursor.sdk は host だけ。
-    response = client.put("/admin/routes/main", json={"driver": "cursor.sdk", "model": "grok", "credential": "x"})
+    response = client.put("/admin/routes/main", json={"driver": "cursor.sdk", "model": "grok", "connection": "cursor-conn"})
     assert response.status_code == 422
     assert _read(config_path)["routes"]["main"] == OFFICIAL
 
@@ -118,7 +124,7 @@ def test_delete_unreferenced_route_removes_its_acks(config_path):
 def test_rename_route_updates_aliases_defaults_and_acks_and_keeps_the_ack_valid(config_path):
     _write(config_path, {**_read(config_path), "defaults": {"cwd": "/work", "route": "router"}})
     assert client.post("/admin/routes/router/ack", json={"note": "ok"}).status_code == 200
-    before_digest = route_digest(AgentRoute(**RISKY))
+    before_digest = route_digest(AgentRoute(**RISKY), Connection(**CONNECTIONS["router-conn"]))
 
     response = client.post("/admin/routes/router/rename", json={"new_name": "renamed"})
     assert response.status_code == 200 and response.json()["name"] == "renamed"
@@ -153,7 +159,7 @@ def test_acknowledge_and_revoke(config_path):
     body = response.json()
     assert body["sanction"] == "acknowledged" and body["ack_stale"] is False
     ack = _read(config_path)["risk_acks"][0]
-    assert ack["route"] == "router" and ack["digest"] == route_digest(AgentRoute(**RISKY))
+    assert ack["route"] == "router" and ack["digest"] == route_digest(AgentRoute(**RISKY), Connection(**CONNECTIONS["router-conn"]))
     assert ack["reasons"] == ["unofficial_endpoint"] and ack["note"] == "reviewed"
     assert ack["acknowledged_by"] == "auth-disabled"
     assert ack["at"].endswith("Z")
@@ -174,21 +180,26 @@ def test_acknowledging_an_official_or_unknown_route_is_refused(config_path):
 
 def test_ack_goes_stale_when_the_route_changes_and_can_be_reacknowledged(config_path):
     assert client.post("/admin/routes/router/ack", json={}).status_code == 200
-    # credential の種類は env のまま、endpoint を変えると digest が変わる。
-    changed = {**RISKY, "endpoint": "https://other-router.example/v1"}
+    # connection の kind は endpoint のまま、endpoint URL の異なる connection に変えると digest が変わる。
+    changed = {**RISKY, "connection": "other-router-conn"}
     assert client.put("/admin/routes/router", json=changed).status_code == 200
     view = client.get("/admin/config").json()["route_sanctions"]["router"]
     assert view["sanction"] == "needs_ack" and view["ack_stale"] is True and view["ack"] is not None
-    # env 変数名だけの変更は digest を動かさない。
+    # 再承諾で有効になる。
     reacked = client.post("/admin/routes/router/ack", json={"note": "again"})
     assert reacked.status_code == 200 and reacked.json()["ack_stale"] is False
     acks = _read(config_path)["risk_acks"]
-    assert len(acks) == 1 and acks[0]["digest"] == route_digest(AgentRoute(**changed))
+    assert len(acks) == 1 and acks[0]["digest"] == route_digest(
+        AgentRoute(**changed), Connection(**CONNECTIONS["other-router-conn"]),
+    )
 
 
 def test_env_name_change_does_not_stale_an_ack(config_path):
     assert client.post("/admin/routes/router/ack", json={}).status_code == 200
-    assert client.put("/admin/routes/router", json={**RISKY, "credential": "env:OTHER_NAME"}).status_code == 200
+    assert client.put(
+        "/admin/connections/router-conn",
+        json={**CONNECTIONS["router-conn"], "secret": "env:OTHER_NAME"},
+    ).status_code == 200
     assert client.get("/admin/config").json()["route_sanctions"]["router"]["sanction"] == "acknowledged"
 
 

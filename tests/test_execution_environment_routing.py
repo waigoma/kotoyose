@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import (
-    DriverCredential, DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
+    DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
 )
 from harness.legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 
@@ -24,12 +24,7 @@ def preset(**changes):
 def agent_settings():
     """機械の driver。alias の sandbox はここには置かない。"""
     return SimpleNamespace(
-        drivers={"codex.app-server": DriverInstall(
-            cli_binary=Path("/fixture/codex"),
-            credentials={"codex-chatgpt": DriverCredential(
-                mode="chatgpt_subscription", auth_file=Path("/fixture/auth-not-read.json"),
-            )},
-        )},
+        drivers={"codex.app-server": DriverInstall(cli_binary=Path("/fixture/codex"))},
         agent_compression_mode="runtime_managed",
     )
 
@@ -39,7 +34,10 @@ def agent_config(**changes):
     values.update(changes)
     body = preset(**values)
     return HarnessConfig(
-        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        connections={"codex-chatgpt": Connection(
+            provider="codex", kind="subscription", auth_file=Path("/fixture/auth-not-read.json"),
+        )},
+        routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"coding": body},
     )
 
@@ -66,16 +64,23 @@ def test_new_provider_matrix(provider, choice):
 
 def test_route_provider_owns_matrix_and_preserves_inheritance():
     saved = ModelPreset(route="codex-route", cwd="/fixture", execution_environment="host")
-    definition = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-host", model_provider={"id": "fixture"})
-    config = HarnessConfig(models={"coding": saved}, routes={"codex-route": definition})
+    definition = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-host", model_provider={"id": "fixture"})
+    config = HarnessConfig(
+        connections={"codex-host": Connection(provider="codex", kind="subscription")},
+        models={"coding": saved},
+        routes={"codex-route": definition},
+    )
     effective = config.preset_for("coding")
     assert effective.provider == "codex" and effective.model == "gpt-6-luna"
     assert effective.codex == {"model_provider": {"id": "fixture"}, "sandbox": "workspace-write"}
     assert config.models["coding"].provider == "claude" and config.models["coding"].codex == {}
     bad = preset(route="claude-route", execution_environment="host")
     with pytest.raises(ValidationError, match="not supported for claude"):
-        HarnessConfig(models={"coding": bad}, routes={
-            "claude-route": AgentRoute(driver="claude.agent-sdk", model="claude-fixture", credential="claude-oauth")})
+        HarnessConfig(
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+            models={"coding": bad},
+            routes={"claude-route": AgentRoute(driver="claude.agent-sdk", model="claude-fixture", connection="claude-oauth")},
+        )
 
 
 @pytest.mark.parametrize("saved", [{}, {"sandbox": None}, {"sandbox": "read-only"},
@@ -160,7 +165,8 @@ def test_identity_revalidation_does_not_read_current_preferences_or_prompts(monk
 @pytest.mark.parametrize("sandbox", ["workspace-write", "danger-full-access"])
 def test_agent_jail_rejects_non_read_only_sandbox(sandbox):
     config = agent_config(agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": sandbox})
-    config.routes["coding"] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="env:OPENAI_API_KEY")
+    config.connections["openai-env"] = Connection(provider="codex", kind="api_key", secret="env:OPENAI_API_KEY")
+    config.routes["coding"] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="openai-env")
     with pytest.raises(ValueError, match="requires read-only"):
         resolve_agent_model("coding", agent_settings(), config=config)
 

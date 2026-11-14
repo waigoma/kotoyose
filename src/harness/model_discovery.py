@@ -15,7 +15,7 @@ import structlog
 from cursor_sdk import AsyncClient, AsyncCursor
 from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
-from .config import ModelPreset, _build_auth_env, get_config, parse_secret_reference
+from .config import ModelPreset, _build_auth_env, get_config
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
@@ -675,19 +675,21 @@ async def _discover_cursor_models() -> dict[str, Any]:
     """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
     source = "cursor-sdk"
     cfg = get_config()
-    secret_name = parse_secret_reference(cfg.settings.cursor_api_key)
-    if secret_name is not None:
+    conn = cfg.cursor_connection()
+    if conn is not None and conn.secret_name:
         try:
-            api_key = await resolve_secret_async(secret_name)
+            api_key = await resolve_secret_async(conn.secret_name)
         except SecretStoreError:
             log.warning("admin.model_discovery.cursor.failed", error_code="authentication_missing")
             return _response(
                 "cursor", [], source,
-                f"Cursor secret '{secret_name}' を解決できません。Model ID を手入力してください。",
+                f"Cursor secret '{conn.secret_name}' を解決できません。Model ID を手入力してください。",
                 "authentication_missing",
             )
+    elif conn is not None and conn.env_name:
+        api_key = os.environ.get(conn.env_name) or None
     else:
-        api_key = cfg.resolve_setting("cursor_api_key", "CURSOR_API_KEY")
+        api_key = os.environ.get("CURSOR_API_KEY") or None
     if not api_key:
         log.warning("admin.model_discovery.cursor.failed", error_code="authentication_missing")
         return _response(

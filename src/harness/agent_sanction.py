@@ -73,38 +73,31 @@ class RouteSanction:
         return {"status": self.status, "reasons": list(self.reasons)}
 
 
-def credential_kind(credential: str) -> str:
-    """digest に入れる credential の種類。env/secret 識別名は digest に混ぜない。"""
-    if credential.startswith("env:"):
-        return "env"
-    if credential.startswith("secret:"):
-        return "secret"
-    return credential
-
-
-def route_digest(route) -> str:
+def route_digest(route, connection=None) -> str:
     """承諾が指す route の姿。これらのどれが変わっても承諾は外れる。"""
     canonical = json.dumps({
         "driver": route.driver,
-        "endpoint": route.endpoint,
+        "endpoint": connection.endpoint if connection is not None else None,
         "model": route.model,
-        "credential_kind": credential_kind(route.credential),
+        "connection_kind": connection.kind if connection is not None else None,
         "model_provider": route.model_provider,
     }, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def route_reasons(route) -> list[str]:
-    return sanction_reasons(route.driver, route.model, route.endpoint, route.model_provider)
+def route_reasons(route, connection=None) -> list[str]:
+    endpoint = connection.endpoint if connection is not None else None
+    return sanction_reasons(route.driver, route.model, endpoint, route.model_provider)
 
 
 def route_sanction(config, route_name: str) -> RouteSanction:
     """official / acknowledged / needs_ack。ack は route 名と digest が両方合うものだけ。"""
     route = config.routes[route_name]
-    reasons = route_reasons(route)
+    connection = (getattr(config, "connections", None) or {}).get(route.connection)
+    reasons = route_reasons(route, connection)
     if not reasons:
         return RouteSanction("official", ())
-    digest = route_digest(route)
+    digest = route_digest(route, connection)
     if any(ack.route == route_name and ack.digest == digest for ack in config.risk_acks):
         return RouteSanction("acknowledged", tuple(reasons))
     return RouteSanction("needs_ack", tuple(reasons))

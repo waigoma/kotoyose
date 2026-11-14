@@ -412,7 +412,12 @@ async def test_real_sdk_create_resume_serializes_provider_native_tool_policy(tmp
 
     monkeypatch.setattr(client, "_agent_unary", unary)
     monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch)
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "synthetic"}))
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "synthetic")
+    from harness.config import Connection
+    monkeypatch.setattr(
+        "harness.runtime.cursor.get_config",
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
+    )
     session = CursorRuntimeSession(
         "fixture-model", str(tmp_path), session_id=AGENT_ID if resume else None,
         tools=[], disallowed_tools=["shell"],

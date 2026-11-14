@@ -109,9 +109,11 @@ async def test_pre_send_auth_error_recycles_bridge_and_retries_once(monkeypatch)
         assert options.api_key == "test-key"
         return agents.pop(0)
 
+    from harness.config import Connection
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "test-key")
     monkeypatch.setattr(
         "harness.runtime.cursor.get_config",
-        lambda: HarnessConfig(settings={"cursor_api_key": "test-key"}),
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
     monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
@@ -144,9 +146,11 @@ async def test_auth_error_after_visible_output_is_not_retried(monkeypatch):
     async def create(options, *, client, api_key=None):
         return agent
 
+    from harness.config import Connection
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "test-key")
     monkeypatch.setattr(
         "harness.runtime.cursor.get_config",
-        lambda: HarnessConfig(settings={"cursor_api_key": "test-key"}),
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
     monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)

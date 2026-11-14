@@ -10,10 +10,10 @@ import pytest
 
 from harness import config as config_module
 from harness.app import execution_exception_handler
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
 from harness.execution_resources import (
-    CallerPolicy, DriverCredential, DriverInstall, ExecutionError, NativeExecutionConfig,
+    CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig,
 )
 from harness.execution_service import ExecutionService
 from harness.routes.executions import router
@@ -26,7 +26,8 @@ def binding_service(tmp_path, monkeypatch):
     path, token = subscription_auth(tmp_path)
     monkeypatch.setenv("BINDING_CALLER_TOKEN", "false-caller-token")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
-        routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", credential="codex-chatgpt")},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=path)},
+        routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"reviewed-alias": ModelPreset(
             route="reviewed",
             agent=AliasAgent(place="isolated", surface="exec"),
@@ -39,7 +40,6 @@ def binding_service(tmp_path, monkeypatch):
     service.config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
         callers={"binding-caller": policy}, drivers={"codex.app-server": DriverInstall(
             cli_binary=Path("/unavailable/codex"),
-            credentials={"codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=path)},
         )})
     service.store = SimpleNamespace(runtime_store_id=None)
     service.dispatch = AsyncMock(side_effect=AssertionError("readback must not dispatch"))

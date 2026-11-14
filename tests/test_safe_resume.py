@@ -14,7 +14,7 @@ import httpx
 
 from harness.checkpoint_contract import CheckpointCapture
 from harness.execution_contract import AgentExecution, ResumeError, ResumeRequest
-from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset, get_config
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
 from harness.execution_resources import (
     AgentDefinition, DriverCell, DriverInstall, ExecutionError, InputText, content_digest,
 )
@@ -73,9 +73,10 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     service.config.callers[principal] = policy
     monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
     monkeypatch.setattr("harness.config._config", HarnessConfig(
+        connections={"resume-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN")},
         routes={"profile-agent": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-4-5",
-            credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+            connection="resume-conn",
         )},
         models={"profile-agent": ModelPreset(
             route="profile-agent",
@@ -224,8 +225,11 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
         await h.store.revoke_grant(h.principal, h.body["execution"]["execution_grant_ref"])
     elif case == "provider":
         cfg = get_config()
+        cfg.connections["resume-codex-conn"] = Connection(
+            provider="codex", kind="api_key", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+        )
         cfg.routes["profile-agent"] = AgentRoute(
-            driver="codex.app-server", model="gpt-6-luna", credential="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+            driver="codex.app-server", model="gpt-6-luna", connection="resume-codex-conn",
         )
         cfg.models["profile-agent"] = cfg.models["profile-agent"].model_copy(update={
             "agent": AliasAgent(place="isolated", surface="exec"),

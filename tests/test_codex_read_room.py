@@ -96,21 +96,19 @@ def test_resume_refuses_read_write_swap():
 def test_models_publish_isolated_read_surface(tmp_path):
     """codex.app-server の isolated/read alias は /v1/models に surface read を出す。"""
     from harness.agent_route import published_agent
-    from harness.config import AgentRoute, AliasAgent, HarnessConfig, ModelPreset
-    from harness.execution_resources import CallerPolicy, DriverCredential, DriverInstall
+    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+    from harness.execution_resources import CallerPolicy, DriverInstall
 
     config = HarnessConfig(
-        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", credential="codex-chatgpt")},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=Path("/tmp/auth.json"))},
+        routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", connection="codex-chatgpt")},
         models={"taskhub-review-read": ModelPreset(
             route="terra", effort="high",
             agent=AliasAgent(place="isolated", surface="read"),
         )},
     )
     settings = type("Settings", (), {
-        "drivers": {"codex.app-server": DriverInstall(
-            cli_binary=Path("/tmp/codex"),
-            credentials={"codex-chatgpt": DriverCredential(mode="chatgpt_subscription", auth_file=Path("/tmp/auth.json"))},
-        )},
+        "drivers": {"codex.app-server": DriverInstall(cli_binary=Path("/tmp/codex"))},
         "agent_compression_mode": "runtime_managed",
     })()
     caller = CallerPolicy(

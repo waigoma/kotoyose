@@ -115,46 +115,52 @@ async def test_resume_omits_preamble(sdk):
 
 
 async def test_settings_cursor_key_overrides_environment_key(sdk, monkeypatch):
-    """Cursor SDK へ Settings 優先の API key を明示注入する。"""
-    from harness.config import HarnessConfig
+    """Cursor SDK へ cursor connection 優先の API key を明示注入する。"""
+    from harness.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
 
 
 async def test_settings_cursor_key_is_used_without_environment_key(sdk, monkeypatch):
-    """環境変数がなくても Settings の key だけで Cursor SDK を起動できる。"""
-    from harness.config import HarnessConfig
+    """CURSOR_API_KEY がなくても cursor connection の key だけで Cursor SDK を起動できる。"""
+    from harness.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
-    monkeypatch.delenv("CURSOR_API_KEY")
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
 
 
 async def test_cursor_key_missing_fails_fast_with_settings_guidance(sdk, monkeypatch):
-    """Settings と環境変数の両方がない場合は設定先を示して失敗する。"""
+    """connection と環境変数の両方がない場合は設定先を示して失敗する。"""
     from harness.config import HarnessConfig
 
-    monkeypatch.delenv("CURSOR_API_KEY")
+    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig())
-    with pytest.raises(RuntimeError, match="Settings 画面または CURSOR_API_KEY"):
+    with pytest.raises(RuntimeError, match="Connections 画面 .*CURSOR_API_KEY"):
         await CursorRuntimeSession(None, "/tmp")._ensure_agent()
 
 
 async def test_resume_passes_settings_cursor_key_in_agent_options(sdk, monkeypatch):
     """SDK の resume 契約に合わせ、API key は AgentOptions で渡す。"""
-    from harness.config import HarnessConfig
+    from harness.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig(settings={"cursor_api_key": "settings-key"}))
+    monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp", session_id="existing-agent")._ensure_agent()
     assert calls["resume"][1].api_key == "settings-key"
 

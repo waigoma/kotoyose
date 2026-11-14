@@ -61,15 +61,13 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
     if subscription:
         # No authentication file is created or read. This only exercises the
         # registered subscription route's existing binding contract.
+        from harness.config import Connection
         profile = profile.model_copy(update={"credential_mode": "chatgpt_subscription", "credential_env": None,
             "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": Path("/fixture-never-read/auth.json")})
-        config.routes["coding"] = config.routes["coding"].model_copy(update={"credential": "codex-chatgpt"})
-        from harness.execution_resources import DriverCredential
-        settings.drivers["codex.app-server"] = settings.drivers["codex.app-server"].model_copy(update={
-            "credentials": {"codex-chatgpt": DriverCredential(
-                mode="chatgpt_subscription", auth_file=profile.codex_auth_file,
-            )},
-        })
+        config.connections["codex-chatgpt"] = Connection(
+            provider="codex", kind="subscription", auth_file=profile.codex_auth_file,
+        )
+        config.routes["coding"] = config.routes["coding"].model_copy(update={"connection": "codex-chatgpt"})
         monkeypatch.setattr(codex_subscription, "read_subscription", lambda *args: SimpleNamespace(identity="fixture-identity"))
     monkeypatch.setattr(config_module, "get_config", lambda: config)
     def legacy_rootfs(root, digest, *, coding=False):

@@ -85,6 +85,10 @@ export const api = {
     const suffix = query ? `?${query}` : "";
     return request("GET", `/admin/providers/${enc(provider)}/models${suffix}`);
   },
+  createConnection: (id, body) => request("POST", `/admin/connections/${enc(id)}`, body),
+  updateConnection: (id, body) => request("PUT", `/admin/connections/${enc(id)}`, body),
+  deleteConnection: (id) => request("DELETE", `/admin/connections/${enc(id)}`),
+  connections: () => request("GET", "/admin/connections"),
   createRoute: (name, body) => request("POST", `/admin/routes/${enc(name)}`, body),
   updateRoute: (name, body) => request("PUT", `/admin/routes/${enc(name)}`, body),
   deleteRoute: (name) => request("DELETE", `/admin/routes/${enc(name)}`),

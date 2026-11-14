@@ -37,8 +37,10 @@ def pool_catalog() -> dict[str, Any]:
 
 def route_sanction_view(cfg, name: str) -> dict[str, Any]:
     """route の公式判定と、承諾の記録 (あれば) と、その承諾が今の姿に合っているか。"""
+    route = cfg.routes[name]
+    connection = cfg.connections.get(route.connection)
     sanction = route_sanction(cfg, name)
-    digest = route_digest(cfg.routes[name])
+    digest = route_digest(route, connection)
     mine = [ack for ack in cfg.risk_acks if ack.route == name]
     current = next((ack for ack in mine if ack.digest == digest), None)
     shown = current or (mine[-1] if mine else None)
@@ -46,7 +48,7 @@ def route_sanction_view(cfg, name: str) -> dict[str, Any]:
         "sanction": sanction.status,
         "sanction_reasons": list(sanction.reasons),
         "digest": digest,
-        "current_reasons": route_reasons(cfg.routes[name]),
+        "current_reasons": route_reasons(route, connection),
         "ack": shown.model_dump(mode="json") if shown is not None else None,
         # 承諾はあるが、route の姿が変わって digest が合わなくなった。
         "ack_stale": shown is not None and current is None,

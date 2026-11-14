@@ -1,56 +1,71 @@
+connections:
+  claude-oauth:
+    provider: claude
+    kind: subscription
+  codex-chatgpt:
+    provider: codex
+    kind: subscription
+    auth_file: /opt/fixture/.codex/auth.json
+  codex-host:
+    provider: codex
+    kind: subscription
+  cursor-api-key:
+    provider: cursor
+    kind: api_key
+    secret: env:CURSOR_API_KEY
 routes:
   claude-haiku:
     driver: claude.agent-sdk
     model: cc/claude-haiku-4-5-20251001
-    credential: claude-oauth
+    connection: claude-oauth
   claude-opus:
     driver: claude.agent-sdk
     model: cc/claude-opus-5-5
-    credential: claude-oauth
+    connection: claude-oauth
   claude-sonnet:
     driver: claude.agent-sdk
     model: cc/claude-sonnet-5-5
-    credential: claude-oauth
+    connection: claude-oauth
   secretary-classify-subscription:
     driver: claude.agent-sdk
     model: claude-sonnet-5
-    credential: claude-oauth
+    connection: claude-oauth
   taskhub-maid-subscription:
     driver: claude.agent-sdk
     model: claude-sonnet-5-5
-    credential: claude-oauth
+    connection: claude-oauth
   claude-grok:
     driver: claude.agent-sdk
     model: gcli/grok-4.7
-    credential: claude-oauth
+    connection: claude-oauth
   claude-light-combo:
     driver: claude.agent-sdk
     model: light-combo
-    credential: claude-oauth
+    connection: claude-oauth
   taskhub-coding:
     driver: codex.app-server
     model: gpt-6-luna
-    credential: codex-chatgpt
+    connection: codex-chatgpt
   codex-gpt-6-luna:
     driver: codex.app-server
     model: gpt-6-luna
-    credential: codex-host
+    connection: codex-host
   taskhub-codex-subscription:
     driver: codex.app-server
     model: gpt-6.1-sol
-    credential: codex-chatgpt
+    connection: codex-chatgpt
   codex-sol:
     driver: codex.app-server
     model: gpt-6.1-sol
-    credential: codex-host
+    connection: codex-host
   codex-gpt-6.1-terra:
     driver: codex.app-server
     model: gpt-6.1-terra
-    credential: codex-chatgpt
+    connection: codex-chatgpt
   cursor-grok-coding:
     driver: cursor.sdk
     model: grok-4.7
-    credential: cursor-api-key
+    connection: cursor-api-key
 models:
   airi-nahida:
     route: claude-sonnet
