@@ -53,6 +53,10 @@ a:hover { color: #6fd3c3; }
   display: flex;
   flex-direction: column;
   gap: 20px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
 }
 
 .brand {
@@ -409,7 +413,13 @@ a:hover { color: #6fd3c3; }
 
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--hairline); }
+  .sidebar {
+    position: static;
+    height: auto;
+    overflow-y: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
   .main { padding: 16px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .table th, .table td { padding-left: 12px; padding-right: 12px; }

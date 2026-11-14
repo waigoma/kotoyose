@@ -164,7 +164,10 @@ async def init_db() -> None:
             WHERE ts < NOW() - INTERVAL '14 days'
         """)
         from .api_key_store import ApiKeyStore
+        from .secret_store import SecretStore
+
         await ApiKeyStore(conn).initialize()
+        await SecretStore(conn).initialize()
     log.info("db.ready")
 
 

@@ -489,3 +489,49 @@ sample は `examples/plugins/ahs-router-sample/` (`round_robin` の router と�
 - hot reload (今は再起動だけ)
 - `grant.max_surface` の強制 (今の plugin は surface を持てないので記録のみ)
 - `resume` / `effort` capability の実行時の利用 (今は公開のみ)
+
+## 12. Encrypted Secrets Store
+
+API key・MCP header/env・endpoint 認証鍵などの秘密値は、`config.yml` に平文で置かず AES-256-GCM で暗号化して `harness.secrets` に保存し、名前で参照できる（write-only: 管理 API も管理 UI も一度保存した秘密値を読み返せない）。
+
+> **認証必須・管理者の信頼境界**:
+> - `HARNESS_TOKEN` が未設定（Basic 認証無効）の場合、起動時に secret store の有効化を拒否する（秘密値を認証なしで登録・削除させないため）。
+> - 管理者は信頼された主体として扱う（管理者が MCP probe や route の endpoint に任意のホストを指定すれば、保存済み secret をそのホストへ送信できる）。
+
+### Master key の作成 (ファイルまたは systemd credential)
+
+AHS は起動時に 32 バイトの master key を次の順で読み込む。1・2 のどちらも未設定の場合は 3 のデフォルト場所を使用する（ファイル未作成なら起動時に自動生成し、バックアップを促す警告ログを 1 行出力する）。
+
+1. **systemd credential**: `$CREDENTIALS_DIRECTORY/ahs-master`
+   `systemd` ユニットの `LoadCredential=ahs-master:/etc/ahs/master.key` などで渡す（ファイル権限は `0400` または `0600`、シンボリックリンク不可）。
+2. **key file**: 環境変数 `AHS_MASTER_KEY_FILE` が指すファイル（権限 `0600`・実行ユーザー所有・シンボリックリンク不可が必須。緩い権限や所有者不一致では secret store の起動を拒否する）。
+3. **デフォルト key file**: `${XDG_DATA_HOME:-~/.local/share}/agent-harness/master.key`
+   存在しない場合は起動時にディレクトリを `0700`、ファイルを `0600`（32 バイト乱数、`O_CREAT|O_EXCL`）で自動作成する。既存の場合は 2 と同じ検査を行って読み込む。
+
+新しい key file を手動作成するには同梱スクリプトを使う（既存ファイルの上書きは拒否する）:
+
+```bash
+uv run python scripts/create_master_key.py /etc/ahs/master.key
+```
+
+### Master key のバックアップとローテーション
+
+- **バックアップ**: `harness.secrets` の暗号文はすべてこの master key（SHA-256 先頭 8 hex 文字の `key_id` と行名・version を AAD に束縛）でのみ復号できる。**key file を失うと保存済み secret はすべて永久に復号できなくなる**ため、自動作成された場合も含め安全なオフライン保管先へ必ずバックアップすること。
+- **ローテーション**: **必ず先に AHS サーバーを停止してから**（stop the server first）新しい key file を作成して全行を再暗号化し（トランザクション内で `LOCK TABLE harness.secrets IN ACCESS EXCLUSIVE MODE` を取得）、`AHS_MASTER_KEY_FILE` / systemd credential / デフォルト key file を切り替えて**後から再起動する**（restart after）:
+
+```bash
+# 1. Stop the AHS server first
+uv run python scripts/create_master_key.py /etc/ahs/master.key.new
+uv run python scripts/rotate_master_key.py --old-key /etc/ahs/master.key --new-key /etc/ahs/master.key.new
+# 2. Switch the key file / configuration and restart the AHS server after
+```
+
+### 既存キーからの移行 (`secret:` / `{"secret": "NAME"}`)
+
+- **Console Secrets 画面**（`/admin/ui` → `Secrets`）下部の **Not managed — move to Secrets** に、まだ `env:NAME` のままの route、平文リテラルの MCP `env` / `headers`、`settings.cursor_api_key` が一覧表示される。UI が環境変数や既存値を自動読み取りすることはないため、「Move to Secrets」で名前を事前入力し、値を貼り付けて保存する。
+- **参照の書き方**（すべて起動・probe 時にだけ復号されるため、UI/API で値を差し替えると再起動なしで次回起動から反映される）:
+  - Route `credential`: `secret:NAME`
+  - MCP `env` / `headers`: `{"secret": "NAME"}`（Routes・MCPs エディタからも選択可）
+  - `settings.cursor_api_key`: `secret:NAME`
+- **削除の保護**: route・MCP・alias・settings から参照されている secret は `DELETE /admin/secrets/{name}` で `409` となり、参照を外すまで削除できない。
+

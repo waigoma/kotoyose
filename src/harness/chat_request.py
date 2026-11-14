@@ -43,6 +43,7 @@ def prepare_chat_request(
     *,
     conversation_key: str | None,
     session_identity: tuple[str, str, str] | None = None,
+    secret_versions: Mapping[str, int] | None = None,
 ) -> PreparedChatRequest:
     """Chat request の prompt、lookup key、cache 状態を副作用なしで解決する。
 
@@ -83,6 +84,7 @@ def prepare_chat_request(
         preset.required_request_headers,
         dict(headers),
         **({"output_schema": preset.output_schema} if preset.output_schema is not None else {}),
+        **({"secret_versions": secret_versions} if secret_versions else {}),
     )
     return PreparedChatRequest(
         prompt=prompt,

@@ -20,6 +20,7 @@ dependencies = [
     "mcp==1.27.0",
     "cursor-sdk==1.0.35",
     "openai-codex==0.160.0",
+    "cryptography>=46.0",
 ]
 
 [project.optional-dependencies]

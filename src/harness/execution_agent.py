@@ -214,6 +214,7 @@ class AgentExecutor:
         binary = Path(snapshot["cli_binary"]).resolve(strict=True)
         credential_mode = snapshot["credential_mode"]
         credential_env = snapshot.get("credential_env")
+        credential_secret = snapshot.get("credential_secret")
         credential_name = snapshot["credential_name"]
         from .execution_resources import resolve_agent_model
         if "alias" in snapshot and snapshot.get("provider") == "codex":
@@ -224,6 +225,7 @@ class AgentExecutor:
             if (current_profile.backend != "native" or current_profile.provider != snapshot["provider"]
                     or current_profile.model != snapshot["model"] or current_profile.cli_binary.resolve(strict=True) != binary
                     or current_profile.credential_mode != credential_mode or current_profile.credential_env != credential_env
+                    or getattr(current_profile, "credential_secret", None) != credential_secret
                     or current_profile.credential_name != credential_name or current_profile.base_url != snapshot.get("base_url")):
                 raise ExecutionError("request_conflict", "Runtime alias changed after admission", 409)
         with binary.open("rb") as stream:
@@ -277,6 +279,12 @@ class AgentExecutor:
         elif credential_mode == "runtime_managed":
             from .config import _get_oauth_token
             credential = await asyncio.to_thread(_get_oauth_token)
+        elif credential_mode == "secret":
+            from .secret_store import SecretStoreError, resolve_secret_async
+            try:
+                credential = await resolve_secret_async(credential_secret or "")
+            except SecretStoreError as exc:
+                raise ExecutionError("authentication_failed", f"Runtime secret is unavailable: {exc}", 401) from exc
         else:
             credential = os.environ.get(credential_env, "")
         if not credential and credential_mode != "chatgpt_subscription":
@@ -358,6 +366,8 @@ class AgentExecutor:
                                          reason_code="authentication_binding_mismatch")
                 source = {"credential_mode": current.credential_mode, "credential_name": current.credential_name,
                           "credential_env": current.credential_env,
+                          **({"credential_secret": current.credential_secret}
+                             if getattr(current, "credential_secret", None) is not None else {}),
                           "codex_auth_file": str(current.codex_auth_file) if current.codex_auth_file is not None else None,
                           "codex_auth_identity": snapshot.get("codex_auth_identity")}
                 if codex_authentication_binding(source)["binding_digest"] != expected:

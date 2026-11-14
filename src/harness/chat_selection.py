@@ -20,6 +20,7 @@ from .chat_policy import validate_cwd, validate_required_headers
 from .execution_billing import owner_claude_subscription_billing
 from .execution_resources import ExecutionError
 from .runtime.claude_options import build_claude_options
+from .secret_store import SecretStoreError, resolve_secret_sync
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
@@ -80,7 +81,13 @@ def pin_pm_saved_preset(
     declared = config.models[request.model]
     if declared.route is not None and any(
         key in declared.model_fields_set
-        for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env")
+        for key in (
+            "provider",
+            "model",
+            "anthropic_base_url",
+            "anthropic_auth_token_env",
+            "anthropic_auth_token_secret",
+        )
     ):
         raise ExecutionError("invalid_request", "Saved PM preset contains fields owned by its route", 422,
                              reason_code="pm_saved_preset_invalid")
@@ -103,7 +110,18 @@ def pin_pm_saved_preset(
                              reason_code="billing_policy_unavailable")
     validate_required_headers(preset, Headers(headers))
     validate_cwd(preset, request.model, request.cwd)
-    token = os.environ.get(preset.anthropic_auth_token_env)
+    if preset.anthropic_auth_token_secret:
+        try:
+            token = resolve_secret_sync(preset.anthropic_auth_token_secret)
+        except SecretStoreError as exc:
+            raise ExecutionError(
+                "unsupported_capability",
+                "Saved PM preset credential secret is unavailable",
+                503,
+                reason_code="pm_credential_unavailable",
+            ) from exc
+    else:
+        token = os.environ.get(preset.anthropic_auth_token_env)
     if not token:
         raise ExecutionError("unsupported_capability", "Saved PM preset credential source is unavailable", 503,
                              reason_code="pm_credential_unavailable")

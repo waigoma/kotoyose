@@ -516,8 +516,9 @@ class NativeRuntimeProfile(ContractModel):
     compression_mode: Literal['runtime_managed', 'caller_controlled'] = 'runtime_managed'
     cli_binary: Path
     base_url: str | None = None
-    credential_mode: Literal["runtime_managed", "environment", "chatgpt_subscription"]
+    credential_mode: Literal["runtime_managed", "environment", "secret", "chatgpt_subscription"]
     credential_env: str | None = None
+    credential_secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
     credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_CHATGPT_AUTH"] = "CLAUDE_CODE_OAUTH_TOKEN"
     codex_auth_file: Path | None = None
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
@@ -544,15 +545,20 @@ class NativeRuntimeProfile(ContractModel):
                 raise ValueError("Native runtime base_url requires an absolute HTTP(S) URL")
         if self.credential_mode == "environment" and not self.credential_env:
             raise ValueError("environment mode requires a credential environment name")
+        if self.credential_mode == "secret" and not self.credential_secret:
+            raise ValueError("secret mode requires a credential secret name")
+        if self.credential_mode != "secret" and self.credential_secret is not None:
+            raise ValueError("credential_secret requires secret credential_mode")
         if self.credential_mode == "runtime_managed" and self.credential_env is not None:
             raise ValueError("runtime_managed mode cannot override credential environment")
         if self.provider == "codex":
             if self.credential_mode == "chatgpt_subscription":
                 if (self.credential_name != "CODEX_CHATGPT_AUTH" or self.credential_env is not None
+                        or self.credential_secret is not None
                         or self.codex_auth_file is None or not self.codex_auth_file.is_absolute()):
                     raise ValueError("Codex subscription requires an explicit host auth file and no API credential")
-            elif self.credential_mode != "environment" or self.credential_name != "OPENAI_API_KEY":
-                raise ValueError("Codex sandbox requires an explicit environment credential")
+            elif self.credential_mode not in {"environment", "secret"} or self.credential_name != "OPENAI_API_KEY":
+                raise ValueError("Codex sandbox requires an explicit environment or secret credential")
             elif self.codex_auth_file is not None:
                 raise ValueError("Codex API profile cannot use subscription authentication")
             if self.base_url is not None:
@@ -563,12 +569,16 @@ class NativeRuntimeProfile(ContractModel):
             raise ValueError("Host coding requires an explicit Codex subscription profile")
         if self.subscription_only:
             endpoint = urlsplit(self.base_url or "")
+            valid_env = self.credential_mode == "environment" and bool(
+                re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.credential_env or "")
+            )
+            valid_secret = self.credential_mode == "secret" and bool(self.credential_secret)
             if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
                     or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment
                     or any(character.isspace() or character == "\x00" for character in self.base_url or "")
-                    or self.credential_mode != "environment" or self.credential_name != "ANTHROPIC_AUTH_TOKEN"
-                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.credential_env or "")):
-                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment source")
+                    or self.credential_name != "ANTHROPIC_AUTH_TOKEN"
+                    or (not valid_env and not valid_secret)):
+                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment or secret source")
         return self
 
 
@@ -589,12 +599,13 @@ def codex_authentication_binding(snapshot: dict) -> dict:
     binding の変更を検出でき、公開応答には内部配置を出さない。
     """
     modes = {("chatgpt_subscription", "CODEX_CHATGPT_AUTH"): "chatgpt_subscription",
-             ("environment", "OPENAI_API_KEY"): "api_key"}
+             ("environment", "OPENAI_API_KEY"): "api_key",
+             ("secret", "OPENAI_API_KEY"): "api_key"}
     mode = modes.get((snapshot.get("credential_mode"), snapshot.get("credential_name")))
     if mode is None:
         raise ValueError("invalid_codex_authentication")
     binding = {key: snapshot.get(key) for key in (
-        "credential_mode", "credential_name", "credential_env", "codex_auth_file", "codex_auth_identity")}
+        "credential_mode", "credential_name", "credential_env", "credential_secret", "codex_auth_file", "codex_auth_identity")}
     return {"mode": mode, "binding_digest": content_digest(binding)}
 
 
@@ -604,6 +615,8 @@ def codex_profile_authentication(profile: NativeRuntimeProfile) -> dict:
         raise ValueError("invalid_codex_authentication")
     binding = {"credential_mode": profile.credential_mode, "credential_env": profile.credential_env,
                "credential_name": profile.credential_name}
+    if profile.credential_secret is not None:
+        binding["credential_secret"] = profile.credential_secret
     if profile.credential_mode == "chatgpt_subscription":
         from .codex_subscription import read_subscription
         binding.update({"codex_auth_file": str(profile.codex_auth_file),
@@ -658,9 +671,15 @@ def resolve_runtime_profile(
         build_jail_command(profile.cli_binary, [])
     except ValueError as exc:
         raise ValueError(f"Claude alias '{profile.alias}' has an invalid cli_binary: {exc}") from exc
-    if preset.anthropic_base_url and not preset.anthropic_auth_token_env:
-        raise ValueError(f"Claude alias '{profile.alias}' with a custom endpoint requires anthropic_auth_token_env")
-    if preset.anthropic_auth_token_env:
+    if preset.anthropic_base_url and not preset.anthropic_auth_token_env and not preset.anthropic_auth_token_secret:
+        raise ValueError(f"Claude alias '{profile.alias}' with a custom endpoint requires anthropic_auth_token_env or secret credential")
+    credential_secret: str | None = None
+    if preset.anthropic_auth_token_secret:
+        credential_mode = "secret"
+        credential_env = None
+        credential_secret = preset.anthropic_auth_token_secret
+        credential_name = "ANTHROPIC_AUTH_TOKEN"
+    elif preset.anthropic_auth_token_env:
         credential_mode = "environment"
         credential_env = preset.anthropic_auth_token_env
         credential_name = "ANTHROPIC_AUTH_TOKEN"
@@ -676,6 +695,7 @@ def resolve_runtime_profile(
         provider="claude", model=preset.model or "", cli_binary=profile.cli_binary,
         base_url=preset.anthropic_base_url,
         credential_mode=credential_mode, credential_env=credential_env,
+        credential_secret=credential_secret,
         credential_name=credential_name, compression_mode=profile.compression_mode,
         subscription_only=subscription_only,
     )

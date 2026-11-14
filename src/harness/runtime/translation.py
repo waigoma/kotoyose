@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from ..config import (
     HarnessConfig,
     ModelPreset,
     _inject_mcp_request_headers,
+    resolve_mcp_secrets,
     resolve_prompt_texts,
     resolve_skill_fallback_texts,
 )
@@ -48,6 +50,8 @@ def translate_runtime_config(
     config: HarnessConfig,
     preset: ModelPreset,
     request_headers: dict[str, str] | None = None,
+    *,
+    resolved_secrets: Mapping[str, str] | None = None,
 ) -> TranslatedRuntimeConfig:
     """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
     plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
@@ -89,7 +93,10 @@ def translate_runtime_config(
     return TranslatedRuntimeConfig(
         instructions="\n".join(texts) or None,
         plugin_paths=tuple(plugin_paths),
-        mcp_servers=_inject_mcp_request_headers(mcp_servers, request_headers or {}),
+        mcp_servers=_inject_mcp_request_headers(
+            resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
+            request_headers or {},
+        ),
         skills=skills,
         agents=config.resolve_agents(preset),
         effort=preset.effort,

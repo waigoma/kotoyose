@@ -74,8 +74,12 @@ class RouteSanction:
 
 
 def credential_kind(credential: str) -> str:
-    """digest に入れる credential の種類。env 変数名は digest に混ぜない。"""
-    return "env" if credential.startswith("env:") else credential
+    """digest に入れる credential の種類。env/secret 識別名は digest に混ぜない。"""
+    if credential.startswith("env:"):
+        return "env"
+    if credential.startswith("secret:"):
+        return "secret"
+    return credential
 
 
 def route_digest(route) -> str:

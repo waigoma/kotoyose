@@ -198,7 +198,7 @@ _CLAUDE_SURFACES = (
     SurfaceCell(
         "write", True, tool_refs=frozenset({HOST_CODING}), tool_match="exact",
         admission_requires=frozenset({"agent_container"}), requires=frozenset({"agent_container"}),
-        credential_modes=frozenset({"runtime_managed", "environment"}), execution_mode=CODING_MODE,
+        credential_modes=frozenset({"runtime_managed", "environment", "secret"}), execution_mode=CODING_MODE,
         accepted_tools="exactly host-coding", rejection=_CLAUDE_TOOLS,
     ),
 )
@@ -216,7 +216,7 @@ _CODEX_SURFACES = (
     ),
     SurfaceCell(
         "exec", True, tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset",
-        requires=frozenset({"rootfs"}), credential_modes=frozenset({"environment", "chatgpt_subscription"}),
+        requires=frozenset({"rootfs"}), credential_modes=frozenset({"environment", "secret", "chatgpt_subscription"}),
         execution_mode=JAIL_MODE, accepted_tools="sandbox-exec subset", rejection=_CODEX_TOOLS,
         rootfs_digest="standard", sdk_sandbox_default="read-only", sdk_sandbox_fixed="read-only",
         sandbox_rejection=_JAIL_SANDBOX,
@@ -238,7 +238,7 @@ DRIVERS: tuple[DriverManifest, ...] = (
         official_interfaces=("agent-sdk", "oauth", "api-key"),
         places=frozenset({"isolated"}), explicit_environments=frozenset(),
         surfaces=_CLAUDE_SURFACES, host=None,
-        credential_modes=frozenset({"runtime_managed", "environment"}),
+        credential_modes=frozenset({"runtime_managed", "environment", "secret"}),
         unmapped_backend="native", legacy_allowed=False, allows_execution_native=True,
         allows_legacy_output_schema=True, surface_selector="request",
     ),
@@ -247,7 +247,7 @@ DRIVERS: tuple[DriverManifest, ...] = (
         official_interfaces=("cli", "sdk", "chatgpt-subscription", "api-key"),
         places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
         surfaces=_CODEX_SURFACES, host=_HOST_CODEX,
-        credential_modes=frozenset({"chatgpt_subscription", "environment", "shared_host"}),
+        credential_modes=frozenset({"chatgpt_subscription", "environment", "secret", "shared_host"}),
         unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
         allows_legacy_output_schema=True, surface_selector="profile",
         mapping=MappingRule(profile_backend="native", profile_provider="codex", model_must_match=False),

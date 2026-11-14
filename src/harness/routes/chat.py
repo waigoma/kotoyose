@@ -32,6 +32,8 @@ from ..chat_policy import (
 )
 from ..chat_request import RequestPreparationPorts, prepare_chat_request
 from ..chat_selection import pin_pm_saved_preset
+from ..config import resolve_preset_secrets_async, resolve_preset_secrets_with_versions_async
+from ..secret_store import SecretStoreError, use_resolved_secrets
 from ..chat_session import (
     is_session_cache_hit,
     rotate_hash_key as _rotate_hash_key,
@@ -215,7 +217,21 @@ async def _chat_completions(req, request, response, x_conversation_key):
     selection = None
     try:
         if pm_requirements is not None:
-            selection = pin_pm_saved_preset(get_config(), req, dict(request.headers))
+            cfg = get_config()
+            try:
+                preloaded_secrets = await resolve_preset_secrets_async(
+                    cfg,
+                    cfg.preset_for(req.model),
+                )
+            except SecretStoreError as exc:
+                raise ExecutionError(
+                    "unsupported_capability",
+                    f"Saved PM preset secret unavailable: {exc}",
+                    503,
+                    reason_code="pm_credential_unavailable",
+                ) from exc
+            with use_resolved_secrets(preloaded_secrets):
+                selection = pin_pm_saved_preset(cfg, req, dict(request.headers))
         preset = selection.preset if selection is not None else get_config().preset_for(req.model)
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
@@ -248,6 +264,23 @@ async def _chat_completions(req, request, response, x_conversation_key):
         stream=req.stream,
     )
 
+    secret_versions: dict[str, int] = {}
+    if selection is None:
+        try:
+            _, secret_versions = await resolve_preset_secrets_with_versions_async(get_config(), preset)
+        except SecretStoreError as exc:
+            log.error("sdk.connection_error", error=str(exc))
+            return JSONResponse(
+                status_code=503,
+                content=ErrorResponse(
+                    error=ErrorDetail(
+                        message=f"Claude SDK connection failed: {exc}",
+                        type="service_unavailable",
+                        request_id=request_id,
+                    )
+                ).model_dump(),
+            )
+
     try:
         prepared = prepare_chat_request(
             req,
@@ -259,6 +292,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
             ),
             conversation_key=x_conversation_key,
             **({"session_identity": selection.identity} if selection is not None else {}),
+            **({"secret_versions": secret_versions} if secret_versions else {}),
         )
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)

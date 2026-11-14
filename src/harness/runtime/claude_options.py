@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from claude_agent_sdk import ClaudeAgentOptions, SessionStore
@@ -67,6 +68,7 @@ def build_claude_options(
     request_headers: dict[str, str] | None,
     env: dict[str, str],
     session_store: SessionStore | None,
+    resolved_secrets: Mapping[str, str] | None = None,
 ) -> ClaudeAgentOptions:
     """解決済み Harness 設定から ClaudeAgentOptions を構築する。
 
@@ -106,10 +108,10 @@ def build_claude_options(
 
     plugins, skills, mcp_servers = config.resolve_resources(preset)
     # Local import は config 初期化時の循環を避けつつ、互換 facade の正本を共有する。
-    from ..config import _inject_mcp_request_headers, resolve_prompt_texts
+    from ..config import _inject_mcp_request_headers, resolve_mcp_secrets, resolve_prompt_texts
 
     resolved_mcp_servers = _inject_mcp_request_headers(
-        mcp_servers,
+        resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
         request_headers or {},
     )
     effective_tools: list[str] | ToolsPreset = (

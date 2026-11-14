@@ -6,6 +6,8 @@ FastAPI アプリケーションの組み立て。
 """
 
 import asyncio
+import os
+from pathlib import Path
 
 import structlog
 from contextlib import asynccontextmanager
@@ -13,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import auth, db
 from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS
 from .conversation.compose import create_conversations
@@ -23,7 +25,8 @@ from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_settings, admin_ui, api_keys, chat, conversations, executions, health, models_api, observability, playground
+from .routes import admin, admin_secrets, admin_settings, admin_ui, api_keys, chat, conversations, executions, health, models_api, observability, playground
+from .secret_store import SecretKeyError, SecretStore, set_secret_store
 from .session import evict_expired_sessions, session_cache_identities, sessions, session_last_used
 
 log = structlog.get_logger()
@@ -45,6 +48,34 @@ async def lifespan(app: FastAPI):
     await init_db()
     try:
         app.state.api_key_store = ApiKeyStore(db._pool)
+        if auth.API_KEY is None:
+            creds_dir = (os.environ.get("CREDENTIALS_DIRECTORY") or "").strip()
+            cred_path = Path(creds_dir) / "ahs-master" if creds_dir else None
+            has_explicit_key = bool(
+                (cred_path is not None and (cred_path.exists() or cred_path.is_symlink()))
+                or (os.environ.get("AHS_MASTER_KEY_FILE") or "").strip()
+            )
+            reason = (
+                "admin basic auth is disabled (HARNESS_TOKEN unset); "
+                "refusing to enable secret store without authentication"
+            )
+            if has_explicit_key:
+                log.error("secret_store.disabled", error=reason)
+            else:
+                log.warning("secret_store.disabled", error=reason)
+            secret_store = SecretStore(db._pool, key_error=reason)
+        else:
+            try:
+                secret_store = SecretStore.from_env(
+                    db._pool,
+                    allow_default=True,
+                    create_default=True,
+                )
+            except SecretKeyError as exc:
+                log.error("secret_store.disabled", error=str(exc))
+                secret_store = SecretStore(db._pool, key_error=str(exc))
+        app.state.secret_store = secret_store
+        set_secret_store(secret_store)
         app.state.conversations = create_conversations()
         app.state.execution_service = await start_execution_service()
     except BaseException:
@@ -108,6 +139,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.state.api_key_store = ApiKeyStore()
+app.state.secret_store = None
 app.add_middleware(RequestIDMiddleware)
 app.include_router(health.router)
 app.include_router(models_api.router)
@@ -115,6 +147,7 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(executions.router)
 app.include_router(admin.router)
+app.include_router(admin_secrets.router)
 app.include_router(admin_settings.router)
 app.include_router(api_keys.router)
 app.include_router(api_keys.client_router)

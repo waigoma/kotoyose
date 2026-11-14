@@ -32,8 +32,8 @@ def _install_for(settings, route):
 
 
 def _claude_credential(route, install) -> tuple[str, str | None, str]:
-    """env: は preset 側で解決する。名前付きの runtime_managed は機械の既定名を使う。"""
-    if route.credential.startswith("env:"):
+    """env:/secret: は preset 側で解決する。名前付きの runtime_managed は機械の既定名を使う。"""
+    if route.credential.startswith(("env:", "secret:")):
         return "runtime_managed", None, "CLAUDE_CODE_OAUTH_TOKEN"
     spec = install.credentials.get(route.credential)
     if spec is None:
@@ -45,16 +45,18 @@ def _claude_credential(route, install) -> tuple[str, str | None, str]:
     return "runtime_managed", None, "CLAUDE_CODE_OAUTH_TOKEN"
 
 
-def _codex_credential(route, install) -> tuple[str, str | None, str, object]:
+def _codex_credential(route, install) -> tuple[str, str | None, str | None, str, object]:
     if route.credential.startswith("env:"):
-        return "environment", route.credential.removeprefix("env:"), "OPENAI_API_KEY", None
+        return "environment", route.credential.removeprefix("env:"), None, "OPENAI_API_KEY", None
+    if route.credential.startswith("secret:"):
+        return "secret", None, route.credential.removeprefix("secret:"), "OPENAI_API_KEY", None
     spec = install.credentials.get(route.credential)
     if spec is None:
         raise ValueError(f"unknown credential: {route.credential}")
     if spec.mode == "environment":
         raise ValueError("environment credentials must be declared as env:NAME")
     if spec.mode == "chatgpt_subscription":
-        return "chatgpt_subscription", None, "CODEX_CHATGPT_AUTH", spec.auth_file
+        return "chatgpt_subscription", None, None, "CODEX_CHATGPT_AUTH", spec.auth_file
     raise ValueError("Codex route credential is not a subscription or env reference")
 
 
@@ -85,7 +87,7 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
     message = native_bypass_error("codex", preset.codex.get("dangerously_bypass_approvals_and_sandbox"))
     if message:
         raise ValueError(message)
-    cred_mode, cred_env, cred_name, auth_file = _codex_credential(route, install)
+    cred_mode, cred_env, cred_secret, cred_name, auth_file = _codex_credential(route, install)
     cli = install.cli_binary
     if cli is None:
         raise ValueError("codex cli_binary is not configured")
@@ -96,6 +98,7 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
         "codex_execution_mode": cell.execution_mode,
         "credential_mode": cred_mode,
         "credential_env": cred_env,
+        "credential_secret": cred_secret,
         "credential_name": cred_name,
         "codex_auth_file": auth_file,
         "compression_mode": getattr(settings, "agent_compression_mode", "runtime_managed"),
