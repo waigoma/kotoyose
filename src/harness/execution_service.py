@@ -716,11 +716,31 @@ class ExecutionService:
             "finished_at": row["finished_at"].isoformat() if row["finished_at"] else None,
         }
 
-    async def _observe_pool(self, snapshot: dict, status: str, limit) -> None:
-        """終わった attempt の証拠を pool の状態へ。失敗しても attempt の結果は変えない。"""
+    async def _observe_pool(
+        self,
+        snapshot: dict,
+        status: str,
+        limit,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """終わった attempt の証拠を pool と connection の状態へ。失敗しても attempt の結果は変えない。"""
         try:
             from .config import get_config
-            await self.store.model_pools.observe_attempt(get_config(), snapshot.get("alias"), status, limit)
+            from .connections_probe import (
+                connection_for_model,
+                record_connection_auth_failure,
+                record_provider_usage_limit,
+            )
+
+            cfg = get_config()
+            alias = snapshot.get("alias")
+            conn_id = connection_for_model(cfg, alias)
+            if reason == "authentication_failed":
+                await record_connection_auth_failure(conn_id, error=reason)
+            if limit is not None:
+                await record_provider_usage_limit(conn_id, limit)
+            await self.store.model_pools.observe_attempt(cfg, alias, status, limit)
         except Exception as exc:
             log.warning("model_pool.observe_failed", error_type=type(exc).__name__)
 
@@ -807,7 +827,7 @@ class ExecutionService:
                 )
                 if finished is not None:
                     status, reason, stop = finished
-                await self._observe_pool(snapshot, status, result.provider_limit)
+                await self._observe_pool(snapshot, status, result.provider_limit, reason=reason)
                 terminal = (status, reason, stop, result.content, result.usage)
                 return
             job = CommandJob(
@@ -857,6 +877,8 @@ class ExecutionService:
             # store は取消との競合を cancelled / worker_lost へ補正する。記録もその確定値に揃える。
             if finished is not None:
                 status, reason, stop = finished
+            if reason == "authentication_failed":
+                await self._observe_pool(snapshot, status, None, reason=reason)
             terminal = (status, reason, stop, b"", {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:

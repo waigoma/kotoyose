@@ -29,6 +29,7 @@ from .config import (
     resolve_preset_secrets_async,
     resolve_preset_secrets_with_versions_async,
 )
+from .connections_probe import connection_for_model
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .secret_store import SecretStoreError, use_resolved_secrets
@@ -152,7 +153,8 @@ async def get_or_resume_client(
     """
     if selection is not None and selection.preset_key != model:
         raise SDKConnectionError("Pinned PM preset does not match the requested alias")
-    preset = selection.preset if selection is not None else get_config().preset_for(model)
+    config = None if selection is not None else get_config()
+    preset = selection.preset if selection is not None else config.preset_for(model)
     # This session path has no admitted outer jail. Reject before cache lookup,
     # database resume, auth construction, or any provider launch; never fall back.
     if preset.execution_environment == "isolated":
@@ -293,7 +295,12 @@ async def get_or_resume_client(
         await client.connect()
     except Exception as e:
         raise SDKConnectionError(str(e)) from e
-    runtime_client = ClaudeRuntimeSession(client=client, timeout_seconds=preset.timeout_seconds)
+    runtime_client = ClaudeRuntimeSession(
+        client=client,
+        timeout_seconds=preset.timeout_seconds,
+        connection_id=(selection.connection_id if selection is not None
+                       else connection_for_model(config, model)),
+    )
     if preset.output_schema is not None:
         from .structured_output import StructuredOutputSession
         runtime_client = StructuredOutputSession(runtime_client, preset.output_schema)

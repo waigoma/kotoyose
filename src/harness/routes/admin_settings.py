@@ -12,11 +12,6 @@ Bearer の agent / caller token では 401 になる。
 
 from datetime import datetime, timezone
 import asyncio
-import contextlib
-import os
-from pathlib import Path
-import re
-import shutil
 from typing import Any
 
 import structlog
@@ -26,6 +21,12 @@ from pydantic import BaseModel, Field
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
 from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_config
+from ..connection_state_store import default_connection_state, get_connection_state_store
+from ..connections_probe import (
+    _CLI_VERSION_CACHE,  # noqa: F401
+    probe_cli_version as _probe_cli_version,
+    probe_connection,
+)
 from ..plugins.registry import registry
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
@@ -53,7 +54,12 @@ def _connection_routes(cfg, conn_id: str) -> list[str]:
     return sorted(route_name for route_name, route in cfg.routes.items() if route.connection == conn_id)
 
 
-def _connection_view(cfg, conn_id: str, conn: Connection) -> dict[str, Any]:
+def _connection_view(
+    cfg,
+    conn_id: str,
+    conn: Connection,
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     data = conn.model_dump(mode="json")
     if conn.kind == "subscription":
         data.setdefault("home", conn.home or "default")
@@ -61,38 +67,72 @@ def _connection_view(cfg, conn_id: str, conn: Connection) -> dict[str, Any]:
         "id": conn_id,
         **data,
         "routes": _connection_routes(cfg, conn_id),
+        "state": state if state is not None else default_connection_state(conn_id),
     }
 
 
+def _resolve_state_store(request: Request | None):
+    if request is not None:
+        store = getattr(request.app.state, "connection_state_store", None)
+        if store is not None:
+            return store
+    return get_connection_state_store()
+
+
 @router.get("/connections", summary="connection 一覧")
-async def list_connections():
+async def list_connections(request: Request):
     cfg = get_config()
+    store = _resolve_state_store(request)
+    states = await store.list()
     return {
         "connections": [
-            _connection_view(cfg, conn_id, conn)
+            _connection_view(cfg, conn_id, conn, states.get(conn_id))
             for conn_id, conn in sorted(cfg.connections.items())
         ]
     }
 
 
+@router.post("/connections/{conn_id}/probe", summary="connection の状態を今すぐ確認する")
+async def probe_connection_now(conn_id: str, request: Request):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    store = _resolve_state_store(request)
+    execution_service = getattr(request.app.state, "execution_service", None)
+    state = await probe_connection(
+        conn_id,
+        cfg=cfg,
+        execution_service=execution_service,
+        store=store,
+    )
+    log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"))
+    return {
+        "status": "ok",
+        "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state),
+        "state": state,
+    }
+
+
 @router.post("/connections/{conn_id}", summary="connection 追加")
-async def create_connection(conn_id: str, connection: Connection):
+async def create_connection(conn_id: str, connection: Connection, request: Request):
     result = await _save_resource("connections", conn_id, connection, False)
     log.info("admin.connection.created", connection=conn_id)
     cfg = get_config()
-    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id])}
+    state = await _resolve_state_store(request).get(conn_id)
+    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state)}
 
 
 @router.put("/connections/{conn_id}", summary="connection 更新")
-async def update_connection(conn_id: str, connection: Connection):
+async def update_connection(conn_id: str, connection: Connection, request: Request):
     result = await _save_resource("connections", conn_id, connection, True)
     log.info("admin.connection.updated", connection=conn_id)
     cfg = get_config()
-    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id])}
+    state = await _resolve_state_store(request).get(conn_id)
+    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state)}
 
 
 @router.delete("/connections/{conn_id}", summary="connection 削除")
-async def delete_connection(conn_id: str):
+async def delete_connection(conn_id: str, request: Request):
     cfg = get_config()
     if conn_id not in cfg.connections:
         raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
@@ -104,6 +144,7 @@ async def delete_connection(conn_id: str):
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.connections[conn_id]
     _save_config_or_422(new_cfg)
+    await _resolve_state_store(request).delete(conn_id)
     log.info("admin.connection.deleted", connection=conn_id)
     return {"status": "ok", "id": conn_id}
 
@@ -257,100 +298,6 @@ async def delete_pool(name: str):
     _save_config_or_422(new_cfg)
     log.info("admin.pool.deleted", pool=name)
     return {"status": "ok", "name": name}
-
-
-_CLI_VERSION_TIMEOUT_SECONDS = 1.5
-_CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
-_SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_CLI_VERSION_CACHE: dict[tuple[str, int, int], dict[str, str | None]] = {}
-
-
-async def _stop_probe_process(process: asyncio.subprocess.Process) -> None:
-    """Stop and reap a CLI version probe process after timeout or cancellation."""
-    with contextlib.suppress(ProcessLookupError):
-        process.kill()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        async with asyncio.timeout(_CLI_PROBE_REAP_TIMEOUT_SECONDS):
-            await process.wait()
-
-
-async def _probe_cli_version(cli_binary: Path | str | None) -> dict[str, str | None]:
-    """Safely run `<binary> --version` with a tight timeout, minimal env, and per-process cache."""
-    if cli_binary is None:
-        return {"version": None, "note": None}
-    raw = str(cli_binary).strip()
-    if not raw:
-        return {"version": None, "note": None}
-
-    candidate = Path(raw)
-    if not candidate.is_absolute():
-        found = shutil.which(raw)
-        if found is None:
-            return {"version": None, "note": "Skipped: binary not found on PATH"}
-        candidate = Path(found)
-
-    try:
-        resolved = candidate.resolve(strict=True)
-        stat_result = resolved.stat()
-    except OSError:
-        return {"version": None, "note": "Skipped: binary not found on host"}
-
-    if not resolved.is_file() or not os.access(resolved, os.X_OK):
-        return {"version": None, "note": "Skipped: binary is not an executable file"}
-
-    cache_key = (str(resolved), stat_result.st_mtime_ns, stat_result.st_size)
-    cached = _CLI_VERSION_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    safe_env = {k: v for k, v in os.environ.items() if k in _SAFE_SUBPROCESS_ENV_KEYS}
-    try:
-        process = await asyncio.create_subprocess_exec(
-            str(resolved),
-            "--version",
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=safe_env,
-        )
-    except OSError:
-        result = {"version": None, "note": "Skipped: could not execute binary"}
-        _CLI_VERSION_CACHE[cache_key] = result
-        return result
-
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(), timeout=_CLI_VERSION_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        await _stop_probe_process(process)
-        result = {"version": None, "note": "Skipped: --version timed out"}
-        _CLI_VERSION_CACHE[cache_key] = result
-        return result
-    except asyncio.CancelledError:
-        await _stop_probe_process(process)
-        raise
-    except OSError:
-        await _stop_probe_process(process)
-        result = {"version": None, "note": "Skipped: --version failed"}
-        _CLI_VERSION_CACHE[cache_key] = result
-        return result
-
-    raw_bytes = (stdout or b"")[:512] or (stderr or b"")[:512]
-    text = _ANSI_ESCAPE_RE.sub("", raw_bytes.decode("utf-8", errors="replace"))
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    version_line = lines[0][:120] if lines else ""
-
-    if process.returncode != 0:
-        result = {"version": None, "note": f"Skipped: exited with status {process.returncode}"}
-    elif not version_line:
-        result = {"version": None, "note": "Skipped: no version output"}
-    else:
-        result = {"version": version_line, "note": None}
-
-    _CLI_VERSION_CACHE[cache_key] = result
-    return result
 
 
 def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> dict[str, Any]:

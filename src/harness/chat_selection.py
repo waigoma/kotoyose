@@ -38,6 +38,8 @@ class PinnedChatSelection:
     options: ClaudeAgentOptions = field(repr=False)
     billing: dict
     identity: tuple[str, str, str]
+    # 選んだ時の config から一度だけ解いた connection。session は config を引き直さない。
+    connection_id: str | None = None
 
 
 def _identity_value(value):
@@ -160,5 +162,7 @@ def pin_pm_saved_preset(
     }
     digest = hashlib.sha256(json.dumps(identity_source, ensure_ascii=False, sort_keys=True,
                                       separators=(",", ":")).encode()).hexdigest()
+    route = config.routes.get(preset.route) if preset.route else None
     return PinnedChatSelection(request.model, preset, options, billing,
-                               (preset.provider, request.model, digest))
+                               (preset.provider, request.model, digest),
+                               connection_id=route.connection if route is not None else None)

@@ -51,9 +51,10 @@ class RuntimeEntry:
 class _ProgressWriter:
     """Native progress を上限付き queue から Attempt journal へ順に追記する。"""
 
-    def __init__(self, store: ExecutionStore, attempt_id: str) -> None:
+    def __init__(self, store: ExecutionStore, attempt_id: str, *, connection_id: str | None = None) -> None:
         self.store = store
         self.attempt_id = attempt_id
+        self.connection_id = connection_id
         self.queue: asyncio.Queue[RuntimeEvent] = asyncio.Queue(maxsize=_PROGRESS_EVENT_LIMIT)
         self.emitted = 0
         self.failed = False
@@ -67,10 +68,24 @@ class _ProgressWriter:
         self.queue.put_nowait(event)
 
     async def _write(self) -> None:
+        from .connections_probe import record_claude_rate_limit, record_connection_auth_failure
+
         while True:
             event = await self.queue.get()
             try:
                 if not self.failed and not self.closed:
+                    if event.kind == "rate_limit" and self.connection_id:
+                        await record_claude_rate_limit(self.connection_id, event.payload)
+                    elif (
+                        event.kind == "provider_error"
+                        and self.connection_id
+                        and isinstance(event.payload, dict)
+                        and event.payload.get("assistant_error") == "authentication_failed"
+                    ):
+                        await record_connection_auth_failure(
+                            self.connection_id,
+                            error="authentication_failed",
+                        )
                     await self.store.append_event(self.attempt_id, "provider_progress", asdict(event))
             except Exception as exc:
                 self.failed = True
@@ -453,7 +468,14 @@ class AgentExecutor:
         remaining = remaining_seconds()
         if remaining <= 0:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
-        progress = _ProgressWriter(self.store, attempt["id"])
+        from .config import get_config
+        from .connections_probe import connection_for_model
+
+        progress = _ProgressWriter(
+            self.store,
+            attempt["id"],
+            connection_id=connection_for_model(get_config(), snapshot.get("alias")),
+        )
         job = NativeAgentJob(
             attempt_id=attempt["id"], model=snapshot["model"], cli_binary=binary,
             limits_mode=snapshot.get("limits_mode"),

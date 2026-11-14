@@ -1,0 +1,591 @@
+"""Read-only connection health probes, CLI version capture, and runtime state hooks."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+import contextlib
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+from typing import Any
+
+import structlog
+
+from .agent_spec import driver_manifest
+from .codex_subscription import read_subscription_expiry
+from .config import Connection, HarnessConfig, get_config
+from .connection_state_store import (
+    ConnectionStateStore,
+    default_connection_state,
+    get_connection_state_store,
+)
+
+log = structlog.get_logger()
+
+EXPIRING_THRESHOLD_SECONDS = 48 * 3600
+DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
+DEFAULT_PROBE_INTERVAL_SECONDS = 30 * 60
+
+_CLI_VERSION_TIMEOUT_SECONDS = 1.5
+_CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
+_SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CLI_VERSION_CACHE: dict[tuple[str, int, int], dict[str, str | None]] = {}
+
+_CODEX_PROBE_LOCK = asyncio.Lock()
+
+
+async def _stop_probe_process(process: asyncio.subprocess.Process) -> None:
+    """Stop and reap a CLI version probe process after timeout or cancellation."""
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        async with asyncio.timeout(_CLI_PROBE_REAP_TIMEOUT_SECONDS):
+            await process.wait()
+
+
+async def probe_cli_version(cli_binary: Path | str | None) -> dict[str, str | None]:
+    """Safely run `<binary> --version` with a tight timeout, minimal env, and per-process cache."""
+    if cli_binary is None:
+        return {"version": None, "note": None}
+    raw = str(cli_binary).strip()
+    if not raw:
+        return {"version": None, "note": None}
+
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        found = shutil.which(raw)
+        if found is None:
+            return {"version": None, "note": "Skipped: binary not found on PATH"}
+        candidate = Path(found)
+
+    try:
+        resolved = candidate.resolve(strict=True)
+        stat_result = resolved.stat()
+    except OSError:
+        return {"version": None, "note": "Skipped: binary not found on host"}
+
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        return {"version": None, "note": "Skipped: binary is not an executable file"}
+
+    cache_key = (str(resolved), stat_result.st_mtime_ns, stat_result.st_size)
+    cached = _CLI_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    safe_env = {k: v for k, v in os.environ.items() if k in _SAFE_SUBPROCESS_ENV_KEYS}
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(resolved),
+            "--version",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=safe_env,
+        )
+    except OSError:
+        result = {"version": None, "note": "Skipped: could not execute binary"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=_CLI_VERSION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        await _stop_probe_process(process)
+        result = {"version": None, "note": "Skipped: --version timed out"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+    except asyncio.CancelledError:
+        await _stop_probe_process(process)
+        raise
+    except OSError:
+        await _stop_probe_process(process)
+        result = {"version": None, "note": "Skipped: --version failed"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+
+    raw_bytes = (stdout or b"")[:512] or (stderr or b"")[:512]
+    text = _ANSI_ESCAPE_RE.sub("", raw_bytes.decode("utf-8", errors="replace"))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    version_line = lines[0][:120] if lines else ""
+
+    if process.returncode != 0:
+        result = {"version": None, "note": f"Skipped: exited with status {process.returncode}"}
+    elif not version_line:
+        result = {"version": None, "note": "Skipped: no version output"}
+    else:
+        result = {"version": version_line, "note": None}
+
+    _CLI_VERSION_CACHE[cache_key] = result
+    return result
+
+
+def connection_for_model(cfg: HarnessConfig | None, alias: str | None) -> str | None:
+    """Resolve the connection ID backing `alias` via `preset.route`, or None."""
+    if cfg is None or not alias:
+        return None
+    try:
+        preset = cfg.preset_for(alias)
+    except (KeyError, ValueError):
+        return None
+    if not preset.route:
+        return None
+    route = cfg.routes.get(preset.route)
+    return route.connection if route is not None else None
+
+
+def resolve_connection_cli_binary(
+    cfg: HarnessConfig,
+    conn_id: str,
+    conn: Connection,
+    execution_service: Any = None,
+) -> Path | None:
+    """Find the machine's driver `cli_binary` matching `conn_id` or its provider."""
+    exec_cfg = getattr(execution_service, "config", None) if execution_service is not None else None
+    drivers = getattr(exec_cfg, "drivers", None) or {}
+    if not drivers:
+        return None
+
+    for route in cfg.routes.values():
+        if route.connection == conn_id and route.driver in drivers:
+            cli = getattr(drivers[route.driver], "cli_binary", None)
+            if cli is not None:
+                return Path(cli)
+
+    for driver_name in sorted(drivers):
+        try:
+            manifest_provider = driver_manifest(driver_name).provider
+        except Exception:
+            manifest_provider = None
+        if manifest_provider == conn.provider:
+            cli = getattr(drivers[driver_name], "cli_binary", None)
+            if cli is not None:
+                return Path(cli)
+    return None
+
+
+def classify_expiry_auth(
+    expires_at: datetime | None,
+    *,
+    logged_in: bool,
+    now: datetime | None = None,
+) -> str:
+    """Compute auth state (`ok`, `expiring`, `expired`, `logged_out`) from official state + expiry."""
+    ref = now or datetime.now(timezone.utc)
+    if not logged_in:
+        if expires_at is not None and expires_at <= ref:
+            return "expired"
+        return "logged_out"
+    if expires_at is None:
+        return "ok"
+    remaining = (expires_at - ref).total_seconds()
+    if remaining <= 0:
+        return "expired"
+    if remaining < EXPIRING_THRESHOLD_SECONDS:
+        return "expiring"
+    return "ok"
+
+
+def codex_home_and_auth_path(conn: Connection) -> tuple[str | None, Path | None]:
+    """Return `(CODEX_HOME, auth_json_path)` matching how runtime sessions locate Codex auth."""
+    if conn.auth_file is not None:
+        return str(conn.auth_file.parent), conn.auth_file
+    if conn.home and conn.home != "default":
+        home_dir = Path(conn.home).expanduser()
+        return str(home_dir), home_dir / "auth.json"
+    env_home = os.environ.get("CODEX_HOME")
+    if env_home:
+        expanded = Path(env_home).expanduser()
+        return str(expanded), expanded / "auth.json"
+    default_home = Path.home() / ".codex"
+    return str(default_home), default_home / "auth.json"
+
+
+def _minimal_probe_env(codex_home: str | None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k in _SAFE_SUBPROCESS_ENV_KEYS}
+    if codex_home:
+        env["CODEX_HOME"] = codex_home
+    return env
+
+
+def _format_window_label(raw_window: str | None, duration_mins: int | None = None, fallback: str = "primary") -> str:
+    if raw_window == "five_hour":
+        return "5h"
+    if raw_window == "seven_day":
+        return "7d"
+    if raw_window:
+        return raw_window
+    if isinstance(duration_mins, int) and duration_mins > 0:
+        if duration_mins % (60 * 24) == 0:
+            return f"{duration_mins // (60 * 24)}d"
+        if duration_mins % 60 == 0:
+            return f"{duration_mins // 60}h"
+        return f"{duration_mins}m"
+    return fallback
+
+
+def _extract_plan_type(value: Any) -> str | None:
+    if value is None:
+        return None
+    plan = getattr(value, "plan_type", None)
+    if plan is None:
+        return None
+    raw = getattr(plan, "value", plan)
+    return str(raw) if raw is not None else None
+
+
+def _rate_window_entry(window_obj: Any, fallback: str) -> dict[str, Any] | None:
+    if window_obj is None:
+        return None
+    used = getattr(window_obj, "used_percent", None)
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        return None
+    resets_at = getattr(window_obj, "resets_at", None)
+    resets_iso = (
+        datetime.fromtimestamp(int(resets_at), tz=timezone.utc).isoformat()
+        if isinstance(resets_at, int) and not isinstance(resets_at, bool) and resets_at >= 0
+        else None
+    )
+    mins = getattr(window_obj, "window_duration_mins", None)
+    return {
+        "window": _format_window_label(None, mins, fallback),
+        "used_percent": float(used),
+        "resets_at": resets_iso,
+        "source": "official_rpc",
+    }
+
+
+def _extract_codex_quota(rate_limits_resp: Any) -> tuple[list[dict[str, Any]], str | None]:
+    snapshot = getattr(rate_limits_resp, "rate_limits", None)
+    if snapshot is None:
+        return [], None
+    plan = _extract_plan_type(snapshot)
+    entries: list[dict[str, Any]] = []
+    for attr, fallback in (("primary", "primary"), ("secondary", "secondary")):
+        entry = _rate_window_entry(getattr(snapshot, attr, None), fallback)
+        if entry is not None:
+            entries.append(entry)
+    return entries, plan
+
+
+def _build_codex_probe_config(cli_binary: Path, codex_home: str | None) -> Any:
+    from openai_codex import CodexConfig
+
+    minimal_env = _minimal_probe_env(codex_home)
+    work_dir = codex_home if (codex_home and Path(codex_home).is_dir()) else tempfile.gettempdir()
+    resolved_bin = str(cli_binary.resolve()) if cli_binary.exists() else str(cli_binary)
+    launch_args: list[str] | None = None
+    env_bin = shutil.which("env")
+    if env_bin and os.name == "posix":
+        launch_args = [
+            env_bin,
+            "-i",
+            *(f"{k}={v}" for k, v in minimal_env.items()),
+            resolved_bin,
+            "app-server",
+            "--listen",
+            "stdio://",
+        ]
+    return CodexConfig(
+        codex_bin=resolved_bin,
+        launch_args_override=launch_args,
+        cwd=work_dir,
+        env=minimal_env,
+        client_name="ahs-connection-probe",
+    )
+
+
+async def probe_codex_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    cli_binary: Path | None,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Run a serialized, bounded, read-only Codex `app-server` probe and store the result."""
+    target_store = store or get_connection_state_store()
+    now = datetime.now(timezone.utc)
+    codex_home, auth_path = codex_home_and_auth_path(conn)
+    expires_at = read_subscription_expiry(auth_path) if auth_path is not None else None
+    version_info = await probe_cli_version(cli_binary)
+    cli_version = version_info.get("version")
+
+    if cli_binary is None:
+        return await target_store.upsert(
+            conn_id,
+            auth=classify_expiry_auth(expires_at, logged_in=expires_at is not None, now=now) if expires_at is not None else "unknown",
+            expires_at=expires_at,
+            cli_version=cli_version,
+            checked_at=now,
+            last_error="Codex CLI binary is not configured",
+        )
+
+    from openai_codex import AsyncCodex
+    from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
+
+    config = _build_codex_probe_config(cli_binary, codex_home)
+    logged_in = False
+    plan: str | None = None
+    quota: list[dict[str, Any]] | None = None
+    quota_source: str | None = None
+    last_error: str | None = None
+
+    async with _CODEX_PROBE_LOCK:
+        codex: AsyncCodex | None = None
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                codex = AsyncCodex(config)
+                account_resp = await codex.account(refresh_token=False)
+                account = getattr(account_resp, "account", None)
+                logged_in = account is not None
+                plan = _extract_plan_type(account)
+                if logged_in:
+                    try:
+                        rate_resp = await codex._client.request(
+                            "account/rateLimits/read",
+                            None,
+                            response_model=GetAccountRateLimitsResponse,
+                        )
+                        quota, rate_plan = _extract_codex_quota(rate_resp)
+                        quota_source = "official_rpc"
+                        if plan is None:
+                            plan = rate_plan
+                    except Exception as exc:
+                        last_error = f"rate_limits_unavailable: {type(exc).__name__}"
+                    try:
+                        await codex.models(include_hidden=False)
+                    except Exception as exc:
+                        if last_error is None:
+                            last_error = f"model_list_unavailable: {type(exc).__name__}"
+        except TimeoutError:
+            last_error = f"Probe timed out after {int(timeout_seconds)}s"
+        except Exception as exc:
+            last_error = f"Probe failed: {type(exc).__name__}"
+        finally:
+            if codex is not None:
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait_for(codex.close(), timeout=2.0)
+
+    if last_error and not logged_in and plan is None and quota is None:
+        auth = classify_expiry_auth(expires_at, logged_in=False, now=now) if expires_at and expires_at <= now else (
+            "expiring" if expires_at and (expires_at - now).total_seconds() < EXPIRING_THRESHOLD_SECONDS else "unknown"
+        )
+        return await target_store.upsert(
+            conn_id,
+            auth=auth,
+            expires_at=expires_at,
+            cli_version=cli_version,
+            checked_at=now,
+            last_error=last_error,
+        )
+
+    auth = classify_expiry_auth(expires_at, logged_in=logged_in, now=now)
+    kwargs: dict[str, Any] = {
+        "auth": auth,
+        "expires_at": expires_at,
+        "plan": plan,
+        "cli_version": cli_version,
+        "checked_at": now,
+        "last_error": last_error,
+    }
+    if quota is not None:
+        kwargs["quota"] = quota
+        kwargs["quota_source"] = quota_source
+    return await target_store.upsert(conn_id, **kwargs)
+
+
+async def probe_connection(
+    conn_id: str,
+    *,
+    cfg: HarnessConfig | None = None,
+    execution_service: Any = None,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Probe one connection safely; only Codex subscriptions run an active app-server RPC."""
+    active_cfg = cfg or get_config()
+    conn = active_cfg.connections.get(conn_id)
+    if conn is None:
+        raise KeyError(conn_id)
+    target_store = store or get_connection_state_store()
+    cli_binary = resolve_connection_cli_binary(active_cfg, conn_id, conn, execution_service)
+
+    if conn.kind == "subscription" and conn.provider == "codex":
+        return await probe_codex_connection(
+            conn_id,
+            conn,
+            cli_binary=cli_binary,
+            store=target_store,
+            timeout_seconds=timeout_seconds,
+        )
+
+    version_info = await probe_cli_version(cli_binary)
+    now = datetime.now(timezone.utc)
+    if version_info.get("version") is not None:
+        return await target_store.upsert(
+            conn_id,
+            cli_version=version_info["version"],
+            checked_at=now,
+        )
+    existing = await target_store.get(conn_id)
+    return existing if existing is not None else default_connection_state(conn_id)
+
+
+async def probe_all_connections(
+    *,
+    cfg: HarnessConfig | None = None,
+    execution_service: Any = None,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+) -> dict[str, dict[str, Any]]:
+    """Run probes sequentially across configured subscription connections without raising."""
+    active_cfg = cfg or get_config()
+    target_store = store or get_connection_state_store()
+    results: dict[str, dict[str, Any]] = {}
+    for conn_id, conn in sorted(active_cfg.connections.items()):
+        if conn.kind != "subscription":
+            continue
+        try:
+            results[conn_id] = await probe_connection(
+                conn_id,
+                cfg=active_cfg,
+                execution_service=execution_service,
+                store=target_store,
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception as exc:
+            log.warning(
+                "connections_probe.connection_failed",
+                connection=conn_id,
+                error_type=type(exc).__name__,
+            )
+    return results
+
+
+async def connection_probe_loop(
+    *,
+    app_state: Any = None,
+    interval_seconds: float = DEFAULT_PROBE_INTERVAL_SECONDS,
+    probe_fn: Any = None,
+) -> None:
+    """Periodic background task: probe subscriptions at startup and then every `interval_seconds`."""
+    runner = probe_fn or probe_all_connections
+    while True:
+        try:
+            service = getattr(app_state, "execution_service", None) if app_state is not None else None
+            store = getattr(app_state, "connection_state_store", None) if app_state is not None else None
+            await runner(execution_service=service, store=store)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("connections_probe.loop_failed", error_type=type(exc).__name__)
+        await asyncio.sleep(interval_seconds)
+
+
+def is_auth_failure_error(exc: BaseException) -> bool:
+    """Return True if `exc` represents a normalized provider/runtime authentication failure."""
+    if getattr(exc, "code", None) in {"authentication_failed", "unauthorized", "invalid_api_key"}:
+        return True
+    if getattr(exc, "http_status_code", None) == 401:
+        return True
+    diagnostics = getattr(exc, "diagnostics", None)
+    if isinstance(diagnostics, Mapping):
+        if diagnostics.get("assistant_error") == "authentication_failed":
+            return True
+        if diagnostics.get("terminal_reason") == "authentication_failed":
+            return True
+    return False
+
+
+async def record_connection_auth_failure(
+    connection_id: str | None,
+    *,
+    error: str | None = None,
+    store: ConnectionStateStore | None = None,
+) -> None:
+    """Record a runtime or admission authentication failure (`auth='expired'`) safely."""
+    if not connection_id:
+        return
+    target_store = store or get_connection_state_store()
+    try:
+        await target_store.mark_auth_expired(connection_id, error=error)
+    except Exception as exc:
+        log.warning("connections_probe.auth_mark_failed", connection=connection_id, error_type=type(exc).__name__)
+
+
+async def record_claude_rate_limit(
+    connection_id: str | None,
+    payload: Mapping[str, Any] | None,
+    *,
+    store: ConnectionStateStore | None = None,
+) -> None:
+    """Persist official Claude SDK `RateLimitEvent` quota info for `connection_id`."""
+    if not connection_id or not isinstance(payload, Mapping):
+        return
+    target_store = store or get_connection_state_store()
+    raw_window = payload.get("rate_limit_type")
+    status = payload.get("status")
+    utilization = payload.get("utilization")
+    used_percent: float | None = None
+    if isinstance(utilization, (int, float)) and not isinstance(utilization, bool):
+        used_percent = float(utilization) * 100.0
+    elif status == "rejected":
+        used_percent = 100.0
+    if used_percent is None:
+        return
+
+    resets_at = payload.get("resets_at")
+    window_entry = {
+        "window": _format_window_label(raw_window if isinstance(raw_window, str) else None, fallback="default"),
+        "used_percent": used_percent,
+        "resets_at": resets_at,
+        "source": "official_stream",
+    }
+    try:
+        await target_store.merge_quota_window(
+            connection_id,
+            window_entry,
+            quota_source="official_stream",
+            clear_auth_failure=(status in {"allowed", "allowed_warning"}),
+        )
+    except Exception as exc:
+        log.warning("connections_probe.claude_quota_failed", connection=connection_id, error_type=type(exc).__name__)
+
+
+async def record_provider_usage_limit(
+    connection_id: str | None,
+    limit: Any,
+    *,
+    store: ConnectionStateStore | None = None,
+) -> None:
+    """Record an observed `ProviderUsageLimit` (B2) on the connection's quota state."""
+    if not connection_id or limit is None:
+        return
+    target_store = store or get_connection_state_store()
+    provider = getattr(limit, "provider", None)
+    source = "official_stream" if provider == "claude" else "official_rpc"
+    limit_window = getattr(limit, "limit_window", None)
+    reset_at = getattr(limit, "reset_at", None)
+    detected_at = getattr(limit, "detected_at", None) or datetime.now(timezone.utc)
+    window_entry = {
+        "window": _format_window_label(limit_window if isinstance(limit_window, str) else None, fallback="limit"),
+        "used_percent": 100.0,
+        "resets_at": reset_at,
+        "source": source,
+    }
+    try:
+        await target_store.merge_quota_window(
+            connection_id,
+            window_entry,
+            quota_source=source,
+            checked_at=detected_at,
+        )
+    except Exception as exc:
+        log.warning("connections_probe.limit_record_failed", connection=connection_id, error_type=type(exc).__name__)

@@ -363,6 +363,12 @@ class NativeClaudeWorker:
                             provider_limit = normalize_provider_usage_limit("claude", {"subtype": "error_rate_limit"}, datetime.now(timezone.utc))
                             status, reason = "failed", "provider_usage_limit"
                             continue
+                        if getattr(message, "error", None) == "authentication_failed":
+                            _emit_progress(job, RuntimeEvent(
+                                kind="provider_error",
+                                summary="Claude assistant reported an authentication error",
+                                payload={"assistant_error": "authentication_failed"},
+                            ))
                         if message.session_id:
                             observation_session_id = message.session_id
                         _emit_progress(job, RuntimeEvent(

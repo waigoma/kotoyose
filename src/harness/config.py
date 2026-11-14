@@ -1557,7 +1557,7 @@ def collect_preset_secret_names(cfg: object, preset: ModelPreset) -> set[str]:
         resolved_provider = preset.provider
         if preset.route and preset.route in cfg.routes:
             resolved_provider = driver_manifest(cfg.routes[preset.route].driver).provider
-        if resolved_provider == "cursor":
+        if resolved_provider == "cursor" and not (preset.route and preset.route in cfg.routes):
             cursor_conn = cfg.cursor_connection()
             if cursor_conn is not None and cursor_conn.secret_name:
                 names.add(cursor_conn.secret_name)
