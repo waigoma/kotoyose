@@ -95,6 +95,7 @@ def _connection_view(
     data = conn.model_dump(mode="json")
     if conn.kind == "subscription":
         data.setdefault("home", conn.home or "default")
+    data.setdefault("show_quota", conn.show_quota)
     effective_state = dict(state if state is not None else default_connection_state(conn_id))
     if conn.quota_from:
         source_state = (states or {}).get(conn.quota_from) or default_connection_state(conn.quota_from)

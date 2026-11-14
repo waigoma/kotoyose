@@ -1546,3 +1546,428 @@ assert.ok(peekPanel.textContent.includes('via claude-host'));
     script_path.write_text(script, encoding="utf-8")
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_console_providers_show_quota_hiding_header_and_form_in_node(tmp_path):
+    """providers.js: show_quota=false hides card quota block & header tightest%, keeps auth attention & peek quota, and form submits show_quota."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeClassList {{
+  constructor(node) {{ this.node = node; this.set = new Set(); }}
+  sync() {{ this.node.attributes.class = [...this.set].join(' '); }}
+  add(...names) {{ for (const n of names) if (n) this.set.add(n); this.sync(); }}
+  remove(...names) {{ for (const n of names) this.set.delete(n); this.sync(); }}
+  toggle(name, force) {{
+    const on = force === undefined ? !this.set.has(name) : Boolean(force);
+    if (on) this.set.add(name); else this.set.delete(name);
+    this.sync();
+    return on;
+  }}
+  contains(name) {{ return this.set.has(name); }}
+}}
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.classList = new FakeClassList(this);
+    this._text = '';
+    this._value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.required = false;
+  }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ''); }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  set className(v) {{
+    this.classList.set = new Set(String(v || '').split(/\\s+/).filter(Boolean));
+    this.classList.sync();
+  }}
+  get className() {{ return this.attributes.class || ''; }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (Array.isArray(item)) {{ this.append(...item); continue; }}
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'open') this.open = true;
+    if (k === 'hidden') this.hidden = true;
+    if (k === 'checked') this.checked = true;
+    if (k === 'value') this._value = String(v ?? '');
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  closest(sel) {{
+    const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+    let cur = this;
+    while (cur) {{
+      if (tags.includes(cur.tagName)) return cur;
+      cur = cur.parentNode;
+    }}
+    return null;
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (sel === 'a[href]' && c.tagName === 'A' && c.getAttribute('href') !== null) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const storageMap = new Map();
+const appEl = new FakeNode('div');
+const mainEl = new FakeNode('main');
+mainEl.setAttribute('id', 'main');
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+doc.body.append(appEl, mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{
+  matchMedia: () => ({{ matches: true }}),
+  confirm: () => true,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+  localStorage: {{
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => {{ storageMap.set(k, String(v)); }},
+  }},
+}};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/providers', origin: 'http://localhost', pathname: '/admin/ui', search: '' }};
+globalThis.history = {{ replaceState: () => {{}} }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const inFuture = new Date(Date.now() + 4 * 86400 * 1000 + 3600 * 1000).toISOString();
+const sharedAgyQuota = [
+  {{ window: 'gemini-weekly', label: 'Gemini · Weekly', used_percent: 31, resets_at: inFuture }},
+  {{ window: 'gemini-5h', label: 'Gemini · Session (5h)', used_percent: 62, resets_at: inFuture }},
+];
+
+const config = {{
+  catalog: {{ drivers: {{}} }},
+  connections: {{}},
+  routes: {{}},
+  route_sanctions: {{}},
+}};
+
+const apiResponses = {{
+  '/admin/config': config,
+  '/admin/session': {{ user: 'admin' }},
+  '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/connections': {{
+    connections: [
+      // Claude family: c-hidden has 95% quota + show_quota:false, c-shown has 42% + show_quota:true
+      {{
+        id: 'c-hidden',
+        provider: 'claude',
+        kind: 'subscription',
+        config_dir: '/tmp/claude-hidden',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'ok', quota: [{{ label: 'Weekly', used_percent: 95, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'c-shown',
+        provider: 'claude',
+        kind: 'subscription',
+        config_dir: '/tmp/claude-shown',
+        show_quota: true,
+        routes: [],
+        state: {{ auth: 'ok', quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'c-hidden-via',
+        provider: 'claude',
+        kind: 'api_key',
+        secret: 'env:CLAUDE_KEY',
+        quota_from: 'c-shown',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'unknown', quota_via: 'c-shown', quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'c-hidden-empty',
+        provider: 'claude',
+        kind: 'api_key',
+        secret: 'env:CLAUDE_KEY_2',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'unknown', quota: [] }},
+      }},
+      // OpenAI family: o-expired has show_quota:false AND auth:expired -> still counts toward attention!
+      {{
+        id: 'o-expired',
+        provider: 'codex',
+        kind: 'subscription',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'expired', quota: [{{ label: '5h', used_percent: 96, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'o-ok',
+        provider: 'codex',
+        kind: 'subscription',
+        show_quota: true,
+        routes: [],
+        state: {{ auth: 'ok', quota: [{{ label: '5h', used_percent: 25, resets_at: inFuture }}] }},
+      }},
+      // Google family: identical quota where first card has show_quota:false -> second card shows full rows, third shows Same quota as second
+      {{
+        id: 'agy-1-hidden',
+        provider: 'antigravity',
+        kind: 'subscription',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
+      }},
+      {{
+        id: 'agy-2-shown',
+        provider: 'antigravity',
+        kind: 'subscription',
+        show_quota: true,
+        routes: [],
+        state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
+      }},
+      {{
+        id: 'agy-3-shown',
+        provider: 'antigravity',
+        kind: 'subscription',
+        show_quota: true,
+        routes: [],
+        state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
+      }},
+      // Cursor family: only connection has show_quota:false and auth:ok -> header has no tightest% summary
+      {{
+        id: 'cur-hidden',
+        provider: 'cursor',
+        kind: 'api_key',
+        secret: 'env:CURSOR_KEY',
+        show_quota: false,
+        routes: [],
+        state: {{ auth: 'unknown', quota: [{{ label: '5h', used_percent: 88, resets_at: inFuture }}] }},
+      }},
+    ],
+  }},
+  '/admin/secrets': {{ secrets: [] }},
+}};
+
+const requests = [];
+globalThis.fetch = async (url, init = {{}}) => {{
+  const key = new URL(String(url), 'http://localhost').pathname;
+  const method = (init && init.method) || 'GET';
+  if (method !== 'GET') {{
+    requests.push({{ method, path: key, body: init.body ? JSON.parse(init.body) : null }});
+    return {{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => 'application/json' }},
+      text: async () => JSON.stringify({{ status: 'ok', connection: {{ id: 'saved' }} }}),
+    }};
+  }}
+  const payload = apiResponses[key] || {{}};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(payload),
+  }};
+}};
+
+const {{ connectionAttention, renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+
+const findAll = (root, pred, acc = []) => {{
+  if (pred(root)) acc.push(root);
+  for (const c of root.children || []) findAll(c, pred, acc);
+  return acc;
+}};
+const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('conn-card'))
+  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
+
+// 1. Attention ignores hot quota when show_quota:false, but still flags auth problems & last_error
+const hiddenHot = {{ provider: 'claude', kind: 'subscription', config_dir: '/d', show_quota: false, state: {{ auth: 'ok', quota: [{{ used_percent: 98 }}] }} }};
+assert.equal(connectionAttention(hiddenHot).needsAttention, false);
+
+const hiddenExpired = {{ provider: 'codex', kind: 'subscription', show_quota: false, state: {{ auth: 'expired', quota: [{{ used_percent: 98 }}] }} }};
+const expAtt = connectionAttention(hiddenExpired);
+assert.equal(expAtt.needsAttention, true);
+assert.ok(!expAtt.reasons.includes('quota >= 90%'));
+
+const hiddenError = {{ provider: 'cursor', kind: 'api_key', secret: 'env:K', show_quota: false, state: {{ auth: 'unknown', last_error: 'bad' }} }};
+assert.equal(connectionAttention(hiddenError).needsAttention, true);
+
+// 2. Render providers page
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
+
+const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
+const claudeSec = sections.find((s) => s.getAttribute('aria-label') === 'Claude family');
+const openaiSec = sections.find((s) => s.getAttribute('aria-label') === 'OpenAI family');
+const googleSec = sections.find((s) => s.getAttribute('aria-label') === 'Google family');
+const cursorSec = sections.find((s) => s.getAttribute('aria-label') === 'Cursor family');
+
+// Claude header ignores c-hidden's 95% and reports tightest 42% (not attention, not 95%)
+const claudeSummary = findAll(claudeSec, (n) => n.classList && n.classList.contains('family-summary'))[0];
+assert.ok(claudeSummary);
+assert.match(claudeSummary.textContent, /^tightest 42%/);
+
+// Claude cards with show_quota:false have NO quota rows, NO compact line, NO "Quota not available"
+for (const hiddenId of ['c-hidden', 'c-hidden-via', 'c-hidden-empty']) {{
+  const c = cardById(claudeSec, hiddenId);
+  assert.ok(c, hiddenId + ' card exists');
+  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
+  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
+  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('quota-compact')).length, 0);
+  assert.ok(!c.textContent.includes('Quota not available'));
+  assert.ok(!c.textContent.includes('Quota via'));
+}}
+// c-shown still shows its quota rows
+assert.equal(findAll(cardById(claudeSec, 'c-shown'), (n) => n.classList && n.classList.contains('quota-win')).length, 1);
+
+// OpenAI header still counts o-expired (auth: expired with show_quota:false) as 1 needs attention
+const openaiSummary = findAll(openaiSec, (n) => n.classList && n.classList.contains('family-summary'))[0];
+assert.ok(openaiSummary);
+assert.equal(openaiSummary.textContent, '1 needs attention');
+
+// Cursor header has no summary at all because its only connection has show_quota:false
+assert.equal(findAll(cursorSec, (n) => n.classList && n.classList.contains('family-summary')).length, 0);
+assert.equal(findAll(cardById(cursorSec, 'cur-hidden'), (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
+assert.ok(!cardById(cursorSec, 'cur-hidden').textContent.includes('Quota not available'));
+
+// Google family: agy-1-hidden shows no quota, agy-2-shown shows full rows, agy-3-shown shows Same quota as agy-2-shown
+const agy1 = cardById(googleSec, 'agy-1-hidden');
+const agy2 = cardById(googleSec, 'agy-2-shown');
+const agy3 = cardById(googleSec, 'agy-3-shown');
+assert.equal(findAll(agy1, (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
+assert.equal(findAll(agy2, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+assert.equal(findAll(agy2, (n) => n.classList && n.classList.contains('quota-compact')).length, 0);
+const agy3Compact = findAll(agy3, (n) => n.classList && n.classList.contains('quota-compact'))[0];
+assert.ok(agy3Compact);
+assert.match(agy3Compact.textContent, /^Same quota as agy-2-shown · tightest 62%/);
+
+// 3. Peek for c-hidden still shows full quota AND checkbox is unchecked, with hint, and submits show_quota=true when checked
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: ['connection', 'c-hidden'], query: new URLSearchParams(''), refresh: async () => {{}} }});
+let peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
+assert.ok(peekPanel);
+assert.equal(findAll(peekPanel, (n) => n.classList && n.classList.contains('quota-win')).length, 1);
+const editCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on card')[0];
+assert.ok(editCheck, 'Show quota on card checkbox present on edit form');
+assert.equal(editCheck.checked, false);
+assert.ok(peekPanel.textContent.includes('Show quota on card'));
+assert.ok(peekPanel.textContent.includes('The panel always shows quota.'));
+
+editCheck.checked = true;
+const editForm = findAll(peekPanel, (n) => n.tagName === 'FORM')[0];
+editForm.dispatch('submit');
+await new Promise((r) => setTimeout(r, 0));
+assert.equal(requests.length, 1);
+assert.equal(requests[0].method, 'PUT');
+assert.equal(requests[0].path, '/admin/connections/c-hidden');
+assert.equal(requests[0].body.show_quota, true);
+
+// 4. New connection form: checkbox defaults to checked, unchecking submits show_quota=false
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: ['connection', 'new'], query: new URLSearchParams(''), refresh: async () => {{}} }});
+peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
+const newCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on card')[0];
+assert.ok(newCheck, 'Show quota on card checkbox present on new form');
+assert.equal(newCheck.checked, true);
+assert.ok(peekPanel.textContent.includes('The panel always shows quota.'));
+
+const idInput = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Connection ID')[0];
+const configDirInput = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Config dir')[0];
+idInput.value = 'claude-new-quiet';
+configDirInput.value = '/tmp/claude-new-quiet';
+newCheck.checked = false;
+const newForm = findAll(peekPanel, (n) => n.tagName === 'FORM')[0];
+newForm.dispatch('submit');
+await new Promise((r) => setTimeout(r, 0));
+assert.equal(requests.length, 2);
+assert.equal(requests[1].method, 'POST');
+assert.equal(requests[1].path, '/admin/connections/claude-new-quiet');
+assert.equal(requests[1].body.show_quota, false);
+"""
+    script_path = tmp_path / "verify_show_quota.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr

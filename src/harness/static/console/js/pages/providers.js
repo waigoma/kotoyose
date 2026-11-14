@@ -220,6 +220,9 @@ export function connectionBody(values) {
   }
   const quotaFrom = (values.quotaFrom || "").trim();
   if (quotaFrom) body.quota_from = quotaFrom;
+  if (values.showQuota !== undefined) {
+    body.show_quota = Boolean(values.showQuota);
+  }
   return body;
 }
 
@@ -426,16 +429,18 @@ export function connectionAttention(conn, setSecretNames = new Set()) {
     flag("negative", "error");
   }
 
-  const quota = Array.isArray(state.quota) ? state.quota : [];
-  const hasHotQuota = quota.some((win) => (
-    win
-    && win.used_percent !== null
-    && win.used_percent !== undefined
-    && Number.isFinite(Number(win.used_percent))
-    && Number(win.used_percent) >= 90
-  ));
-  if (hasHotQuota) {
-    flag("negative", "quota >= 90%");
+  if (conn && conn.show_quota !== false) {
+    const quota = Array.isArray(state.quota) ? state.quota : [];
+    const hasHotQuota = quota.some((win) => (
+      win
+      && win.used_percent !== null
+      && win.used_percent !== undefined
+      && Number.isFinite(Number(win.used_percent))
+      && Number(win.used_percent) >= 90
+    ));
+    if (hasHotQuota) {
+      flag("negative", "quota >= 90%");
+    }
   }
 
   return {
@@ -459,6 +464,7 @@ function familyAttentionSummary(conns, setSecretNames) {
         worstSeverity = att.severity;
       }
     }
+    if (conn && conn.show_quota === false) continue;
     const quota = (conn && conn.state && Array.isArray(conn.state.quota)) ? conn.state.quota : [];
     for (const win of quota) {
       if (!win || win.used_percent === null || win.used_percent === undefined) continue;
@@ -632,54 +638,55 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
     title: "Edit",
   }, iconSvg("edit"));
 
+  const showQuota = conn.show_quota !== false;
   const quota = Array.isArray(state.quota) ? state.quota : [];
   const quotaVia = conn.quota_from || state.quota_via || null;
   const compactSource = quotaVia || duplicateOf;
-  const compactEl = compactSource
+  const compactEl = showQuota && compactSource
     ? renderCompactQuota(quota, {
         kind: quotaVia ? "via" : "same",
         sourceId: compactSource,
         via: quotaVia,
       })
     : null;
-  const bars = compactEl ? null : renderQuotaRows(quota, { via: null });
+  const bars = showQuota && !compactEl ? renderQuotaRows(quota, { via: null }) : null;
+
+  const isUnauthed = (
+    auth === "logged_out"
+    || auth === "login_required"
+    || auth === "expired"
+    || isExpiredByTimestamp(state)
+    || chipLabel === "token missing"
+  );
 
   let bodyContent = null;
-  if (compactEl) {
+  if (showQuota && compactEl) {
     bodyContent = el("div", { class: "conn-card-quota" }, compactEl);
-  } else if (bars) {
+  } else if (showQuota && bars) {
     bodyContent = el("div", { class: "conn-card-quota" },
       el("div", { class: "conn-card-caption hint mono" }, `${quota.length} ${quota.length === 1 ? "quota" : "quotas"}`),
       bars);
-  } else {
-    const isUnauthed = (
-      auth === "logged_out"
-      || auth === "login_required"
-      || auth === "expired"
-      || isExpiredByTimestamp(state)
-      || chipLabel === "token missing"
-    );
-    if (isUnauthed) {
-      const loginInlineBtn = (authSpec && authSpec.kind !== "refresh")
-        ? el("button", {
-            class: "btn btn-sm",
-            type: "button",
-            onclick: (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
-              location.hash = peekHref;
-            },
-          }, authSpec.label)
-        : null;
-      bodyContent = el("div", { class: "conn-card-empty" },
-        el("span", { class: "small muted" }, "Not logged in"),
-        loginInlineBtn);
-    } else {
-      bodyContent = el("p", { class: "small muted conn-card-empty-text" }, "Quota not available for this login");
-    }
+  } else if (isUnauthed) {
+    const loginInlineBtn = (authSpec && authSpec.kind !== "refresh")
+      ? el("button", {
+          class: "btn btn-sm",
+          type: "button",
+          onclick: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
+            location.hash = peekHref;
+          },
+        }, authSpec.label)
+      : null;
+    bodyContent = el("div", { class: "conn-card-empty" },
+      el("span", { class: "small muted" }, "Not logged in"),
+      loginInlineBtn);
+  } else if (showQuota) {
+    bodyContent = el("p", { class: "small muted conn-card-empty-text" }, "Quota not available for this login");
   }
 
+  const hasBody = Boolean(state.last_error || bodyContent);
   const card = el("article", {
     class: `conn-card${attention.needsAttention ? " is-attention" : ""}${selected ? " is-selected" : ""}`,
     "aria-current": selected ? "true" : null,
@@ -696,12 +703,14 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
       probeConnectionControl(conn.id, refresh, actionError, { iconOnly: true }),
       authIconBtn,
       editBtn)),
-  el("div", { class: "conn-card-body" },
-    state.last_error
-      ? el("p", { class: "error small conn-card-error", title: state.last_error }, state.last_error)
-      : null,
-    actionError,
-    bodyContent),
+  hasBody
+    ? el("div", { class: "conn-card-body" },
+        state.last_error
+          ? el("p", { class: "error small conn-card-error", title: state.last_error }, state.last_error)
+          : null,
+        bodyContent)
+    : null,
+  actionError,
   routes.length
     ? el("div", { class: "chips conn-card-foot" },
         routes.map((r) => el("a", { class: "chip chip-link", href: `#/routes/${encodeURIComponent(r)}` }, r)))
@@ -803,8 +812,9 @@ function familySection(family, familyConns, familyDrivers, config, machine, mach
           const state = conn.state || {};
           const quota = Array.isArray(state.quota) ? state.quota : [];
           const quotaVia = conn.quota_from || state.quota_via || null;
+          const showQuota = conn.show_quota !== false;
           let duplicateOf = null;
-          if (!quotaVia && quota.length > 0) {
+          if (showQuota && !quotaVia && quota.length > 0) {
             const sig = quotaSignature(quota);
             if (sig) {
               if (seenQuotaOwner.has(sig)) {
@@ -1030,6 +1040,17 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     wide: true,
     hint: el("span", { class: "hint" }, "Optional: show quota windows from another connection on the same account"),
   });
+  const showQuotaInput = el("input", {
+    type: "checkbox",
+    checked: start.show_quota !== false,
+    "aria-label": "Show quota on card",
+  });
+  showQuotaInput.checked = start.show_quota !== false;
+  const showQuotaField = el("div", { class: "field wide" },
+    el("label", { class: "check" },
+      showQuotaInput,
+      el("span", {}, "Show quota on card")),
+    el("span", { class: "hint" }, "The panel always shows quota."));
 
   const syncVisibility = () => {
     const p = providerSelect.value.trim().toLowerCase();
@@ -1115,6 +1136,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       endpoint: endpointField.hidden ? "" : endpointInput.value,
       secret: secretField.hidden ? "" : secretInput.value,
       quotaFrom: quotaFromSelect.value,
+      showQuota: showQuotaInput.checked,
     });
     setBusy(true);
     try {
@@ -1145,7 +1167,8 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       configDirField,
       endpointField,
       secretField,
-      quotaFromField),
+      quotaFromField,
+      showQuotaField),
     status,
     el("div", { class: "form-actions" },
       el("span", { class: "hint" }, "Never paste raw tokens here; reference a stored secret name or env:NAME."),

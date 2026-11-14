@@ -451,7 +451,12 @@ async def test_antigravity_connection_model_discovery_and_cache(
     )
     save_config(cfg)
 
-    with TestClient(app) as client:
+    # lifespan の probe loop も偽の agy を呼ぶと、呼び出し回数の数え方が競合する。
+    with (
+        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        TestClient(app) as client,
+    ):
         r1 = client.get("/admin/providers/antigravity/models", params={"connection": "agy-main"})
         assert r1.status_code == 200
         body1 = r1.json()
