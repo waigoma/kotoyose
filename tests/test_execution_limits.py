@@ -146,3 +146,24 @@ async def test_database_rejects_invalid_observation(limits):
                        "limits_state='unknown'", "limits_provider='codex'", "limits_observed_at=now()"]:
         with pytest.raises(asyncpg.CheckViolationError):
             await store.pool.execute(f'UPDATE harness.execution_attempts SET {assignment} WHERE id=$1', attempt['id'])
+
+
+async def test_initialize_rebuilds_limits_check_for_new_providers(limits):
+    """古い CHECK (print_cli を知らない) が残った表でも、起動の初期化で新しい provider を受け付ける。"""
+    store, _, _, attempt = limits
+    old = await store.pool.fetchval(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid'")
+    narrowed = old.replace(", 'print_cli'::text", "")
+    assert narrowed != old
+    await store.pool.execute('ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
+    await store.pool.execute(f'ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid {narrowed}')
+
+    update = ("UPDATE harness.execution_attempts SET limits_provider='print_cli', limits_window='unknown', "
+              "limits_detected_at=now(), limits_resume='unavailable', limits_unavailable_reason='adapter_unsupported', "
+              "limits_state='not_started', limits_observed_at=now(), limits_active_ms=0 WHERE id=$1")
+    with pytest.raises(asyncpg.CheckViolationError):
+        await store.pool.execute(update, attempt['id'])
+    await store.initialize()
+    await store.initialize()  # 再起動ごとに走っても壊れない
+    await store.pool.execute(update, attempt['id'])

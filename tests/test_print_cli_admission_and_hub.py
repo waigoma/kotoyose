@@ -54,7 +54,8 @@ def _write_fake_agy(path: Path, body: str) -> Path:
     return path
 
 
-def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile: str | None = "agy") -> HarnessConfig:
+def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile: str | None = "agy",
+                         surface: str = "write") -> HarnessConfig:
     return HarnessConfig(
         connections={
             "agy-home-1": {
@@ -74,7 +75,7 @@ def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile
         models={
             "agy-coder": {
                 "route": "agy-print",
-                "agent": {"place": "host", "surface": "write"},
+                "agent": {"place": "host", "surface": surface},
             }
         },
     )
@@ -224,6 +225,7 @@ def _setup_admission_Fixture(
     extra_inputs: list[dict] | None = None,
     prompt_text: str = "Analyze workspace cleanly.",
     output_contract: str = "text",
+    alias_surface: str = "write",
 ) -> tuple[AgentExecution, ExecutionAdmission, _MemoryStore, NativeExecutionConfig, HarnessConfig, Path, Path]:
     login_home = tmp_path / "agy-login-home"
     login_home.mkdir(parents=True, exist_ok=True)
@@ -235,7 +237,7 @@ def _setup_admission_Fixture(
         print(json.dumps({"event": "result", "result": {"conversation_id": "conv-1", "status": "SUCCESS", "response": "ok", "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 5}}}))
         """,
     )
-    hcfg = _make_harness_config(login_home=login_home)
+    hcfg = _make_harness_config(login_home=login_home, surface=alias_surface)
     monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
     ncfg = _make_native_config(tmp_path, fake_agy)
     ws_path = tmp_path / "workspaces" / "proj"
@@ -813,3 +815,23 @@ async def test_hub_execution_runner_semaphore_leaves_activation_waiting(
     finally:
         for _ in range(held):
             sem.release()
+
+
+async def test_admission_rejects_host_coding_when_alias_ceiling_is_below_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """host-coding は編集とコマンドの allow-rule (write) を選ぶ。alias の上限が read なら 403。"""
+    req, adm, _, ncfg, _, _, _ = _setup_admission_Fixture(
+        tmp_path / "ro", monkeypatch, tool_refs=(HOST_CODING,), alias_surface="read"
+    )
+    with pytest.raises(ExecutionError) as err:
+        await adm.resolve("caller-a", ncfg.callers["caller-a"], req)
+    assert err.value.status == 403
+    assert err.value.code == "permission_denied"
+
+    # 道具なしなら read の alias でも通り、surface は read のまま。
+    req_ro, adm_ro, _, ncfg_ro, _, _, _ = _setup_admission_Fixture(
+        tmp_path / "ro2", monkeypatch, tool_refs=(), alias_surface="read"
+    )
+    plan = await adm_ro.resolve("caller-a", ncfg_ro.callers["caller-a"], req_ro)
+    assert plan["surface"] == "read"
