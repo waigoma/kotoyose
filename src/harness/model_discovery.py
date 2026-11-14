@@ -972,6 +972,95 @@ async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, A
     return result
 
 
+def _antigravity_cli_model_details(stdout: bytes) -> list[dict[str, Any]]:
+    """Parse `<id>\\t<name>` lines (or JSON fallback) from `agy models` into model details."""
+    text = stdout.decode(errors="replace").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+
+    details: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if parsed is not None:
+        for item in _values_from_payload(parsed):
+            if isinstance(item, str):
+                model_id = item.strip()
+                display_name = model_id
+            elif isinstance(item, dict):
+                model_id = str(item.get("id") or item.get("model") or item.get("name") or "").strip()
+                display_name = str(
+                    item.get("name") or item.get("displayName") or item.get("label") or model_id
+                ).strip()
+            else:
+                continue
+            if model_id and model_id not in seen:
+                seen.add(model_id)
+                details.append({"id": model_id, "name": display_name or model_id, "label": display_name or model_id})
+        return details
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "\t" in line:
+            raw_id, raw_name = line.split("\t", 1)
+            model_id = raw_id.strip()
+            display_name = raw_name.strip() or model_id
+        else:
+            model_id = line
+            display_name = line
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        details.append({"id": model_id, "name": display_name, "label": display_name})
+    return details
+
+
+async def _discover_antigravity_subscription_models(conn: Connection) -> dict[str, Any]:
+    """Query `agy models` for an antigravity subscription connection, falling back on failure."""
+    del conn
+    command = CLI_COMMANDS["antigravity"]
+    try:
+        return_code, stdout, _stderr = await _run_command(*command)
+    except FileNotFoundError:
+        log.warning(
+            "admin.model_discovery.antigravity_cli.failed",
+            error_code="command_not_found",
+        )
+        return _bundled_fallback("antigravity", "Antigravity CLI が見つからないため")
+    except TimeoutError:
+        log.warning(
+            "admin.model_discovery.antigravity_cli.failed",
+            error_code="timeout",
+        )
+        return _bundled_fallback("antigravity", "モデル一覧の取得がタイムアウトしたため")
+    except OSError:
+        log.warning(
+            "admin.model_discovery.antigravity_cli.failed",
+            error_code="spawn_failed",
+        )
+        return _bundled_fallback("antigravity", "モデル一覧の取得に失敗したため")
+
+    if return_code != 0:
+        log.warning(
+            "admin.model_discovery.antigravity_cli.failed",
+            exit_code=return_code,
+            error_code="nonzero_exit",
+        )
+        return _bundled_fallback("antigravity", "モデル一覧の取得に失敗したため")
+
+    details = _antigravity_cli_model_details(stdout)
+    if not details:
+        return _bundled_fallback("antigravity", "取得結果が空だったため")
+
+    result = _response("antigravity", [item["id"] for item in details], "agy_cli_models")
+    result["model_details"] = details
+    return result
+
+
 async def _discover_connection_models_uncached(provider: str, conn: Connection) -> dict[str, Any]:
     """Dispatch model discovery for a validated Connection based on its kind and provider."""
     if conn.kind == "endpoint":
@@ -1007,6 +1096,8 @@ async def _discover_connection_models_uncached(provider: str, conn: Connection) 
             with tempfile.TemporaryDirectory(prefix="ahs-codex-discovery-") as cwd:
                 preset = ModelPreset(provider="codex", codex_home=codex_home, cwd=cwd)
                 return await _discover_codex_models(preset)
+        if provider == "antigravity":
+            return await _discover_antigravity_subscription_models(conn)
         return await _discover_provider_default_models(provider)
 
     return await _discover_provider_default_models(provider)

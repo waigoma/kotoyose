@@ -1224,11 +1224,325 @@ def test_console_quota_labels_are_normalized_across_providers(tmp_path):
     script = tmp_path / "labels.mjs"
     script.write_text(
         f"import {{ quotaDisplayLabel }} from {json.dumps(module.as_uri())};\n"
-        "const cases = ['Current session', '5h', 'Current week (all models)', '7d', 'Current week (Fable)', 'other'];\n"
+        "const cases = [\n"
+        "  'Current session', '5h', 'Current week (all models)', '7d', 'Current week (Fable)', 'other',\n"
+        "  'Gemini · Weekly', 'Gemini · Session (5h)', 'Claude & GPT · Weekly', 'Argon · Weekly',\n"
+        "  'gemini-weekly', 'gemini-5h', '3p-weekly', '3p-5h', 'gemini-argon-wtu-weekly',\n"
+        "];\n"
         "console.log(JSON.stringify(cases.map(quotaDisplayLabel)));\n",
         encoding="utf-8",
     )
     out = subprocess.run([node, str(script)], capture_output=True, text=True, check=True, timeout=30)
     assert json.loads(out.stdout.strip().splitlines()[-1]) == [
         "Session (5h)", "Session (5h)", "Weekly (7d)", "Weekly (7d)", "Weekly · Fable", "other",
+        "Gemini · Weekly", "Gemini · Session (5h)", "Claude & GPT · Weekly", "Argon · Weekly",
+        "Gemini · Weekly", "Gemini · Session (5h)", "Claude & GPT · Weekly", "Claude & GPT · Session (5h)", "Argon · Weekly",
     ]
+
+
+def test_console_providers_compact_duplicate_quota_and_google_family_in_node(tmp_path):
+    """providers.js: compact quota line for quota_from & identical-quota, click toggles full rows, peek shows full rows, Google empty state disappears."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeClassList {{
+  constructor(node) {{ this.node = node; this.set = new Set(); }}
+  sync() {{ this.node.attributes.class = [...this.set].join(' '); }}
+  add(...names) {{ for (const n of names) if (n) this.set.add(n); this.sync(); }}
+  remove(...names) {{ for (const n of names) this.set.delete(n); this.sync(); }}
+  toggle(name, force) {{
+    const on = force === undefined ? !this.set.has(name) : Boolean(force);
+    if (on) this.set.add(name); else this.set.delete(name);
+    this.sync();
+    return on;
+  }}
+  contains(name) {{ return this.set.has(name); }}
+}}
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.classList = new FakeClassList(this);
+    this._text = '';
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+  }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  set className(v) {{
+    this.classList.set = new Set(String(v || '').split(/\\s+/).filter(Boolean));
+    this.classList.sync();
+  }}
+  get className() {{ return this.attributes.class || ''; }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (Array.isArray(item)) {{ this.append(...item); continue; }}
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'open') this.open = true;
+    if (k === 'hidden') this.hidden = true;
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  closest(sel) {{
+    const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+    let cur = this;
+    while (cur) {{
+      if (tags.includes(cur.tagName)) return cur;
+      cur = cur.parentNode;
+    }}
+    return null;
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (sel === 'a[href]' && c.tagName === 'A' && c.getAttribute('href') !== null) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const storageMap = new Map();
+const appEl = new FakeNode('div');
+const mainEl = new FakeNode('main');
+mainEl.setAttribute('id', 'main');
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+doc.body.append(appEl, mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{
+  matchMedia: () => ({{ matches: true }}),
+  confirm: () => true,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+  localStorage: {{
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => {{ storageMap.set(k, String(v)); }},
+  }},
+}};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/providers', origin: 'http://localhost', pathname: '/admin/ui', search: '' }};
+globalThis.history = {{ replaceState: () => {{}} }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const inThreeHours = new Date(Date.now() + 3 * 3600 * 1000 + 15 * 60 * 1000).toISOString();
+const sharedClaudeQuota = [
+  {{ window: 'Current session', label: 'Current session', used_percent: 12, resets_at: inThreeHours }},
+  {{ window: 'Current week (all models)', label: 'Current week (all models)', used_percent: 78, resets_at: inThreeHours }},
+];
+const sharedAgyQuota = [
+  {{ window: 'gemini-weekly', label: 'Gemini · Weekly', used_percent: 28.1, resets_at: inThreeHours }},
+  {{ window: 'gemini-5h', label: 'Gemini · Session (5h)', used_percent: 93.4, resets_at: inThreeHours }},
+];
+
+const config = {{
+  catalog: {{
+    drivers: {{
+      'claude.agent-sdk': {{ provider: 'claude', places: {{ isolated: ['read', 'write'] }} }},
+      'antigravity.agy': {{ provider: 'antigravity', places: {{ host: ['read', 'write'] }} }},
+    }},
+  }},
+  connections: {{}},
+  routes: {{}},
+  route_sanctions: {{}},
+}};
+
+const apiResponses = {{
+  '/admin/config': config,
+  '/admin/session': {{ user: 'admin' }},
+  '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/connections': {{
+    connections: [
+      {{
+        id: 'claude-host',
+        provider: 'claude',
+        kind: 'subscription',
+        config_dir: '/tmp/claude-host',
+        routes: [],
+        state: {{ auth: 'ok', quota: sharedClaudeQuota }},
+      }},
+      {{
+        id: 'claude-oauth',
+        provider: 'claude',
+        kind: 'subscription',
+        secret: 'claude-oauth-sec',
+        quota_from: 'claude-host',
+        routes: [],
+        state: {{ auth: 'ok', quota_via: 'claude-host', quota_source: 'claude_cli_usage', quota: sharedClaudeQuota }},
+      }},
+      {{
+        id: 'agy-alpha',
+        provider: 'antigravity',
+        kind: 'subscription',
+        routes: [],
+        state: {{ auth: 'ok', quota_source: 'agy_cli_usage', quota: sharedAgyQuota }},
+      }},
+      {{
+        id: 'agy-beta',
+        provider: 'antigravity',
+        kind: 'subscription',
+        routes: [],
+        state: {{ auth: 'ok', quota_source: 'agy_cli_usage', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
+      }},
+    ],
+  }},
+  '/admin/secrets': {{ secrets: [{{ name: 'claude-oauth-sec', set: true }}] }},
+}};
+
+globalThis.fetch = async (url) => {{
+  const key = new URL(String(url), 'http://localhost').pathname;
+  const payload = apiResponses[key] || {{}};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(payload),
+  }};
+}};
+
+const {{ renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+
+const findAll = (root, pred, acc = []) => {{
+  if (pred(root)) acc.push(root);
+  for (const c of root.children || []) findAll(c, pred, acc);
+  return acc;
+}};
+
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
+
+const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
+const claudeSection = sections.find((s) => s.getAttribute('aria-label') === 'Claude family');
+const googleSection = sections.find((s) => s.getAttribute('aria-label') === 'Google family');
+
+// 1. quota_from card shows ONE compact line instead of full rows, with tightest tone (78% -> warning)
+const claudeCards = findAll(claudeSection, (n) => n.classList && n.classList.contains('conn-card'));
+const hostCard = claudeCards.find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === 'claude-host');
+const oauthCard = claudeCards.find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === 'claude-oauth');
+
+assert.equal(findAll(hostCard, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+assert.equal(findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
+const oauthCompact = findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-compact'))[0];
+assert.ok(oauthCompact, 'quota_from card renders compact button');
+assert.ok(oauthCompact.classList.contains('is-warning'), '78% tightest window -> warning tone');
+assert.match(oauthCompact.textContent, /^Quota via claude-host · tightest 78% · resets in /);
+assert.equal(oauthCompact.getAttribute('aria-expanded'), 'false');
+
+// Clicking compact line toggles full rows (not persisted)
+oauthCompact.dispatch('click');
+assert.equal(oauthCompact.getAttribute('aria-expanded'), 'true');
+assert.equal(findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+oauthCompact.dispatch('click');
+assert.equal(oauthCompact.getAttribute('aria-expanded'), 'false');
+assert.equal(findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
+
+// 2. Google family: empty-state text disappears once an antigravity connection exists
+assert.ok(!googleSection.textContent.includes("No connection — this family's drivers use the machine's own login"));
+
+// 3. Identical quota on Google cards: agy-alpha (first) shows full rows; agy-beta (second) shows Same quota as agy-alpha
+const googleCards = findAll(googleSection, (n) => n.classList && n.classList.contains('conn-card'));
+assert.deepEqual(
+  googleCards.map((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent),
+  ['agy-alpha', 'agy-beta'],
+);
+assert.equal(findAll(googleCards[0], (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+assert.ok(googleCards[0].textContent.includes('Gemini · Weekly'));
+assert.ok(googleCards[0].textContent.includes('Gemini · Session (5h)'));
+
+assert.equal(findAll(googleCards[1], (n) => n.classList && n.classList.contains('quota-win')).length, 0);
+const betaCompact = findAll(googleCards[1], (n) => n.classList && n.classList.contains('quota-compact'))[0];
+assert.ok(betaCompact, 'second identical-quota card renders compact button');
+assert.ok(betaCompact.classList.contains('is-negative'), '93.4% tightest window -> negative tone');
+assert.match(betaCompact.textContent, /^Same quota as agy-alpha · tightest 93% · resets in /);
+betaCompact.dispatch('click');
+assert.equal(findAll(googleCards[1], (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+
+// 4. Peek still shows full rows for quota_from connection
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: ['connection', 'claude-oauth'], query: new URLSearchParams(''), refresh: async () => {{}} }});
+const peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
+assert.ok(peekPanel);
+assert.equal(findAll(peekPanel, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+assert.ok(peekPanel.textContent.includes('via claude-host'));
+"""
+    script_path = tmp_path / "verify_compact_quota.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr
