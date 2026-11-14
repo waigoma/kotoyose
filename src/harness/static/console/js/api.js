@@ -57,6 +57,20 @@ export const api = {
   poolState: () => request("GET", "/admin/pools/state"),
   apiKeys: () => request("GET", "/admin/api-keys"),
   interactions: (limit) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
+  interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
+  interactionEvents: (id, afterSeq = -1) =>
+    request("GET", `/admin/interactions/${enc(id)}/events?after_seq=${Number(afterSeq)}`),
+  sessions: (limit = 100, offset = 0) =>
+    request("GET", `/admin/sessions?limit=${Number(limit)}&offset=${Number(offset)}`),
+  sessionDetail(conversationKey, { runtimeSessionId = null, provider = null } = {}) {
+    const params = new URLSearchParams();
+    if (runtimeSessionId) params.set("runtime_session_id", runtimeSessionId);
+    if (provider) params.set("provider", provider);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request("GET", `/admin/sessions/${enc(conversationKey)}${suffix}`);
+  },
+  stats: () => request("GET", "/admin/stats"),
+  hourlyStats: (hours = 24) => request("GET", `/admin/stats/hourly?hours=${Number(hours)}`),
   providerModels(provider, params = {}) {
     const query = new URLSearchParams(
       Object.entries(params).filter(([, value]) => value),

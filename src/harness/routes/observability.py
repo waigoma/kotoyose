@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from ..activity import public_activity_data, stream_activity
 from ..auth import require_basic_auth
 from ..interactions import (
+    compute_hourly_stats,
     compute_stats,
     get_interaction,
     get_session_turns,
@@ -146,3 +147,12 @@ async def get_session_detail(
 )
 async def get_stats() -> dict:
     return await compute_stats()
+
+
+@router.get(
+    "/stats/hourly",
+    summary="時間別統計",
+    description="過去 N 時間 (既定 24h) の 1 時間ごとの集計。",
+)
+async def get_hourly_stats(hours: int = Query(24, ge=1, le=168)) -> dict:
+    return await compute_hourly_stats(hours=hours)
