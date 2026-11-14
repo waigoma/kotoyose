@@ -37,6 +37,11 @@ def _claude_credential(route, conn) -> tuple[str, str | None, str]:
         raise ValueError(f"unknown connection: {route.connection}")
     if conn.provider != "claude":
         raise ValueError("Claude alias cannot use a non-Claude connection")
+    if conn.config_dir is not None:
+        raise ValueError(
+            f"Claude config_dir connection '{route.connection}' supports host placement only; "
+            "isolated/jail routes are not supported"
+        )
     return "runtime_managed", None, "CLAUDE_CODE_OAUTH_TOKEN"
 
 

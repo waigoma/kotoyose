@@ -109,6 +109,16 @@ export const api = {
   startConnectionLogin: (id) => request("POST", `/admin/connections/${enc(id)}/login`, {}),
   pollConnectionLogin: (id, sessionId) => request("GET", `/admin/connections/${enc(id)}/login/${enc(sessionId)}`),
   cancelConnectionLogin: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/login/${enc(sessionId)}`),
+  startClaudeLogin: (id) => request("POST", `/admin/connections/${enc(id)}/claude-login`, {}),
+  pollClaudeLogin: (id, sessionId) => request("GET", `/admin/connections/${enc(id)}/claude-login/${enc(sessionId)}`),
+  submitClaudeLoginCode: (id, sessionId, code) =>
+    request("POST", `/admin/connections/${enc(id)}/claude-login/${enc(sessionId)}/code`, { code }),
+  cancelClaudeLogin: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/claude-login/${enc(sessionId)}`),
+  startClaudeSetupToken: (id) => request("POST", `/admin/connections/${enc(id)}/claude-setup-token`, {}),
+  pollClaudeSetupToken: (id, sessionId) => request("GET", `/admin/connections/${enc(id)}/claude-setup-token/${enc(sessionId)}`),
+  submitClaudeSetupTokenCode: (id, sessionId, code) =>
+    request("POST", `/admin/connections/${enc(id)}/claude-setup-token/${enc(sessionId)}/code`, { code }),
+  cancelClaudeSetupToken: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/claude-setup-token/${enc(sessionId)}`),
   createRoute: (name, body) => request("POST", `/admin/routes/${enc(name)}`, body),
   updateRoute: (name, body) => request("PUT", `/admin/routes/${enc(name)}`, body),
   deleteRoute: (name) => request("DELETE", `/admin/routes/${enc(name)}`),

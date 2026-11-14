@@ -72,11 +72,17 @@ prompt_files:
 
 # connection は利用する account / endpoint / secret 参照を一箇所にまとめる。
 connections:
+  claude-host:
+    provider: claude
+    kind: subscription
+    # host 実行と `/usage` quota 確認専用。端末で `CLAUDE_CONFIG_DIR=<dir> claude` を起動し `/login` する
+    config_dir: /home/you/.local/share/agent-harness/claude-host
   claude-oauth:
     provider: claude
     kind: subscription
     # `claude setup-token` で発行した token を AHS secret store (`claude-oauth`) または `env:VAR` へ保存する
     secret: claude-oauth
+    quota_from: claude-host
   codex-chatgpt:
     provider: codex
     kind: subscription

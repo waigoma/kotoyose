@@ -103,15 +103,16 @@ export const BLOCKED_STATES = new Set(["limited", "auth_expired"]);
 export function authTone(auth) {
   if (auth === "ok") return "positive";
   if (auth === "expiring") return "warning";
-  if (auth === "expired" || auth === "logged_out") return "negative";
+  if (auth === "expired" || auth === "logged_out" || auth === "login_required") return "negative";
   return "";
 }
 
-/** Human-readable auth state summary ("expires in N days", "expired", "logged out", "unknown"). */
+/** Human-readable auth state summary ("expires in N days", "expired", "logged out", "login required", "unknown"). */
 export function authLabel(state) {
   const auth = state && state.auth ? state.auth : "unknown";
   if (auth === "expired") return "expired";
   if (auth === "logged_out") return "logged out";
+  if (auth === "login_required") return "login required";
   if (auth === "unknown") return "unknown";
   if (state && state.expires_at) {
     const diffMs = new Date(state.expires_at).getTime() - Date.now();

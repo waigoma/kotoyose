@@ -644,6 +644,14 @@ def resolve_runtime_profile(
     if profile.alias not in config.models:
         raise ValueError(f"Unknown models alias: {profile.alias}")
     preset = config.preset_for(profile.alias)
+    if preset.route is not None:
+        route = config.routes.get(preset.route)
+        route_conn = config.connections.get(route.connection) if route is not None else None
+        if route_conn is not None and route_conn.config_dir is not None:
+            raise ValueError(
+                f"Claude alias '{profile.alias}' uses config_dir connection '{route.connection}', "
+                "which supports host placement only; isolated/jail routes are not supported"
+            )
     if unmapped_backend(preset.provider) == "legacy":
         from .legacy_runtime import resolve_legacy_model
         resolve_legacy_model(profile.alias, config)

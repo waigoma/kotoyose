@@ -182,6 +182,8 @@ class Connection(BaseModel):
     kind: Literal["subscription", "api_key", "endpoint"]
     home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
     auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    config_dir: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    quota_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
     secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -214,6 +216,28 @@ class Connection(BaseModel):
     def _validate_secret(cls, value: str | None) -> str | None:
         return _validate_connection_secret_ref(value)
 
+    @field_validator("config_dir")
+    @classmethod
+    def _validate_config_dir(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        raw = str(value)
+        if not raw.strip() or "\x00" in raw:
+            raise ValueError("config_dir は有効なパスである必要があります")
+        if not value.is_absolute():
+            raise ValueError("config_dir must be an absolute path")
+        return value
+
+    @field_validator("quota_from")
+    @classmethod
+    def _validate_quota_from(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("quota_from は空白を含まない接続 ID を指定してください")
+        return cleaned
+
     @model_validator(mode="after")
     def _validate_kind_fields(self) -> "Connection":
         if self.kind == "subscription":
@@ -222,10 +246,15 @@ class Connection(BaseModel):
             if self.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
                 if self.auth_file is not None:
                     raise ValueError("claude subscription connection cannot specify auth_file")
-                if not self.secret:
-                    raise ValueError("claude subscription connection requires secret")
-            elif self.secret is not None:
-                raise ValueError("subscription connection cannot specify endpoint or secret")
+                if self.secret and self.config_dir is not None:
+                    raise ValueError("claude subscription connection cannot specify both secret and config_dir")
+                if not self.secret and self.config_dir is None:
+                    raise ValueError("claude subscription connection requires secret or config_dir")
+            else:
+                if self.config_dir is not None:
+                    raise ValueError("subscription connection cannot specify config_dir")
+                if self.secret is not None:
+                    raise ValueError("subscription connection cannot specify endpoint or secret")
             if self.home is None:
                 self.home = "default"
             elif not self.home.strip():
@@ -233,13 +262,18 @@ class Connection(BaseModel):
             if self.auth_file is not None and not self.auth_file.is_absolute():
                 raise ValueError("auth_file must be an absolute path")
         elif self.kind == "api_key":
-            if self.endpoint is not None or self.auth_file is not None or self.home is not None:
-                raise ValueError("api_key connection cannot specify endpoint, home, or auth_file")
+            if (
+                self.endpoint is not None
+                or self.auth_file is not None
+                or self.home is not None
+                or self.config_dir is not None
+            ):
+                raise ValueError("api_key connection cannot specify endpoint, home, auth_file, or config_dir")
             if not self.secret:
                 raise ValueError("api_key connection requires secret")
         elif self.kind == "endpoint":
-            if self.auth_file is not None or self.home is not None:
-                raise ValueError("endpoint connection cannot specify home or auth_file")
+            if self.auth_file is not None or self.home is not None or self.config_dir is not None:
+                raise ValueError("endpoint connection cannot specify home, auth_file, or config_dir")
             if not self.endpoint:
                 raise ValueError("endpoint connection requires endpoint")
             if not self.secret:
@@ -1043,6 +1077,20 @@ class HarnessConfig(BaseModel):
                 raise ValueError(f"risk_acks: 不明な route '{ack.route}' です")
         for pool_name, pool in self.pools.items():
             self._validate_pool(pool_name, pool)
+        for conn_id, conn in self.connections.items():
+            if conn.quota_from is not None:
+                if conn.quota_from == conn_id:
+                    raise ValueError(f"connections.{conn_id}.quota_from cannot reference itself")
+                target = self.connections.get(conn.quota_from)
+                if target is None:
+                    raise ValueError(
+                        f"connections.{conn_id}.quota_from references unknown connection '{conn.quota_from}'"
+                    )
+                if target.quota_from is not None:
+                    raise ValueError(
+                        f"connections.{conn_id}.quota_from cannot chain through '{conn.quota_from}'"
+                    )
+
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
@@ -1060,6 +1108,17 @@ class HarnessConfig(BaseModel):
             if preset.execution == "native" and provider != "claude":
                 raise ValueError("execution='native' is supported only for claude aliases")
             preset.validate_execution_environment(provider)
+            sub_pair = _find_claude_subscription_connection(self, preset) if provider == "claude" else None
+            if sub_pair is not None and sub_pair[1].config_dir is not None:
+                if (
+                    preset.execution == "native"
+                    or preset.execution_environment == "isolated"
+                    or (preset.agent is not None and preset.agent.place == "isolated")
+                ):
+                    raise ValueError(
+                        f"{preset_name}: config_dir connection '{sub_pair[0]}' supports host placement only; "
+                        "isolated/jail routes are not supported"
+                    )
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
@@ -1300,6 +1359,33 @@ def _reject_legacy_profile_keys(data: dict) -> None:
     _check(data.get("models") or {}, "models")
 
 
+def _find_claude_subscription_connection(
+    cfg: HarnessConfig,
+    preset: ModelPreset | None = None,
+) -> tuple[str, Connection] | None:
+    """Resolve the active Claude subscription connection ID and Connection, if any."""
+    if preset is not None and preset.route:
+        route = cfg.routes.get(preset.route)
+        if route is None:
+            return None
+        conn_id = route.connection
+        conn = cfg.connections.get(conn_id)
+        if conn is not None and conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+            return conn_id, conn
+        return None
+    direct = cfg.connections.get("claude")
+    if (
+        direct is not None
+        and direct.kind == "subscription"
+        and direct.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS
+    ):
+        return "claude", direct
+    for conn_id, conn in cfg.connections.items():
+        if conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+            return conn_id, conn
+    return None
+
+
 def _load_yaml_config() -> HarnessConfig:
     """HARNESS_CONFIG 環境変数 (デフォルト: config.yml) からロード。"""
     path = os.environ.get("HARNESS_CONFIG", "config.yml")
@@ -1455,33 +1541,6 @@ class ClaudeSubscriptionAuthError(SecretStoreError):
     """Claude subscription の token (`claude setup-token`) が未設定または不在のときのエラー。"""
 
 
-def _find_claude_subscription_connection(
-    cfg: HarnessConfig,
-    preset: ModelPreset | None = None,
-) -> tuple[str, Connection] | None:
-    """Resolve the active Claude subscription connection ID and Connection, if any."""
-    if preset is not None and preset.route:
-        route = cfg.routes.get(preset.route)
-        if route is None:
-            return None
-        conn_id = route.connection
-        conn = cfg.connections.get(conn_id)
-        if conn is not None and conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
-            return conn_id, conn
-        return None
-    direct = cfg.connections.get("claude")
-    if (
-        direct is not None
-        and direct.kind == "subscription"
-        and direct.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS
-    ):
-        return "claude", direct
-    for conn_id, conn in cfg.connections.items():
-        if conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
-            return conn_id, conn
-    return None
-
-
 def _missing_claude_subscription_message(conn_id: str, conn: Connection | None) -> str:
     if conn is not None and conn.env_name:
         return (
@@ -1516,6 +1575,13 @@ def resolve_claude_subscription_token_sync(
             )
         return None
     conn_id, conn = pair
+    if conn.config_dir is not None:
+        if require_configured:
+            raise ClaudeSubscriptionAuthError(
+                f"Claude subscription connection '{conn_id}' uses config_dir '{conn.config_dir}', "
+                "not a setup-token secret."
+            )
+        return None
     if conn.env_name:
         token = os.environ.get(conn.env_name, "").strip()
         if not token:
@@ -1553,6 +1619,13 @@ async def resolve_claude_subscription_token_async(
             )
         return None
     conn_id, conn = pair
+    if conn.config_dir is not None:
+        if require_configured:
+            raise ClaudeSubscriptionAuthError(
+                f"Claude subscription connection '{conn_id}' uses config_dir '{conn.config_dir}', "
+                "not a setup-token secret."
+            )
+        return None
     if conn.env_name:
         token = os.environ.get(conn.env_name, "").strip()
         if not token:
