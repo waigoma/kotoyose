@@ -383,6 +383,7 @@ async def provider_models(
     endpoint_base_url: str | None = None,
     endpoint_api_key_env: str | None = None,
     model_id: str | None = None,
+    connection: str | None = None,
 ):
     """Provider で利用可能な model ID 候補を取得する。
 
@@ -390,16 +391,29 @@ async def provider_models(
         provider: 対象 Provider ID。
         endpoint_base_url: route に明示された endpoint の base URL。
         endpoint_api_key_env: endpoint の token を読む環境変数名。
+        model_id: 選択された model alias。
+        connection: 選択された connection ID。
 
     Returns:
         候補、取得元、取得日時、警告を含む discovery 結果。
 
     Raises:
-        HTTPException: 未対応 Provider が指定された場合。
+        HTTPException: 不正な組み合わせ (400) または未対応 Provider / 不明な接続 (404)。
     """
     try:
-        kwargs = {}
-        if model_id is not None:
+        kwargs: dict[str, Any] = {}
+        if connection is not None:
+            if (
+                endpoint_base_url is not None
+                or endpoint_api_key_env is not None
+                or model_id is not None
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="connection cannot be combined with endpoint overrides or model_id",
+                )
+            kwargs["connection"] = connection
+        elif model_id is not None:
             if endpoint_base_url is not None or endpoint_api_key_env is not None:
                 raise HTTPException(status_code=400, detail="model_id cannot be combined with endpoint overrides")
             cfg = get_config()

@@ -2,28 +2,52 @@
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
+import tempfile
+import time
 import tomllib
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 from cursor_sdk import AsyncClient, AsyncCursor
 from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
-from .config import ModelPreset, _build_auth_env, get_config
-from .secret_store import SecretStoreError
+from .config import Connection, ModelPreset, _build_auth_env, get_config
+from .connections_probe import codex_home_and_auth_path
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
+CLAUDE_CLI_DISCOVERY_TIMEOUT_SECONDS = 30.0
 CODEX_CLEANUP_TIMEOUT_SECONDS = 5.0
+CONNECTION_DISCOVERY_CACHE_TTL_SECONDS = 600.0
 CAPTURE_LIMIT_BYTES = 256 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 ANTHROPIC_API_VERSION = "2023-06-01"
+_CLAUDE_LOGIN_REQUIRED_MARKERS = (
+    "not logged in",
+    "please run /login",
+    "please log in",
+    "login expired",
+    "session expired",
+    "re-authenticate",
+    "reauthenticate",
+    "oauth token has expired",
+    "requires login",
+    "logged out",
+    "authentication_failed",
+    "unauthorized",
+    "invalid_api_key",
+    "401",
+    "403",
+)
 CLI_COMMANDS = {
     "antigravity": ("agy", "models"),
 }
@@ -230,7 +254,7 @@ def _bundled_fallback(provider: str, reason: str) -> dict[str, Any]:
     """
     return _response(
         provider,
-        BUNDLED_CATALOGS[provider],
+        list(BUNDLED_CATALOGS.get(provider, [])),
         "bundled_catalog",
         f"{reason} bundled catalog を返しました。Model ID を手入力してください。",
     )
@@ -348,6 +372,26 @@ async def _discover_endpoint_models(
     return _bundled_fallback(provider, "モデル一覧の取得に失敗したため")
 
 
+async def _discover_anthropic_api_models(token: str) -> dict[str, Any]:
+    """Anthropic 公式 /v1/models から Claude model ID 候補を取得する。"""
+    url = "https://api.anthropic.com/v1/models"
+    headers = {"x-api-key": token, "anthropic-version": ANTHROPIC_API_VERSION}
+    try:
+        body = await _fetch_url(url, headers)
+        payload = json.loads(body.decode(errors="replace"))
+    except json.JSONDecodeError:
+        log.warning("admin.model_discovery.claude_parse_failed", error_code="invalid_json")
+        return _bundled_fallback("claude", "取得結果を解析できなかったため")
+    except Exception:
+        log.warning("admin.model_discovery.claude_fetch_failed", error_code="fetch_failed")
+        return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+
+    models = _model_ids_from_values(_values_from_payload(payload))
+    if not models:
+        return _bundled_fallback("claude", "取得結果が空だったため")
+    return _response("claude", models, url)
+
+
 async def _discover_claude_models(
     endpoint_base_url: str | None = None,
     endpoint_api_key_env: str | None = None,
@@ -393,22 +437,7 @@ async def _discover_claude_models(
     if base_url:
         return await _discover_endpoint_models("claude", base_url, token)
 
-    url = "https://api.anthropic.com/v1/models"
-    headers = {"x-api-key": token, "anthropic-version": ANTHROPIC_API_VERSION}
-    try:
-        body = await _fetch_url(url, headers)
-        payload = json.loads(body.decode(errors="replace"))
-    except json.JSONDecodeError:
-        log.warning("admin.model_discovery.claude_parse_failed", error_code="invalid_json")
-        return _bundled_fallback("claude", "取得結果を解析できなかったため")
-    except Exception:
-        log.warning("admin.model_discovery.claude_fetch_failed", error_code="fetch_failed")
-        return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
-
-    models = _model_ids_from_values(_values_from_payload(payload))
-    if not models:
-        return _bundled_fallback("claude", "取得結果が空だったため")
-    return _response("claude", models, url)
+    return await _discover_anthropic_api_models(token)
 
 
 def _codex_discovery_config(preset: ModelPreset | None) -> CodexConfig:
@@ -674,11 +703,222 @@ def _cursor_model_details(sdk_models: list[Any]) -> list[dict[str, Any]]:
     return details
 
 
-async def _discover_cursor_models() -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class _CachedDiscovery:
+    expires_at: float
+    fingerprint: tuple[Any, ...]
+    result: dict[str, Any]
+
+
+_CONNECTION_DISCOVERY_CACHE: dict[str, _CachedDiscovery] = {}
+
+
+def clear_connection_discovery_cache() -> None:
+    """Clear in-memory per-connection discovery cache (intended for test isolation)."""
+    _CONNECTION_DISCOVERY_CACHE.clear()
+
+
+def _connection_cache_fingerprint(provider: str, conn: Connection) -> tuple[Any, ...]:
+    return (
+        provider,
+        conn.provider,
+        conn.kind,
+        conn.endpoint,
+        conn.secret,
+        str(conn.config_dir) if conn.config_dir is not None else None,
+        conn.home,
+        str(conn.auth_file) if conn.auth_file is not None else None,
+    )
+
+
+def _is_cacheable_connection_result(result: dict[str, Any]) -> bool:
+    return (
+        result.get("error_code") is None
+        and not result.get("is_fallback")
+        and result.get("source") != "bundled_catalog"
+    )
+
+
+async def _resolve_connection_secret(conn: Connection) -> tuple[str | None, str | None]:
+    """Resolve a Connection's `secret` (`env:` or secret store) without logging its value."""
+    if conn.env_name:
+        raw = os.environ.get(conn.env_name)
+        if raw is None:
+            return None, f"認証用の環境変数 {conn.env_name} が未定義のため"
+        token = raw.strip()
+        if not token:
+            return None, "認証情報が見つからないため"
+        return token, None
+    if conn.secret_name:
+        try:
+            token = (await resolve_secret_async(conn.secret_name)).strip()
+        except SecretStoreError:
+            return None, "認証情報を解決できないため"
+        if not token:
+            return None, "認証情報が見つからないため"
+        return token, None
+    return None, "認証情報が見つからないため"
+
+
+def _claude_subscription_discovery_env(
+    *,
+    token: str | None,
+    config_dir: str,
+) -> dict[str, str]:
+    """Build auth env for Claude CLI initialize discovery without inherited ANTHROPIC_*/CLAUDE_CODE_*."""
+    env: dict[str, str] = {}
+    for key in os.environ:
+        if key.startswith("ANTHROPIC_") or key.startswith("CLAUDE_CODE_"):
+            env[key] = ""
+    env["CLAUDE_CONFIG_DIR"] = config_dir
+    if token is not None:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    return env
+
+
+def _claude_cli_error_code(exc: Exception) -> str:
+    """Categorize Claude CLI initialization failures without exposing raw text or tokens."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, FileNotFoundError):
+        return "command_not_found"
+    message = str(exc).lower()
+    if any(marker in message for marker in _CLAUDE_LOGIN_REQUIRED_MARKERS):
+        return "not_logged_in"
+    return "sdk_error"
+
+
+def _claude_cli_model_details(info: Any) -> list[dict[str, Any]]:
+    """Extract unique resolved model IDs and JSON-safe details from Claude initialize info."""
+    if not isinstance(info, dict):
+        return []
+    raw_models = info.get("models")
+    if not isinstance(raw_models, list):
+        return []
+
+    details: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # CLI は先頭に "default" (例: Opus 5.5 を指す) を置く。その項目が先に来ても、同じ
+    # model の名前付きの項目 ("opus" → "Opus 5.5") の表示名と説明を後から採る。
+    from_default: dict[str, dict[str, Any]] = {}
+    for entry in raw_models:
+        if not isinstance(entry, dict):
+            continue
+        resolved = entry.get("resolvedModel")
+        value = entry.get("value")
+        model_id = ""
+        if isinstance(resolved, str) and resolved.strip():
+            model_id = resolved.strip()
+        elif isinstance(value, str) and value.strip().startswith("claude-"):
+            model_id = value.strip()
+        if not model_id:
+            continue
+        if model_id in seen:
+            first = from_default.pop(model_id, None)
+            named = entry.get("displayName")
+            if first is not None and entry.get("value") != "default" and isinstance(named, str) and named.strip():
+                first["displayName"] = first["label"] = named.strip()
+                described = entry.get("description")
+                if isinstance(described, str) and described.strip():
+                    first["description"] = described.strip()
+            continue
+        seen.add(model_id)
+
+        display_name = entry.get("displayName")
+        label = display_name.strip() if isinstance(display_name, str) and display_name.strip() else model_id
+        description = entry.get("description")
+        effort_levels = entry.get("supportedEffortLevels")
+        details.append(
+            {
+                "id": model_id,
+                "displayName": label,
+                "label": label,
+                "description": description.strip() if isinstance(description, str) else "",
+                "supportedEffortLevels": (
+                    [level for level in effort_levels if isinstance(level, str)]
+                    if isinstance(effort_levels, list)
+                    else []
+                ),
+                "supportsFastMode": bool(entry.get("supportsFastMode", False)),
+            }
+        )
+        if entry.get("value") == "default":
+            from_default[model_id] = details[-1]
+    return details
+
+
+async def _discover_claude_subscription_models(conn: Connection) -> dict[str, Any]:
+    """Query the official Claude Code CLI initialize handshake for subscription models."""
+    if conn.config_dir is not None:
+        if not Path(conn.config_dir).is_dir():
+            log.warning("admin.model_discovery.claude_cli.failed", error_code="not_logged_in")
+            return _bundled_fallback("claude", "Claude CLI にログインしていないため")
+        token = None
+    else:
+        token, _ = await _resolve_connection_secret(conn)
+        if not token:
+            log.warning("admin.model_discovery.claude_cli.failed", error_code="authentication_missing")
+            return _bundled_fallback("claude", "Claude CLI にログインしていないため")
+
+    with tempfile.TemporaryDirectory(prefix="ahs-claude-discovery-") as tmp_root:
+        work_dir = Path(tmp_root) / "cwd"
+        work_dir.mkdir(mode=0o700)
+        if conn.config_dir is not None:
+            auth_env = _claude_subscription_discovery_env(token=None, config_dir=str(conn.config_dir))
+        else:
+            empty_cfg_dir = Path(tmp_root) / "config"
+            empty_cfg_dir.mkdir(mode=0o700)
+            auth_env = _claude_subscription_discovery_env(token=token, config_dir=str(empty_cfg_dir))
+
+        options = ClaudeAgentOptions(
+            cwd=str(work_dir),
+            env=auth_env,
+            setting_sources=[],
+            tools=[],
+        )
+        client = ClaudeSDKClient(options)
+        info: dict[str, Any] | None = None
+        try:
+            async with asyncio.timeout(CLAUDE_CLI_DISCOVERY_TIMEOUT_SECONDS):
+                await client.connect()
+                info = await client.get_server_info()
+        except TimeoutError:
+            log.warning("admin.model_discovery.claude_cli.failed", error_code="timeout")
+            return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+        except Exception as exc:
+            error_code = _claude_cli_error_code(exc)
+            log.warning("admin.model_discovery.claude_cli.failed", error_code=error_code)
+            if error_code == "not_logged_in":
+                return _bundled_fallback("claude", "Claude CLI にログインしていないため")
+            return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+        finally:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(CODEX_CLEANUP_TIMEOUT_SECONDS):
+                    await client.disconnect()
+
+    details = _claude_cli_model_details(info)
+    if not details:
+        if isinstance(info, dict) and (
+            info.get("loggedIn") is False
+            or info.get("authenticated") is False
+            or any(
+                marker in str(info.get("error") or "").lower()
+                for marker in _CLAUDE_LOGIN_REQUIRED_MARKERS
+            )
+        ):
+            return _bundled_fallback("claude", "Claude CLI にログインしていないため")
+        return _bundled_fallback("claude", "モデル一覧の取得に失敗したため")
+
+    result = _response("claude", [item["id"] for item in details], "claude_cli_initialize")
+    result["model_details"] = details
+    return result
+
+
+async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, Any]:
     """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
     source = "cursor-sdk"
-    cfg = get_config()
-    conn = cfg.cursor_connection()
+    if conn is None:
+        conn = get_config().cursor_connection()
     if conn is not None and conn.secret_name:
         try:
             api_key = await resolve_secret_async(conn.secret_name)
@@ -732,55 +972,72 @@ async def _discover_cursor_models() -> dict[str, Any]:
     return result
 
 
-async def discover_models(
-    provider: str,
-    endpoint_base_url: str | None = None,
-    endpoint_api_key_env: str | None = None,
-    preset: ModelPreset | None = None,
-) -> dict[str, Any]:
-    """Provider の model 候補を返し、取得障害は警告へ変換する。
+async def _discover_connection_models_uncached(provider: str, conn: Connection) -> dict[str, Any]:
+    """Dispatch model discovery for a validated Connection based on its kind and provider."""
+    if conn.kind == "endpoint":
+        token, reason = await _resolve_connection_secret(conn)
+        if not token or not conn.endpoint:
+            return _bundled_fallback(provider, reason or "認証情報が見つからないため")
+        return await _discover_endpoint_models(provider, conn.endpoint, token)
 
-    Args:
-        provider: 対象 Provider ID。
-        endpoint_base_url: route に明示された endpoint の base URL。
-        endpoint_api_key_env: endpoint の token を読む環境変数名。
-        preset: 選択 alias の route を解決した設定。Codex SDK の実効 catalog に使う。
+    if conn.kind == "api_key":
+        if provider == "cursor":
+            return await _discover_cursor_models(conn)
+        token, reason = await _resolve_connection_secret(conn)
+        if not token:
+            return _bundled_fallback(provider, reason or "認証情報が見つからないため")
+        if provider == "claude":
+            return await _discover_anthropic_api_models(token)
+        if provider == "codex":
+            return _response(
+                "codex",
+                list(BUNDLED_CATALOGS["codex"]),
+                "bundled_catalog",
+                "この候補は bundled catalog です。現在の account での利用可否は未検証です。",
+            )
+        return await _discover_provider_default_models(provider)
 
-    Returns:
-        provider、models、source、fetched_at、warning を含む辞書。
-
-    Raises:
-        ValueError: 未対応 Provider が指定された場合。
-    """
-    if provider not in SUPPORTED_PROVIDERS:
-        raise ValueError(f"Unsupported provider: {provider}")
-
-    if provider == "claude":
-        return await _discover_claude_models(endpoint_base_url, endpoint_api_key_env)
-    if provider == "codex":
-        if preset is not None:
-            if endpoint_base_url or endpoint_api_key_env:
-                raise ValueError("Select either a model alias or an explicit endpoint for Codex discovery")
-            if preset.provider != "codex":
-                raise ValueError("Codex discovery requires a codex preset")
+    if conn.kind == "subscription":
+        if provider == "claude":
+            return await _discover_claude_subscription_models(conn)
+        if provider == "codex":
+            codex_home, _ = codex_home_and_auth_path(conn)
+            preset = ModelPreset(provider="codex", codex_home=codex_home)
             return await _discover_codex_models(preset)
-        if endpoint_base_url:
-            token = os.environ.get(endpoint_api_key_env) if endpoint_api_key_env else None
-            if endpoint_api_key_env and token is None:
-                return _bundled_fallback(
-                    "codex",
-                    f"認証用の環境変数 {endpoint_api_key_env} が未定義のため",
-                )
-            return await _discover_endpoint_models("codex", endpoint_base_url, token)
-        return await _discover_codex_models()
-    if provider == "cursor":
-        return await _discover_cursor_models()
+        return await _discover_provider_default_models(provider)
 
+    return await _discover_provider_default_models(provider)
+
+
+async def _discover_connection_models(
+    provider: str,
+    connection_id: str,
+    conn: Connection,
+) -> dict[str, Any]:
+    """Resolve model candidates for a Connection with a 10-minute success cache."""
+    fingerprint = _connection_cache_fingerprint(provider, conn)
+    now = time.monotonic()
+    cached = _CONNECTION_DISCOVERY_CACHE.get(connection_id)
+    if cached is not None and cached.fingerprint == fingerprint and now < cached.expires_at:
+        return copy.deepcopy(cached.result)
+
+    result = await _discover_connection_models_uncached(provider, conn)
+    if _is_cacheable_connection_result(result):
+        _CONNECTION_DISCOVERY_CACHE[connection_id] = _CachedDiscovery(
+            expires_at=time.monotonic() + CONNECTION_DISCOVERY_CACHE_TTL_SECONDS,
+            fingerprint=fingerprint,
+            result=copy.deepcopy(result),
+        )
+    return result
+
+
+async def _discover_provider_default_models(provider: str) -> dict[str, Any]:
+    """Run CLI/bundled discovery for providers without connection-specific handling."""
     command = CLI_COMMANDS.get(provider)
     if command is None:
         return _response(
             provider,
-            BUNDLED_CATALOGS[provider],
+            list(BUNDLED_CATALOGS.get(provider, [])),
             "bundled_catalog",
             "この候補は bundled catalog です。現在の account での利用可否は未検証です。",
         )
@@ -843,3 +1100,63 @@ async def discover_models(
     warning = None if models else "モデル候補がありません。Model ID を手入力してください。"
     error_code = None if models else "empty_result"
     return _response(provider, models, source, warning, error_code)
+
+
+async def discover_models(
+    provider: str,
+    endpoint_base_url: str | None = None,
+    endpoint_api_key_env: str | None = None,
+    preset: ModelPreset | None = None,
+    connection: str | None = None,
+) -> dict[str, Any]:
+    """Provider の model 候補を返し、取得障害は警告へ変換する。
+
+    Args:
+        provider: 対象 Provider ID。
+        endpoint_base_url: route に明示された endpoint の base URL。
+        endpoint_api_key_env: endpoint の token を読む環境変数名。
+        preset: 選択 alias の route を解決した設定。Codex SDK の実効 catalog に使う。
+        connection: 接続 ID。指定時はその connection の kind に応じて候補を取得する。
+
+    Returns:
+        provider、models、source、fetched_at、warning を含む辞書。
+
+    Raises:
+        ValueError: 未対応 Provider や不正な接続指定が渡された場合。
+    """
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(f"Unsupported provider: {provider}")
+
+    if connection is not None:
+        if endpoint_base_url is not None or endpoint_api_key_env is not None or preset is not None:
+            raise ValueError("connection cannot be combined with endpoint overrides or preset")
+        cfg = get_config()
+        conn = cfg.connections.get(connection)
+        if conn is None:
+            raise ValueError(f"Unknown connection: {connection}")
+        if conn.provider.lower() != provider:
+            raise ValueError("Connection belongs to another provider")
+        return await _discover_connection_models(provider, connection, conn)
+
+    if provider == "claude":
+        return await _discover_claude_models(endpoint_base_url, endpoint_api_key_env)
+    if provider == "codex":
+        if preset is not None:
+            if endpoint_base_url or endpoint_api_key_env:
+                raise ValueError("Select either a model alias or an explicit endpoint for Codex discovery")
+            if preset.provider != "codex":
+                raise ValueError("Codex discovery requires a codex preset")
+            return await _discover_codex_models(preset)
+        if endpoint_base_url:
+            token = os.environ.get(endpoint_api_key_env) if endpoint_api_key_env else None
+            if endpoint_api_key_env and token is None:
+                return _bundled_fallback(
+                    "codex",
+                    f"認証用の環境変数 {endpoint_api_key_env} が未定義のため",
+                )
+            return await _discover_endpoint_models("codex", endpoint_base_url, token)
+        return await _discover_codex_models()
+    if provider == "cursor":
+        return await _discover_cursor_models()
+
+    return await _discover_provider_default_models(provider)
