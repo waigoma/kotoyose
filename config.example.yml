@@ -75,6 +75,8 @@ connections:
   claude-oauth:
     provider: claude
     kind: subscription
+    # `claude setup-token` で発行した token を AHS secret store (`claude-oauth`) または `env:VAR` へ保存する
+    secret: claude-oauth
   codex-chatgpt:
     provider: codex
     kind: subscription

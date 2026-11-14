@@ -514,7 +514,7 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
 def test_native_capability_preserves_existing_command_and_claude(legacy_config, tmp_path, legacy, command, expected):
     cfg = config_module.get_config()
-    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription")
+    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription", secret="claude-oauth")
     cfg.routes["claude"] = AgentRoute(
         driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth",
     )

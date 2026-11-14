@@ -16,6 +16,7 @@ from cursor_sdk import AsyncClient, AsyncCursor
 from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
 from .config import ModelPreset, _build_auth_env, get_config
+from .secret_store import SecretStoreError
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
@@ -354,9 +355,8 @@ async def _discover_claude_models(
     """claude provider の model 候補を、接続先 API から動的に取得する。
 
     認証情報は config._build_auth_env() (Claude サブプロセス起動時と同じ優先順位
-    ロジック) を単一の情報源として使う。OAuth token の refresh は同期 I/O
-    (urllib, timeout 10s) を伴うため、event loop を止めないよう to_thread で
-    worker thread に逃がす。
+    ロジック) を単一の情報源として使う。secret store 等へのアクセスを含み得るため、
+    event loop を止めないよう to_thread で worker thread に逃がす。
 
     route の endpoint が明示されていればそこへ OpenAI 互換の /models を
     照会し、未指定なら Settings の endpoint、api.anthropic.com の順で解決する。
@@ -381,7 +381,10 @@ async def _discover_claude_models(
                 f"認証用の環境変数 {endpoint_api_key_env} が未定義のため",
             )
     else:
-        env = await asyncio.to_thread(_build_auth_env)
+        try:
+            env = await asyncio.to_thread(_build_auth_env)
+        except SecretStoreError:
+            env = {}
         token = env.get("ANTHROPIC_API_KEY")
     if not token:
         return _bundled_fallback("claude", "認証情報が見つからないため")

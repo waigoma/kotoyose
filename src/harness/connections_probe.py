@@ -27,6 +27,8 @@ from .connection_state_store import (
 log = structlog.get_logger()
 
 EXPIRING_THRESHOLD_SECONDS = 48 * 3600
+REFRESH_THRESHOLD_SECONDS = 3 * 24 * 3600
+REFRESH_COOLDOWN_SECONDS = 12 * 3600
 DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
 DEFAULT_PROBE_INTERVAL_SECONDS = 30 * 60
 
@@ -35,8 +37,34 @@ _CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
 _SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CLI_VERSION_CACHE: dict[tuple[str, int, int], dict[str, str | None]] = {}
+_LAST_CODEX_REFRESH_AT: dict[str, datetime] = {}
 
 _CODEX_PROBE_LOCK = asyncio.Lock()
+
+
+def should_refresh_codex_token(
+    conn_id: str,
+    expires_at: datetime | None,
+    *,
+    now: datetime,
+    force_refresh: bool = False,
+) -> bool:
+    """Return True when Codex `account/read` should request `refreshToken=True`."""
+    if force_refresh:
+        return True
+    if expires_at is None:
+        return False
+    if (expires_at - now).total_seconds() >= REFRESH_THRESHOLD_SECONDS:
+        return False
+    last_refresh = _LAST_CODEX_REFRESH_AT.get(conn_id)
+    if last_refresh is not None and (now - last_refresh).total_seconds() < REFRESH_COOLDOWN_SECONDS:
+        return False
+    return True
+
+
+def reset_codex_refresh_history() -> None:
+    """Clear per-connection Codex refresh timestamps (intended for test isolation)."""
+    _LAST_CODEX_REFRESH_AT.clear()
 
 
 async def _stop_probe_process(process: asyncio.subprocess.Process) -> None:
@@ -308,10 +336,12 @@ async def probe_codex_connection(
     cli_binary: Path | None,
     store: ConnectionStateStore | None = None,
     timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    force_refresh: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run a serialized, bounded, read-only Codex `app-server` probe and store the result."""
     target_store = store or get_connection_state_store()
-    now = datetime.now(timezone.utc)
+    ref_now = now or datetime.now(timezone.utc)
     codex_home, auth_path = codex_home_and_auth_path(conn)
     expires_at = read_subscription_expiry(auth_path) if auth_path is not None else None
     version_info = await probe_cli_version(cli_binary)
@@ -320,10 +350,10 @@ async def probe_codex_connection(
     if cli_binary is None:
         return await target_store.upsert(
             conn_id,
-            auth=classify_expiry_auth(expires_at, logged_in=expires_at is not None, now=now) if expires_at is not None else "unknown",
+            auth=classify_expiry_auth(expires_at, logged_in=expires_at is not None, now=ref_now) if expires_at is not None else "unknown",
             expires_at=expires_at,
             cli_version=cli_version,
-            checked_at=now,
+            checked_at=ref_now,
             last_error="Codex CLI binary is not configured",
         )
 
@@ -331,6 +361,15 @@ async def probe_codex_connection(
     from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
 
     config = _build_codex_probe_config(cli_binary, codex_home)
+    refresh_token = should_refresh_codex_token(
+        conn_id,
+        expires_at,
+        now=ref_now,
+        force_refresh=force_refresh,
+    )
+    if refresh_token:
+        _LAST_CODEX_REFRESH_AT[conn_id] = ref_now
+
     logged_in = False
     plan: str | None = None
     quota: list[dict[str, Any]] | None = None
@@ -342,7 +381,10 @@ async def probe_codex_connection(
         try:
             async with asyncio.timeout(timeout_seconds):
                 codex = AsyncCodex(config)
-                account_resp = await codex.account(refresh_token=False)
+                account_resp = await codex.account(refresh_token=refresh_token)
+                if refresh_token and auth_path is not None:
+                    # Official app-server writes refreshed auth.json; re-read exp claim after refresh.
+                    expires_at = read_subscription_expiry(auth_path)
                 account = getattr(account_resp, "account", None)
                 logged_in = account is not None
                 plan = _extract_plan_type(account)
@@ -374,25 +416,25 @@ async def probe_codex_connection(
                     await asyncio.wait_for(codex.close(), timeout=2.0)
 
     if last_error and not logged_in and plan is None and quota is None:
-        auth = classify_expiry_auth(expires_at, logged_in=False, now=now) if expires_at and expires_at <= now else (
-            "expiring" if expires_at and (expires_at - now).total_seconds() < EXPIRING_THRESHOLD_SECONDS else "unknown"
+        auth = classify_expiry_auth(expires_at, logged_in=False, now=ref_now) if expires_at and expires_at <= ref_now else (
+            "expiring" if expires_at and (expires_at - ref_now).total_seconds() < EXPIRING_THRESHOLD_SECONDS else "unknown"
         )
         return await target_store.upsert(
             conn_id,
             auth=auth,
             expires_at=expires_at,
             cli_version=cli_version,
-            checked_at=now,
+            checked_at=ref_now,
             last_error=last_error,
         )
 
-    auth = classify_expiry_auth(expires_at, logged_in=logged_in, now=now)
+    auth = classify_expiry_auth(expires_at, logged_in=logged_in, now=ref_now)
     kwargs: dict[str, Any] = {
         "auth": auth,
         "expires_at": expires_at,
         "plan": plan,
         "cli_version": cli_version,
-        "checked_at": now,
+        "checked_at": ref_now,
         "last_error": last_error,
     }
     if quota is not None:
@@ -408,6 +450,7 @@ async def probe_connection(
     execution_service: Any = None,
     store: ConnectionStateStore | None = None,
     timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Probe one connection safely; only Codex subscriptions run an active app-server RPC."""
     active_cfg = cfg or get_config()
@@ -424,6 +467,7 @@ async def probe_connection(
             cli_binary=cli_binary,
             store=target_store,
             timeout_seconds=timeout_seconds,
+            force_refresh=force_refresh,
         )
 
     version_info = await probe_cli_version(cli_binary)

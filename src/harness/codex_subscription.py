@@ -4,6 +4,7 @@ import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -46,6 +47,10 @@ def _open_auth_file(path: Path) -> int:
         os.close(directory)
 
 
+class _AuthJsonParseError(ValueError):
+    """Raised when auth.json or its JWT claims fail JSON parsing (e.g. concurrent rewrite)."""
+
+
 def _read_chatgpt_auth(path: Path) -> tuple[str, str, float]:
     """Safely open and validate ChatGPT auth.json, returning (token, account_id, exp_epoch)."""
     if not path.is_absolute() or path.resolve(strict=True) != path:
@@ -56,7 +61,10 @@ def _read_chatgpt_auth(path: Path) -> tuple[str, str, float]:
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
                 or metadata.st_mode & 0o077 or metadata.st_size > _MAX_AUTH_BYTES):
             raise ValueError()
-        value = parse_json(stream.read(_MAX_AUTH_BYTES + 1))
+        try:
+            value = parse_json(stream.read(_MAX_AUTH_BYTES + 1))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise _AuthJsonParseError() from exc
     if (not isinstance(value, dict) or value.get("auth_mode") != "chatgpt"
             or value.get("OPENAI_API_KEY") is not None):
         raise ValueError()
@@ -69,7 +77,10 @@ def _read_chatgpt_auth(path: Path) -> tuple[str, str, float]:
     parts = token.split(".")
     if len(parts) != 3:
         raise ValueError()
-    claims = parse_json(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    try:
+        claims = parse_json(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise _AuthJsonParseError() from exc
     expiration = claims["exp"]
     if not isinstance(expiration, (float, int)) or isinstance(expiration, bool) or not math.isfinite(expiration):
         raise ValueError()
@@ -92,10 +103,17 @@ def read_subscription(path: Path) -> SubscriptionCredential:
     JWT の claim は期限確認にだけ使用し、利用資格は推測しない。真偽は upstream
     が検証する。失効・不明形式・API key は authentication_failed で停止する。
     """
-    try:
-        token, account, expiration = _read_chatgpt_auth(path)
-        if expiration <= time.time() + 30:
-            raise ValueError()
-        return SubscriptionCredential(token, account)
-    except (OSError, ValueError, TypeError, KeyError):
-        raise ValueError("authentication_failed") from None
+    for attempt in range(2):
+        try:
+            token, account, expiration = _read_chatgpt_auth(path)
+            if expiration <= time.time() + 30:
+                raise ValueError()
+            return SubscriptionCredential(token, account)
+        except _AuthJsonParseError:
+            if attempt == 0:
+                time.sleep(0.1)
+                continue
+            raise ValueError("authentication_failed") from None
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError("authentication_failed") from None
+    raise ValueError("authentication_failed")

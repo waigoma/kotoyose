@@ -29,7 +29,7 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
     from harness.execution_resources import CallerPolicy, DriverInstall
 
     harness = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
         routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth")},
         models={"claude": ModelPreset(
             route="claude",

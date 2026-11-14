@@ -317,7 +317,7 @@ async def test_claude_never_actively_probed_and_captures_rate_limit_events(isola
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-sub": {"provider": "claude", "kind": "subscription"},
+                "claude-sub": {"provider": "claude", "kind": "subscription", "secret": "claude-oauth"},
             },
             "routes": {
                 "claude-r": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-sub"},
@@ -418,7 +418,7 @@ async def test_auth_failure_and_usage_limit_update_connection_state(isolated_con
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-sub": {"provider": "claude", "kind": "subscription"},
+                "claude-sub": {"provider": "claude", "kind": "subscription", "secret": "claude-oauth"},
             },
             "routes": {
                 "claude-r": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-sub"},

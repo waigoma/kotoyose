@@ -162,7 +162,7 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
 
 
 def _declare_agent_aliases(cfg: HarnessConfig) -> None:
-    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription")
+    cfg.connections["claude-oauth"] = Connection(provider="claude", kind="subscription", secret="claude-oauth")
     cfg.connections["cursor"] = Connection(provider="cursor", kind="api_key", secret="env:CURSOR_API_KEY")
     cfg.routes["claude-route"] = AgentRoute(
         driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth",

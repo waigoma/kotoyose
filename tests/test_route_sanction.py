@@ -29,7 +29,7 @@ from tests.test_codex_host_admission import admitted as admitted  # noqa: F401
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "sanction_candidates.py"
 ROUTER_CONN = Connection(provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:ROUTER_KEY")
-OFFICIAL_CONN = Connection(provider="claude", kind="subscription")
+OFFICIAL_CONN = Connection(provider="claude", kind="subscription", secret="claude-oauth")
 ROUTER = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "router-conn"}
 
 

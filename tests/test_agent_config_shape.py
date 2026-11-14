@@ -143,7 +143,7 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
     """Claude の surface は選ばれた 1 面ではなく上限。read はまだ受付しない。"""
     monkeypatch.setattr("harness.provider_jail._trusted_binary", lambda value: Path(value))
     config = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
         routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
         models={
             "wide": ModelPreset(cwd="/tmp", route="sonnet", agent=AliasAgent(place="isolated", surface="write")),

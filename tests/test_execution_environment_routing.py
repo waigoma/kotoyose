@@ -77,7 +77,7 @@ def test_route_provider_owns_matrix_and_preserves_inheritance():
     bad = preset(route="claude-route", execution_environment="host")
     with pytest.raises(ValidationError, match="not supported for claude"):
         HarnessConfig(
-            connections={"claude-oauth": Connection(provider="claude", kind="subscription")},
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
             models={"coding": bad},
             routes={"claude-route": AgentRoute(driver="claude.agent-sdk", model="claude-fixture", connection="claude-oauth")},
         )

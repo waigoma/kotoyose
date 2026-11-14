@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable, Mapping
-from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from ..secret_store import resolve_secret_sync
 
@@ -14,69 +12,6 @@ if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
 
     from ..config import HarnessConfig, ModelPreset
-
-
-_OAUTH_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
-_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-_EXPIRY_BUFFER_MS = 60_000
-
-
-class _Logger(Protocol):
-    def warning(self, event: str, **kwargs: str) -> object:
-        """Warning event を記録する。"""
-        ...
-
-
-def get_oauth_token(
-    credentials_path: Path,
-    *,
-    request_factory: Callable[..., object],
-    urlopen: Callable[..., object],
-    now_ms: Callable[[], float],
-    logger: _Logger,
-) -> str | None:
-    """Credentials file から有効な OAuth token を取得または refresh する。
-
-    Args:
-        credentials_path: Claude credentials JSON の path。
-        request_factory: Refresh request を生成する callable。
-        urlopen: Refresh request を送信する callable。
-        now_ms: 現在時刻を Unix milliseconds で返す callable。
-        logger: Refresh 失敗を記録する logger。
-
-    Returns:
-        使用可能な access token。Credentials 不在または取得失敗時は None。
-    """
-    if not credentials_path.exists():
-        return None
-    try:
-        data = json.loads(credentials_path.read_text())
-        oauth = data.get("claudeAiOauth", {})
-        access_token: str = oauth.get("accessToken", "")
-        expires_at: int = oauth.get("expiresAt", 0)
-
-        if expires_at > now_ms() + _EXPIRY_BUFFER_MS:
-            return access_token
-
-        refresh_token: str = oauth.get("refreshToken", "")
-        if not refresh_token:
-            return access_token
-        payload = json.dumps({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-            "client_id": _OAUTH_CLIENT_ID,
-        }).encode()
-        request = request_factory(
-            _OAUTH_TOKEN_URL,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
-        with urlopen(request, timeout=10) as response:  # type: ignore[attr-defined]
-            body = json.loads(response.read())
-        return body["access_token"]
-    except Exception as exc:
-        logger.warning("oauth.token_refresh_failed", error=str(exc))
-        return None
 
 
 def build_auth_env(

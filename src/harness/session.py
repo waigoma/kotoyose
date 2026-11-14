@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from claude_agent_sdk import ClaudeSDKClient
 
 from .config import (
+    ClaudeSubscriptionAuthError,
     ModelPreset,
     build_options,
     get_config,
@@ -59,7 +60,11 @@ session_cache_identities: dict[str, tuple[str, str, str]] = {}
 
 
 class SDKConnectionError(Exception):
-    """Claude SDK の接続失敗を示す例外。503 を返すために使用する。"""
+    """Claude SDK の接続失敗を示す例外。503 または認証失敗時の 401 を返すために使用する。"""
+
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 # host runtime の provider 表は plugin registry が持つ。builtin はここで同じ registry に登録する。
@@ -171,6 +176,8 @@ async def get_or_resume_client(
             preloaded_secrets, secret_versions = await resolve_preset_secrets_with_versions_async(
                 get_config(), preset
             )
+        except ClaudeSubscriptionAuthError as exc:
+            raise SDKConnectionError(str(exc), code="authentication_failed") from exc
         except SecretStoreError as exc:
             raise SDKConnectionError(str(exc)) from exc
     requested_identity = selection.identity if selection is not None else _cache_identity(
@@ -251,9 +258,8 @@ async def get_or_resume_client(
             session_identity=requested_identity[2],
         )
 
-    # build_options は _build_auth_env 経由で urllib による OAuth refresh を呼ぶため、
+    # build_options は _build_auth_env 経由で secret store 解決等を行うため、
     # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
-    # 同期 urlopen (timeout=10) がメインスレッドを塞ぐのを防ぐ目的。
     if selection is not None:
         # Use the exact options whose route/policy identity was checked before
         # cache lookup. Config reloads cannot change this request's execution.
@@ -274,6 +280,8 @@ async def get_or_resume_client(
         ctx = contextvars.copy_context()
         try:
             options = await loop.run_in_executor(None, functools.partial(ctx.run, _build))
+        except ClaudeSubscriptionAuthError as exc:
+            raise SDKConnectionError(str(exc), code="authentication_failed") from exc
         except SecretStoreError as exc:
             raise SDKConnectionError(str(exc)) from exc
     try:

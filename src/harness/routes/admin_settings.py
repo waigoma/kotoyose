@@ -20,6 +20,13 @@ from pydantic import BaseModel, Field
 
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
+from ..codex_login import (
+    LoginConflictError,
+    LoginNotSupportedError,
+    cancel_codex_login,
+    get_codex_login_status,
+    start_codex_device_login,
+)
 from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_config
 from ..connection_state_store import default_connection_state, get_connection_state_store
 from ..connections_probe import (
@@ -92,8 +99,7 @@ async def list_connections(request: Request):
     }
 
 
-@router.post("/connections/{conn_id}/probe", summary="connection の状態を今すぐ確認する")
-async def probe_connection_now(conn_id: str, request: Request):
+async def _run_connection_probe(conn_id: str, request: Request, *, force_refresh: bool) -> dict[str, Any]:
     cfg = get_config()
     if conn_id not in cfg.connections:
         raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
@@ -104,13 +110,83 @@ async def probe_connection_now(conn_id: str, request: Request):
         cfg=cfg,
         execution_service=execution_service,
         store=store,
+        force_refresh=force_refresh,
     )
-    log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"))
+    log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"), force_refresh=force_refresh)
     return {
         "status": "ok",
         "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state),
         "state": state,
     }
+
+
+@router.post("/connections/{conn_id}/probe", summary="connection の状態を今すぐ確認する")
+async def probe_connection_now(conn_id: str, request: Request):
+    return await _run_connection_probe(conn_id, request, force_refresh=False)
+
+
+@router.post("/connections/{conn_id}/refresh", summary="Codex connection の token refresh と状態確認を今すぐ実行する")
+async def refresh_connection_now(conn_id: str, request: Request):
+    cfg = get_config()
+    conn = cfg.connections.get(conn_id)
+    if conn is None:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    if not (conn.provider == "codex" and conn.kind == "subscription"):
+        raise HTTPException(
+            status_code=400,
+            detail="Manual refresh is only supported for Codex subscription connections",
+        )
+    return await _run_connection_probe(conn_id, request, force_refresh=True)
+
+
+@router.post("/connections/{conn_id}/login", summary="Codex device-code login を開始する")
+async def start_connection_login(conn_id: str, request: Request):
+    cfg = get_config()
+    store = _resolve_state_store(request)
+    execution_service = getattr(request.app.state, "execution_service", None)
+    try:
+        result = await start_codex_device_login(
+            conn_id,
+            cfg=cfg,
+            execution_service=execution_service,
+            store=store,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    except LoginNotSupportedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LoginConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    log.info("admin.connection.login_started", connection=conn_id, session_id=result["session_id"])
+    return result
+
+
+@router.get("/connections/{conn_id}/login/{session_id}", summary="Codex device-code login 状態を確認する")
+async def poll_connection_login(conn_id: str, session_id: str, request: Request):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        status_view = await get_codex_login_status(conn_id, session_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+    if status_view.get("status") == "completed":
+        store = _resolve_state_store(request)
+        status_view["state"] = await store.get(conn_id) or default_connection_state(conn_id)
+    return status_view
+
+
+@router.delete("/connections/{conn_id}/login/{session_id}", summary="Codex device-code login をキャンセルする")
+async def delete_connection_login(conn_id: str, session_id: str):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        res = await cancel_codex_login(conn_id, session_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+    log.info("admin.connection.login_cancelled", connection=conn_id, session_id=session_id)
+    return res
 
 
 @router.post("/connections/{conn_id}", summary="connection 追加")

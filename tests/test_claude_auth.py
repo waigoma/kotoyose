@@ -1,67 +1,90 @@
 """Claude 認証 adapter の単体テスト。"""
 
-import json
+import asyncio
+from pathlib import Path
+import re
 from unittest.mock import MagicMock
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
-from harness.config import HarnessConfig, ModelPreset
-from harness.runtime.claude_auth import build_auth_env, get_oauth_token, validate_auth_options
+from harness.config import (
+    AgentRoute,
+    ClaudeSubscriptionAuthError,
+    Connection,
+    HarnessConfig,
+    ModelPreset,
+    resolve_claude_subscription_token_sync,
+)
+from harness.runtime.claude_auth import build_auth_env, validate_auth_options
+from harness.secret_store import SecretStore, set_secret_store
 
 
-def test_valid_oauth_token_avoids_refresh_request(tmp_path):
-    """有効期限に余裕がある token は network I/O なしで返す。"""
-    credentials = tmp_path / ".credentials.json"
-    credentials.write_text(json.dumps({
-        "claudeAiOauth": {
-            "accessToken": "valid-token",
-            "expiresAt": 2_000_000,
-            "refreshToken": "refresh-token",
-        }
-    }))
-    request_factory = MagicMock()
-    urlopen = MagicMock()
+def test_claude_subscription_token_resolves_from_secret_store(monkeypatch):
+    """Claude subscription token comes from AHS secret store via the route's connection."""
+    for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    store = SecretStore(master_key=b"\x01" * 32)
+    asyncio.run(store.set("claude-oauth-prod", "sk-ant-oat-fake-secret"))
+    set_secret_store(store)
+    try:
+        cfg = HarnessConfig(
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth-prod")},
+            routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
+            models={"chat": ModelPreset(route="r", bare=False)},
+        )
+        preset = cfg.preset_for("chat")
+        env = build_auth_env(
+            preset,
+            cfg,
+            lambda: resolve_claude_subscription_token_sync(cfg, preset),
+        )
+        assert env == {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-fake-secret"}
+    finally:
+        set_secret_store(None)
 
-    token = get_oauth_token(
-        credentials,
-        request_factory=request_factory,
-        urlopen=urlopen,
-        now_ms=lambda: 1_000_000,
-        logger=MagicMock(),
+
+def test_claude_subscription_missing_secret_fails_with_setup_token_hint(monkeypatch):
+    """Missing secret fails explicitly with `claude setup-token` and the secret name; no file fallback."""
+    for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    store = SecretStore(master_key=b"\x01" * 32)
+    set_secret_store(store)
+    try:
+        cfg = HarnessConfig(
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth-missing")},
+            routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
+            models={"chat": ModelPreset(route="r", bare=False)},
+        )
+        preset = cfg.preset_for("chat")
+        with pytest.raises(ClaudeSubscriptionAuthError) as exc:
+            build_auth_env(
+                preset,
+                cfg,
+                lambda: resolve_claude_subscription_token_sync(cfg, preset),
+            )
+        assert "claude setup-token" in str(exc.value)
+        assert "claude-oauth-missing" in str(exc.value)
+    finally:
+        set_secret_store(None)
+
+
+def test_no_claude_credentials_file_or_refresh_endpoint_in_src():
+    """Verify no source file under src/ references `.credentials.json` or Claude Code OAuth refresh endpoint/client id."""
+    src_root = Path(__file__).resolve().parent.parent / "src"
+    forbidden_patterns = (
+        re.compile(re.escape(".credentials.json")),
+        re.compile(re.escape("https://platform.claude.com/v1/oauth/token")),
+        re.compile(re.escape("9d1c250a-e61b-44d9-88ed-5944d1962f5e")),
+        re.compile(r"\bget_oauth_token\b"),
     )
-
-    assert token == "valid-token"
-    request_factory.assert_not_called()
-    urlopen.assert_not_called()
-
-
-def test_oauth_refresh_failure_is_logged_and_returns_none(tmp_path):
-    """Refresh 失敗を warning に残し、認証 fallback 用の None を返す。"""
-    credentials = tmp_path / ".credentials.json"
-    credentials.write_text(json.dumps({
-        "claudeAiOauth": {
-            "accessToken": "expired-token",
-            "expiresAt": 0,
-            "refreshToken": "refresh-token",
-        }
-    }))
-    logger = MagicMock()
-    urlopen = MagicMock(side_effect=ValueError("refresh failed"))
-
-    token = get_oauth_token(
-        credentials,
-        request_factory=MagicMock(return_value=object()),
-        urlopen=urlopen,
-        now_ms=lambda: 1_000_000,
-        logger=logger,
-    )
-
-    assert token is None
-    logger.warning.assert_called_once_with(
-        "oauth.token_refresh_failed",
-        error="refresh failed",
-    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for pat in forbidden_patterns:
+            if pat.search(text):
+                hits.append(f"{path}: {pat.pattern}")
+    assert hits == []
 
 
 @pytest.mark.parametrize("bare", [True, False])

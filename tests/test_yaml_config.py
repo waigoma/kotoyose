@@ -433,57 +433,58 @@ def test_bare_false_still_injects_auth_env(tmp_path):
 # ── _get_oauth_token テスト ────────────────────────────────────────
 
 
-def test_get_oauth_token_valid(tmp_path):
-    """期限内のトークンはそのまま返す。"""
-    import time
-    creds = {
-        "claudeAiOauth": {
-            "accessToken": "valid-token",
-            "expiresAt": int((time.time() + 3600) * 1000),
-            "refreshToken": "refresh-tok",
-        }
-    }
-    creds_path = tmp_path / ".credentials.json"
-    creds_path.write_text(json.dumps(creds))
-    with patch("harness.config._CREDENTIALS_PATH", creds_path):
-        token = _get_oauth_token()
-    assert token == "valid-token"
+def test_get_oauth_token_from_secret_store(monkeypatch):
+    """Claude subscription connection の secret から OAuth token を解決する。"""
+    import asyncio
+    from harness.config import AgentRoute, ClaudeSubscriptionAuthError, Connection
+    from harness.secret_store import SecretStore, set_secret_store
+
+    for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    store = SecretStore(master_key=b"\x01" * 32)
+    asyncio.run(store.set("claude-oauth", "oauth-secret-value"))
+    set_secret_store(store)
+    cfg = HarnessConfig(
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
+        routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
+        models={"chat": ModelPreset(route="r", bare=False)},
+    )
+    try:
+        with patch("harness.config._config", cfg):
+            assert _get_oauth_token() == "oauth-secret-value"
+            assert _build_auth_env(cfg.preset_for("chat")) == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-secret-value"}
+            asyncio.run(store.delete("claude-oauth"))
+            with pytest.raises(ClaudeSubscriptionAuthError, match="claude setup-token"):
+                _build_auth_env(cfg.preset_for("chat"))
+    finally:
+        set_secret_store(None)
 
 
-def test_get_oauth_token_no_credentials_file(tmp_path):
-    """credentials.json が存在しない場合は None を返す。"""
-    with patch("harness.config._CREDENTIALS_PATH", tmp_path / "nonexistent.json"):
-        token = _get_oauth_token()
-    assert token is None
+def test_get_oauth_token_none_when_no_subscription_connection():
+    """Claude subscription connection が無ければ None を返す。"""
+    with patch("harness.config._config", HarnessConfig()):
+        assert _get_oauth_token() is None
 
 
-def test_get_oauth_token_failure_logs_warning(tmp_path):
-    """oauth トークン取得失敗時に warning ログが記録される。"""
-    from structlog.testing import capture_logs
+def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
+    """明示的な CLAUDE_CODE_OAUTH_TOKEN 環境変数が secret store より優先される。"""
+    from harness.config import AgentRoute, Connection
+    from harness.secret_store import SecretStore, set_secret_store
 
-    creds = {
-        "claudeAiOauth": {
-            "accessToken": "valid-token",
-            "expiresAt": 0,  # 期限切れ
-            "refreshToken": "refresh-tok",
-        }
-    }
-    creds_path = tmp_path / ".credentials.json"
-    creds_path.write_text(json.dumps(creds))
-
-    with capture_logs() as cap:
-        with patch("harness.config._CREDENTIALS_PATH", creds_path):
-            # urlopen が例外を投げる mock に差し替え
-            with patch("harness.config.urllib.request.urlopen") as mock_urlopen:
-                mock_urlopen.side_effect = ValueError("Test error")
-                token = _get_oauth_token()
-
-    # None が返される (フォールバック動作)
-    assert token is None
-    # warning ログが記録されている
-    warnings = [entry for entry in cap if entry.get("log_level") == "warning"]
-    assert len(warnings) == 1
-    assert "oauth.token_refresh_failed" in str(warnings[0])
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "env-oauth-override")
+    set_secret_store(SecretStore(None))
+    cfg = HarnessConfig(
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="missing-secret")},
+        routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
+        models={"chat": ModelPreset(route="r", bare=False)},
+    )
+    try:
+        with patch("harness.config._config", cfg):
+            assert _build_auth_env(cfg.preset_for("chat")) == {"CLAUDE_CODE_OAUTH_TOKEN": "env-oauth-override"}
+    finally:
+        set_secret_store(None)
 
 
 def test_legacy_system_prompt_files_migrate_and_append(tmp_path):

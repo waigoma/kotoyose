@@ -111,6 +111,53 @@ class _ProgressWriter:
                 await self.task
 
 
+async def resolve_runtime_credential(snapshot: dict) -> str:
+    """Resolve the credential passed to native/jailed execution for an admitted attempt snapshot."""
+    credential_mode = snapshot["credential_mode"]
+    credential_env = snapshot.get("credential_env")
+    credential_secret = snapshot.get("credential_secret")
+    if credential_mode == "chatgpt_subscription":
+        from .codex_subscription import read_subscription
+        try:
+            identity = read_subscription(Path(snapshot["codex_auth_file"])).identity
+            if identity != snapshot.get("codex_auth_identity"):
+                if snapshot.get("expected_authentication_binding_digest") is not None:
+                    raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
+                                         reason_code="authentication_binding_mismatch")
+                raise ValueError("authentication_failed")
+        except ValueError as exc:
+            raise ExecutionError("authentication_failed", "Codex ChatGPT login changed or requires renewal", 401) from exc
+        return ""
+    if credential_mode == "runtime_managed":
+        credential = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+        if not credential:
+            from . import config as _cfg_mod
+
+            alias = snapshot.get("alias")
+            cfg = _cfg_mod.get_config()
+            preset = cfg.preset_for(alias) if alias else None
+            try:
+                if _cfg_mod._get_oauth_token is not _cfg_mod._default_get_oauth_token:
+                    credential = await asyncio.to_thread(_cfg_mod._get_oauth_token) or ""
+                else:
+                    credential = await _cfg_mod.resolve_claude_subscription_token_async(
+                        cfg, preset, require_configured=True
+                    ) or ""
+            except _cfg_mod.SecretStoreError as exc:
+                raise ExecutionError("authentication_failed", str(exc), 401) from exc
+    elif credential_mode == "secret":
+        from .secret_store import SecretStoreError, resolve_secret_async
+        try:
+            credential = await resolve_secret_async(credential_secret or "")
+        except SecretStoreError as exc:
+            raise ExecutionError("authentication_failed", f"Runtime secret is unavailable: {exc}", 401) from exc
+    else:
+        credential = os.environ.get(credential_env, "")
+    if not credential:
+        raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
+    return credential
+
+
 class AgentExecutor:
     """Agent が選んだ command を host で評価せず、Caller の workspace Grant 内で実行する。"""
 
@@ -279,31 +326,7 @@ class AgentExecutor:
             validate_rootfs(selected.codex_rootfs, selected.codex_rootfs_digest, coding=coding)
             if str(selected.codex_auth_file) != str(snapshot.get("codex_auth_file")):
                 raise ExecutionError("request_conflict", "Runtime authentication source changed after admission", 409)
-        if credential_mode == "chatgpt_subscription":
-            from .codex_subscription import read_subscription
-            try:
-                identity = read_subscription(Path(snapshot["codex_auth_file"])).identity
-                if identity != snapshot.get("codex_auth_identity"):
-                    if snapshot.get("expected_authentication_binding_digest") is not None:
-                        raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
-                                             reason_code="authentication_binding_mismatch")
-                    raise ValueError("authentication_failed")
-            except ValueError as exc:
-                raise ExecutionError("authentication_failed", "Codex ChatGPT login changed or requires renewal", 401) from exc
-            credential = ""
-        elif credential_mode == "runtime_managed":
-            from .config import _get_oauth_token
-            credential = await asyncio.to_thread(_get_oauth_token)
-        elif credential_mode == "secret":
-            from .secret_store import SecretStoreError, resolve_secret_async
-            try:
-                credential = await resolve_secret_async(credential_secret or "")
-            except SecretStoreError as exc:
-                raise ExecutionError("authentication_failed", f"Runtime secret is unavailable: {exc}", 401) from exc
-        else:
-            credential = os.environ.get(credential_env, "")
-        if not credential and credential_mode != "chatgpt_subscription":
-            raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
+        credential = await resolve_runtime_credential(snapshot)
         timeout, budget = snapshot["timeout"], snapshot["budget"]
         if tracker is not None:
             self._validate_snapshot_start(snapshot)

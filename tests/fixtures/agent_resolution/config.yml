@@ -2,6 +2,7 @@ connections:
   claude-oauth:
     provider: claude
     kind: subscription
+    secret: claude-oauth
   codex-chatgpt:
     provider: codex
     kind: subscription
