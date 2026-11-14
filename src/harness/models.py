@@ -198,6 +198,8 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: list[ChatCompletionChoice]
     usage: ChatCompletionUsage
+    # pool alias を名指したときだけ、選ばれた候補 alias。
+    resolved_model: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     model_config = ConfigDict(json_schema_extra={
         "examples": [

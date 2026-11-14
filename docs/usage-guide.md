@@ -384,3 +384,32 @@ risk_acks:
 `/v1/models` と `/admin/models` の `agent`、`/admin/config` の `route_sanctions` に `sanction` と `sanction_reasons` が付く（`/v1/models` と `/admin/models` は `official` の alias では省略する。無い = 公式）。
 Attempt の受理時に、`official` でなければ snapshot へ任意の `sanction`（`{status, reasons}`）を残す（無い = 公式。既存 snapshot の pin を動かさないため）。参考情報で、resume の同一性比較には入らない。`needs_ack` の route を使うと、プロセスごとに route 1 つにつき 1 回だけ警告ログ（`route.needs_acknowledgement`）を出す。
 `NativeExecutionConfig.sanction_enforcement`（`off` 既定 / `agent` / `all`）は休眠スイッチ。`agent` は `needs_ack` の route への Agent 受理を `route_needs_acknowledgement`（403）で断り、`all` は chat completions も断る。機械ごとの方針なので、admin UI が書き換える config.yml の `settings` ではなく Native 実行設定に置く。
+
+### 10.2 pool alias (候補から 1 つを受理時に選ぶ)
+
+Hub は用途ごとに 1 つの名前を選び続け、AHS がその名前の候補 alias から、利用枠の状況で 1 つを選ぶ。`models` に、`route` も `agent` も持たない次の形の項目を書く。
+
+```yaml
+models:
+  coding-a: {route: claude-main, agent: {place: isolated, surface: write}}
+  coding-b: {route: codex-sub, agent: {place: isolated, surface: write}}
+  coding:                       # pool alias
+    candidates: [coding-a, coding-b]
+    policy: first_available     # first_available | balanced
+    requires: [images]          # 任意。候補の driver が満たせるものだけ選ぶ
+```
+
+読込時に落ちるもの: 候補が無い、候補が存在しない、候補が pool alias (入れ子)、候補に `agent` が無い、候補の `agent.place` か `agent.surface` が揃っていない、未知の `policy`、未知の `requires`。pool alias が 1 つも無い config は、これまでと何も変わらない。
+
+**pool と状態。** route の `pool`（無ければ route 名）が 1 つの利用枠を表す。状態は `available | limited(until) | auth_expired | unknown` で、`harness.model_pool_state` に保存する（スキーマは `ExecutionStore.initialize` が流す）。AHS が既に持つ証拠でだけ更新し、問い合わせはしない。
+- attempt が provider の利用枠の観測つきで終わると `limited`。`until` は観測された reset に 5 秒足した時刻。reset が無ければ観測時刻から 15 分（hub の probe backoff の最長）。
+- その pool の attempt が成功すると `available`。`until` を過ぎた `limited` は使えるものとして扱う。
+- 受理中の解決が `authentication_failed`（Codex の ChatGPT login が無い）で落ちると `auth_expired`（5 分後に自然に再試行される）。それ以外の認証失敗には正規化された信号が無いので、この状態にはならない。
+- 書き込むのは pool alias の候補が使う pool だけ。chat の legacy 経路には利用枠の正規化が無く、証拠にならない（native 経路は attempt なので証拠になる）。
+
+**戦略。** `src/harness/pool_strategies.py` の registry（`名前 -> (候補, 文脈) -> 並べた候補`）。`first_available` は使える（`limited`/`auth_expired` の `until` が過ぎている、または `available`/`unknown`）かつ `requires` を満たす最初の候補。`balanced` は最後に選ばれた時刻が古い順（未選択が先）で、選択履歴は `harness.model_pool_selections` に pool alias の排他の下で記録するので、再起動と同時の受理に耐える。戦略は `@register_strategy("名前")` を持つ関数を足すだけで増やせる（受理側のコードは触らない）。
+
+**選択。** pool alias を名指した Agent の受理（Hub の Execution 作成を含む）と chat で、受理時に 1 回だけ候補 1 つに解き、以後は「その候補が名指された」と同じ検査に進む（権限は pool alias の名前に対して見る）。選んだ候補は attempt の snapshot の任意 key `resolved_model` と `requested_model` に pin し、resume は pin された候補だけを使って選び直さない（pin が無い元 attempt の resume は `resume_unsafe` / `runtime_mismatch`）。Hub が predecessor で safe_resume するときも predecessor が選んだ候補を使う。動いている attempt は別の候補へ移さない。`describe` と chat の応答には `resolved_model`（chat は `X-Resolved-Model` header も）が付く。`sanction_enforcement` が断る設定のとき（agent 受理は `agent`/`all`、chat は `all`）、`needs_ack` の route を持つ候補は選ばない。全候補が使えなければ `429 capacity_exhausted`（`reason_code: provider_usage_limit`）を返し、本文に最も早い回復時刻 `recovery_at` を含める。`requires` や sanction で候補が 1 つも残らないときは `422 pool_no_candidate`。
+
+**公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは config で最初の候補）。`sanction` は最も重い候補に従う。Caller の `agent_models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。
+`runtime-authentication` の解決（`resolve_runtime_authentication`）は、どの候補を使うか決まる前なので pool alias を受け付けない。

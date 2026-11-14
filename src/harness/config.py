@@ -26,6 +26,7 @@ from .agent_spec import (
     host_sandbox_default, native_execution_error, output_schema_error,
 )
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
+from .pool_strategies import KNOWN_REQUIRES, get_strategy
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
@@ -657,11 +658,36 @@ class HarnessSettings(BaseModel):
     anthropic_base_url: str | None = None
 
 
+class PoolAlias(BaseModel):
+    """`models` に書ける、候補 alias から 1 つを admission で選ぶ名前。route も agent も持たない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    candidates: list[str] = Field(min_length=1)
+    policy: str = Field(min_length=1)
+    requires: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @field_validator("policy")
+    @classmethod
+    def _known_policy(cls, value: str) -> str:
+        get_strategy(value)
+        return value
+
+    @field_validator("requires")
+    @classmethod
+    def _known_requires(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - KNOWN_REQUIRES)
+        if unknown:
+            raise ValueError(f"不明な requires: {', '.join(unknown)}")
+        return value
+
+
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
+    # models に書いた pool alias。読込時に models から分け、保存時に models へ戻す。
+    pools: dict[str, PoolAlias] = Field(default_factory=dict, exclude=True)
     # 空なら保存しない。古い config.yml の dump に routes を足さない。
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # route を公式の口の外で使う承諾。空なら保存しない。
@@ -678,7 +704,23 @@ class HarnessConfig(BaseModel):
     def _reject_replaced_models(cls, value: object) -> object:
         if isinstance(value, dict) and "runtime_models" in value:
             raise ValueError("runtime_models has been replaced by routes")
+        models = value.get("models") if isinstance(value, dict) else None
+        if isinstance(models, dict):
+            pools = {name: item for name, item in models.items()
+                     if isinstance(item, PoolAlias) or (isinstance(item, dict) and "candidates" in item)}
+            if pools:
+                value = {**value, "models": {name: item for name, item in models.items() if name not in pools},
+                         "pools": {**(value.get("pools") or {}), **pools}}
         return value
+
+    @model_serializer(mode="wrap")
+    def _serialize_pools(self, handler, info):
+        """pool alias は YAML では models の中に居る。"""
+        data = handler(self)
+        if self.pools:
+            data["models"] = {**data.get("models", {}),
+                              **{name: pool.model_dump(mode=info.mode) for name, pool in self.pools.items()}}
+        return data
 
     @property
     def compatibility_config(self) -> CompatibilityConfig:
@@ -698,6 +740,8 @@ class HarnessConfig(BaseModel):
         for ack in self.risk_acks:
             if ack.route not in self.routes:
                 raise ValueError(f"risk_acks: 不明な route '{ack.route}' です")
+        for pool_name, pool in self.pools.items():
+            self._validate_pool(pool_name, pool)
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
@@ -749,6 +793,21 @@ class HarnessConfig(BaseModel):
                                 f"required_request_headers entry '{header_name}'"
                             )
         return self
+
+    def _validate_pool(self, pool_name: str, pool: PoolAlias) -> None:
+        """候補は入れ子にならない通常の alias で、同じ place と surface を宣言する。"""
+        shapes = set()
+        for candidate in pool.candidates:
+            if candidate in self.pools:
+                raise ValueError(f"{pool_name}: 候補 '{candidate}' は pool alias です (入れ子にできません)")
+            preset = self.models.get(candidate)
+            if preset is None:
+                raise ValueError(f"{pool_name}: 不明な候補 '{candidate}' です")
+            if preset.agent is None:
+                raise ValueError(f"{pool_name}: 候補 '{candidate}' に agent がありません")
+            shapes.add((preset.agent.place, preset.agent.surface))
+        if len(shapes) > 1:
+            raise ValueError(f"{pool_name}: 候補の agent.place と agent.surface は同じでなければなりません")
 
     def _apply_route(self, preset: ModelPreset) -> ModelPreset:
         """route があるとき、provider と model と Claude の口は route が勝つ。"""

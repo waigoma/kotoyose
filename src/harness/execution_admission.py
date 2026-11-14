@@ -81,21 +81,69 @@ class ExecutionAdmission:
             default_worker_capabilities() if worker_capabilities is None else dict(worker_capabilities)
         )
 
-    async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> dict:
+    async def resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest, *,
+                      pinned_model: str | None = None) -> dict:
         """権限不足を、Attempt 作成や container 起動より前に拒否する。
 
         部屋の同時数と disk はここでは見ない。Hub の execution 作成が満杯で落ちると、
         activation が空きを待てなくなる。その拒否は admit が advisory lock の下で行う。
+        pool alias は、ここで候補 1 つに解いてから通常の alias と同じ検査に入る。
+        pinned_model は resume 元が選んだ候補で、渡されたら選び直さない。
         """
+        if isinstance(request, AgentExecution) and request.model in self._pool_aliases():
+            return await self._resolve_pool(principal, policy, request, pinned_model)
         request, profile = self._effective_request(request)
         return await self._resolve(principal, policy, request, profile)
 
-    async def _resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest, profile) -> dict:
-        """Apply admission checks to one already-resolved alias/profile."""
+    def _pool_aliases(self) -> dict:
+        from .config import get_config
+        return getattr(get_config(), "pools", None) or {}
+
+    async def _resolve_pool(self, principal: str, policy: CallerPolicy, request: AgentExecution,
+                            pinned_model: str | None) -> dict:
+        """戦略が並べた順に、最初に通常の解決を通る候補で snapshot を作る。running な attempt は動かさない。"""
+        from .config import get_config
+        config = get_config()
+        pool_alias = request.model
+        if not self._model_allowed(pool_alias, policy):
+            raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
+        pools = self.store.model_pools
+        if pinned_model is not None:
+            if pinned_model not in config.pools[pool_alias].candidates:
+                raise ExecutionError("request_conflict", "Pinned pool candidate is no longer configured", 409)
+            ordered = [pinned_model]
+        else:
+            refuse = getattr(self.settings, "sanction_enforcement", "off") in {"agent", "all"}
+            ordered = await pools.select(config, pool_alias, refuse_needs_ack=refuse)
+        failure: ExecutionError | None = None
+        for index, alias in enumerate(ordered):
+            if index:
+                await pools.note_selected(pool_alias, alias)
+            try:
+                effective, profile = self._effective_request(request.model_copy(update={"model": alias}))
+                snapshot = await self._resolve(principal, policy, effective, profile, requested_model=pool_alias)
+            except ExecutionError as exc:
+                if exc.code == "authentication_failed":
+                    from .model_pools import pool_name
+                    await pools.observe_auth_expired(pool_name(config, alias))
+                failure = exc
+                if pinned_model is not None:
+                    raise
+                continue
+            snapshot["resolved_model"], snapshot["requested_model"] = alias, pool_alias
+            return snapshot
+        raise failure
+
+    async def _resolve(self, principal: str, policy: CallerPolicy, request: ExecutionRequest, profile, *,
+                       requested_model: str | None = None) -> dict:
+        """Apply admission checks to one already-resolved alias/profile.
+
+        requested_model は、呼び手が名指した pool alias。権限はそれに対して見る。
+        """
         if isinstance(request, AgentExecution):
             if request.model is None:
                 raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
-            if not self._model_allowed(request.model, policy):
+            if not self._model_allowed(requested_model or request.model, policy):
                 raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
         sanction = self._route_sanction(request, policy)
         legacy = profile is not None and profile.backend == "legacy"
@@ -156,7 +204,7 @@ class ExecutionAdmission:
         if isinstance(request, CommandExecution):
             plan, timeout = await self._command(principal, policy, grant, request)
         else:
-            plan, timeout = await self._agent(principal, policy, grant, request, profile)
+            plan, timeout = await self._agent(principal, policy, grant, request, profile, requested_model=requested_model)
         if host_coding and plan.get("execution_environment") == "isolated":
             cell = admitted_execution_cell(
                 getattr(profile, "provider", None), getattr(profile, "codex_execution_mode", None),
@@ -236,8 +284,16 @@ class ExecutionAdmission:
     async def resolve_resume(self, principal: str, policy: CallerPolicy, previous: dict,
                              request: ResumeRequest, support: ResumeSupport) -> dict:
         """通常 admission の権限・budget 検査を省略せず、回復証拠を不変 snapshot に追加する。"""
+        execution, requested_model = request.execution, None
+        if isinstance(execution, AgentExecution) and execution.model in self._pool_aliases():
+            # 選び直さない。元の attempt が pin した候補だけを使う。
+            requested_model = execution.model
+            old_snapshot = previous["snapshot"]
+            if old_snapshot.get("requested_model") != requested_model or not old_snapshot.get("resolved_model"):
+                raise unsafe("runtime_mismatch")
+            execution = execution.model_copy(update={"model": old_snapshot["resolved_model"]})
         try:
-            effective, profile = self._effective_request(request.execution, resolve_prompts=False)
+            effective, profile = self._effective_request(execution, resolve_prompts=False)
         except ExecutionError as exc:
             raise unsafe("runtime_mismatch") from exc
         if previous["snapshot"].get("backend") == "legacy":
@@ -271,7 +327,7 @@ class ExecutionAdmission:
                 raise unsafe("provider_mismatch")
             if request.execution.model is None:
                 raise unsafe("runtime_mismatch")
-            if not self._model_allowed(request.execution.model, grant):
+            if not self._model_allowed(requested_model or request.execution.model, grant):
                 raise unsafe("grant_mismatch")
         if request.checkpoint_ref is not None:
             try:
@@ -282,9 +338,11 @@ class ExecutionAdmission:
             except ExecutionError as exc:
                 raise unsafe("checkpoint_mismatch") from exc
         try:
-            snapshot = await self._resolve(principal, policy, effective, profile)
+            snapshot = await self._resolve(principal, policy, effective, profile, requested_model=requested_model)
         except (OSError, ExecutionError) as exc:
             raise unsafe("admission_rejected") from exc
+        if requested_model is not None:
+            snapshot["resolved_model"], snapshot["requested_model"] = execution.model, requested_model
         # Resume inherits the predecessor's admitted text, including absence in
         # older snapshots. It never consults today's prompt refs or files.
         old = previous["snapshot"]
@@ -429,10 +487,12 @@ class ExecutionAdmission:
         return plan, timeout
 
     async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution,
-                     profile: NativeRuntimeProfile | LegacyRuntimeProfile | None) -> tuple[dict, TimeoutPolicy]:
+                     profile: NativeRuntimeProfile | LegacyRuntimeProfile | None, *,
+                     requested_model: str | None = None) -> tuple[dict, TimeoutPolicy]:
         if profile is None or request.model is None:
             raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
-        if not self._model_allowed(request.model, policy) or not self._model_allowed(request.model, grant):
+        authority_model = requested_model or request.model
+        if not self._model_allowed(authority_model, policy) or not self._model_allowed(authority_model, grant):
             raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
         if profile.backend == "legacy":
             validate_legacy_request(request)

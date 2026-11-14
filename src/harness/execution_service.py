@@ -694,6 +694,7 @@ class ExecutionService:
         return {
             **compression,
             **authentication,
+            **({"resolved_model": row["snapshot"]["resolved_model"]} if "resolved_model" in row["snapshot"] else {}),
             **({"resume_manifest": row["snapshot"]["resume_manifest"],
                 "resume_manifest_digest": row["snapshot"]["resume_manifest_digest"],
                 "resume_mode": row["snapshot"]["resume_mode"]} if "resume_manifest" in row["snapshot"] else {}),
@@ -708,6 +709,14 @@ class ExecutionService:
             "created_at": row["created_at"].isoformat(),
             "finished_at": row["finished_at"].isoformat() if row["finished_at"] else None,
         }
+
+    async def _observe_pool(self, snapshot: dict, status: str, limit) -> None:
+        """終わった attempt の証拠を pool の状態へ。失敗しても attempt の結果は変えない。"""
+        try:
+            from .config import get_config
+            await self.store.model_pools.observe_attempt(get_config(), snapshot.get("alias"), status, limit)
+        except Exception as exc:
+            log.warning("model_pool.observe_failed", error_type=type(exc).__name__)
 
     async def _execute(self, attempt: dict, cancel: asyncio.Event) -> None:
         attempt_id, snapshot = attempt["id"], attempt["snapshot"]
@@ -792,6 +801,7 @@ class ExecutionService:
                 )
                 if finished is not None:
                     status, reason, stop = finished
+                await self._observe_pool(snapshot, status, result.provider_limit)
                 terminal = (status, reason, stop, result.content, result.usage)
                 return
             job = CommandJob(

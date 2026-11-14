@@ -5,7 +5,8 @@ from ..compatibility_http import compatibility_adapter
 from ..config import get_config
 from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
-from ..execution_resources import agent_model_allowed
+from ..execution_resources import agent_model_allowed, agent_profile_allowed
+from ..model_pools import published_pool
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
 
@@ -37,12 +38,50 @@ async def list_models(request: Request):
         )
     else:
         model_ids = list(config.models) or ["harness-chat"]
-    return {
-        "object": "list",
-        "data": [
-            {"id": m, "object": "model", "owned_by": "local",
-             "agent": _agent_with_sanction(m, policy, service, config)
-             if service is not None and m in config.models else None}
-            for m in model_ids
-        ],
-    }
+    data = [
+        {"id": m, "object": "model", "owned_by": "local",
+         "agent": _agent_with_sanction(m, policy, service, config)
+         if service is not None and m in config.models else None}
+        for m in model_ids
+    ]
+    if service is not None:
+        data.extend(await _pool_entries(request, service, policy, config))
+    return {"object": "list", "data": data}
+
+
+async def pool_view(service, config) -> dict | None:
+    """pool の状態。読めないときは None で、公開を止めない。"""
+    pools = getattr(getattr(service, "store", None), "model_pools", None)
+    if not config.pools or getattr(getattr(service, "store", None), "pool", None) is None or pools is None:
+        return None
+    try:
+        return await pools.view(config)
+    except Exception:
+        return None
+
+
+async def _pool_entries(request, service, policy, config) -> list[dict]:
+    names = [name for name in config.pools if agent_profile_allowed(name, policy, service.config, config=config)]
+    if not names:
+        return []
+    view = await pool_view(service, config)
+    return [{"id": name, "object": "model", "owned_by": "local",
+             **published_pool(config, name, (view or {}).get(name))} for name in names]
+
+
+@router.get(
+    "/v1/pools",
+    summary="pool alias と候補の状態",
+    description="pool alias ごとの戦略・候補・pool の状態 (読み取りのみ。問い合わせはしない)。",
+)
+async def list_pools(request: Request):
+    config = get_config()
+    service = getattr(request.app.state, "execution_service", None)
+    if service is None:
+        return {"object": "list", "data": []}
+    policy = request.state.execution_policy
+    view = await pool_view(service, config) or {}
+    return {"object": "list", "data": [
+        {"id": name, **view[name]} for name in config.pools
+        if name in view and agent_profile_allowed(name, policy, service.config, config=config)
+    ]}
