@@ -12,14 +12,26 @@ Bearer の agent / caller token では 401 になる。
 
 from datetime import datetime, timezone
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
+from ..claude_login import (
+    ClaudeLoginConflictError,
+    ClaudeLoginInvalidCodeError,
+    ClaudeLoginNotSupportedError,
+    ClaudeLoginSessionNotFoundError,
+    ClaudeLoginStartupError,
+    cancel_claude_login_session,
+    get_claude_login_status,
+    start_claude_login_session,
+    submit_claude_login_code,
+    validate_claude_code,
+)
 from ..codex_login import (
     LoginConflictError,
     LoginNotSupportedError,
@@ -37,6 +49,7 @@ from ..connections_probe import (
 from ..plugins.registry import registry
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
+from .admin_secrets import require_secret_store, write_secret_value
 from .models_api import pool_view
 
 log = structlog.get_logger()
@@ -54,6 +67,17 @@ class RouteRenameRequest(BaseModel):
 
 class AckRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
+
+
+class ClaudeCodeRequest(BaseModel):
+    """Pasted OAuth code for official Claude CLI login/setup-token (never logged)."""
+
+    code: str = Field(repr=False)
+
+    @field_validator("code")
+    @classmethod
+    def _check_code(cls, value: str) -> str:
+        return validate_claude_code(value)
 
 
 def _connection_routes(cfg, conn_id: str) -> list[str]:
@@ -199,6 +223,163 @@ async def delete_connection_login(conn_id: str, session_id: str):
         raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
     log.info("admin.connection.login_cancelled", connection=conn_id, session_id=session_id)
     return res
+
+
+async def _start_claude_flow(
+    conn_id: str,
+    request: Request,
+    *,
+    kind: Literal["login", "setup_token"],
+) -> dict[str, Any]:
+    cfg = get_config()
+    if kind == "setup_token":
+        require_secret_store(request)
+    execution_service = getattr(request.app.state, "execution_service", None)
+    try:
+        return await start_claude_login_session(
+            conn_id,
+            kind=kind,
+            cfg=cfg,
+            execution_service=execution_service,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    except ClaudeLoginNotSupportedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ClaudeLoginConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ClaudeLoginStartupError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+async def _submit_claude_code_flow(
+    conn_id: str,
+    session_id: str,
+    body: ClaudeCodeRequest,
+    request: Request,
+    *,
+    kind: Literal["login", "setup_token"],
+    actor: str,
+) -> dict[str, Any]:
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    store = _resolve_state_store(request)
+    execution_service = getattr(request.app.state, "execution_service", None)
+
+    async def _save_secret(secret_name: str, token_value: str) -> dict[str, Any]:
+        return await write_secret_value(
+            request,
+            secret_name,
+            token_value,
+            purpose="Claude subscription OAuth token",
+            actor=actor,
+            emit_log=False,
+        )
+
+    try:
+        return await submit_claude_login_code(
+            conn_id,
+            session_id,
+            body.code,
+            kind=kind,
+            cfg=cfg,
+            execution_service=execution_service,
+            state_store=store,
+            save_secret=_save_secret if kind == "setup_token" else None,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+    except ClaudeLoginInvalidCodeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ClaudeLoginConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+async def _get_claude_flow_status(
+    conn_id: str,
+    session_id: str,
+    *,
+    kind: Literal["login", "setup_token"],
+) -> dict[str, Any]:
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        return await get_claude_login_status(conn_id, session_id, kind=kind)
+    except ClaudeLoginSessionNotFoundError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+
+
+async def _cancel_claude_flow(
+    conn_id: str,
+    session_id: str,
+    *,
+    kind: Literal["login", "setup_token"],
+) -> dict[str, Any]:
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        return await cancel_claude_login_session(conn_id, session_id, kind=kind)
+    except ClaudeLoginSessionNotFoundError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+
+
+@router.post("/connections/{conn_id}/claude-login", summary="Claude CLI login (config_dir) を開始する")
+async def start_claude_connection_login(conn_id: str, request: Request):
+    return await _start_claude_flow(conn_id, request, kind="login")
+
+
+@router.post("/connections/{conn_id}/claude-login/{session_id}/code", summary="Claude CLI login に OAuth code を送信する")
+async def submit_claude_connection_login_code(
+    conn_id: str,
+    session_id: str,
+    body: ClaudeCodeRequest,
+    request: Request,
+    actor: str = Depends(admin_username),
+):
+    return await _submit_claude_code_flow(
+        conn_id, session_id, body, request, kind="login", actor=actor
+    )
+
+
+@router.get("/connections/{conn_id}/claude-login/{session_id}", summary="Claude CLI login 状態を確認する")
+async def poll_claude_connection_login(conn_id: str, session_id: str):
+    return await _get_claude_flow_status(conn_id, session_id, kind="login")
+
+
+@router.delete("/connections/{conn_id}/claude-login/{session_id}", summary="Claude CLI login をキャンセルする")
+async def delete_claude_connection_login(conn_id: str, session_id: str):
+    return await _cancel_claude_flow(conn_id, session_id, kind="login")
+
+
+@router.post("/connections/{conn_id}/claude-setup-token", summary="Claude CLI setup-token 発行を開始する")
+async def start_claude_connection_setup_token(conn_id: str, request: Request):
+    return await _start_claude_flow(conn_id, request, kind="setup_token")
+
+
+@router.post("/connections/{conn_id}/claude-setup-token/{session_id}/code", summary="Claude CLI setup-token に OAuth code を送信する")
+async def submit_claude_connection_setup_token_code(
+    conn_id: str,
+    session_id: str,
+    body: ClaudeCodeRequest,
+    request: Request,
+    actor: str = Depends(admin_username),
+):
+    return await _submit_claude_code_flow(
+        conn_id, session_id, body, request, kind="setup_token", actor=actor
+    )
+
+
+@router.get("/connections/{conn_id}/claude-setup-token/{session_id}", summary="Claude CLI setup-token 状態を確認する")
+async def poll_claude_connection_setup_token(conn_id: str, session_id: str):
+    return await _get_claude_flow_status(conn_id, session_id, kind="setup_token")
+
+
+@router.delete("/connections/{conn_id}/claude-setup-token/{session_id}", summary="Claude CLI setup-token をキャンセルする")
+async def delete_claude_connection_setup_token(conn_id: str, session_id: str):
+    return await _cancel_claude_flow(conn_id, session_id, kind="setup_token")
 
 
 @router.post("/connections/{conn_id}", summary="connection 追加")

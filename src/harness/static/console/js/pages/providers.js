@@ -494,6 +494,228 @@ function codexLoginSection(conn, refresh, statusEl) {
   return { loginButton, panelHost: host };
 }
 
+function claudeAuthFlow(conn, mode, refresh, statusEl) {
+  const isLogin = mode === "login";
+  const host = el("div", { class: "field-stack" });
+  const startButton = el("button", {
+    class: "btn btn-sm btn-primary",
+    type: "button",
+  }, isLogin ? "Log in" : "Issue token");
+  let pollTimer = null;
+  let activeSessionId = null;
+  let submitting = false;
+
+  const stopPolling = () => {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const startApi = () => (isLogin ? api.startClaudeLogin(conn.id) : api.startClaudeSetupToken(conn.id));
+  const pollApi = (sid) => (isLogin ? api.pollClaudeLogin(conn.id, sid) : api.pollClaudeSetupToken(conn.id, sid));
+  const submitApi = (sid, code) => (
+    isLogin ? api.submitClaudeLoginCode(conn.id, sid, code) : api.submitClaudeSetupTokenCode(conn.id, sid, code)
+  );
+  const cancelApi = (sid) => (isLogin ? api.cancelClaudeLogin(conn.id, sid) : api.cancelClaudeSetupToken(conn.id, sid));
+
+  const renderLoading = (message) => {
+    host.textContent = "";
+    host.append(el("div", { class: "sub-section" },
+      el("div", { class: "sub-head" },
+        el("h4", { class: "sub-title" }, isLogin ? "Claude CLI login" : "Issue Claude setup-token"),
+        el("span", { class: "mono small" }, "Starting")),
+      el("p", { class: "small muted", role: "status" }, message)));
+  };
+
+  const renderPanel = (session) => {
+    host.textContent = "";
+    if (!session) return;
+    const title = isLogin ? "Claude CLI login" : "Issue Claude setup-token";
+    const stateLabel = session.state === "waiting_for_code"
+      ? "Waiting for code"
+      : session.state === "submitting"
+        ? "Submitting"
+        : session.state === "completed"
+          ? "Completed"
+          : session.state === "expired"
+            ? "Expired"
+            : session.state === "cancelled"
+              ? "Cancelled"
+              : "Failed";
+    const statusText = el("span", { class: "mono small" }, `Status: ${stateLabel}`);
+    const progressEl = el("p", { class: "small muted", role: "status" });
+    const errorEl = el("p", { class: "error small", role: "alert" }, session.error || "");
+
+    const bodyNodes = [];
+    if (session.state === "waiting_for_code" && session.url) {
+      const codeInput = el("input", {
+        class: "input input-mono",
+        type: "text",
+        autocomplete: "off",
+        spellcheck: "false",
+        value: "",
+        placeholder: "Paste authorization code",
+        "aria-label": "Authorization code",
+      });
+      const submitBtn = el("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Submit");
+      const cancelBtn = el("button", { class: "btn btn-sm btn-danger", type: "button" }, "Cancel");
+
+      cancelBtn.addEventListener("click", async () => {
+        cancelBtn.disabled = true;
+        submitBtn.disabled = true;
+        stopPolling();
+        const sid = activeSessionId;
+        activeSessionId = null;
+        try {
+          if (sid) await cancelApi(sid);
+        } catch (failure) {
+          if (statusEl) statusEl.textContent = failure.message;
+        } finally {
+          startButton.disabled = false;
+          host.textContent = "";
+        }
+      });
+
+      const codeForm = el("form", {
+        class: "form",
+        onsubmit: async (event) => {
+          event.preventDefault();
+          errorEl.textContent = "";
+          const code = codeInput.value.trim();
+          if (!code) {
+            errorEl.textContent = "Paste the code shown on the sign-in page first.";
+            return;
+          }
+          submitting = true;
+          stopPolling();
+          codeInput.disabled = true;
+          submitBtn.disabled = true;
+          statusText.textContent = "Status: Submitting";
+          progressEl.textContent = "Submitting code to Claude CLI…";
+          const sid = activeSessionId;
+          try {
+            const res = await submitApi(sid, code);
+            codeInput.value = "";
+            submitting = false;
+            activeSessionId = null;
+            startButton.disabled = false;
+            renderPanel({ ...session, ...res });
+          } catch (failure) {
+            codeInput.value = "";
+            submitting = false;
+            if (failure.status === 422) {
+              codeInput.disabled = false;
+              submitBtn.disabled = false;
+              statusText.textContent = "Status: Waiting for code";
+              progressEl.textContent = "";
+              errorEl.textContent = failure.message;
+            } else {
+              activeSessionId = null;
+              startButton.disabled = false;
+              renderPanel({ ...session, state: "failed", error: failure.message });
+            }
+          }
+        },
+      },
+      field("Step 2: Paste code", codeInput, { wide: true }),
+      el("div", { class: "chips" }, submitBtn, cancelBtn));
+
+      bodyNodes.push(
+        el("p", { class: "small" },
+          "Step 1: ",
+          el("a", {
+            class: "btn btn-sm btn-primary",
+            href: session.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          }, "Open sign-in page")),
+        session.expires_at ? el("p", { class: "hint" }, `Expires: ${timeLabel(session.expires_at)}`) : null,
+        codeForm,
+        progressEl,
+      );
+    } else if (session.state === "completed") {
+      const doneBtn = el("button", {
+        class: "btn btn-sm btn-primary",
+        type: "button",
+        onclick: async () => {
+          doneBtn.disabled = true;
+          await refresh();
+        },
+      }, "Done");
+      const summaryParts = [];
+      if (isLogin) {
+        summaryParts.push(session.email ? `Signed in as ${session.email}.` : "Signed in.");
+        if (session.plan) summaryParts.push(`Plan: ${session.plan}.`);
+        if (session.login_expires_at) summaryParts.push(`Expires: ${timeLabel(session.login_expires_at)}.`);
+      } else {
+        summaryParts.push(`Saved setup-token to secret '${session.secret}'.`);
+        if (session.updated_at) summaryParts.push(`Updated: ${timeLabel(session.updated_at)}.`);
+      }
+      bodyNodes.push(
+        el("p", { class: "small", role: "status" }, summaryParts.join(" ")),
+        el("div", { class: "chips" }, doneBtn),
+      );
+    } else {
+      const closeBtn = el("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: () => {
+          host.textContent = "";
+        },
+      }, "Close");
+      bodyNodes.push(el("div", { class: "chips" }, closeBtn));
+    }
+
+    host.append(
+      el("div", { class: "sub-section" },
+        el("div", { class: "sub-head" },
+          el("h4", { class: "sub-title" }, title),
+          statusText),
+        ...bodyNodes,
+        errorEl),
+    );
+  };
+
+  startButton.addEventListener("click", async () => {
+    startButton.disabled = true;
+    if (statusEl) statusEl.textContent = "";
+    stopPolling();
+    renderLoading("Starting Claude CLI…");
+    try {
+      const started = await startApi();
+      activeSessionId = started.session_id;
+      renderPanel({ ...started, state: "waiting_for_code", error: null });
+      pollTimer = setInterval(async () => {
+        if (!host.isConnected || !activeSessionId) {
+          stopPolling();
+          return;
+        }
+        if (submitting) return;
+        try {
+          const st = await pollApi(activeSessionId);
+          if (st.state !== "waiting_for_code") {
+            stopPolling();
+            activeSessionId = null;
+            startButton.disabled = false;
+            renderPanel(st);
+          }
+        } catch (_err) {
+          stopPolling();
+          activeSessionId = null;
+          startButton.disabled = false;
+        }
+      }, 3000);
+    } catch (failure) {
+      startButton.disabled = false;
+      host.textContent = "";
+      if (statusEl) statusEl.textContent = failure.message;
+    }
+  });
+
+  return { button: startButton, panelHost: host };
+}
+
 function claudeTokenSection(conn, secretNames, refresh) {
   const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
   const configured = Boolean(conn.secret && !isEnv && secretNames.includes(conn.secret));
@@ -508,9 +730,9 @@ function claudeTokenSection(conn, secretNames, refresh) {
             ? `Secret configured (${conn.secret})`
             : `Missing (${conn.secret || "none"})`)),
     el("p", { class: "small" },
-      "Run ",
-      el("code", { class: "mono" }, "claude setup-token"),
-      " in a terminal, then save the token here."));
+      isEnv
+        ? "Reads token from server environment."
+        : "Use Issue token above to generate and store a token via the official Claude Code CLI, or paste one manually below."));
 
   if (isEnv) {
     section.append(el("p", { class: "hint" },
@@ -564,7 +786,7 @@ function claudeTokenSection(conn, secretNames, refresh) {
   field(`Write-only token -> secret '${conn.secret}'`, tokenInput, { wide: true }),
   feedback,
   el("div", { class: "form-actions" },
-    el("span", { class: "hint" }, "Write-only: saved token values are never displayed back."),
+    el("span", { class: "hint" }, "Fallback (terminal): claude setup-token. Saved values are never displayed back."),
     saveButton));
   section.append(form);
   return section;
@@ -596,7 +818,9 @@ function claudeConfigDirSection(conn, state) {
         dot(authTone(state.auth)),
         authLabel(state))),
     el("p", { class: "small" },
-      "Log in from a terminal: ",
+      "Click Log in above to sign in through the official Claude Code CLI."),
+    el("p", { class: "hint" },
+      "Fallback (terminal): ",
       el("code", { class: "mono" }, cmd),
       " then ",
       el("code", { class: "mono" }, "/login"),
@@ -604,7 +828,7 @@ function claudeConfigDirSection(conn, state) {
       copyBtn,
       " ",
       copyFeedback),
-    el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only runs the CLI for /usage and host runs."));
+    el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage."));
 }
 
 function connectionDetailCard(connections, selectedConnId, secretNames, refresh) {
@@ -628,11 +852,16 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
     const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
+    const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
     const codexLogin = isCodexSub ? codexLoginSection(conn, refresh, checkStatus) : null;
+    const claudeFlow = usesConfigDir
+      ? claudeAuthFlow(conn, "login", refresh, checkStatus)
+      : (usesSecretStore ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus) : null);
     const headControls = el("div", { class: "chips" },
       probeConnectionControl(conn.id, refresh, checkStatus),
       isCodexSub ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
-      codexLogin ? codexLogin.loginButton : null);
+      codexLogin ? codexLogin.loginButton : null,
+      claudeFlow ? claudeFlow.button : null);
     const claudeSecretStatus = isClaudeSub && !usesConfigDir
       ? [
         el("dt", {}, "Secret configured"),
@@ -654,6 +883,7 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
         headControls),
       checkStatus,
       codexLogin ? codexLogin.panelHost : null,
+      claudeFlow ? claudeFlow.panelHost : null,
       el("dl", { class: "kv" },
         el("dt", {}, "Auth"),
         el("dd", { class: "mono" },

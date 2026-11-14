@@ -43,7 +43,7 @@ def _active_store(request: Request | None = None) -> SecretStore:
     return candidate if isinstance(candidate, SecretStore) else get_secret_store()
 
 
-def _require_store(request: Request) -> SecretStore:
+def require_secret_store(request: Request) -> SecretStore:
     if auth.API_KEY is None:
         raise HTTPException(
             status_code=503,
@@ -58,6 +58,9 @@ def _require_store(request: Request) -> SecretStore:
         )
         raise HTTPException(status_code=503, detail=detail)
     return store
+
+
+_require_store = require_secret_store
 
 
 def _suggest_secret_name(raw: str) -> str:
@@ -156,21 +159,23 @@ async def list_secrets(request: Request):
     }
 
 
-@router.put("/secrets/{name}", summary="Set or replace a secret (write-only)")
-async def put_secret(
-    name: str,
-    body: PutSecretRequest,
+async def write_secret_value(
     request: Request,
-    actor: str = Depends(admin_username),
-):
-    """Encrypt and store (or rotate version of) a secret. Never returns or logs plaintext."""
-    store = _require_store(request)
+    name: str,
+    value: str,
+    *,
+    purpose: str = "",
+    actor: str = "admin",
+    emit_log: bool = True,
+) -> dict[str, Any]:
+    """Encrypt and store (or replace) a secret through the admin secret store write path."""
+    store = require_secret_store(request)
     try:
         validate_secret_name(name)
         meta = await store.set(
             name,
-            body.value,
-            purpose=body.purpose,
+            value,
+            purpose=purpose,
             updated_by=actor,
         )
     except ValueError as exc:
@@ -181,8 +186,27 @@ async def put_secret(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     users = get_config().secret_users().get(name, [])
-    log.info("admin.secret.updated", name=name, version=meta["version"])
+    if emit_log:
+        log.info("admin.secret.updated", name=name, version=meta["version"])
     return {**meta, "used_by": users}
+
+
+@router.put("/secrets/{name}", summary="Set or replace a secret (write-only)")
+async def put_secret(
+    name: str,
+    body: PutSecretRequest,
+    request: Request,
+    actor: str = Depends(admin_username),
+):
+    """Encrypt and store (or rotate version of) a secret. Never returns or logs plaintext."""
+    return await write_secret_value(
+        request,
+        name,
+        body.value,
+        purpose=body.purpose,
+        actor=actor,
+        emit_log=True,
+    )
 
 
 @router.delete("/secrets/{name}", summary="Delete an unreferenced secret")

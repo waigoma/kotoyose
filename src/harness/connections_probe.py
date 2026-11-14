@@ -22,6 +22,8 @@ from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
 from .connection_state_store import (
     ConnectionStateStore,
+    _dt_or_none,
+    _iso_or_none,
     default_connection_state,
     get_connection_state_store,
 )
@@ -630,6 +632,109 @@ def parse_claude_usage_output(
     }
 
 
+def _parse_claude_expiry(value: Any) -> datetime | None:
+    """Parse `loginExpiresAt` (ISO string, seconds, or epoch ms) into an aware UTC datetime."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if abs(num) > 1e11:
+            num /= 1000.0
+        try:
+            return _dt_or_none(num)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if isinstance(value, str):
+        try:
+            return _dt_or_none(value)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_claude_auth_status(raw_stdout: bytes | str) -> dict[str, Any] | None:
+    """Parse `claude auth status --json` output without touching config_dir files."""
+    text = raw_stdout.decode("utf-8", errors="replace") if isinstance(raw_stdout, bytes) else str(raw_stdout)
+    cleaned = _ANSI_ESCAPE_RE.sub("", text).strip()
+    if not cleaned:
+        return None
+    try:
+        payload = json.loads(cleaned)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("loggedIn"), bool):
+        return None
+
+    logged_in = bool(payload["loggedIn"])
+    expires_dt = _parse_claude_expiry(payload.get("loginExpiresAt"))
+    plan: str | None = None
+    for key in ("subscriptionType", "planTier"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            plan = val.strip()
+            break
+    raw_email = payload.get("email")
+    email = raw_email.strip() if isinstance(raw_email, str) and raw_email.strip() else None
+    return {
+        "logged_in": logged_in,
+        "expires_dt": expires_dt,
+        "login_expires_at": _iso_or_none(expires_dt),
+        "plan": plan,
+        "email": email,
+    }
+
+
+async def run_claude_auth_status(
+    cli_binary: Path | str,
+    config_dir: Path | str,
+    *,
+    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    extra_env: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run read-only `claude auth status --json` with minimal env + `CLAUDE_CONFIG_DIR`."""
+    status_env = {k: os.environ[k] for k in _CLAUDE_USAGE_ENV_KEYS if k in os.environ}
+    if extra_env:
+        status_env.update(extra_env)
+    status_env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+
+    with tempfile.TemporaryDirectory(prefix="ahs-claude-status-") as tmpdir:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                str(cli_binary),
+                "auth",
+                "status",
+                "--json",
+                cwd=tmpdir,
+                env=status_env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError:
+            return None, "launch_failed"
+        try:
+            stdout, _stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=timeout_seconds,
+            )
+        except TimeoutError:
+            await _stop_probe_process(process)
+            return None, "timed_out"
+        except asyncio.CancelledError:
+            await _stop_probe_process(process)
+            raise
+        except OSError:
+            await _stop_probe_process(process)
+            return None, "failed"
+
+    if process.returncode != 0:
+        return None, "failed"
+    parsed = parse_claude_auth_status(stdout or b"")
+    if parsed is None:
+        return None, "invalid"
+    return parsed, None
+
+
 async def probe_claude_connection(
     conn_id: str,
     conn: Connection,
@@ -639,7 +744,7 @@ async def probe_claude_connection(
     timeout_seconds: float = CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Run read-only `claude -p '/usage' --output-format json` for a `config_dir` connection."""
+    """Run read-only `claude auth status --json` and `/usage` for a `config_dir` connection."""
     target_store = store or get_connection_state_store()
     ref_now = now or datetime.now(timezone.utc)
 
@@ -666,6 +771,42 @@ async def probe_claude_connection(
             cli_version=cli_version,
             checked_at=ref_now,
             last_error=_cap_error("Claude CLI binary not found"),
+        )
+
+    status_info, status_err = await run_claude_auth_status(
+        resolved_cli,
+        conn.config_dir,
+        timeout_seconds=timeout_seconds,
+    )
+    if status_err == "timed_out":
+        return await target_store.upsert(
+            conn_id,
+            auth="unknown",
+            quota=[],
+            quota_source="claude_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error(f"Claude auth status probe timed out after {int(timeout_seconds)}s"),
+        )
+
+    if status_info is not None and not status_info["logged_in"]:
+        status_auth = classify_expiry_auth(
+            status_info["expires_dt"],
+            logged_in=False,
+            now=ref_now,
+        )
+        return await target_store.upsert(
+            conn_id,
+            auth=status_auth,
+            expires_at=status_info["expires_dt"],
+            plan=status_info["plan"],
+            quota=[],
+            quota_source="claude_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error(
+                "Claude CLI login expired" if status_auth == "expired" else "Claude CLI is not logged in"
+            ),
         )
 
     probe_env = {k: os.environ[k] for k in _CLAUDE_USAGE_ENV_KEYS if k in os.environ}
@@ -720,6 +861,25 @@ async def probe_claude_connection(
                 }
             else:
                 parsed = parse_claude_usage_output(stdout or b"", stderr=stderr or b"", now=ref_now)
+
+    if status_info is not None:
+        status_auth = classify_expiry_auth(
+            status_info["expires_dt"],
+            logged_in=True,
+            now=ref_now,
+        )
+        final_auth = "login_required" if parsed["auth"] == "login_required" else status_auth
+        return await target_store.upsert(
+            conn_id,
+            auth=final_auth,
+            expires_at=status_info["expires_dt"],
+            plan=status_info["plan"],
+            quota=parsed["quota"],
+            quota_source=parsed["quota_source"],
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error(parsed["last_error"]),
+        )
 
     return await target_store.upsert(
         conn_id,

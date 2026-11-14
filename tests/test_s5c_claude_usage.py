@@ -569,15 +569,17 @@ async def test_probe_claude_connection_uses_minimal_env_temp_cwd_and_never_opens
     ]
 
     recorded = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert len(recorded) == 1
-    call = recorded[0]
-    assert call["argv"] == ["-p", "/usage", "--output-format", "json"]
-    assert call["cwd"] != str(cfg_dir)
-    assert call["cwd"] != str(Path.cwd())
-    assert call["env"]["CLAUDE_CONFIG_DIR"] == str(cfg_dir)
-    assert set(call["env"].keys()) <= {"PATH", "HOME", "LANG", "CLAUDE_CONFIG_DIR", "__PYVENV_LAUNCHER__", "LC_CTYPE"}
-    for forbidden_env in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "UNRELATED_SECRET"):
-        assert forbidden_env not in call["env"]
+    assert [entry["argv"] for entry in recorded] == [
+        ["auth", "status", "--json"],
+        ["-p", "/usage", "--output-format", "json"],
+    ]
+    for call in recorded:
+        assert call["cwd"] != str(cfg_dir)
+        assert call["cwd"] != str(Path.cwd())
+        assert call["env"]["CLAUDE_CONFIG_DIR"] == str(cfg_dir)
+        assert set(call["env"].keys()) <= {"PATH", "HOME", "LANG", "CLAUDE_CONFIG_DIR", "__PYVENV_LAUNCHER__", "LC_CTYPE"}
+        for forbidden_env in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "UNRELATED_SECRET"):
+            assert forbidden_env not in call["env"]
 
 
 @pytest.mark.asyncio
