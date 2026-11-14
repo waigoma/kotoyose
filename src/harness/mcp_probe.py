@@ -24,7 +24,7 @@ class ProbeValidationError(ValueError):
 
 
 def validate_probe_server(server: object) -> dict:
-    from .config import McpDefinition, _MCP_REQUEST_HEADER_TEMPLATE
+    from .config import McpDefinition, _MCP_REQUEST_HEADER_TEMPLATE, parse_mcp_secret_value
     try:
         server = McpDefinition(server=server).server
     except (ValidationError, ValueError, TypeError):
@@ -56,11 +56,22 @@ def validate_probe_server(server: object) -> dict:
         except (TypeError, ValueError, AttributeError):
             raise ProbeValidationError("url には認証情報や fragment を含まない http(s) URL が必要です") from None
         values = server.get('headers', {})
-    if not isinstance(values, dict) or any(not isinstance(k, str) or not k or not isinstance(v, str) or '\x00' in k + v for k, v in values.items()):
-        raise ProbeValidationError("env / headers は文字列のキーと値で指定してください")
+    if not isinstance(values, dict):
+        raise ProbeValidationError("env / headers は文字列のキーと値（または secret 参照）で指定してください")
+    for k, v in values.items():
+        if not isinstance(k, str) or not k or '\x00' in k:
+            raise ProbeValidationError("env / headers は文字列のキーと値（または secret 参照）で指定してください")
+        if isinstance(v, dict):
+            try:
+                if parse_mcp_secret_value(v) is None:
+                    raise ProbeValidationError("env / headers は文字列のキーと値（または secret 参照）で指定してください")
+            except ValueError:
+                raise ProbeValidationError("env / headers の secret 参照が不正です") from None
+        elif not isinstance(v, str) or '\x00' in v:
+            raise ProbeValidationError("env / headers は文字列のキーと値（または secret 参照）で指定してください")
     if kind == 'stdio' and any('=' in key for key in values):
         raise ProbeValidationError("env のキーに = は使えません")
-    if kind != 'stdio' and any('\n' in k + v or '\r' in k + v for k, v in values.items()):
+    if kind != 'stdio' and any('\n' in k or '\r' in k or (isinstance(v, str) and ('\n' in v or '\r' in v)) for k, v in values.items()):
         raise ProbeValidationError("headers に改行は使えません")
     if len(json.dumps(server).encode()) > MAX_CONFIG_BYTES:
         raise ProbeValidationError("MCP 設定がサイズ上限を超えています")
@@ -94,6 +105,13 @@ async def run_mcp_probe(server: dict, *, disconnected=None, timeout_seconds: flo
         return {**probe_error(stage, 'busy', '疎通確認が混み合っています。少し待って再試行してください'), 'elapsed_ms': 0}
     _active_probes += 1
     try:
+        server = validate_probe_server(server)
+        from .config import resolve_mcp_secrets_async
+        from .secret_store import SecretStoreError
+        try:
+            server = (await resolve_mcp_secrets_async({"probe": server}))["probe"]
+        except SecretStoreError as exc:
+            raise ProbeValidationError(f"Secret の解決に失敗しました: {exc}") from exc
         server = validate_probe_server(server)
         stage = 'connect'
         if os.name != 'posix':

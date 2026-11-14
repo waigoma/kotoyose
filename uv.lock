@@ -22,6 +22,7 @@ source = { editable = "." }
 dependencies = [
     { name = "asyncpg" },
     { name = "claude-agent-sdk" },
+    { name = "cryptography" },
     { name = "cursor-sdk" },
     { name = "fastapi" },
     { name = "h11" },
@@ -54,6 +55,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35.99" },
     { name = "claude-agent-sdk", specifier = "==0.2.163" },
+    { name = "cryptography", specifier = ">=46.0" },
     { name = "cursor-sdk", specifier = "==1.0.35" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "google-antigravity", marker = "extra == 'antigravity'", specifier = "==0.1.20" },

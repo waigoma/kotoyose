@@ -692,7 +692,9 @@ class ExecutionAdmission:
                 runtime["base_url"] = profile.base_url
             if profile.subscription_only:
                 runtime.update({"subscription_only": True, "credential_mode": profile.credential_mode,
-                                "credential_env": profile.credential_env, "credential_name": profile.credential_name})
+                                "credential_env": profile.credential_env,
+                                **({"credential_secret": profile.credential_secret} if getattr(profile, "credential_secret", None) else {}),
+                                "credential_name": profile.credential_name})
         if profile.backend == "native" and profile.provider == "codex":
             from .codex_rootfs import validate_rootfs
             try:
@@ -739,6 +741,15 @@ class ExecutionAdmission:
                 "credential_env": profile.credential_env,
                 "credential_name": profile.credential_name,
             })
+            if getattr(profile, "credential_secret", None):
+                runtime["credential_secret"] = profile.credential_secret
+                from .secret_store import SecretStoreError, get_secret_store
+                try:
+                    meta = await get_secret_store().metadata(profile.credential_secret)
+                except SecretStoreError:
+                    meta = None
+                if meta is not None:
+                    runtime["credential_secret_version"] = meta["version"]
         plan = {
             "kind": "agent", **runtime,
             "definition": definition.model_dump(mode="json"), "inputs": inputs,

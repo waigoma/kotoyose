@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from ..config import get_config
 from ..execution_resources import ExecutionError
+from ..secret_store import SecretStoreError, resolve_secret_sync
 from .contracts import Config, Start
 from .ports import Message, Provider
 from .provider import AnthropicProvider
@@ -29,8 +30,17 @@ def create_conversations() -> Conversations | None:
             raise ExecutionError("agent_contract_unsupported", "Conversation model or output budget is unsupported", 422)
         preset = harness.preset_for(request.model)
         base_url = preset.anthropic_base_url or harness.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
-        token = (os.environ.get(preset.anthropic_auth_token_env) if preset.anthropic_auth_token_env else
-                 harness.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN"))
+        if preset.anthropic_auth_token_secret:
+            try:
+                token = resolve_secret_sync(preset.anthropic_auth_token_secret)
+            except SecretStoreError as exc:
+                raise ExecutionError("agent_contract_unsupported", "Explicit Messages API secret is unavailable", 503) from exc
+        else:
+            token = (
+                os.environ.get(preset.anthropic_auth_token_env)
+                if preset.anthropic_auth_token_env
+                else harness.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
+            )
         if not preset.model or not base_url or not token:
             raise ExecutionError("agent_contract_unsupported", "Explicit Messages API credentials are unavailable", 503)
         parsed = urlsplit(base_url)

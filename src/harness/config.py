@@ -12,6 +12,7 @@ import stat
 import time
 import urllib.request
 from datetime import date, datetime
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
@@ -28,6 +29,12 @@ from .agent_spec import (
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
+from .secret_store import (
+    SecretStore,
+    get_secret_store,
+    resolve_secret_sync,
+    validate_secret_name,
+)
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
@@ -80,6 +87,56 @@ SECRET_SETTING_FIELDS: frozenset[str] = frozenset({
 _MCP_REQUEST_HEADER_TEMPLATE = re.compile(r"\{\{header:([A-Za-z0-9-]+)\}\}")
 
 
+def parse_secret_reference(value: object) -> str | None:
+    """Return the secret name when `value` is a valid `secret:NAME` reference."""
+    if not isinstance(value, str) or not value.startswith("secret:"):
+        return None
+    return validate_secret_name(value.removeprefix("secret:"))
+
+
+def parse_mcp_secret_value(value: object) -> str | None:
+    """Return the secret name when `value` is `{'secret': 'NAME'}`."""
+    if not isinstance(value, dict):
+        return None
+    if set(value.keys()) != {"secret"} or not isinstance(value["secret"], str):
+        raise ValueError("MCP dict values must have exact form {'secret': 'NAME'}")
+    return validate_secret_name(value["secret"])
+
+
+def _validate_mcp_mapping(values: object, *, scope: str, kind: str) -> None:
+    """Validate an MCP `env` or `headers` mapping allowing strings or `{'secret': 'NAME'}`."""
+    if values is None:
+        return
+    if not isinstance(values, dict):
+        raise ValueError(f"{scope}.{kind} must be a mapping")
+    for key, val in values.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{scope}.{kind} keys must be non-empty strings")
+        if isinstance(val, dict):
+            parse_mcp_secret_value(val)
+        elif not isinstance(val, str):
+            raise ValueError(
+                f"{scope}.{kind}['{key}'] must be a string or {{'secret': 'NAME'}}"
+            )
+
+
+def collect_mcp_secret_names(mcp_servers: Mapping[str, object]) -> set[str]:
+    """Collect all secret names referenced by MCP `env` or `headers` dicts."""
+    names: set[str] = set()
+    for server in mcp_servers.values():
+        if not isinstance(server, Mapping):
+            continue
+        for section in ("env", "headers"):
+            mapping = server.get(section)
+            if not isinstance(mapping, Mapping):
+                continue
+            for val in mapping.values():
+                secret_name = parse_mcp_secret_value(val)
+                if secret_name:
+                    names.add(secret_name)
+    return names
+
+
 class AliasAgent(BaseModel):
     """alias が宣言する場所と surface の上限。model は route だけが持つ。"""
 
@@ -119,13 +176,15 @@ class AgentRoute(BaseModel):
         if self.subscription_only:
             endpoint = urlsplit(self.endpoint or "")
             env_name = self.credential.removeprefix("env:") if self.credential.startswith("env:") else ""
+            has_env = bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name))
+            has_secret = parse_secret_reference(self.credential) is not None
             if (provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
                     or endpoint.username is not None or endpoint.password is not None
                     or endpoint.query or endpoint.fragment
                     or any(character.isspace() or character == "\x00" for character in (self.endpoint or ""))
-                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name)):
+                    or (not has_env and not has_secret)):
                 raise ValueError(
-                    "subscription_only requires an explicit Claude endpoint and credential environment source"
+                    "subscription_only requires an explicit Claude endpoint and credential environment or secret source"
                 )
         return self
 
@@ -152,13 +211,16 @@ class AgentRoute(BaseModel):
     @field_validator("credential")
     @classmethod
     def credential_reference(cls, value: str) -> str:
-        """値そのものは置かない。env:変数名か、drivers.credentials の参照名。"""
+        """値そのものは置かない。env:変数名、secret:秘密名、または drivers.credentials の参照名。"""
         if value.startswith("env:"):
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value.removeprefix("env:")):
                 raise ValueError("env: の後は環境変数名です")
             return value
+        if value.startswith("secret:"):
+            parse_secret_reference(value)
+            return value
         if not value.strip() or ":" in value:
-            raise ValueError("credential は参照名か env:変数名です")
+            raise ValueError("credential は参照名、env:変数名、または secret:名前 です")
         return value
 
 
@@ -186,6 +248,9 @@ class ModelPreset(BaseModel):
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None
+    anthropic_auth_token_secret: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # route がある alias では route の値が勝つ。route が無い alias の既定は false。
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     bare: bool = True  # True = --bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化
@@ -346,7 +411,14 @@ class ModelPreset(BaseModel):
     def _serialize_route_preset(self, handler):
         result = handler(self)
         if self.route is not None:
-            for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env", "subscription_only"):
+            for key in (
+                "provider",
+                "model",
+                "anthropic_base_url",
+                "anthropic_auth_token_env",
+                "anthropic_auth_token_secret",
+                "subscription_only",
+            ):
                 result.pop(key, None)
         return result
 
@@ -358,7 +430,13 @@ class ModelPreset(BaseModel):
             if "runtime_ref" in value:
                 raise ValueError("runtime_ref comes from route")
             if value.get("route") is not None:
-                for key in ("provider", "model", "anthropic_base_url", "anthropic_auth_token_env"):
+                for key in (
+                    "provider",
+                    "model",
+                    "anthropic_base_url",
+                    "anthropic_auth_token_env",
+                    "anthropic_auth_token_secret",
+                ):
                     if key in value:
                         raise ValueError(f"{key} comes from route")
         return value
@@ -457,6 +535,8 @@ class ModelPreset(BaseModel):
                 raise ValueError(
                     f"mcp_servers['{name}']: command (stdio) または url+type (http/sse) のいずれかが必要です"
                 )
+            _validate_mcp_mapping(srv.get("env"), scope=f"mcp_servers['{name}']", kind="env")
+            _validate_mcp_mapping(srv.get("headers"), scope=f"mcp_servers['{name}']", kind="headers")
         return v
 
     @field_validator("plugins", mode="before")
@@ -666,6 +746,13 @@ class HarnessSettings(BaseModel):
     anthropic_auth_token: str | None = None
     anthropic_base_url: str | None = None
 
+    @field_validator("cursor_api_key", "anthropic_auth_token")
+    @classmethod
+    def _validate_secret_setting(cls, value: str | None) -> str | None:
+        if isinstance(value, str) and value.startswith("secret:"):
+            parse_secret_reference(value)
+        return value
+
 
 class PoolAlias(BaseModel):
     """`models` に書ける、候補 alias から 1 つを admission で選ぶ名前。route も agent も持たない。"""
@@ -738,10 +825,87 @@ class HarnessConfig(BaseModel):
             self._compatibility_config = load_compatibility_config(self.models)
         return self._compatibility_config
 
-    def resolve_setting(self, field: str, env_var: str) -> str | None:
+    def resolve_setting(
+        self,
+        field: str,
+        env_var: str,
+        *,
+        resolved_secrets: Mapping[str, str] | None = None,
+    ) -> str | None:
         """Settings を優先し、未設定時だけ対応する環境変数へフォールバックする。"""
         value = getattr(self.settings, field)
+        secret_name = parse_secret_reference(value)
+        if secret_name is not None:
+            if resolved_secrets is not None and secret_name in resolved_secrets:
+                return resolved_secrets[secret_name]
+            return resolve_secret_sync(secret_name)
         return value if value else os.environ.get(env_var) or None
+
+    def secret_users(self) -> dict[str, list[str]]:
+        """Map each referenced secret name to the config entries referencing it."""
+        users: dict[str, set[str]] = {}
+
+        def add_user(secret_name: str, label: str) -> None:
+            users.setdefault(secret_name, set()).add(label)
+
+        for route_name, route in self.routes.items():
+            secret_name = parse_secret_reference(route.credential)
+            if secret_name:
+                add_user(secret_name, f"route:{route_name}")
+
+        for mcp_name, mcp_def in self.mcps.items():
+            for secret_name in collect_mcp_secret_names({"mcp": mcp_def.server}):
+                add_user(secret_name, f"mcp:{mcp_name}")
+
+        for alias_name, preset in {"defaults": self.defaults, **self.models}.items():
+            for srv_name, srv in preset.mcp_servers.items():
+                for secret_name in collect_mcp_secret_names({srv_name: srv}):
+                    add_user(secret_name, f"alias:{alias_name}.mcp:{srv_name}")
+
+        for setting_field in SECRET_SETTING_FIELDS:
+            secret_name = parse_secret_reference(getattr(self.settings, setting_field, None))
+            if secret_name:
+                add_user(secret_name, f"settings.{setting_field}")
+
+        return {name: sorted(labels) for name, labels in sorted(users.items())}
+
+    def referenced_secret_names(self) -> set[str]:
+        """Return the set of all secret names referenced in this config."""
+        return set(self.secret_users())
+
+    def validate_secret_references(
+        self,
+        known_secrets: Iterable[str] | None = None,
+        *,
+        store: SecretStore | None = None,
+    ) -> None:
+        """Ensure every secret reference resolves to an existing secret in `known_secrets`/`store`."""
+        users = self.secret_users()
+        if not users:
+            return
+        if known_secrets is not None:
+            known = set(known_secrets)
+        elif store is not None:
+            if not store.is_configured:
+                raise ValueError("secret store not configured")
+            known = {name for name in users if store.exists_sync_memory(name)}
+        else:
+            return
+        missing = sorted(name for name in users if name not in known)
+        if missing:
+            details = ", ".join(f"'{name}' (used by {', '.join(users[name])})" for name in missing)
+            raise ValueError(f"Unknown secret reference(s): {details}")
+
+    async def validate_secret_references_async(self, store: SecretStore | None = None) -> None:
+        """Async check that every referenced secret exists in Postgres or in-memory store."""
+        users = self.secret_users()
+        if not users:
+            return
+        target = store or get_secret_store()
+        if not target.is_configured:
+            raise ValueError("secret store not configured")
+        existing = {row["name"] for row in await target.list()}
+        self.validate_secret_references(known_secrets=existing)
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
@@ -838,6 +1002,7 @@ class HarnessConfig(BaseModel):
             update["anthropic_auth_token_env"] = (
                 route.credential.removeprefix("env:") if route.credential.startswith("env:") else None
             )
+            update["anthropic_auth_token_secret"] = parse_secret_reference(route.credential)
         return preset.model_copy(update=update)
 
     def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
@@ -1017,6 +1182,9 @@ def _load_yaml_config() -> HarnessConfig:
         cfg = HarnessConfig()
     # 起動・reload 時点で合成を検証し、名前衝突を初回リクエストまで持ち越さない。
     cfg.compatibility_config
+    store = get_secret_store()
+    if store.is_configured and store._pool is None:
+        cfg.validate_secret_references(store=store)
     return cfg
 
 
@@ -1045,6 +1213,9 @@ def save_config(cfg: HarnessConfig) -> None:
     global _config
     validated = HarnessConfig.model_validate(cfg.model_dump())
     validated.compatibility_config
+    store = get_secret_store()
+    if store.is_configured and store._pool is None:
+        validated.validate_secret_references(store=store)
     path = os.environ.get("HARNESS_CONFIG", "config.yml")
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(validated.model_dump(mode="json"), f, allow_unicode=True, default_flow_style=False)
@@ -1161,7 +1332,11 @@ def _get_oauth_token() -> str | None:
     )
 
 
-def _build_auth_env(preset: ModelPreset | None = None) -> dict[str, str]:
+def _build_auth_env(
+    preset: ModelPreset | None = None,
+    *,
+    resolved_secrets: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Claude 認証 adapter の既存 import / patch path を維持する facade。
 
     `_config` と `_get_oauth_token` を呼出時に渡すため、reload と test patch が
@@ -1169,13 +1344,19 @@ def _build_auth_env(preset: ModelPreset | None = None) -> dict[str, str]:
     """
     from .runtime.claude_auth import build_auth_env
 
-    return build_auth_env(preset, _config, _get_oauth_token)
+    return build_auth_env(
+        preset,
+        _config,
+        _get_oauth_token,
+        resolved_secrets=resolved_secrets,
+    )
 
 
 def build_options(
     model: str = "harness-chat",
     cwd_override: str | None = None,
     request_headers: dict[str, str] | None = None,
+    resolved_secrets: Mapping[str, str] | None = None,
 ) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
@@ -1200,9 +1381,103 @@ def build_options(
         model_name=model,
         cwd_override=cwd_override,
         request_headers=request_headers,
-        env=_build_auth_env(p),
+        env=_build_auth_env(p, resolved_secrets=resolved_secrets),
         session_store=get_default_store(),
+        resolved_secrets=resolved_secrets,
     )
+
+
+def resolve_mcp_secrets(
+    mcp_servers: dict[str, dict],
+    *,
+    resolved_secrets: Mapping[str, str] | None = None,
+    secret_resolver: Callable[[str], str] | None = None,
+) -> dict[str, dict]:
+    """Resolve `{'secret': 'NAME'}` entries inside MCP `env` and `headers` at launch time."""
+    import copy
+
+    resolved = copy.deepcopy(mcp_servers)
+    lookup = secret_resolver or resolve_secret_sync
+
+    def resolve_value(value: object) -> object:
+        secret_name = parse_mcp_secret_value(value)
+        if secret_name is None:
+            return value
+        if resolved_secrets is not None and secret_name in resolved_secrets:
+            return resolved_secrets[secret_name]
+        return lookup(secret_name)
+
+    for server in resolved.values():
+        if not isinstance(server, dict):
+            continue
+        for section in ("env", "headers"):
+            mapping = server.get(section)
+            if isinstance(mapping, dict):
+                server[section] = {key: resolve_value(val) for key, val in mapping.items()}
+    return resolved
+
+
+async def resolve_mcp_secrets_async(
+    mcp_servers: dict[str, dict],
+    store: SecretStore | None = None,
+) -> dict[str, dict]:
+    """Asynchronously resolve `{'secret': 'NAME'}` entries inside MCP `env` and `headers`."""
+    names = collect_mcp_secret_names(mcp_servers)
+    if not names:
+        return resolve_mcp_secrets(mcp_servers, resolved_secrets={})
+    target = store or get_secret_store()
+    fetched = {name: await target.get(name) for name in sorted(names)}
+    return resolve_mcp_secrets(mcp_servers, resolved_secrets=fetched)
+
+
+def collect_preset_secret_names(cfg: object, preset: ModelPreset) -> set[str]:
+    """Collect all secret names required to launch `preset`."""
+    names: set[str] = set()
+    if getattr(preset, "anthropic_auth_token_secret", None):
+        names.add(preset.anthropic_auth_token_secret)
+    if isinstance(cfg, HarnessConfig):
+        for field in SECRET_SETTING_FIELDS:
+            secret_name = parse_secret_reference(getattr(cfg.settings, field, None))
+            if secret_name:
+                names.add(secret_name)
+        _, _, mcp_servers = cfg.resolve_resources(preset)
+        names.update(collect_mcp_secret_names(mcp_servers))
+        if preset.route and preset.route in cfg.routes:
+            route_secret = parse_secret_reference(cfg.routes[preset.route].credential)
+            if route_secret:
+                names.add(route_secret)
+    elif isinstance(getattr(preset, "mcp_servers", None), Mapping):
+        names.update(collect_mcp_secret_names(preset.mcp_servers))
+    return names
+
+
+async def resolve_preset_secrets_with_versions_async(
+    cfg: HarnessConfig,
+    preset: ModelPreset,
+    store: SecretStore | None = None,
+) -> tuple[dict[str, str], dict[str, int]]:
+    """Asynchronously resolve all secret values and versions required to launch `preset`."""
+    names = collect_preset_secret_names(cfg, preset)
+    if not names:
+        return {}, {}
+    target = store or get_secret_store()
+    values: dict[str, str] = {}
+    versions: dict[str, int] = {}
+    for name in sorted(names):
+        value, version = await target.get_with_version(name)
+        values[name] = value
+        versions[name] = version
+    return values, versions
+
+
+async def resolve_preset_secrets_async(
+    cfg: HarnessConfig,
+    preset: ModelPreset,
+    store: SecretStore | None = None,
+) -> dict[str, str]:
+    """Asynchronously resolve all secret references required to launch `preset`."""
+    values, _ = await resolve_preset_secrets_with_versions_async(cfg, preset, store=store)
+    return values
 
 
 def _inject_mcp_request_headers(

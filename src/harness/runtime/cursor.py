@@ -16,8 +16,9 @@ from cursor_sdk import (
     TokenUsage, UserMessage,
 )
 
-from ..config import get_config
+from ..config import get_config, parse_secret_reference
 from ..logging_setup import log
+from ..secret_store import SecretStoreError, resolve_secret_async
 from .base import (
     RuntimeEvent,
     RuntimeImageInput,
@@ -361,7 +362,15 @@ class CursorRuntimeSession:
     async def _ensure_agent(self) -> Any:
         if self._agent is not None:
             return self._agent
-        api_key = get_config().resolve_setting("cursor_api_key", "CURSOR_API_KEY")
+        cfg = get_config()
+        secret_name = parse_secret_reference(cfg.settings.cursor_api_key)
+        if secret_name is not None:
+            try:
+                api_key = await resolve_secret_async(secret_name)
+            except SecretStoreError as exc:
+                raise RuntimeError(f"Cursor SDK の secret '{secret_name}' を解決できません: {exc}") from exc
+        else:
+            api_key = cfg.resolve_setting("cursor_api_key", "CURSOR_API_KEY")
         if not api_key:
             raise RuntimeError("Cursor SDK の API key が未設定です。Settings 画面または CURSOR_API_KEY で設定してください")
         epoch = self._connection_epoch

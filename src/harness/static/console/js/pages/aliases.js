@@ -22,6 +22,7 @@ export function aliasBody(base, values) {
     delete body.model;
     delete body.anthropic_base_url;
     delete body.anthropic_auth_token_env;
+    delete body.anthropic_auth_token_secret;
     delete body.subscription_only;
   } else {
     delete body.route;

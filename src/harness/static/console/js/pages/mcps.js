@@ -71,6 +71,13 @@ function sanitizeUrlForReadOnly(rawUrl) {
   }
 }
 
+function formatSecretOrMasked(value) {
+  if (value && typeof value === "object" && typeof value.secret === "string") {
+    return `secret:${value.secret}`;
+  }
+  return maskSecret(value);
+}
+
 function readOnlySummary(server) {
   const transport = mcpTransport(server);
   const rows = [
@@ -90,7 +97,7 @@ function readOnlySummary(server) {
       el("dd", {}, envEntries.length === 0
         ? el("span", { class: "muted" }, "None")
         : el("div", { class: "chips" }, envEntries.map(([k, v]) => {
-            return el("span", { class: "chip" }, `${k}=${maskSecret(v)}`);
+            return el("span", { class: "chip" }, `${k}=${formatSecretOrMasked(v)}`);
           }))),
     );
   } else {
@@ -101,7 +108,7 @@ function readOnlySummary(server) {
       el("dd", {}, headerEntries.length === 0
         ? el("span", { class: "muted" }, "None")
         : el("div", { class: "chips" }, headerEntries.map(([k, v]) => {
-            return el("span", { class: "chip" }, `${k}: ${maskSecret(v)}`);
+            return el("span", { class: "chip" }, `${k}: ${formatSecretOrMasked(v)}`);
           }))),
     );
   }
@@ -170,9 +177,17 @@ function argsEditor(initialArgs, onChange) {
   };
 }
 
-function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emptyText, addLabel, onChange) {
-  const entries = Object.entries(initialObj || {}).map(([k, v]) => ({ key: k, value: String(v ?? "") }));
+function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emptyText, addLabel, onChange, secretNames = []) {
+  const entries = Object.entries(initialObj || {}).map(([k, v]) => {
+    if (v && typeof v === "object" && typeof v.secret === "string") {
+      return { key: k, mode: "secret", value: "", secretName: v.secret };
+    }
+    return { key: k, mode: "literal", value: String(v ?? ""), secretName: secretNames[0] || "" };
+  });
   const rowsEl = el("div", { class: "kv-editor" });
+  const secretListId = `mcp-secret-options-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const secretList = el("datalist", { id: secretListId },
+    secretNames.map((secretName) => el("option", { value: secretName })));
 
   const render = () => {
     if (entries.length === 0) {
@@ -184,20 +199,40 @@ function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emp
         placeholder: keyPlaceholder,
         "aria-label": `${label} key ${idx + 1}`,
       });
-      const valInput = el("input", {
-        class: "input input-mono",
-        type: "password",
-        autocomplete: "off",
-        value: entry.value,
-        placeholder: valuePlaceholder,
-        "aria-label": `${label} value ${idx + 1}`,
-      });
+      const modeSelect = el("select", {
+        class: "input",
+        "aria-label": `${label} source ${idx + 1}`,
+      }, [
+        el("option", { value: "literal" }, "Literal"),
+        el("option", { value: "secret" }, "Secret"),
+      ]);
+      modeSelect.value = entry.mode;
+      const valInput = entry.mode === "secret"
+        ? textInput(entry.secretName, {
+            list: secretListId,
+            placeholder: "secret-name",
+            "aria-label": `${label} value ${idx + 1}`,
+          })
+        : el("input", {
+            class: "input input-mono",
+            type: "password",
+            autocomplete: "off",
+            value: entry.value,
+            placeholder: valuePlaceholder,
+            "aria-label": `${label} value ${idx + 1}`,
+          });
       keyInput.addEventListener("input", () => {
         entries[idx].key = keyInput.value;
         onChange();
       });
+      modeSelect.addEventListener("change", () => {
+        entries[idx].mode = modeSelect.value;
+        render();
+        onChange();
+      });
       valInput.addEventListener("input", () => {
-        entries[idx].value = valInput.value;
+        if (entries[idx].mode === "secret") entries[idx].secretName = valInput.value;
+        else entries[idx].value = valInput.value;
         onChange();
       });
       const remove = el("button", {
@@ -210,13 +245,13 @@ function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emp
         render();
         onChange();
       });
-      return el("div", { class: "kv-row" }, keyInput, valInput, remove);
+      return el("div", { class: "kv-row" }, keyInput, modeSelect, valInput, remove);
     }));
   };
 
   const addBtn = el("button", { class: "btn btn-sm", type: "button" }, addLabel);
   addBtn.addEventListener("click", () => {
-    entries.push({ key: "", value: "" });
+    entries.push({ key: "", mode: "literal", value: "", secretName: secretNames[0] || "" });
     render();
     onChange();
   });
@@ -225,15 +260,24 @@ function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emp
   return {
     node: el("div", { class: "field wide" },
       el("span", { class: "field-label" }, label),
+      secretList,
       rowsEl,
       el("div", {}, addBtn)),
     collect: () => {
       const out = {};
       for (const entry of entries) {
         const key = entry.key.trim();
-        if (!key && !entry.value) continue;
-        if (!key) return { error: `${label}: key name is required when a value is set.` };
-        out[key] = entry.value;
+        if (entry.mode === "secret") {
+          const secretName = entry.secretName.trim();
+          if (!key && !secretName) continue;
+          if (!key) return { error: `${label}: key name is required when a secret is selected.` };
+          if (!secretName) return { error: `${label}: secret name is required for '${key}'.` };
+          out[key] = { secret: secretName };
+        } else {
+          if (!key && !entry.value) continue;
+          if (!key) return { error: `${label}: key name is required when a value is set.` };
+          out[key] = entry.value;
+        }
       }
       return { map: out };
     },
@@ -289,7 +333,7 @@ function renderProbeResult(container, result, sourceLabel) {
   container.replaceChildren(...children);
 }
 
-function mcpForm(name, mcp, refresh, main) {
+function mcpForm(name, mcp, refresh, main, secretNames = []) {
   const isNew = name === null;
   const start = isNew ? { description: "", server: { type: "stdio", command: "", args: [], env: {} } } : mcp;
   const startServer = start.server || {};
@@ -352,6 +396,7 @@ function mcpForm(name, mcp, refresh, main) {
     "No environment variables.",
     "Add variable",
     clearProbe,
+    secretNames,
   );
   const headersEditor = secretKvEditor(
     "Headers",
@@ -361,6 +406,7 @@ function mcpForm(name, mcp, refresh, main) {
     "No headers.",
     "Add header",
     clearProbe,
+    secretNames,
   );
 
   // Preserve extra secret-looking scalar fields from config as password inputs.
@@ -576,7 +622,7 @@ function mcpForm(name, mcp, refresh, main) {
       el("div", { class: "form-actions-end" }, remove, save)));
 }
 
-function detailCard(config, selected, usageMap, refresh, main) {
+function detailCard(config, selected, usageMap, refresh, main, secretNames = []) {
   const panel = (...children) => el("aside", { class: "card", "aria-label": "MCP detail" }, ...children);
   if (selected === null) {
     return panel(el("div", { class: "card-body muted" },
@@ -591,7 +637,7 @@ function detailCard(config, selected, usageMap, refresh, main) {
   if (!isNew) {
     sections.push(readOnlySummary(mcp.server || {}));
   }
-  sections.push(mcpForm(isNew ? null : selected, mcp, refresh, main));
+  sections.push(mcpForm(isNew ? null : selected, mcp, refresh, main, secretNames));
   if (!isNew) {
     sections.push(usedBySection(usageMap.get(selected), "No alias attaches this MCP."));
   }
@@ -611,6 +657,9 @@ export async function renderMcps(main, { config, rest, refresh }) {
   const mcps = config.mcps || {};
   const names = Object.keys(mcps).sort();
   const usageMap = usageByRef(config, "mcp_refs");
+  const secretData = await api.secrets().catch(() => null);
+  if (!main.isConnected) return;
+  const secretNames = (secretData?.secrets || []).map((s) => s.name);
 
   const listCard = libraryListCard({
     ariaLabel: "MCP list",
@@ -626,6 +675,6 @@ export async function renderMcps(main, { config, rest, refresh }) {
     newHash: `#/mcps/${NEW}`,
     newLabel: "New MCP",
     listCard,
-    detailCard: detailCard(config, selected, usageMap, refresh, main),
+    detailCard: detailCard(config, selected, usageMap, refresh, main, secretNames),
   });
 }

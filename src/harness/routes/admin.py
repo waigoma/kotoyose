@@ -61,6 +61,16 @@ def _save_config_or_422(config) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+async def _validate_and_save_config_or_422(config) -> None:
+    """Validate referenced secrets asynchronously before saving config."""
+    try:
+        if config.referenced_secret_names():
+            await config.validate_secret_references_async()
+        save_config(config)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _settings_to_dict() -> dict[str, Any]:
     """取得系レスポンス用に Settings を変換し、secret の生値を除外する。"""
     settings = get_config().settings
@@ -69,7 +79,10 @@ def _settings_to_dict() -> dict[str, Any]:
         value = getattr(settings, field)
         if field in SECRET_SETTING_FIELDS:
             result[field] = {"set": bool(value)}
-            if value:
+            if isinstance(value, str) and value.startswith("secret:"):
+                result[field]["hint"] = value
+                result[field]["secret"] = value.removeprefix("secret:")
+            elif value:
                 result[field]["hint"] = f"…{value[-4:]}"
         else:
             result[field] = value
@@ -177,6 +190,8 @@ def _config_to_dict() -> dict[str, Any]:
 async def reload_config_endpoint():
     try:
         cfg = reload_config()
+        if cfg.referenced_secret_names():
+            await cfg.validate_secret_references_async()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     model_ids = list(cfg.models.keys()) or ["harness-chat"]
@@ -305,7 +320,11 @@ async def update_settings(body: UpdateSettingsRequest):
         if value == "":
             value = None
         setattr(new_cfg.settings, field, value)
-    _save_config_or_422(new_cfg)
+    try:
+        new_cfg.settings = new_cfg.settings.model_validate(new_cfg.settings.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _validate_and_save_config_or_422(new_cfg)
     return {"status": "ok"}
 
 
@@ -538,7 +557,7 @@ async def create_model(body: CreateModelRequest):
         raise HTTPException(status_code=409, detail=f"Model '{body.model_id}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.models[body.model_id] = body.preset
-    _save_config_or_422(new_cfg)
+    await _validate_and_save_config_or_422(new_cfg)
     log.info("admin.model.created", model_id=body.model_id)
     return {"status": "ok", "model_id": body.model_id}
 
@@ -550,7 +569,7 @@ async def update_model(model_id: str, preset: ModelPreset):
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.models[model_id] = preset
-    _save_config_or_422(new_cfg)
+    await _validate_and_save_config_or_422(new_cfg)
     log.info("admin.model.updated", model_id=model_id)
     return {"status": "ok", "model_id": model_id}
 
@@ -625,7 +644,7 @@ async def _save_resource(kind: str, name: str, value: Any, is_update: bool):
         raise HTTPException(status_code=409, detail=f"{kind} '{name}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     getattr(new_cfg, kind)[name] = value
-    _save_config_or_422(new_cfg)
+    await _validate_and_save_config_or_422(new_cfg)
     return {"status": "ok", "name": name}
 
 

@@ -11,18 +11,27 @@ v3 改修 (session_store 統合):
 """
 
 import asyncio
+import contextvars
 import dataclasses
 import functools
 import hashlib
 import json
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from claude_agent_sdk import ClaudeSDKClient
 
-from .config import ModelPreset, build_options, get_config
+from .config import (
+    ModelPreset,
+    build_options,
+    get_config,
+    resolve_preset_secrets_async,
+    resolve_preset_secrets_with_versions_async,
+)
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
+from .secret_store import SecretStoreError, use_resolved_secrets
 from .runtime.antigravity import build_antigravity_session
 from .plugins.registry import registry
 from .runtime.base import (
@@ -153,11 +162,21 @@ async def get_or_resume_client(
     except ValueError as exc:
         raise SDKConnectionError(str(exc)) from exc
     provider = preset.provider
+    preloaded_secrets: dict[str, str] = {}
+    secret_versions: dict[str, int] = {}
+    if selection is None:
+        try:
+            preloaded_secrets, secret_versions = await resolve_preset_secrets_with_versions_async(
+                get_config(), preset
+            )
+        except SecretStoreError as exc:
+            raise SDKConnectionError(str(exc)) from exc
     requested_identity = selection.identity if selection is not None else _cache_identity(
         provider, model, preset.model, preset.required_request_headers, request_headers,
         output_schema=preset.output_schema,
         execution_environment=preset.execution_environment,
         codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
+        **({"secret_versions": secret_versions} if secret_versions else {}),
     )
     identity_mismatch = False
 
@@ -209,6 +228,7 @@ async def get_or_resume_client(
             request_headers=request_headers,
             allow_persisted_resume=not identity_mismatch,
             session_identity=requested_identity[2],
+            preloaded_secrets=preloaded_secrets,
         )
         if lookup_key:
             session_cache_identities[lookup_key] = requested_identity
@@ -238,15 +258,22 @@ async def get_or_resume_client(
         options = selection.options
     else:
         loop = asyncio.get_running_loop()
-        options = await loop.run_in_executor(
-            None,
-            functools.partial(
-                build_options,
-                model,
-                cwd_override=cwd_override,
-                request_headers=request_headers,
-            ),
-        )
+
+        def _build() -> object:
+            kwargs: dict[str, object] = {
+                "cwd_override": cwd_override,
+                "request_headers": request_headers,
+            }
+            if preloaded_secrets:
+                kwargs["resolved_secrets"] = preloaded_secrets
+            with use_resolved_secrets(preloaded_secrets):
+                return build_options(model, **kwargs)
+
+        ctx = contextvars.copy_context()
+        try:
+            options = await loop.run_in_executor(None, functools.partial(ctx.run, _build))
+        except SecretStoreError as exc:
+            raise SDKConnectionError(str(exc)) from exc
     try:
         validate_auth_options(options)
     except ValueError as exc:
@@ -289,6 +316,7 @@ def _cache_identity(
     *, output_schema: dict | None = None,
     execution_environment: str | None = None,
     codex_sandbox: object = None,
+    secret_versions: Mapping[str, int] | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -300,6 +328,8 @@ def _cache_identity(
             **({"output_schema": output_schema} if output_schema is not None else {}),
             **({"execution_environment": execution_environment,
                 "codex_sandbox": codex_sandbox} if execution_environment is not None else {}),
+            **({"secret_versions": sorted((name, int(ver)) for name, ver in secret_versions.items())}
+               if secret_versions else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)
@@ -321,6 +351,7 @@ async def _build_registered_runtime_session(
     request_headers: dict[str, str] | None,
     allow_persisted_resume: bool,
     session_identity: str | None,
+    preloaded_secrets: Mapping[str, str] | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """registry に登録済みの subprocess provider session を構築する。"""
     spec = RUNTIME_PROVIDER_REGISTRY[provider]
@@ -332,7 +363,16 @@ async def _build_registered_runtime_session(
             model=model,
             session_identity=session_identity,
         )
-    client = spec.builder(preset, cwd_override, existing_session_id, request_headers)
+    try:
+        secrets_map = (
+            preloaded_secrets
+            if preloaded_secrets is not None
+            else await resolve_preset_secrets_async(get_config(), preset)
+        )
+        with use_resolved_secrets(secrets_map):
+            client = spec.builder(preset, cwd_override, existing_session_id, request_headers)
+    except SecretStoreError as exc:
+        raise SDKConnectionError(str(exc)) from exc
     if preset.output_schema is not None:
         from .structured_output import StructuredOutputSession
         client = StructuredOutputSession(client, preset.output_schema)

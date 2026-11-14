@@ -2177,13 +2177,13 @@ function collectPreset(){
     // (制限なし) へ黙って緩む。route は専用の選択欄、agent は place / surface の選択欄から収集する。
     // ここに並ぶのは専用 UI が無く、既存値を残す field。tests/test_admin_ui_field_parity.py が ModelPreset の全
     // field を「収集する or ここで保持する」のどちらかに収まっているか検査する。
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema'].forEach(function(key){
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','anthropic_auth_token_secret','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
   if(!preset.route)delete preset.route;
   if(!preset.agent||!preset.route)delete preset.agent;
-  if(preset.route){delete preset.provider;delete preset.model;delete preset.anthropic_base_url;delete preset.anthropic_auth_token_env;}
+  if(preset.route){delete preset.provider;delete preset.model;delete preset.anthropic_base_url;delete preset.anthropic_auth_token_env;delete preset.anthropic_auth_token_secret;}
   return preset;
 }
 

@@ -167,7 +167,7 @@ function deleteControl(name, setBusy, status) {
   return button;
 }
 
-function routeForm(config, name, route, refresh) {
+function routeForm(config, name, route, refresh, secretNames = []) {
   const isNew = name === null;
   const drivers = Object.keys((config.catalog && config.catalog.drivers) || {}).sort();
   const pools = Object.keys(config.pools || {}).sort();
@@ -185,7 +185,31 @@ function routeForm(config, name, route, refresh) {
     list: "route-model-options", autocomplete: "off", required: true, "aria-label": "Model",
   });
   const endpointInput = textInput(start.endpoint, { placeholder: "https://… (optional)", "aria-label": "Endpoint" });
-  const credentialInput = textInput(start.credential, { placeholder: "env:NAME", required: true, "aria-label": "Credential" });
+  const credentialList = el("datalist", { id: "route-credential-options" },
+    secretNames.map((secretName) => el("option", { value: `secret:${secretName}` })));
+  const credentialInput = textInput(start.credential, {
+    list: "route-credential-options",
+    placeholder: "env:NAME or secret:NAME",
+    required: true,
+    "aria-label": "Credential",
+  });
+  const secretSelect = secretNames.length === 0 ? null : el("select", {
+    class: "input",
+    "aria-label": "Choose secret",
+  }, [
+    el("option", { value: "" }, "Choose stored secret…"),
+    ...secretNames.map((secretName) => el("option", { value: `secret:${secretName}` }, `secret:${secretName}`)),
+  ]);
+  if (secretSelect) {
+    if (String(start.credential || "").startsWith("secret:") && secretNames.includes(start.credential.slice(7))) {
+      secretSelect.value = start.credential;
+    }
+    secretSelect.addEventListener("change", () => {
+      if (secretSelect.value) {
+        credentialInput.value = secretSelect.value;
+      }
+    });
+  }
   const poolInput = textInput(start.pool, { list: "route-pool-options", placeholder: "(optional)", "aria-label": "Pool" });
   const poolList = el("datalist", { id: "route-pool-options" }, pools.map((pool) => el("option", { value: pool })));
   const subscriptionInput = el("input", { type: "checkbox", "aria-label": "Subscription only" });
@@ -264,7 +288,7 @@ function routeForm(config, name, route, refresh) {
       field("Driver", driverSelect, { hint: providerHint }),
       field("Model", el("div", { class: "field-stack" }, modelInput, modelList, modelHint)),
       field("Endpoint", endpointInput, { wide: true }),
-      field("Credential", credentialInput),
+      field("Credential", el("div", { class: "field-stack" }, credentialInput, credentialList, secretSelect)),
       field("Pool", el("div", { class: "field-stack" }, poolInput, poolList)),
       el("label", { class: "check wide" }, subscriptionInput,
         "Subscription only (this endpoint and credential are a subscription)")),
@@ -275,7 +299,7 @@ function routeForm(config, name, route, refresh) {
   return form;
 }
 
-function detailCard(config, selected, aliases, refresh) {
+function detailCard(config, selected, aliases, refresh, secretNames = []) {
   const panel = (...children) => el("aside", { class: "card", "aria-label": "Route detail" }, ...children);
   if (selected === null) {
     return panel(el("div", { class: "card-body muted" }, "Select a route to see its details, or create one."));
@@ -289,7 +313,7 @@ function detailCard(config, selected, aliases, refresh) {
   const route = isNew ? null : config.routes[selected];
   const sanction = isNew ? null : (config.route_sanctions || {})[selected];
   const usedBy = isNew ? [] : aliases.get(selected) || [];
-  const sections = [routeForm(config, isNew ? null : selected, route, refresh)];
+  const sections = [routeForm(config, isNew ? null : selected, route, refresh, secretNames)];
   if (!isNew) {
     sections.push(ackBox(selected, sanction, refresh));
     sections.push(el("div", { class: "field-stack" },
@@ -310,6 +334,9 @@ function detailCard(config, selected, aliases, refresh) {
 export async function renderRoutes(main, { config, rest, refresh }) {
   const selected = rest[0] || null;
   const aliases = aliasesByRoute(config);
+  const secretData = await api.secrets().catch(() => null);
+  if (!main.isConnected) return;
+  const secretNames = (secretData?.secrets || []).map((s) => s.name);
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
@@ -318,6 +345,6 @@ export async function renderRoutes(main, { config, rest, refresh }) {
       el("a", { class: "btn btn-primary", href: `#/routes/${NEW}` }, "New route")),
     el("div", { class: "split" },
       listCard(config, selected, aliases),
-      detailCard(config, selected, aliases, refresh)),
+      detailCard(config, selected, aliases, refresh, secretNames)),
   );
 }

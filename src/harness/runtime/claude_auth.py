@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+
+from ..secret_store import resolve_secret_sync
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
@@ -81,6 +83,8 @@ def build_auth_env(
     preset: ModelPreset | None,
     config: HarnessConfig,
     oauth_token_provider: Callable[[], str | None],
+    *,
+    resolved_secrets: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Claude process へ渡す endpoint と認証 token を優先順位どおり解決する。
 
@@ -110,7 +114,14 @@ def build_auth_env(
     if base_url:
         env["ANTHROPIC_BASE_URL"] = base_url
 
-    if preset is not None and preset.anthropic_auth_token_env is not None:
+    secret_name = getattr(preset, "anthropic_auth_token_secret", None) if preset is not None else None
+    if secret_name is not None:
+        token = (
+            resolved_secrets[secret_name]
+            if resolved_secrets is not None and secret_name in resolved_secrets
+            else resolve_secret_sync(secret_name)
+        )
+    elif preset is not None and preset.anthropic_auth_token_env is not None:
         token = os.environ.get(preset.anthropic_auth_token_env)
         if token is None:
             raise ValueError(
@@ -119,7 +130,11 @@ def build_auth_env(
             )
     else:
         token = (
-            config.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
+            config.resolve_setting(
+                "anthropic_auth_token",
+                "ANTHROPIC_AUTH_TOKEN",
+                resolved_secrets=resolved_secrets,
+            )
             or os.environ.get("ANTHROPIC_API_KEY")
         )
     if token:

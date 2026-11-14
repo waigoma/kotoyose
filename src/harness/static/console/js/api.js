@@ -118,4 +118,7 @@ export const api = {
   updateAgent: (name, body) => request("PUT", `/admin/agents/${enc(name)}`, body),
   renameAgent: (name, newName, body) => request("POST", `/admin/agents/${enc(name)}/rename`, { new_name: newName, ...body }),
   deleteAgent: (name) => request("DELETE", `/admin/agents/${enc(name)}`),
+  secrets: () => request("GET", "/admin/secrets"),
+  putSecret: (name, value, purpose = "") => request("PUT", `/admin/secrets/${enc(name)}`, { value, purpose }),
+  deleteSecret: (name) => request("DELETE", `/admin/secrets/${enc(name)}`),
 };
