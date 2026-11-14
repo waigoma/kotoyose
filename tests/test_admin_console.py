@@ -43,11 +43,17 @@ def _version() -> str:
     return match.group(1)
 
 
-@pytest.mark.parametrize("path", ["/admin/ui", "/admin/legacy", "/admin/pools/state", "/admin/machine"])
+@pytest.mark.parametrize("path", ["/admin/legacy", "/admin/pools/state", "/admin/machine"])
 def test_console_pages_require_basic_auth(path):
     res = client.get(path)
     assert res.status_code == 401
     assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+
+
+def test_console_ui_redirects_unauthenticated_to_login():
+    res = client.get("/admin/ui", follow_redirects=False)
+    assert res.status_code == 302
+    assert res.headers["location"] == "/admin/login?next=/admin/ui"
 
 
 def test_console_shell_references_hashed_assets():

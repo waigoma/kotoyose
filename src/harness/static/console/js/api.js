@@ -1,4 +1,4 @@
-// Thin wrapper over the existing admin API. Same-origin requests reuse the browser's Basic credentials.
+// Thin wrapper over the existing admin API. Sends same-origin session cookies and CSRF header.
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -28,8 +28,17 @@ function describeDetail(status, data) {
   return `Request failed (${status})`;
 }
 
+function redirectToLogin() {
+  const next = `${location.pathname}${location.search}${location.hash}`;
+  location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
+}
+
 async function request(method, path, body, options = {}) {
-  const init = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+  const init = {
+    method,
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "X-AHS-Admin": "1" },
+  };
   if (options.signal) init.signal = options.signal;
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
@@ -41,6 +50,10 @@ async function request(method, path, body, options = {}) {
   } catch (cause) {
     if (cause && cause.name === "AbortError") throw cause;
     throw new ApiError(0, "Could not reach the server.");
+  }
+  if (response.status === 401) {
+    redirectToLogin();
+    throw new ApiError(401, "Authentication required");
   }
   const text = await response.text();
   let data = null;
@@ -56,6 +69,8 @@ async function request(method, path, body, options = {}) {
 }
 
 export const api = {
+  session: () => request("GET", "/admin/session"),
+  logout: () => request("POST", "/admin/logout", {}),
   config: () => request("GET", "/admin/config"),
   machine: () => request("GET", "/admin/machine"),
   poolState: () => request("GET", "/admin/pools/state"),

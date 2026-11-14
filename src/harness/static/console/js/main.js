@@ -63,24 +63,36 @@ function runCleanup() {
   }
 }
 
+async function handleSignOut() {
+  try {
+    await api.logout();
+  } catch (error) {
+    // Navigate to login even if the session already expired.
+  }
+  location.assign("/admin/login");
+}
+
 async function render() {
   const run = ++generation;
   runCleanup();
   const app = document.getElementById("app");
   const { page, rest } = parseHash(location.hash);
-  let config = null;
-  let configError = null;
-  try {
-    config = await api.config();
-  } catch (error) {
-    configError = error;
-  }
+  const [configResult, sessionResult] = await Promise.allSettled([
+    api.config(),
+    api.session(),
+  ]);
+  const config = configResult.status === "fulfilled" ? configResult.value : null;
+  const configError = configResult.status === "rejected" ? configResult.reason : null;
+  const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
   // A newer navigation started while this one was loading: let that one draw.
   if (run !== generation) return;
 
   const counts = { attention: undefined };
   const main = el("main", { class: "main", id: "main" });
-  app.replaceChildren(renderSidebar({ current: page, config, counts }), main);
+  app.replaceChildren(
+    renderSidebar({ current: page, config, counts, session, onSignOut: handleSignOut }),
+    main,
+  );
 
   if (configError) {
     main.append(el("p", { class: "error", role: "alert" },

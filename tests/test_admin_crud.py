@@ -1482,7 +1482,7 @@ def test_admin_basic_auth_accepts_correct_credentials(tmp_path, monkeypatch):
 
 
 def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
-    """/admin/ui と CSS / JS が Basic 認証で守られ、無認証アクセスは 401 を返す。"""
+    """/admin/legacy と CSS / JS が Basic 認証で守られ 401 を返し、/admin/ui はログインへリダイレクトする。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
@@ -1490,8 +1490,12 @@ def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
     monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
     reload_config()
     try:
-        for path in ("/admin/ui", "/admin/ui/admin.css", "/admin/ui/admin.js"):
-            res = client.get(path)
+        ui_res = client.get("/admin/ui", follow_redirects=False)
+        assert ui_res.status_code == 302
+        assert ui_res.headers["location"] == "/admin/login?next=/admin/ui"
+
+        for protected_path in ("/admin/legacy", "/admin/ui/admin.css", "/admin/ui/admin.js"):
+            res = client.get(protected_path)
             assert res.status_code == 401
             assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
 
