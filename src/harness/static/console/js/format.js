@@ -98,3 +98,62 @@ export function sanctionOf(status) {
 
 /** Candidate states in a pool view that still block a call. */
 export const BLOCKED_STATES = new Set(["limited", "auth_expired"]);
+
+/** Status dot tone for connection auth health. */
+export function authTone(auth) {
+  if (auth === "ok") return "positive";
+  if (auth === "expiring") return "warning";
+  if (auth === "expired" || auth === "logged_out") return "negative";
+  return "";
+}
+
+/** Human-readable auth state summary ("expires in N days", "expired", "logged out", "unknown"). */
+export function authLabel(state) {
+  const auth = state && state.auth ? state.auth : "unknown";
+  if (auth === "expired") return "expired";
+  if (auth === "logged_out") return "logged out";
+  if (auth === "unknown") return "unknown";
+  if (state && state.expires_at) {
+    const diffMs = new Date(state.expires_at).getTime() - Date.now();
+    if (Number.isFinite(diffMs)) {
+      if (diffMs <= 0) return "expired";
+      const hours = Math.floor(diffMs / 3600000);
+      if (hours >= 24) {
+        const days = Math.ceil(diffMs / 86400000);
+        return `expires in ${days} ${days === 1 ? "day" : "days"}`;
+      }
+      return `expires in ${Math.max(1, hours)}h`;
+    }
+  }
+  return auth === "expiring" ? "expiring soon" : "ok";
+}
+
+/** Relative reset label ("3h 10m") falling back to formatted timestamp. */
+export function resetLabel(iso) {
+  if (!iso) return "—";
+  const targetMs = new Date(iso).getTime();
+  if (!Number.isFinite(targetMs)) return String(iso);
+  const diffSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return timeLabel(iso);
+}
+
+/** Pick the index of the tightest (highest used_percent) window in a quota list. */
+export function tightestWindowIndex(quota) {
+  if (!Array.isArray(quota) || quota.length === 0) return -1;
+  let bestIdx = 0;
+  let bestVal = -Infinity;
+  for (let i = 0; i < quota.length; i++) {
+    const val = Number(quota[i] && quota[i].used_percent);
+    if (Number.isFinite(val) && val > bestVal) {
+      bestVal = val;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}

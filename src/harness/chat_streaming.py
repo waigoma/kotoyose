@@ -12,6 +12,8 @@ from dataclasses import dataclass
 import structlog
 
 from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn, record_turn_failure
+from .config import get_config
+from .connections_probe import connection_for_model, is_auth_failure_error, record_connection_auth_failure
 from .models import (
     ChatCompletionChunk,
     ChatCompletionChunkChoice,
@@ -154,6 +156,9 @@ def stream_chat_response(
                 yield f"data: {chunk.model_dump_json()}\n\n"
         except Exception as exc:
             log.error("sdk.error", error=str(exc))
+            if is_auth_failure_error(exc):
+                conn_id = connection_for_model(get_config(), context.turn.model)
+                await record_connection_auth_failure(conn_id, error="authentication_failed")
             if not runtime_error_emitted:
                 event_queue.put_nowait(
                     RuntimeEvent(kind="error", summary=str(exc)[:500])

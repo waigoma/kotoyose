@@ -124,8 +124,11 @@ class ExecutionAdmission:
                 snapshot = await self._resolve(principal, policy, effective, profile, requested_model=pool_alias)
             except ExecutionError as exc:
                 if exc.code == "authentication_failed":
+                    from .connections_probe import record_connection_auth_failure
                     from .model_pools import pool_name
-                    await pools.observe_auth_expired(pool_name(config, alias))
+                    conn_id = pool_name(config, alias)
+                    await pools.observe_auth_expired(conn_id)
+                    await record_connection_auth_failure(conn_id, error="authentication_failed")
                 failure = exc
                 if pinned_model is not None:
                     raise
@@ -729,6 +732,12 @@ class ExecutionAdmission:
             try:
                 runtime.update(codex_profile_authentication(profile))
             except ValueError as exc:
+                from .config import get_config
+                from .connections_probe import connection_for_model, record_connection_auth_failure
+                await record_connection_auth_failure(
+                    connection_for_model(get_config(), request.model),
+                    error="authentication_failed",
+                )
                 raise ExecutionError("authentication_failed", "Codex ChatGPT login is required", 401) from exc
         stamped = stamped_execution_mode(provider=getattr(profile, "provider", None), host_coding=host_coding)
         if stamped is not None:

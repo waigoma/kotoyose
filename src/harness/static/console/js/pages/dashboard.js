@@ -3,7 +3,8 @@
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
 import { LEGACY_HREF, setNavCount } from "../nav.js";
-import { BLOCKED_STATES, count, timeLabel } from "../format.js";
+import { BLOCKED_STATES, authLabel, authTone, count, timeLabel } from "../format.js";
+import { connectionHash, renderQuotaBars } from "./providers.js";
 
 const ACTIVITY_LIMIT = 10;
 
@@ -11,9 +12,25 @@ function routeHref(name) {
   return `#/routes/${encodeURIComponent(name)}`;
 }
 
-/** Items that need a person, built from the config, the pool state, and the legacy key use. */
-export function attentionItems(config, pools, keys) {
+/** Items that need a person, built from the config, pool state, legacy key use, and connection health. */
+export function attentionItems(config, pools, keys, connections = []) {
   const items = [];
+  for (const conn of connections || []) {
+    const state = (conn && conn.state) || {};
+    const auth = state.auth;
+    if (auth === "expired" || auth === "logged_out" || auth === "expiring") {
+      const statusText = authLabel(state);
+      const detailParts = [conn.provider, conn.kind];
+      if (state.plan) detailParts.push(state.plan);
+      if (state.last_error) detailParts.push(state.last_error);
+      items.push({
+        tone: auth === "expiring" ? "warning" : "negative",
+        title: `Connection ${conn.id}: ${statusText}`,
+        detail: detailParts.join(" · "),
+        action: { label: "Open connection", href: connectionHash(conn.id) },
+      });
+    }
+  }
   for (const [name, sanction] of Object.entries(config.route_sanctions || {})) {
     if (sanction.sanction === "needs_ack") {
       items.push({
@@ -87,6 +104,35 @@ function activityCard() {
   return { card, body };
 }
 
+function quotaCard() {
+  const body = el("div", {}, el("p", { class: "card-body muted" }, "Loading…"));
+  const card = el("section", { class: "card", "aria-label": "Subscription quota" },
+    el("div", { class: "card-head" },
+      el("h2", { class: "card-title" }, "Quota"),
+      el("span", { class: "small muted" }, "Tightest window highlighted")),
+    body);
+  return { card, body };
+}
+
+function renderQuotaList(connections) {
+  const subs = (connections || []).filter((conn) => conn && conn.kind === "subscription");
+  if (subs.length === 0) {
+    return el("p", { class: "card-body muted" }, "No subscription connections configured.");
+  }
+  return el("div", { class: "quota-list" }, subs.map((conn) => {
+    const state = conn.state || {};
+    const bars = renderQuotaBars(state.quota, { highlightTightest: true });
+    return el("div", { class: "quota-row" },
+      el("div", { class: "quota-conn-meta" },
+        el("div", { class: "conn-row-top" },
+          el("a", { class: "row-title mono", href: connectionHash(conn.id) }, conn.id),
+          el("span", { class: "row-status mono small" }, dot(authTone(state.auth)), authLabel(state))),
+        el("span", { class: "row-sub" },
+          [conn.provider, state.plan, state.cli_version].filter(Boolean).join(" · "))),
+      bars || el("span", { class: "small muted" }, "No quota telemetry yet"));
+  }));
+}
+
 function statusTone(status) {
   if (status === "succeeded" || status === "completed") return "positive";
   if (status === "failed" || status === "error") return "negative";
@@ -114,23 +160,29 @@ function activityTable(items) {
 export async function renderDashboard(main, { config, counts }) {
   const stamp = new Date().toLocaleString("en-US", { hour12: false });
   const attention = attentionCard();
+  const quota = quotaCard();
   const activity = activityCard();
   main.append(
     el("header", { class: "page-head" },
       el("h1", { class: "page-title" }, "Dashboard"),
       el("span", { class: "mono small muted" }, stamp)),
     attention.card,
+    quota.card,
     activity.card,
   );
 
-  const [pools, keys, interactions] = await Promise.allSettled([
+  const [pools, keys, interactions, connectionsRes] = await Promise.allSettled([
     api.poolState(),
     api.apiKeys(),
     api.interactions(ACTIVITY_LIMIT),
+    api.connections(),
   ]);
+  const connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
+    ? connectionsRes.value.connections
+    : [];
 
   if (pools.status === "fulfilled" && keys.status === "fulfilled") {
-    const items = attentionItems(config, pools.value, keys.value);
+    const items = attentionItems(config, pools.value, keys.value, connections);
     counts.attention = items.length;
     setNavCount("dashboard", items.length);
     attention.tally.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
@@ -143,8 +195,15 @@ export async function renderDashboard(main, { config, counts }) {
       errorLine(`Attention data is unavailable: ${reason.message}`),
       el("p", { class: "hint" }, "Route acknowledgements below are still read from the configuration.")));
     // The route items come from the config alone, so they still show.
-    const routeItems = attentionItems(config, { pools: {} }, { legacy: {} });
+    const routeItems = attentionItems(config, { pools: {} }, { legacy: {} }, connections);
     attention.body.append(...routeItems.map(attentionRow));
+  }
+
+  if (connectionsRes.status === "fulfilled") {
+    quota.body.replaceChildren(renderQuotaList(connections));
+  } else {
+    quota.body.replaceChildren(el("div", { class: "card-body" },
+      errorLine(`Quota data is unavailable: ${connectionsRes.reason.message}`)));
   }
 
   if (interactions.status === "fulfilled") {

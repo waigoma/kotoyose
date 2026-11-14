@@ -33,6 +33,7 @@ from ..chat_policy import (
 from ..chat_request import RequestPreparationPorts, prepare_chat_request
 from ..chat_selection import pin_pm_saved_preset
 from ..config import resolve_preset_secrets_async, resolve_preset_secrets_with_versions_async
+from ..connections_probe import connection_for_model, is_auth_failure_error, record_connection_auth_failure
 from ..secret_store import SecretStoreError, use_resolved_secrets
 from ..chat_session import (
     is_session_cache_hit,
@@ -408,6 +409,11 @@ async def _chat_completions(req, request, response, x_conversation_key):
         answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
+        if is_auth_failure_error(e):
+            await record_connection_auth_failure(
+                connection_for_model(get_config(), req.model),
+                error="authentication_failed",
+            )
         await record_turn_failure(record_failed, interaction_id, e)
         if lookup_key is None:
             await _safe_disconnect_client(client)

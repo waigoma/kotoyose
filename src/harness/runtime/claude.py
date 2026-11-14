@@ -20,6 +20,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from ..connections_probe import record_claude_rate_limit, record_connection_auth_failure
 from ..logging_setup import log
 from .claude_observations import OBSERVATION_MESSAGES, TASK_MESSAGES, claude_observation
 
@@ -46,6 +47,7 @@ class ClaudeRuntimeSession:
     timeout_seconds: float | None = None
     provider: str = "claude"
     invalidated: bool = False
+    connection_id: str | None = None
 
     async def disconnect(self) -> None:
         await self.client.disconnect()
@@ -140,6 +142,8 @@ class ClaudeRuntimeSession:
                         if observation is not None:
                             if enforce_timeout and self.timeout_seconds is not None and isinstance(message, TASK_MESSAGES):
                                 timeout.reschedule(asyncio.get_running_loop().time() + self.timeout_seconds)
+                            if observation.kind == "rate_limit" and self.connection_id:
+                                await record_claude_rate_limit(self.connection_id, observation.payload)
                             if observation.kind == "session_store_warning":
                                 log.warning("claude.session_store_mirror_error")
                             yield observation
@@ -186,6 +190,11 @@ class ClaudeRuntimeSession:
                             )
                             if foreground:
                                 assistant_error = error_kind
+                            if error_kind == "authentication_failed" and self.connection_id:
+                                await record_connection_auth_failure(
+                                    self.connection_id,
+                                    error="authentication_failed",
+                                )
                             # SDK API-error assistant blocks may contain raw
                             # exception prose. They are not answer text.
                             yield RuntimeEvent(

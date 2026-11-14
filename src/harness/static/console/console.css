@@ -713,3 +713,108 @@ a:hover { color: #6fd3c3; }
 @media (max-width: 760px) {
   .inline-form { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ── connection health & quota bars ───────────────── */
+
+.conn-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+  cursor: default;
+}
+.conn-row-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.conn-row-link:hover .row-title {
+  color: var(--accent);
+}
+.conn-row-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.conn-row-aside {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.quota-bars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 2px;
+}
+.quota-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 140px;
+  flex: 1 1 160px;
+  max-width: 240px;
+}
+.quota-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.quota-item.tightest .quota-window {
+  color: var(--accent);
+  font-weight: 600;
+}
+.quota-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-3);
+}
+.quota-fill.tightest {
+  background: var(--accent);
+}
+.quota-fill.warning {
+  background: var(--warning);
+}
+.quota-fill.danger {
+  background: var(--negative);
+}
+.quota-reset {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.quota-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.9fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hairline-soft);
+}
+.quota-row:first-child {
+  border-top: 0;
+}
+.quota-conn-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .conn-row,
+  .quota-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

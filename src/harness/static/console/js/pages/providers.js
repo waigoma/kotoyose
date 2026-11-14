@@ -2,7 +2,15 @@
 
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
-import { bytesLabel, sanctionOf } from "../format.js";
+import {
+  authLabel,
+  authTone,
+  bytesLabel,
+  resetLabel,
+  sanctionOf,
+  tightestWindowIndex,
+  timeLabel,
+} from "../format.js";
 
 const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
@@ -62,39 +70,98 @@ function field(label, control, { wide = false, hint = null } = {}) {
     hint);
 }
 
-function connectionRow(conn, selected) {
+export function renderQuotaBars(quota, { highlightTightest = false } = {}) {
+  const list = Array.isArray(quota) ? quota : [];
+  if (list.length === 0) return null;
+  const tightIdx = highlightTightest ? tightestWindowIndex(list) : -1;
+  return el("div", { class: "quota-bars" }, list.map((win, idx) => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(win.used_percent) || 0)));
+    const isTightest = idx === tightIdx;
+    const toneClass = pct >= 95
+      ? "danger"
+      : isTightest
+        ? "tightest"
+        : pct >= 80
+          ? "warning"
+          : "";
+    return el("div", { class: `quota-item${isTightest ? " tightest" : ""}` },
+      el("div", { class: "quota-head mono" },
+        el("span", { class: "quota-window" }, win.window || "quota"),
+        el("span", { class: isTightest ? "accent" : "muted" }, `${pct}% used`)),
+      el("div", { class: "quota-track" },
+        el("div", { class: `quota-fill ${toneClass}`.trim(), style: `width: ${pct}%` })),
+      win.resets_at
+        ? el("span", { class: "quota-reset mono" }, `resets in ${resetLabel(win.resets_at)}`)
+        : null);
+  }));
+}
+
+function probeConnectionControl(id, refresh, statusEl) {
+  const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
+  button.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    button.disabled = true;
+    button.textContent = "Checking…";
+    if (statusEl) statusEl.textContent = "";
+    try {
+      await api.probeConnection(id);
+      await refresh();
+    } catch (failure) {
+      button.disabled = false;
+      button.textContent = "Check now";
+      if (statusEl) statusEl.textContent = failure.message;
+    }
+  });
+  return button;
+}
+
+function connectionRow(conn, selected, refresh) {
   const routes = conn.routes || [];
+  const state = conn.state || {};
   const subParts = [conn.provider, conn.kind];
+  if (state.plan) subParts.push(`plan: ${state.plan}`);
+  if (state.cli_version) subParts.push(state.cli_version);
   if (conn.endpoint) subParts.push(conn.endpoint);
   if (conn.secret) subParts.push(`secret: ${conn.secret}`);
   else if (conn.auth_file) subParts.push(`auth: ${conn.auth_file}`);
   else if (conn.home && conn.home !== "default") subParts.push(`home: ${conn.home}`);
 
   const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
-  return el("a", {
-    class: "row route-row",
-    href: connectionHash(conn.id),
+  const rowError = el("p", { class: "error small", role: "alert" });
+  const bars = renderQuotaBars(state.quota, { highlightTightest: false });
+  return el("div", {
+    class: "row conn-row",
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, conn.id),
-    el("span", { class: "row-sub" }, subParts.join(" · ")),
+    el("a", { class: "conn-row-link", href: connectionHash(conn.id) },
+      el("div", { class: "conn-row-top" },
+        el("span", { class: "row-title mono" }, conn.id),
+        el("span", { class: "row-status mono small" },
+          dot(authTone(state.auth)),
+          authLabel(state))),
+      el("span", { class: "row-sub" }, subParts.join(" · "))),
+    bars,
     routes.length
       ? el("div", { class: "chips chips-top" }, routes.map((r) => el("span", { class: "chip" }, r)))
-      : null),
-  el("span", { class: "row-status mono small" },
-    dot(routes.length > 0 ? "positive" : ""),
-    routeLabel));
+      : null,
+    rowError),
+  el("div", { class: "conn-row-aside" },
+    el("span", { class: "row-status mono small muted" },
+      dot(routes.length > 0 ? "positive" : ""),
+      routeLabel),
+    probeConnectionControl(conn.id, refresh, rowError)));
 }
 
-function connectionsListCard(connections, selectedConnId) {
+function connectionsListCard(connections, selectedConnId, refresh) {
   return el("section", { class: "card", "aria-label": "Connection list" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "Connections"),
       el("span", { class: "mono small muted" }, String(connections.length))),
     connections.length === 0
       ? el("p", { class: "card-body muted" }, "No connections yet. Create an account or endpoint connection.")
-      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId))));
+      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId, refresh))));
 }
 
 function deleteConnectionControl(id, setBusy, status) {
@@ -262,6 +329,31 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
   const routes = isNew ? [] : (conn.routes || []);
   const sections = [connectionForm(conn, isNew, secretNames, refresh)];
   if (!isNew) {
+    const state = conn.state || {};
+    const checkStatus = el("p", { class: "error small", role: "alert" });
+    sections.push(el("div", { class: "sub-section" },
+      el("div", { class: "sub-head" },
+        el("h3", { class: "sub-title" }, "Connection health"),
+        probeConnectionControl(conn.id, refresh, checkStatus)),
+      checkStatus,
+      el("dl", { class: "kv" },
+        el("dt", {}, "Auth"),
+        el("dd", { class: "mono" },
+          el("span", { class: "row-status" }, dot(authTone(state.auth)), authLabel(state))),
+        el("dt", {}, "Expires at"),
+        el("dd", { class: "mono" }, state.expires_at ? timeLabel(state.expires_at) : "—"),
+        el("dt", {}, "Plan"),
+        el("dd", { class: "mono" }, state.plan || "—"),
+        el("dt", {}, "CLI version"),
+        el("dd", { class: "mono" }, state.cli_version || "—"),
+        el("dt", {}, "Quota source"),
+        el("dd", { class: "mono" }, state.quota_source || "—"),
+        el("dt", {}, "Last checked"),
+        el("dd", { class: "mono" }, state.checked_at ? timeLabel(state.checked_at) : "Never"),
+        state.last_error
+          ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
+          : null),
+      renderQuotaBars(state.quota, { highlightTightest: true })));
     sections.push(el("div", { class: "field-stack" },
       el("span", { class: "field-label" }, "Routes using this connection"),
       routes.length
@@ -510,7 +602,7 @@ export async function renderProviders(main, { config, rest, refresh }) {
           "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION) }, "New connection")),
     el("div", { class: "split" },
-      connectionsListCard(connections, selectedConnId),
+      connectionsListCard(connections, selectedConnId, refresh),
       connectionDetailCard(connections, selectedConnId, secretNames, refresh)),
     el("div", { class: "split" },
       listCard(drivers, config, machine, !machineError, selectedDriver),

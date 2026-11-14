@@ -18,6 +18,8 @@ from fastapi.responses import JSONResponse
 from . import auth, db
 from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS
+from .connection_state_store import ConnectionStateStore, set_connection_state_store
+from .connections_probe import connection_probe_loop
 from .conversation.compose import create_conversations
 from .db import close_db, init_db
 from .execution_bootstrap import start_execution_service
@@ -76,9 +78,13 @@ async def lifespan(app: FastAPI):
                 secret_store = SecretStore(db._pool, key_error=str(exc))
         app.state.secret_store = secret_store
         set_secret_store(secret_store)
+        connection_state_store = ConnectionStateStore(db._pool)
+        app.state.connection_state_store = connection_state_store
+        set_connection_state_store(connection_state_store)
         app.state.conversations = create_conversations()
         app.state.execution_service = await start_execution_service()
     except BaseException:
+        set_connection_state_store(None)
         await close_db()
         raise
     from .session_store import get_default_store
@@ -87,10 +93,17 @@ async def lifespan(app: FastAPI):
         enabled=get_default_store() is not None,
     )
     ttl_task = asyncio.create_task(_ttl_loop())
+    probe_task = asyncio.create_task(connection_probe_loop(app_state=app.state))
     log.info("app.started")
     try:
         yield
     finally:
+        probe_task.cancel()
+        try:
+            await probe_task
+        except asyncio.CancelledError:
+            pass
+        set_connection_state_store(None)
         if app.state.conversations is not None:
             await app.state.conversations.close()
         if app.state.execution_service is not None:

@@ -95,6 +95,7 @@ class CursorRuntimeSession:
     setting_sources: list[str] | None = None
     sandbox_options: dict[str, Any] | None = None
     mode: str | None = None
+    connection: str | None = None
     provider: str = "cursor"
     last_outcome: CursorRunOutcome | None = field(default=None, init=False)
     _client: Any = field(default=None, init=False, repr=False)
@@ -363,7 +364,12 @@ class CursorRuntimeSession:
         if self._agent is not None:
             return self._agent
         cfg = get_config()
-        conn = cfg.cursor_connection()
+        if self.connection:
+            conn = cfg.connections.get(self.connection)
+            if conn is None:
+                raise RuntimeError(f"Cursor SDK の connection '{self.connection}' が設定に見つかりません")
+        else:
+            conn = cfg.cursor_connection()
         if conn is not None and conn.secret_name:
             try:
                 api_key = await resolve_secret_async(conn.secret_name)
@@ -371,6 +377,8 @@ class CursorRuntimeSession:
                 raise RuntimeError(f"Cursor SDK の secret '{conn.secret_name}' を解決できません: {exc}") from exc
         elif conn is not None and conn.env_name:
             api_key = os.environ.get(conn.env_name) or None
+        elif conn is not None:
+            api_key = None
         else:
             api_key = os.environ.get("CURSOR_API_KEY") or None
         if not api_key:
@@ -504,6 +512,9 @@ def build_cursor_session(
         )
     for key in _IGNORED_CLI_KEYS & set(cursor_config.keys()):
         log.debug("cursor.cli_config.ignored", key=key)
+    route_name = getattr(preset, "route", None)
+    route = get_config().routes.get(route_name) if route_name else None
+    connection_id = route.connection if route is not None else None
     return CursorRuntimeSession(
         model=preset.model,
         cwd=str(Path(cwd).expanduser()),
@@ -522,6 +533,7 @@ def build_cursor_session(
         setting_sources=setting_sources,
         sandbox_options=sandbox_options,
         mode="plan" if preset.permission_mode == "plan" else None,
+        connection=connection_id,
     )
 
 
