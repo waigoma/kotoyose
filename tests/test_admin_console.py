@@ -665,3 +665,211 @@ def test_console_peek_locks_page_scroll_and_is_resizable():
     assert "html.peek-scroll-lock" in css and "overflow: hidden" in css
     assert ".peek-resize" in css and "col-resize" in css
     assert "var(--peek-width, 640px)" in css
+
+
+def test_console_routes_model_suggestions_send_connection_in_node(tmp_path):
+    """routes.js sends ?connection=... on model focus and connection change, never endpoint/credential."""
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+
+    from pathlib import Path
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.style = {{}};
+    this.className = '';
+    this.hidden = false;
+    this.scrollTop = 0;
+    this._text = '';
+    this._value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.elements = [];
+    this.classList = {{
+      contains: (v) => this.className.split(/\\s+/).includes(v),
+      add: (...vs) => {{ this.className = [...new Set(this.className.split(/\\s+/).filter(Boolean).concat(vs))].join(' '); }},
+      remove: (...vs) => {{ this.className = this.className.split(/\\s+/).filter((v) => !vs.includes(v)).join(' '); }},
+    }};
+  }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ''); }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'value') this._value = String(v);
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll() {{ return []; }}
+}}
+
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: () => null,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+const mainEl = new FakeNode('main');
+doc.body.append(mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{ matchMedia: () => ({{ matches: true }}), confirm: () => true }};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/routes/new', origin: 'http://localhost' }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const fetchedUrls = [];
+const cannedByConn = {{
+  'claude-oauth': {{
+    provider: 'claude',
+    models: ['claude-opus-5-5', 'claude-sonnet-5-0'],
+    source: 'claude_cli_initialize',
+    warning: null,
+  }},
+  'claude-backup': {{
+    provider: 'claude',
+    models: ['claude-opus-5'],
+    source: 'bundled_catalog',
+    warning: 'Claude CLI にログインしていないため bundled catalog を返しました。',
+  }},
+}};
+
+globalThis.fetch = async (url) => {{
+  fetchedUrls.push(String(url));
+  const parsed = new URL(String(url), 'http://localhost');
+  const conn = parsed.searchParams.get('connection');
+  const payload = cannedByConn[conn] || {{ provider: 'claude', models: [], source: 'bundled_catalog', warning: null }};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(payload),
+  }};
+}};
+
+const {{ renderRoutes, suggestionsFor }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
+
+// Direct suggestionsFor call
+const direct = await suggestionsFor('claude', 'claude-oauth');
+assert.equal(direct.source, 'claude_cli_initialize');
+assert.equal(fetchedUrls[0], '/admin/providers/claude/models?connection=claude-oauth');
+assert.ok(!fetchedUrls[0].includes('endpoint_base_url'));
+assert.ok(!fetchedUrls[0].includes('endpoint_api_key_env'));
+
+// Full routeForm interaction: focus and connection select change
+const config = {{
+  catalog: {{ drivers: {{ 'claude.agent-sdk': {{ provider: 'claude' }} }} }},
+  connections: {{
+    'claude-oauth': {{ provider: 'claude', kind: 'subscription', secret: 'claude-oauth-secret' }},
+    'claude-backup': {{ provider: 'claude', kind: 'subscription', config_dir: '/tmp/claude-backup' }},
+  }},
+  routes: {{}},
+  models: {{}},
+}};
+
+await renderRoutes(mainEl, {{ config, rest: ['new'], refresh: async () => {{}} }});
+
+function findByAttr(root, attr, val) {{
+  if (root.getAttribute && root.getAttribute(attr) === val) return root;
+  for (const child of root.children || []) {{
+    const found = findByAttr(child, attr, val);
+    if (found) return found;
+  }}
+  return null;
+}}
+function findById(root, id) {{ return findByAttr(root, 'id', id); }}
+
+const modelInput = findByAttr(doc.body, 'aria-label', 'Model');
+const connSelect = findByAttr(doc.body, 'aria-label', 'Connection');
+const modelList = findById(doc.body, 'route-model-options');
+const modelHint = modelInput.parentNode.children[2];
+
+connSelect.value = 'claude-oauth';
+modelInput.dispatch('focus');
+await new Promise((r) => setTimeout(r, 0));
+
+assert.deepEqual(modelList.children.map((o) => o.value), ['claude-opus-5-5', 'claude-sonnet-5-0']);
+assert.equal(modelHint.textContent, 'from Claude CLI (claude-oauth)');
+
+// Changing connection select re-fetches for the newly selected connection and displays source + warning
+connSelect.value = 'claude-backup';
+connSelect.dispatch('change');
+await new Promise((r) => setTimeout(r, 0));
+
+assert.equal(fetchedUrls[fetchedUrls.length - 1], '/admin/providers/claude/models?connection=claude-backup');
+assert.deepEqual(modelList.children.map((o) => o.value), ['claude-opus-5']);
+assert.ok(modelHint.textContent.includes('from bundled_catalog (claude-backup)'));
+assert.ok(modelHint.textContent.includes('Claude CLI にログインしていないため'));
+"""
+    script_path = tmp_path / "verify_routes.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr

@@ -39,16 +39,23 @@ export function routeBody(base, values) {
   return body;
 }
 
-function credentialEnvName(credential) {
-  return credential && credential.startsWith("env:") ? credential.slice(4) : "";
+function sourceLabel(source, connection) {
+  if (!source) return "";
+  const label = source === "claude_cli_initialize" ? "Claude CLI" : source;
+  return connection ? `from ${label} (${connection})` : `from ${label}`;
 }
 
-/** Model suggestions for a provider. Cached per request shape; a failed lookup is not cached. */
-export function suggestionsFor(provider, endpoint, credential) {
-  const params = { endpoint_base_url: endpoint, endpoint_api_key_env: credentialEnvName(credential) };
+/** Model suggestions for a provider/connection. Cached per request shape; a failed lookup is not cached. */
+export function suggestionsFor(provider, connection) {
+  const params = connection ? { connection } : {};
   const key = JSON.stringify([provider, params]);
   if (!modelCache.has(key)) {
-    const pending = api.providerModels(provider, params);
+    const pending = api.providerModels(provider, params).then((data) => {
+      if (!data || data.error_code || data.is_fallback || data.source === "bundled_catalog") {
+        modelCache.delete(key);
+      }
+      return data;
+    });
     modelCache.set(key, pending);
     pending.catch(() => modelCache.delete(key));
   }
@@ -220,6 +227,28 @@ function routeForm(config, name, route, refresh, tracker, { onError = null } = {
     return provider;
   };
   showProvider();
+  let suggestionSeq = 0;
+  const loadModelSuggestions = async () => {
+    const provider = showProvider();
+    if (!provider) return;
+    const current = values();
+    const selectedConn = connections[current.connection];
+    const connection = selectedConn && selectedConn.provider === provider ? current.connection : "";
+    const seq = ++suggestionSeq;
+    try {
+      const data = await suggestionsFor(provider, connection);
+      if (seq !== suggestionSeq) return;
+      modelList.replaceChildren(...(data.models || []).map((model) => {
+        return el("option", { value: typeof model === "string" ? model : model.id });
+      }));
+      const src = sourceLabel(data.source, connection);
+      modelHint.textContent = [src, data.warning].filter(Boolean).join(" · ");
+    } catch (failure) {
+      if (seq !== suggestionSeq) return;
+      modelHint.textContent = `Suggestions unavailable: ${failure.message}`;
+    }
+  };
+
   driverSelect.addEventListener("change", () => {
     const provider = showProvider();
     const selectedConn = connections[connectionSelect.value];
@@ -227,22 +256,15 @@ function routeForm(config, name, route, refresh, tracker, { onError = null } = {
       const match = connectionIds.find((connId) => connections[connId]?.provider === provider);
       if (match) connectionSelect.value = match;
     }
+    loadModelSuggestions();
   });
 
-  modelInput.addEventListener("focus", async () => {
-    const provider = showProvider();
-    if (!provider) return;
-    const current = values();
-    const conn = connections[current.connection] || {};
-    try {
-      const data = await suggestionsFor(provider, conn.endpoint || null, conn.secret || "");
-      modelList.replaceChildren(...(data.models || []).map((model) => {
-        return el("option", { value: typeof model === "string" ? model : model.id });
-      }));
-      modelHint.textContent = data.warning || "";
-    } catch (failure) {
-      modelHint.textContent = `Suggestions unavailable: ${failure.message}`;
-    }
+  connectionSelect.addEventListener("change", () => {
+    loadModelSuggestions();
+  });
+
+  modelInput.addEventListener("focus", () => {
+    loadModelSuggestions();
   });
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create route" : "Save changes");

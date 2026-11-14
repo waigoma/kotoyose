@@ -15,6 +15,7 @@ from harness.model_discovery import (
     CAPTURE_LIMIT_BYTES,
     _read_limited,
     _run_command,
+    clear_connection_discovery_cache,
     discover_models,
 )
 
@@ -50,8 +51,10 @@ def isolated_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr("harness.model_discovery.AsyncCodex", UnavailableCodex)
     monkeypatch.setattr("harness.auth.API_KEY", None)
+    clear_connection_discovery_cache()
     reload_config()
     yield path
+    clear_connection_discovery_cache()
     reload_config()
 
 
@@ -959,3 +962,509 @@ async def test_codex_discovery_rejects_ambiguous_preset_and_endpoint(monkeypatch
     monkeypatch.setattr("harness.model_discovery._fetch_url", unexpected_fetch)
     with pytest.raises(ValueError, match="either a model alias or an explicit endpoint"):
         await discover_models("codex", preset=ModelPreset(provider="codex"), **endpoint_args)
+
+
+def _mock_claude_sdk(monkeypatch, *, server_info=None, connect_error=None, stall=False):
+    """Stub ClaudeSDKClient in model_discovery without launching any real CLI."""
+    captured = {"calls": 0, "disconnected": 0, "options": []}
+
+    class FakeClaudeClient:
+        def __init__(self, options):
+            captured["calls"] += 1
+            captured["options"].append(options)
+            captured["env_snapshot"] = dict(options.env)
+            captured["config_dir_entries"] = (
+                list(Path_iterdir(options.env["CLAUDE_CONFIG_DIR"]))
+                if "CLAUDE_CONFIG_DIR" in options.env
+                else None
+            )
+
+        async def connect(self):
+            if stall:
+                await asyncio.Event().wait()
+            if connect_error is not None:
+                raise connect_error
+
+        async def get_server_info(self):
+            return server_info
+
+        async def disconnect(self):
+            captured["disconnected"] += 1
+
+    def Path_iterdir(raw):
+        from pathlib import Path
+
+        p = Path(raw)
+        return p.iterdir() if p.is_dir() else []
+
+    monkeypatch.setattr("harness.model_discovery.ClaudeSDKClient", FakeClaudeClient)
+    return captured
+
+
+def _canned_claude_server_info():
+    return {
+        "models": [
+            {
+                "value": "default",
+                "resolvedModel": "claude-sonnet-5-0",
+                # 実物の CLI (2.1.323) と同じく default の表示名は "Default (recommended)"
+                "displayName": "Default (recommended)",
+                "description": "Sonnet 5.0 · Balanced",
+                "supportsEffort": True,
+                "supportedEffortLevels": ["low", "medium", "high"],
+                "supportsFastMode": True,
+            },
+            {
+                "value": "sonnet",
+                "resolvedModel": "claude-sonnet-5-0",
+                "displayName": "Sonnet 5.0",
+                "description": "Balanced",
+            },
+            {
+                "value": "opus",
+                "resolvedModel": "claude-opus-5-5",
+                "displayName": "Opus 5.5",
+                "description": "Flagship",
+                "supportsEffort": True,
+                "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+                "supportsFastMode": True,
+            },
+            {
+                "value": "claude-fable-5-1",
+                "displayName": "Fable 5.1",
+                "description": "Direct full ID",
+                "supportedEffortLevels": ["high"],
+                "supportsFastMode": False,
+            },
+            {
+                "value": "haiku",
+                "displayName": "Haiku alias without resolvedModel",
+            },
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_claude_subscription_secret_connection_uses_sdk_initialize_and_strips_env(
+    isolated_config, monkeypatch
+):
+    secret_token = "fake-setup-token-secret-xyz"
+    inherited_api_key = "inherited-anthropic-api-key-should-not-leak"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", inherited_api_key)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://inherited.invalid")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-oauth-should-not-win")
+
+    async def fake_resolve_secret(name):
+        assert name == "claude-oauth-secret"
+        return secret_token
+
+    monkeypatch.setattr("harness.model_discovery.resolve_secret_async", fake_resolve_secret)
+    captured = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-oauth:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        "    secret: claude-oauth-secret\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("claude", connection="claude-oauth")
+
+    assert captured["calls"] == 1
+    assert captured["disconnected"] == 1
+    opts = captured["options"][0]
+    assert opts.setting_sources == []
+    assert opts.tools == []
+    assert opts.cwd
+    env = captured["env_snapshot"]
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == secret_token
+    assert env["ANTHROPIC_API_KEY"] == ""
+    assert env["ANTHROPIC_BASE_URL"] == ""
+    assert env["CLAUDE_CODE_USE_BEDROCK"] == ""
+    assert env["CLAUDE_CONFIG_DIR"]
+    assert captured["config_dir_entries"] == []
+
+    assert result["source"] == "claude_cli_initialize"
+    assert result["models"] == ["claude-sonnet-5-0", "claude-opus-5-5", "claude-fable-5-1"]
+    assert result["warning"] is None
+    assert result["error_code"] is None
+    assert result["model_details"] == [
+        {
+            "id": "claude-sonnet-5-0",
+            "displayName": "Sonnet 5.0",
+            "label": "Sonnet 5.0",
+            "description": "Balanced",
+            "supportedEffortLevels": ["low", "medium", "high"],
+            "supportsFastMode": True,
+        },
+        {
+            "id": "claude-opus-5-5",
+            "displayName": "Opus 5.5",
+            "label": "Opus 5.5",
+            "description": "Flagship",
+            "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"],
+            "supportsFastMode": True,
+        },
+        {
+            "id": "claude-fable-5-1",
+            "displayName": "Fable 5.1",
+            "label": "Fable 5.1",
+            "description": "Direct full ID",
+            "supportedEffortLevels": ["high"],
+            "supportsFastMode": False,
+        },
+    ]
+    dumped = json.dumps(result)
+    assert secret_token not in dumped
+    assert inherited_api_key not in dumped
+
+
+@pytest.mark.asyncio
+async def test_claude_subscription_config_dir_connection_uses_config_dir_without_token_vars(
+    isolated_config, monkeypatch, tmp_path
+):
+    cfg_dir = tmp_path / "claude-login-dir"
+    cfg_dir.mkdir(mode=0o700)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "inherited-api-key")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-oauth")
+
+    captured = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-login:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        f"    config_dir: {cfg_dir}\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("claude", connection="claude-login")
+
+    assert captured["calls"] == 1
+    assert captured["disconnected"] == 1
+    env = captured["env_snapshot"]
+    assert env["CLAUDE_CONFIG_DIR"] == str(cfg_dir)
+    assert env.get("CLAUDE_CODE_OAUTH_TOKEN", "") == ""
+    assert env.get("ANTHROPIC_API_KEY", "") == ""
+    assert result["source"] == "claude_cli_initialize"
+    assert result["models"] == ["claude-sonnet-5-0", "claude-opus-5-5", "claude-fable-5-1"]
+
+
+@pytest.mark.asyncio
+async def test_claude_subscription_missing_config_dir_falls_back_without_launching_sdk(
+    isolated_config, monkeypatch, tmp_path
+):
+    missing_dir = tmp_path / "not-logged-in-dir"
+
+    def unexpected_sdk(options):
+        pytest.fail("missing config_dir must not launch ClaudeSDKClient")
+
+    monkeypatch.setattr("harness.model_discovery.ClaudeSDKClient", unexpected_sdk)
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-login:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        f"    config_dir: {missing_dir}\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("claude", connection="claude-login")
+    assert not missing_dir.exists()
+    assert result["source"] == "bundled_catalog"
+    assert result["models"] == BUNDLED_CATALOGS["claude"]
+    assert "Claude CLI にログインしていないため" in result["warning"]
+
+
+@pytest.mark.asyncio
+async def test_claude_subscription_timeout_falls_back_to_bundled_and_is_not_cached(
+    isolated_config, monkeypatch
+):
+    monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", "fake-oauth-token")
+    monkeypatch.setattr("harness.model_discovery.CLAUDE_CLI_DISCOVERY_TIMEOUT_SECONDS", 0.01)
+    captured = _mock_claude_sdk(monkeypatch, stall=True)
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-oauth:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    first = await discover_models("claude", connection="claude-oauth")
+    assert first["source"] == "bundled_catalog"
+    assert first["models"] == BUNDLED_CATALOGS["claude"]
+    assert "取得に失敗したため" in first["warning"]
+    assert captured["calls"] == 1
+    assert captured["disconnected"] == 1
+
+    # Failures must not be cached: a subsequent recovery queries the SDK again.
+    captured_ok = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
+    second = await discover_models("claude", connection="claude-oauth")
+    assert captured_ok["calls"] == 1
+    assert second["source"] == "claude_cli_initialize"
+    assert second["models"] == ["claude-sonnet-5-0", "claude-opus-5-5", "claude-fable-5-1"]
+
+
+@pytest.mark.asyncio
+async def test_claude_subscription_login_error_falls_back_with_login_reason_and_redacts_token(
+    isolated_config, monkeypatch
+):
+    secret_token = "super-secret-oauth-token-123"
+    monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", secret_token)
+    logs = []
+    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *a, **kw: logs.append((a, kw)))
+    captured = _mock_claude_sdk(
+        monkeypatch,
+        connect_error=RuntimeError(f"Not logged in: invalid token {secret_token}"),
+    )
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-oauth:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("claude", connection="claude-oauth")
+    assert captured["disconnected"] == 1
+    assert result["source"] == "bundled_catalog"
+    assert "Claude CLI にログインしていないため" in result["warning"]
+    assert secret_token not in json.dumps([result, logs])
+
+
+@pytest.mark.asyncio
+async def test_connection_discovery_cache_hits_within_10_minutes_and_expires_after(
+    isolated_config, monkeypatch
+):
+    monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", "fake-oauth-token")
+    clock = {"now": 1000.0}
+    monkeypatch.setattr("harness.model_discovery.time.monotonic", lambda: clock["now"])
+    captured = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-oauth:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    r1 = await discover_models("claude", connection="claude-oauth")
+    assert captured["calls"] == 1
+
+    clock["now"] += 599.0
+    r2 = await discover_models("claude", connection="claude-oauth")
+    assert captured["calls"] == 1
+    assert r2["models"] == r1["models"]
+
+    clock["now"] += 2.0
+    r3 = await discover_models("claude", connection="claude-oauth")
+    assert captured["calls"] == 2
+    assert r3["models"] == r1["models"]
+
+
+@pytest.mark.asyncio
+async def test_endpoint_connection_uses_connection_secret_without_leaking_token(
+    isolated_config, monkeypatch
+):
+    secret_token = "endpoint-secret-token-987"
+
+    async def fake_resolve_secret(name):
+        assert name == "router-secret"
+        return secret_token
+
+    captured = {}
+
+    async def fake_fetch_url(url, headers):
+        captured["url"] = url
+        captured["headers"] = headers
+        return b'{"data":[{"id":"router-claude-1"}]}'
+
+    monkeypatch.setattr("harness.model_discovery.resolve_secret_async", fake_resolve_secret)
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  my-router:\n"
+        "    provider: claude\n"
+        "    kind: endpoint\n"
+        "    endpoint: https://router.example/v1\n"
+        "    secret: router-secret\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("claude", connection="my-router")
+    assert captured["url"] == "https://router.example/v1/models"
+    assert captured["headers"]["Authorization"] == f"Bearer {secret_token}"
+    assert captured["headers"]["x-api-key"] == secret_token
+    assert result["models"] == ["router-claude-1"]
+    assert result["source"] == "https://router.example/v1/models"
+    assert secret_token not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_api_key_connections_dispatch_by_provider(isolated_config, monkeypatch):
+    claude_key = "fake-anthropic-api-key-111"
+    cursor_key = "fake-cursor-api-key-222"
+    monkeypatch.setenv("FAKE_ANTHROPIC_KEY", claude_key)
+    monkeypatch.setenv("FAKE_CURSOR_KEY", cursor_key)
+
+    captured_claude = {}
+
+    async def fake_fetch_url(url, headers):
+        captured_claude["url"] = url
+        captured_claude["headers"] = headers
+        return b'{"data":[{"id":"claude-opus-5"}]}'
+
+    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+
+    class FakeCursorClient:
+        async def aclose(self):
+            pass
+
+    captured_cursor = {}
+
+    async def fake_launch_bridge():
+        return FakeCursorClient()
+
+    async def fake_cursor_list(*, client, api_key=None):
+        captured_cursor["api_key"] = api_key
+        return [type("M", (), {"id": "cursor-model-x"})()]
+
+    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_cursor_list)
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-api:\n"
+        "    provider: claude\n"
+        "    kind: api_key\n"
+        "    secret: env:FAKE_ANTHROPIC_KEY\n"
+        "  codex-api:\n"
+        "    provider: codex\n"
+        "    kind: api_key\n"
+        "    secret: env:FAKE_ANTHROPIC_KEY\n"
+        "  cursor-api:\n"
+        "    provider: cursor\n"
+        "    kind: api_key\n"
+        "    secret: env:FAKE_CURSOR_KEY\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    res_claude = await discover_models("claude", connection="claude-api")
+    assert captured_claude["url"] == "https://api.anthropic.com/v1/models"
+    assert captured_claude["headers"]["x-api-key"] == claude_key
+    assert res_claude["models"] == ["claude-opus-5"]
+    assert claude_key not in json.dumps(res_claude)
+
+    res_codex = await discover_models("codex", connection="codex-api")
+    assert res_codex["source"] == "bundled_catalog"
+    assert res_codex["models"] == BUNDLED_CATALOGS["codex"]
+
+    res_cursor = await discover_models("cursor", connection="cursor-api")
+    assert captured_cursor["api_key"] == cursor_key
+    assert res_cursor["models"] == ["cursor-model-x"]
+    assert cursor_key not in json.dumps(res_cursor)
+
+
+@pytest.mark.asyncio
+async def test_codex_subscription_connection_uses_connection_codex_home(
+    isolated_config, monkeypatch, tmp_path
+):
+    codex_home = tmp_path / "codex-work"
+    codex_home.mkdir()
+    captured = _mock_codex_catalog(monkeypatch)
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  codex-work:\n"
+        "    provider: codex\n"
+        "    kind: subscription\n"
+        f"    home: {codex_home}\n"
+        "models: {}\n"
+    )
+    reload_config()
+
+    result = await discover_models("codex", connection="codex-work")
+    assert captured["config"].env == {"CODEX_HOME": str(codex_home)}
+    assert result["models"] == ["provider-model"]
+    assert result["source"] == "codex-sdk"
+
+
+def test_provider_models_api_connection_validation_and_response(isolated_config, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", "fake-api-token-secret")
+    _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
+
+    isolated_config.write_text(
+        "connections:\n"
+        "  claude-oauth:\n"
+        "    provider: claude\n"
+        "    kind: subscription\n"
+        "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
+        "  codex-main:\n"
+        "    provider: codex\n"
+        "    kind: subscription\n"
+        "models:\n"
+        "  chat:\n"
+        "    provider: claude\n"
+        "    model: claude-sonnet-5\n"
+    )
+    reload_config()
+
+    # Exclusive params -> 400
+    assert client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "claude-oauth", "endpoint_base_url": "https://x.test"},
+    ).status_code == 400
+    assert client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "claude-oauth", "endpoint_api_key_env": "TOK"},
+    ).status_code == 400
+    assert client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "claude-oauth", "model_id": "chat"},
+    ).status_code == 400
+
+    # Unknown connection -> 404
+    assert client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "does-not-exist"},
+    ).status_code == 404
+
+    # Provider mismatch -> 404
+    assert client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "codex-main"},
+    ).status_code == 404
+
+    # Valid connection -> 200, never leaks token
+    ok = client.get(
+        "/admin/providers/claude/models",
+        params={"connection": "claude-oauth"},
+    )
+    assert ok.status_code == 200
+    assert "fake-api-token-secret" not in ok.text
+    body = ok.json()
+    assert body["provider"] == "claude"
+    assert body["source"] == "claude_cli_initialize"
+    assert body["models"] == ["claude-sonnet-5-0", "claude-opus-5-5", "claude-fable-5-1"]
+    assert len(body["model_details"]) == 3
