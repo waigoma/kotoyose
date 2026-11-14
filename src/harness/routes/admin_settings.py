@@ -3,6 +3,7 @@
 - POST/PUT/DELETE /admin/routes/{name}, POST /admin/routes/{name}/rename
 - POST/DELETE     /admin/routes/{name}/ack   : 承諾の記録と取り消し (admin の Basic 認証だけ)
 - POST/PUT/DELETE /admin/pools/{name}
+- GET             /admin/pools/state : pool 候補の状態 (管理 UI の読み取り専用。/v1/pools と同じ view)
 
 保存の経路は MCP などと同じ (複製 → 変更 → save_config の全体検証 → 原子的な書き込みと再読込)。
 承諾を書く経路は、この router の `require_basic_auth` を通った admin だけが届く。
@@ -12,7 +13,7 @@ Bearer の agent / caller token では 401 になる。
 from datetime import datetime, timezone
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..agent_sanction import route_digest, route_reasons
@@ -20,6 +21,7 @@ from ..auth import admin_username, require_basic_auth
 from ..config import AgentRoute, PoolAlias, RiskAck, get_config
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
+from .models_api import pool_view
 
 log = structlog.get_logger()
 
@@ -140,6 +142,13 @@ async def revoke_route_ack(name: str):
     _save_config_or_422(new_cfg)
     log.info("admin.route.ack_revoked", route=name)
     return {"status": "ok", "name": name, **route_sanction_view(get_config(), name)}
+
+
+@router.get("/pools/state", summary="pool 候補の状態 (管理 UI 用・読み取りのみ)")
+async def pool_state(request: Request):
+    """pool alias ごとの候補の状態。/v1/pools と同じ view を、admin の Basic 認証の下で返す。"""
+    service = getattr(request.app.state, "execution_service", None)
+    return {"pools": await pool_view(service, get_config()) or {}}
 
 
 def _check_pool_name(cfg, name: str, *, creating: bool) -> None:
