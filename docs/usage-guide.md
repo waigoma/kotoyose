@@ -429,3 +429,53 @@ models:
 
 route の判定（`official` / `acknowledged` / `needs_ack` と理由）は ROUTES の画面と `GET /admin/config` の `route_sanctions` に出る。route を書き換えて digest が合わなくなった承諾は `ack_stale: true` で、画面に「古くなっている」と出て再承諾できる（再承諾は古い記録を置き換える）。env 変数名だけの変更は digest を動かさない。
 承諾を書く経路は `/admin` の Basic 認証（`HARNESS_BASIC_USER` と `HARNESS_TOKEN`）だけで、agent や Caller の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。
+
+## 11. Plugins
+
+AHS 本体を編集せず、インストールした plugin で機能を足す仕組み (contract `ahs.plugin/1`)。今の slice で足せるのは host の **driver** (新しい provider) と pool の **router** (戦略) で、builtin の 5 provider (claude / codex / cursor / gemini / antigravity)、6 driver、`first_available` / `balanced` も同じ registry (`harness.plugins.registry`) に plugin `ahs-builtin` として登録される。builtin だけが grant なしで信頼される。
+
+### manifest
+
+plugin は distribution の entry point group `ahs.plugins` に、`PluginManifest` を返す関数を公開する。
+
+```toml
+[project.entry-points."ahs.plugins"]
+acme = "acme_plugin:manifest"
+```
+
+`PluginManifest(name, version, drivers=(), routers=(), surfaces=())` で、`name` は entry point 名と同じ。
+
+- `DriverDecl(driver, provider, session_factory, official, official_interfaces, places, capabilities)`。`places` に書けるのは `host` だけ。`capabilities` は `images` / `resume` / `structured_output` / `effort` の bool で、`images` は pool の `requires`、`structured_output` は legacy の output_schema の可否に効く。`session_factory(preset, cwd, session_id, request_headers)` は `RuntimeSession` (`harness.runtime.base`) を返す。
+- `RouterDecl(name, function)`。`function(candidates, context)` は `pool_strategies` の戦略と同じ純関数。
+- `surfaces` は未対応。1 件でも宣言があれば plugin 全体を拒否する。
+
+### grant と信頼
+
+外部 plugin は、`execution.json` の `plugins` に載っているものだけを **起動時に 1 回** 読む。載っていない plugin の code は import もされない。
+
+```json
+"plugins": {
+  "acme": {
+    "version": "1.0.0",
+    "manifest_digest": "<SHA-256>",
+    "grant": {"places": ["host"], "max_surface": "none", "drivers": ["acme.host"], "routers": ["cheapest_first"]}
+  }
+}
+```
+
+- `manifest_digest` は宣言 (callable を除いた manifest) の canonical JSON の SHA-256。`harness.plugins.manifest_digest(manifest)` で求める。
+- 実効の能力は宣言と grant の積。`drivers` / `routers` は allow-list で、書かなければ何も許さない。`places` は driver の place と交わる分だけ残り、空なら driver を登録しない。
+- インストール済みの version か digest が grant と違えば、plugin は読み込まれず `plugin.skipped` の警告が残る。宣言を広げる更新は、owner が digest を書き直すまで効かない。
+- driver id・provider 名・router 名は、builtin や別の plugin が持つものを取れない。衝突した plugin は丸ごと拒否される。
+- plugin driver の alias も、Caller の `places` / `max_surface` と route の sanction に従う。`official: true` を宣言しない driver の route は `needs_ack` (理由 `unofficial_plugin_driver`) になり、`risk_acks` が要る。
+- 読み込み結果は `GET /v1/capabilities/extensions` (`/v1/models` と同じ認証) が返す。driver / router ごとの plugin 名・version・builtin か、読み込み済み plugin の grant、警告を含む。`GET /v1/capabilities` は従来どおり実行保証の manifest。
+
+sample は `examples/plugins/ahs-router-sample/` (`round_robin` の router と導入手順)。
+
+### TODO
+
+- surface plugin (isolated の道具・部屋の定義)
+- plugin driver の isolated launch plan (今は host のみ、`drivers` への install 設定も不可)
+- hot reload (今は再起動だけ)
+- `grant.max_surface` の強制 (今の plugin は surface を持てないので記録のみ)
+- `resume` / `effort` capability の実行時の利用 (今は公開のみ)

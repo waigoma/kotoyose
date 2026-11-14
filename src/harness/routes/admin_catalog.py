@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Any
 
 from ..agent_sanction import route_digest, route_reasons, route_sanction
-from ..agent_spec import DRIVERS, SURFACE_RANK
+from ..agent_spec import SURFACE_RANK
+from ..plugins.registry import registry
 from ..pool_strategies import KNOWN_REQUIRES, strategy_names
 
 ALL_SURFACES = tuple(sorted(SURFACE_RANK, key=SURFACE_RANK.__getitem__))
@@ -20,7 +21,7 @@ def driver_catalog() -> dict[str, Any]:
     isolated は表の admitted な cell だけ。host は surface を強制しないので全部。
     """
     drivers: dict[str, Any] = {}
-    for row in DRIVERS:
+    for row in registry.drivers():
         places: dict[str, list[str]] = {}
         if "isolated" in row.places:
             places["isolated"] = [cell.surface for cell in row.surfaces if cell.admitted]
