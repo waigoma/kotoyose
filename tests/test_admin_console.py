@@ -1,0 +1,118 @@
+"""新しい管理 console (/admin/ui)・旧 UI (/admin/legacy)・pool 状態 API の配信と認証。"""
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from harness.app import app
+from harness.config import reload_config
+
+client = TestClient(app)
+AUTH = ("harness-service", "secret-token")
+VERSION_RE = re.compile(r"/admin/ui/console/([0-9a-f]{12})/")
+
+
+@pytest.fixture(autouse=True)
+def secured_config(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    path.write_text("models: {}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    reload_config()
+    yield
+    reload_config()
+
+
+def _version() -> str:
+    html = client.get("/admin/ui", auth=AUTH).text
+    match = VERSION_RE.search(html)
+    assert match, "console の HTML が内容ハッシュ付きの URL を含まない"
+    return match.group(1)
+
+
+@pytest.mark.parametrize("path", ["/admin/ui", "/admin/legacy", "/admin/pools/state"])
+def test_console_pages_require_basic_auth(path):
+    res = client.get(path)
+    assert res.status_code == 401
+    assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+
+
+def test_console_shell_references_hashed_assets():
+    res = client.get("/admin/ui", auth=AUTH)
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]
+    assert "AHS Console" in res.text
+    assert "__ASSET_BASE__" not in res.text
+    version = _version()
+    assert f"/admin/ui/console/{version}/console.css" in res.text
+    assert f"/admin/ui/console/{version}/js/main.js" in res.text
+
+
+def test_console_assets_are_served_by_hash():
+    version = _version()
+    css = client.get(f"/admin/ui/console/{version}/console.css", auth=AUTH)
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "immutable" in css.headers["cache-control"]
+    assert "--accent: #3fb9a6" in css.text
+
+    module = client.get(f"/admin/ui/console/{version}/js/main.js", auth=AUTH)
+    assert module.status_code == 200
+    assert "parseHash" in module.text
+
+
+def test_console_assets_with_a_stale_hash_are_not_found():
+    res = client.get("/admin/ui/console/000000000000/console.css", auth=AUTH)
+    assert res.status_code == 404
+
+
+def test_console_index_template_is_not_served_as_an_asset():
+    version = _version()
+    res = client.get(f"/admin/ui/console/{version}/index.html", auth=AUTH)
+    assert res.status_code == 404
+
+
+def test_console_asset_path_cannot_leave_the_console_folder():
+    version = _version()
+    # 同じ版の下から、console の外にある実在のファイルを指す。ガードが無ければ配ってしまう。
+    res = client.get(f"/admin/ui/console/{version}/%2e%2e/%2e%2e/routes/admin_ui.py", auth=AUTH)
+    assert res.status_code == 404
+
+
+def test_console_assets_require_basic_auth():
+    version = _version()
+    assert client.get(f"/admin/ui/console/{version}/console.css").status_code == 401
+
+
+def test_legacy_admin_serves_the_old_ui_unchanged():
+    res = client.get("/admin/legacy", auth=AUTH)
+    assert res.status_code == 200
+    assert "Harness Admin" in res.text
+    assert "/admin/ui/admin.css?v=" in res.text
+    assert "/admin/ui/admin.js?v=" in res.text
+
+
+def test_console_sidebar_has_the_fixed_order_and_legacy_footer():
+    version = _version()
+    nav = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
+    labels = ["Dashboard", "Providers", "Endpoint", "Routes", "Combos", "Aliases",
+              "Prompts", "Skills", "MCPs", "Agents", "Usage", "Executions", "Machine", "Secrets"]
+    positions = [nav.index(f'label: "{label}"') for label in labels]
+    assert positions == sorted(positions)
+    assert '"Legacy admin"' in nav
+    assert 'LEGACY_HREF = "/admin/legacy"' in nav
+
+
+def test_console_js_does_not_assign_innerhtml():
+    version = _version()
+    for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js",
+                 "pages/dashboard.js", "pages/routes.js", "pages/placeholder.js"):
+        body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
+        assert not re.search(r"\.innerHTML\s*=", body), name
+
+
+def test_pool_state_returns_empty_without_an_execution_service():
+    res = client.get("/admin/pools/state", auth=AUTH)
+    assert res.status_code == 200
+    assert res.json() == {"pools": {}}

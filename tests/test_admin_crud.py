@@ -26,8 +26,8 @@ def _codex_capabilities(js: str) -> str:
     return match.group(1)
 
 def admin_html():
-    """認証済み admin UI の HTML アセットを取得する。"""
-    return client.get("/admin/ui")
+    """認証済み旧 admin UI の HTML アセットを取得する (/admin/legacy)。"""
+    return client.get("/admin/legacy")
 
 
 def admin_css():
@@ -1492,7 +1492,7 @@ def test_admin_ui_basic_auth_protects_html(tmp_path, monkeypatch):
             assert res.status_code == 401
             assert res.headers.get("WWW-Authenticate", "").lower().startswith("basic")
 
-        ok = client.get("/admin/ui", auth=("harness-service", "secret-token"))
+        ok = client.get("/admin/legacy", auth=("harness-service", "secret-token"))
         assert ok.status_code == 200
         assert "Harness Admin" in ok.text
         assert client.get("/admin/ui/admin.css", auth=("harness-service", "secret-token")).status_code == 200

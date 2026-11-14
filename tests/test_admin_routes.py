@@ -299,7 +299,7 @@ def test_config_exposes_driver_and_pool_catalog_from_the_tables(config_path):
 
 
 def test_admin_ui_has_route_pool_and_ack_editors():
-    html = client.get("/admin/ui").text
+    html = client.get("/admin/legacy").text
     js = client.get("/admin/ui/admin.js").text
     assert "add-route-btn" in html and "add-pool-btn" in html and "pools-list" in html
     for needle in ("renderRouteForm", "renderPoolForm", "handleRouteAck", "handleRouteRevoke",
