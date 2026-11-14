@@ -1002,8 +1002,11 @@ async def _discover_connection_models_uncached(provider: str, conn: Connection) 
             return await _discover_claude_subscription_models(conn)
         if provider == "codex":
             codex_home, _ = codex_home_and_auth_path(conn)
-            preset = ModelPreset(provider="codex", codex_home=codex_home)
-            return await _discover_codex_models(preset)
+            # ModelPreset の既定 cwd (~/harness-workspace) は機械に無いことがあり、無いと
+            # app-server の起動が command_not_found で落ちる。一覧の取得に作業場は要らない。
+            with tempfile.TemporaryDirectory(prefix="ahs-codex-discovery-") as cwd:
+                preset = ModelPreset(provider="codex", codex_home=codex_home, cwd=cwd)
+                return await _discover_codex_models(preset)
         return await _discover_provider_default_models(provider)
 
     return await _discover_provider_default_models(provider)

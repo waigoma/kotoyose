@@ -1404,7 +1404,25 @@ async def test_codex_subscription_connection_uses_connection_codex_home(
     )
     reload_config()
 
+    from pathlib import Path
+
+    from harness import model_discovery
+    from harness.config import ModelPreset
+
+    # 本番の機械には ModelPreset の既定 cwd が無く、app-server の起動が落ちていた。
+    seen_cwd = {}
+    original = model_discovery._discover_codex_models
+
+    async def spy(preset=None):
+        seen_cwd["cwd"] = preset.cwd if preset is not None else None
+        seen_cwd["exists"] = preset is not None and Path(preset.cwd).is_dir()
+        return await original(preset)
+
+    monkeypatch.setattr(model_discovery, "_discover_codex_models", spy)
+
     result = await discover_models("codex", connection="codex-work")
+    assert seen_cwd["exists"], "Codex discovery must run in an existing directory"
+    assert seen_cwd["cwd"] != ModelPreset(provider="codex").cwd
     assert captured["config"].env == {"CODEX_HOME": str(codex_home)}
     assert result["models"] == ["provider-model"]
     assert result["source"] == "codex-sdk"
