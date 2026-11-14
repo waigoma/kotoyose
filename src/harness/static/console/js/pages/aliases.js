@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { dot, el } from "../dom.js";
 import { sanctionOf } from "../format.js";
+import { createDirtyTracker, openPeek } from "../peek.js";
 
 const NEW = "new";
 const EFFORT_VALUES = ["low", "medium", "high", "xhigh", "max"];
@@ -184,7 +185,7 @@ function attachmentPicker(label, collection, existingRefs) {
   };
 }
 
-function deleteControl(name, setBusy, status) {
+function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete alias");
   button.addEventListener("click", async () => {
@@ -198,6 +199,7 @@ function deleteControl(name, setBusy, status) {
     setBusy(true);
     try {
       await api.deleteModel(name);
+      if (typeof onDeleted === "function") onDeleted();
       location.hash = "#/aliases";
     } catch (failure) {
       status.textContent = failure.message;
@@ -209,7 +211,7 @@ function deleteControl(name, setBusy, status) {
   return button;
 }
 
-function aliasForm(config, name, preset, refresh) {
+function aliasForm(config, name, preset, refresh, tracker) {
   const isNew = name === null;
   const start = isNew ? {} : preset;
   const routes = config.routes || {};
@@ -329,7 +331,7 @@ function aliasForm(config, name, preset, refresh) {
     type: "submit",
     disabled: isNew && routeNames.length === 0,
   }, isNew ? "Create alias" : "Save changes");
-  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status);
+  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status, () => tracker.markClean());
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
 
@@ -360,15 +362,18 @@ function aliasForm(config, name, preset, refresh) {
       if (isNew) {
         if (target === NEW) throw new Error("\"new\" is reserved for this form. Choose another name.");
         await api.createModel(target, body);
+        tracker.markClean();
         location.hash = aliasHash(target);
         return;
       }
       if (target !== name) {
         await api.renameModel(name, target, body);
+        tracker.markClean();
         location.hash = aliasHash(target);
         return;
       }
       await api.updateModel(name, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
       status.textContent = failure.message;
@@ -376,7 +381,7 @@ function aliasForm(config, name, preset, refresh) {
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Name", nameInput, { wide: true }),
       field("Route", routeSelect, { wide: true, hint: routeHint }),
@@ -389,6 +394,8 @@ function aliasForm(config, name, preset, refresh) {
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return form;
 }
 
 function usedBySection(config, name, nativeOptions) {
@@ -421,31 +428,37 @@ function usedBySection(config, name, nativeOptions) {
     ...items);
 }
 
-function detailCard(config, selected, nativeOptions, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Alias detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" }, "Select an alias to see its details, or create one."));
-  }
+function openAliasPeek(config, selected, nativeOptions, refresh) {
+  if (selected === null) return;
+  const onClose = () => { location.hash = "#/aliases"; };
   const isNew = selected === NEW;
   const preset = isNew ? null : (config.models || {})[selected];
   if (!isNew && !preset) {
-    return panel(el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, `Alias "${selected}" was not found.`),
-      el("a", { href: "#/aliases" }, "Back to aliases")));
+    openPeek({
+      title: selected,
+      subtitle: "Not found",
+      body: el("div", { class: "stack" },
+        el("p", { class: "error", role: "alert" }, `Alias "${selected}" was not found.`),
+        el("a", { href: "#/aliases" }, "Back to aliases")),
+      onClose,
+    });
+    return;
   }
-  const sections = [aliasForm(config, isNew ? null : selected, preset, refresh)];
+  const tracker = createDirtyTracker();
+  const sections = [aliasForm(config, isNew ? null : selected, preset, refresh, tracker)];
   if (!isNew) {
     sections.push(usedBySection(config, selected, nativeOptions));
   }
   const sub = isNew
     ? "An alias binds a route, optional agent limits, effort, and attachments."
     : aliasStatus(config, preset).label;
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New alias" : selected),
-        el("span", { class: "small muted" }, sub))),
-    el("div", { class: "card-body detail-body" }, sections));
+  openPeek({
+    title: isNew ? "New alias" : selected,
+    subtitle: sub,
+    body: sections,
+    onClose,
+    isDirty: tracker.isDirty,
+  });
 }
 
 export async function renderAliases(main, { config, rest, refresh }) {
@@ -466,8 +479,7 @@ export async function renderAliases(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Aliases"),
         el("p", { class: "page-sub" }, "Model names clients call. Each alias binds a route, agent placement, effort, and attachments.")),
       el("a", { class: "btn btn-primary", href: `#/aliases/${NEW}` }, "New alias")),
-    el("div", { class: "split" },
-      listCard(config, selected),
-      detailCard(config, selected, nativeOptions, refresh)),
+    listCard(config, selected),
   );
+  openAliasPeek(config, selected, nativeOptions, refresh);
 }

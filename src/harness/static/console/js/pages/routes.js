@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { dot, el } from "../dom.js";
 import { sanctionOf } from "../format.js";
+import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
 // `new` is the create form's address, so no route can be opened under that name.
 const NEW = "new";
@@ -138,7 +139,7 @@ function ackBox(name, sanction, refresh) {
     error);
 }
 
-function deleteControl(name, setBusy, status) {
+function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete route");
   button.addEventListener("click", async () => {
@@ -152,6 +153,7 @@ function deleteControl(name, setBusy, status) {
     setBusy(true);
     try {
       await api.deleteRoute(name);
+      if (typeof onDeleted === "function") onDeleted();
       location.hash = "#/routes";
     } catch (failure) {
       status.textContent = failure.message;
@@ -163,7 +165,7 @@ function deleteControl(name, setBusy, status) {
   return button;
 }
 
-function routeForm(config, name, route, refresh) {
+function routeForm(config, name, route, refresh, tracker, { onError = null } = {}) {
   const isNew = name === null;
   const drivers = Object.keys((config.catalog && config.catalog.drivers) || {}).sort();
   const connections = config.connections || {};
@@ -244,16 +246,21 @@ function routeForm(config, name, route, refresh) {
   });
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create route" : "Save changes");
-  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status);
+  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status, () => tracker.markClean());
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
+
+  const failForm = (message) => {
+    status.textContent = message;
+    if (typeof onError === "function") onError();
+  };
 
   const submit = async (event) => {
     event.preventDefault();
     status.textContent = "";
     const target = nameInput.value.trim();
     if (!target) {
-      status.textContent = "Name is required.";
+      failForm("Name is required.");
       return;
     }
     const body = routeBody(isNew ? {} : route, values());
@@ -262,18 +269,21 @@ function routeForm(config, name, route, refresh) {
       if (isNew) {
         if (target === NEW) throw new Error("\"new\" is reserved for this form. Choose another name.");
         await api.createRoute(target, body);
+        tracker.markClean();
         location.hash = routeHash(target);
         return;
       }
       await api.updateRoute(name, body);
       if (target !== name) {
         await api.renameRoute(name, target);
+        tracker.markClean();
         location.hash = routeHash(target);
         return;
       }
+      tracker.markClean();
       await refresh();
     } catch (failure) {
-      status.textContent = failure.message;
+      failForm(failure.message);
       setBusy(false);
     }
   };
@@ -290,39 +300,86 @@ function routeForm(config, name, route, refresh) {
     el("div", { class: "form-actions" },
       el("span", { class: "hint" }, isNew ? null : "Changing the route makes an existing acknowledgement stale."),
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
   return form;
 }
 
-function detailCard(config, selected, aliases, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Route detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" }, "Select a route to see its details, or create one."));
-  }
+function routeSummarySection(selected, route, sanction, refresh) {
+  return el("div", { class: "sub-section" },
+    el("h3", { class: "sub-title" }, "Summary"),
+    el("dl", { class: "kv" },
+      el("dt", {}, "Driver"),
+      el("dd", { class: "mono" }, route.driver || "—"),
+      el("dt", {}, "Model"),
+      el("dd", { class: "mono" }, route.model || "—"),
+      el("dt", {}, "Connection"),
+      el("dd", { class: "mono" }, route.connection
+        ? el("a", { href: `#/providers/connection/${encodeURIComponent(route.connection)}` }, route.connection)
+        : "—"),
+      el("dt", {}, "Subscription only"),
+      el("dd", { class: "mono" }, route.subscription_only ? "Yes" : "No")),
+    ackBox(selected, sanction, refresh));
+}
+
+function openRoutePeek(config, selected, aliases, refresh) {
+  if (selected === null) return;
+  const onClose = () => { location.hash = "#/routes"; };
   const isNew = selected === NEW;
   if (!isNew && !config.routes[selected]) {
-    return panel(el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, `Route "${selected}" was not found.`),
-      el("a", { href: "#/routes" }, "Back to routes")));
+    openPeek({
+      title: selected,
+      subtitle: "Not found",
+      body: el("div", { class: "stack" },
+        el("p", { class: "error", role: "alert" }, `Route "${selected}" was not found.`),
+        el("a", { href: "#/routes" }, "Back to routes")),
+      onClose,
+    });
+    return;
   }
   const route = isNew ? null : config.routes[selected];
   const sanction = isNew ? null : (config.route_sanctions || {})[selected];
   const usedBy = isNew ? [] : aliases.get(selected) || [];
-  const sections = [routeForm(config, isNew ? null : selected, route, refresh)];
+  const tracker = createDirtyTracker();
+  let settingsDisclosure = null;
+  const form = routeForm(config, isNew ? null : selected, route, refresh, tracker, {
+    onError: () => {
+      if (settingsDisclosure) settingsDisclosure.open();
+    },
+  });
+  settingsDisclosure = createSettingsDisclosure({
+    title: "Settings",
+    open: isNew,
+    content: form,
+    form,
+  });
+
+  const sections = [];
   if (!isNew) {
-    sections.push(ackBox(selected, sanction, refresh));
-    sections.push(el("div", { class: "field-stack" },
-      el("span", { class: "field-label" }, "Used by"),
+    sections.push(routeSummarySection(selected, route, sanction, refresh));
+    sections.push(el("div", { class: "sub-section" },
+      el("div", { class: "sub-head" },
+        el("h3", { class: "sub-title" }, "Used by"),
+        el("span", { class: "mono small muted" }, String(usedBy.length))),
       usedBy.length
-        ? el("div", { class: "chips" }, usedBy.map((alias) => el("span", { class: "chip" }, alias)))
+        ? el("div", { class: "chips" }, usedBy.map((alias) => (
+          alias === "defaults"
+            ? el("span", { class: "chip" }, alias)
+            : el("a", { class: "chip", href: `#/aliases/${encodeURIComponent(alias)}` }, alias))))
         : el("span", { class: "hint" }, "No alias points at this route.")));
   }
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New route" : selected),
-        el("span", { class: "small muted" },
-          isNew ? "A route names a driver, a model, and a connection." : sanctionOf(sanction && sanction.sanction).label))),
-    el("div", { class: "card-body detail-body" }, sections));
+  sections.push(settingsDisclosure.details);
+
+  const statusBadge = isNew ? null : sanctionOf(sanction && sanction.sanction);
+  openPeek({
+    title: isNew ? "New route" : selected,
+    subtitle: isNew
+      ? "A route names a driver, a model, and a connection."
+      : `${route.driver} · ${route.model}`,
+    badge: statusBadge,
+    body: sections,
+    onClose,
+    isDirty: tracker.isDirty,
+  });
 }
 
 export async function renderRoutes(main, { config, rest, refresh }) {
@@ -334,8 +391,7 @@ export async function renderRoutes(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Routes"),
         el("p", { class: "page-sub" }, "Where a model call goes: driver, model and connection. Aliases point at a route.")),
       el("a", { class: "btn btn-primary", href: `#/routes/${NEW}` }, "New route")),
-    el("div", { class: "split" },
-      listCard(config, selected, aliases),
-      detailCard(config, selected, aliases, refresh)),
+    listCard(config, selected, aliases),
   );
+  openRoutePeek(config, selected, aliases, refresh);
 }

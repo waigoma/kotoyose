@@ -70,13 +70,45 @@ export function renderSidebar({ current, config, counts, session = null, onSignO
           onclick: onSignOut,
         }, "Sign out"))
     : null;
-  return el("aside", { class: "sidebar", "aria-label": "Console" },
-    el("div", { class: "brand" }, el("span", { class: "brand-ring", "aria-hidden": "true" }), "Agent Harness"),
+  const drawerId = "console-nav-drawer";
+  const toggleBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm nav-toggle",
+    "aria-expanded": "false",
+    "aria-controls": drawerId,
+  }, "Menu");
+
+  const drawer = el("div", { class: "sidebar-drawer", id: drawerId },
     el("nav", { "aria-label": "Main" }, groups),
     el("div", { class: "sidebar-foot" },
       el("a", { class: "nav-link", href: LEGACY_HREF }, "Legacy admin"),
       sessionBlock),
   );
+
+  const sidebar = el("aside", { class: "sidebar", "aria-label": "Console" },
+    el("div", { class: "sidebar-bar" },
+      el("div", { class: "brand" }, el("span", { class: "brand-ring", "aria-hidden": "true" }), "Agent Harness"),
+      toggleBtn),
+    drawer,
+  );
+
+  const setMenuOpen = (open) => {
+    sidebar.classList.toggle("is-menu-open", open);
+    toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+
+  toggleBtn.addEventListener("click", () => {
+    setMenuOpen(!sidebar.classList.contains("is-menu-open"));
+  });
+
+  drawer.addEventListener("click", (event) => {
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest("a.nav-link")) {
+      setMenuOpen(false);
+    }
+  });
+
+  return sidebar;
 }
 
 /** Update a count shown in the sidebar, for counts that a page computes after loading. */

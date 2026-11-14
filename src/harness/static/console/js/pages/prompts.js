@@ -8,7 +8,7 @@ import {
   field,
   itemHash,
   libraryListCard,
-  notFoundPanel,
+  notFoundBody,
   renderLibraryPage,
   textInput,
   usageByRef,
@@ -16,6 +16,7 @@ import {
   usedBySection,
   validateName,
 } from "../library.js";
+import { createDirtyTracker } from "../peek.js";
 
 export function promptHash(name) {
   return itemHash("prompts", name);
@@ -44,7 +45,7 @@ function promptRow(name, prompt, usage, selected) {
     `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`));
 }
 
-function contentSection(name, main) {
+function contentSection(name, main, contentTracker) {
   const meta = el("span", { class: "mono small muted" }, "Loading…");
   const pathHint = el("span", { class: "hint mono" });
   const status = el("p", { class: "error", role: "alert" });
@@ -72,6 +73,7 @@ function contentSection(name, main) {
   textarea.addEventListener("input", () => {
     savedNote.textContent = "";
     status.textContent = "";
+    contentTracker.markDirty();
     updateMeta();
   });
 
@@ -84,6 +86,7 @@ function contentSection(name, main) {
       const result = await api.updatePromptFileContent(name, textarea.value);
       if (!main.isConnected) return;
       if (result && result.path) pathHint.textContent = result.path;
+      contentTracker.markClean();
       updateMeta();
       savedNote.textContent = "Content saved.";
     } catch (failure) {
@@ -130,7 +133,7 @@ function contentSection(name, main) {
       el("div", { class: "form-actions-end" }, saveButton)));
 }
 
-function promptForm(config, name, prompt, refresh) {
+function promptForm(config, name, prompt, refresh, defTracker, contentTracker) {
   const isNew = name === null;
   const start = isNew ? { description: "", path: "" } : prompt;
   const status = el("p", { class: "error", role: "alert" });
@@ -168,6 +171,10 @@ function promptForm(config, name, prompt, refresh) {
     setBusy: (busy) => setBusy(busy),
     status,
     backHash: "#/prompts",
+    onDeleted: () => {
+      defTracker.markClean();
+      contentTracker.markClean();
+    },
   });
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
@@ -197,6 +204,7 @@ function promptForm(config, name, prompt, refresh) {
           try {
             await api.updatePromptFileContent(target, initialContent);
           } catch (contentErr) {
+            defTracker.markClean();
             status.textContent = `Prompt created, but saving initial content failed: ${contentErr.message}`;
             createdLinkWrap.replaceChildren(
               el("a", { href: promptHash(target) }, `Open ${target}`),
@@ -205,15 +213,18 @@ function promptForm(config, name, prompt, refresh) {
             return;
           }
         }
+        defTracker.markClean();
         location.hash = promptHash(target);
         return;
       }
       if (target !== name) {
         await api.renamePromptFile(name, target, { description, path });
+        defTracker.markClean();
         location.hash = promptHash(target);
         return;
       }
       await api.updatePromptFile(name, { description, path });
+      defTracker.markClean();
       await refresh();
     } catch (failure) {
       status.textContent = failure.message;
@@ -235,38 +246,45 @@ function promptForm(config, name, prompt, refresh) {
     fields.push(field("Initial content", initialContentInput, { wide: true }));
   }
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" }, fields),
     status,
     createdLinkWrap,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  defTracker.attach(form);
+  return form;
 }
 
-function detailCard(config, selected, usageMap, refresh, main) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Prompt detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select a prompt file to preview or edit it, or create one."));
-  }
+function buildPeek(config, selected, usageMap, refresh, main) {
+  if (selected === null) return null;
+  const onClose = () => { location.hash = "#/prompts"; };
   const isNew = selected === NEW;
   const prompt = isNew ? null : (config.prompt_files || {})[selected];
   if (!isNew && !prompt) {
-    return notFoundPanel("Prompt detail", `Prompt "${selected}" was not found.`, "#/prompts", "Back to prompts");
+    return {
+      title: selected,
+      subtitle: "Not found",
+      body: notFoundBody(`Prompt "${selected}" was not found.`, "#/prompts", "Back to prompts"),
+      onClose,
+    };
   }
-  const sections = [promptForm(config, isNew ? null : selected, prompt, refresh)];
+  const defTracker = createDirtyTracker();
+  const contentTracker = createDirtyTracker();
+  const sections = [promptForm(config, isNew ? null : selected, prompt, refresh, defTracker, contentTracker)];
   if (!isNew) {
-    sections.push(contentSection(selected, main));
+    sections.push(contentSection(selected, main, contentTracker));
     sections.push(usedBySection(usageMap.get(selected), "No alias attaches this prompt file."));
   }
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New prompt" : selected),
-        el("span", { class: "small muted" }, isNew
-          ? "A named system prompt file referenced by aliases."
-          : (prompt.description || prompt.path || "Prompt file")))),
-    el("div", { class: "card-body detail-body" }, sections));
+  return {
+    title: isNew ? "New prompt" : selected,
+    subtitle: isNew
+      ? "A named system prompt file referenced by aliases."
+      : (prompt.description || prompt.path || "Prompt file"),
+    body: sections,
+    onClose,
+    isDirty: () => defTracker.isDirty() || contentTracker.isDirty(),
+  };
 }
 
 export async function renderPrompts(main, { config, rest, refresh }) {
@@ -289,6 +307,6 @@ export async function renderPrompts(main, { config, rest, refresh }) {
     newHash: `#/prompts/${NEW}`,
     newLabel: "New prompt",
     listCard,
-    detailCard: detailCard(config, selected, usageMap, refresh, main),
+    peek: buildPeek(config, selected, usageMap, refresh, main),
   });
 }

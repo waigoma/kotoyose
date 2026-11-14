@@ -124,7 +124,7 @@ def test_console_sidebar_has_the_fixed_order_and_legacy_footer():
 
 def test_console_js_does_not_assign_innerhtml():
     version = _version()
-    for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js", "library.js",
+    for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js", "library.js", "peek.js",
                  "pages/dashboard.js", "pages/providers.js", "pages/endpoint.js",
                  "pages/routes.js", "pages/combos.js", "pages/aliases.js",
                  "pages/prompts.js", "pages/skills.js", "pages/mcps.js",
@@ -420,3 +420,234 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
             "max_surface": "read",
         },
     ]
+
+
+def test_console_side_peek_centered_main_and_vertical_quota_assets():
+    html = client.get("/admin/ui", auth=AUTH).text
+    version = _version()
+    assert f"/admin/ui/console/{version}/js/peek.js" in html
+
+    css = client.get(f"/admin/ui/console/{version}/console.css", auth=AUTH).text
+    assert "max-width: 1240px" in css
+    assert ".main--wide" in css
+    assert "max-width: 1440px" in css
+    assert "min(640px, 100vw - 24px)" in css
+    assert "prefers-reduced-motion" in css
+    assert "max-width: 760px" in css
+    assert "12px 200px minmax(160px, 1fr) 72px 96px" in css
+    assert ".split" not in css
+    assert ".exec-split" not in css
+
+    peek_js = client.get(f"/admin/ui/console/{version}/js/peek.js", auth=AUTH).text
+    assert "openPeek" in peek_js
+    assert 'aria-modal": "true"' in peek_js
+    assert '"aria-labelledby"' in peek_js
+
+    providers_js = client.get(f"/admin/ui/console/{version}/js/pages/providers.js", auth=AUTH).text
+    assert "renderQuotaRows" in providers_js
+    assert "renderQuotaBars" not in providers_js
+    assert "token set" in providers_js
+    assert "token missing" in providers_js
+
+    dashboard_js = client.get(f"/admin/ui/console/{version}/js/pages/dashboard.js", auth=AUTH).text
+    assert "renderQuotaRows" in dashboard_js
+    assert "renderQuotaBars" not in dashboard_js
+
+
+def test_console_peek_and_quota_behavior_in_node(tmp_path):
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+
+    from pathlib import Path
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.style = {{}};
+    this.className = '';
+    this.hidden = false;
+    this.scrollTop = 0;
+    this._text = '';
+    this.classList = {{
+      contains: (v) => this.className.split(/\\s+/).includes(v),
+      add: (...vs) => {{ this.className = [...new Set(this.className.split(/\\s+/).filter(Boolean).concat(vs))].join(' '); }},
+      remove: (...vs) => {{ this.className = this.className.split(/\\s+/).filter((v) => !vs.includes(v)).join(' '); }},
+    }};
+  }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (sel === 'a[href]' && c.tagName === 'A' && c.getAttribute('href') !== null) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const docListeners = {{}};
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: (id) => (id === 'main' ? mainEl : null),
+  addEventListener: (name, fn) => {{ (docListeners[name] ||= []).push(fn); }},
+  removeEventListener: (name, fn) => {{
+    if (docListeners[name]) docListeners[name] = docListeners[name].filter((f) => f !== fn);
+  }},
+}};
+const mainEl = new FakeNode('main');
+mainEl.setAttribute('id', 'main');
+doc.body.append(mainEl);
+
+let confirmAnswer = true;
+const win = {{
+  matchMedia: () => ({{ matches: true }}),
+  confirm: () => confirmAnswer,
+}};
+globalThis.document = doc;
+globalThis.window = win;
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/providers', origin: 'http://localhost' }};
+globalThis.requestAnimationFrame = (cb) => cb();
+globalThis.confirm = (...args) => win.confirm(...args);
+
+const {{ openPeek, closePeek, createDirtyTracker }} = await import({repr((console_dir / "js/peek.js").as_uri())});
+const {{ renderQuotaRows, renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+
+// 1. Trigger focus -> openPeek -> Esc dirty guard -> close -> focus restored
+const triggerRow = new FakeNode('a');
+triggerRow.setAttribute('href', '#/providers/connection/c1');
+mainEl.append(triggerRow);
+triggerRow.focus();
+
+const tracker = createDirtyTracker();
+const bodyInput = new FakeNode('input');
+tracker.attach(bodyInput);
+
+let closedCount = 0;
+openPeek({{
+  title: 'c1',
+  subtitle: 'claude · subscription',
+  body: bodyInput,
+  onClose: () => {{ closedCount += 1; }},
+  isDirty: tracker.isDirty,
+}});
+
+const peekRoot = doc.body.children.find((n) => n.classList.contains('peek-root'));
+assert.ok(peekRoot, 'peek-root appended to body');
+const panel = peekRoot.children[1];
+assert.equal(panel.getAttribute('role'), 'dialog');
+assert.equal(panel.getAttribute('aria-modal'), 'true');
+assert.equal(panel.getAttribute('aria-labelledby'), 'peek-dialog-title');
+assert.equal(doc.activeElement, panel, 'focus moves into peek panel');
+
+// Dirty guard cancels close when confirm returns false
+bodyInput.dispatch('input');
+confirmAnswer = false;
+for (const fn of [...(docListeners.keydown || [])]) fn({{ key: 'Escape', preventDefault() {{}}, stopPropagation() {{}} }});
+assert.equal(closedCount, 0, 'Esc aborted when user declines discard');
+assert.equal(peekRoot.isConnected, true);
+
+// Dirty guard closes when confirm returns true and restores focus
+confirmAnswer = true;
+for (const fn of [...(docListeners.keydown || [])]) fn({{ key: 'Escape', preventDefault() {{}}, stopPropagation() {{}} }});
+assert.equal(closedCount, 1, 'Esc closed peek when confirmed');
+assert.equal(peekRoot.isConnected, false);
+assert.equal(doc.activeElement, triggerRow, 'focus restored to triggering row');
+
+// 2. renderQuotaRows thresholds, used %, relative reset with absolute title, via caption
+const inTwoHours = new Date(Date.now() + 2 * 3600 * 1000 + 25 * 60 * 1000).toISOString();
+const qNode = renderQuotaRows([
+  {{ label: 'Current session', used_percent: 14, resets_at: inTwoHours }},
+  {{ label: 'Weekly all', used_percent: 75, resets_at: inTwoHours }},
+  {{ label: 'Weekly fable', used_percent: 92, resets_at: inTwoHours }},
+], {{ via: 'claude-host' }});
+assert.equal(qNode.children[0].textContent, 'via claude-host');
+const rows = qNode.children.slice(1);
+assert.equal(rows.length, 3);
+assert.ok(rows[0].children[0].className.includes('positive'));
+assert.ok(rows[0].children[2].children[0].className.includes('ok'));
+assert.equal(rows[0].children[3].textContent, '14% used');
+assert.match(rows[0].children[4].textContent, /^in /);
+assert.ok(rows[0].children[4].getAttribute('title'), 'absolute time tooltip present');
+assert.ok(rows[1].children[0].className.includes('warning'));
+assert.ok(rows[1].children[2].children[0].className.includes('warning'));
+assert.ok(rows[2].children[0].className.includes('negative'));
+assert.ok(rows[2].children[2].children[0].className.includes('danger'));
+"""
+    script_path = tmp_path / "verify_console.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr
