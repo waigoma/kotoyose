@@ -44,9 +44,13 @@ const PAGES = {
   secrets: renderSecrets,
 };
 
-/** `#/routes/<name>` → { page: "routes", rest: ["<name>"] }. Unknown pages fall back to the dashboard. */
+/** `#/routes/<name>?k=v` → { page: "routes", rest: ["<name>"], query: URLSearchParams }. Unknown pages fall back to the dashboard. */
 export function parseHash(hash) {
-  const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  const qIndex = raw.indexOf("?");
+  const pathPart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
+  const queryPart = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
+  const parts = pathPart.split("/").filter(Boolean);
   const decoded = parts.map((part) => {
     try {
       return decodeURIComponent(part);
@@ -55,7 +59,7 @@ export function parseHash(hash) {
     }
   });
   const page = PAGE_KEYS.has(decoded[0]) ? decoded[0] : "dashboard";
-  return { page, rest: decoded.slice(1) };
+  return { page, rest: decoded.slice(1), query: new URLSearchParams(queryPart) };
 }
 
 let generation = 0;
@@ -86,7 +90,7 @@ async function render() {
   const run = ++generation;
   runCleanup();
   const app = document.getElementById("app");
-  const { page, rest } = parseHash(location.hash);
+  const { page, rest, query } = parseHash(location.hash);
   captureTriggerFocus();
   if (currentPage && currentPage !== page) {
     destroyPeek();
@@ -118,7 +122,7 @@ async function render() {
   beginPeekRender();
   const renderPage = PAGES[page];
   if (renderPage) {
-    const teardown = await renderPage(main, { config, rest, counts, refresh: render });
+    const teardown = await renderPage(main, { config, rest, query, counts, refresh: render });
     if (run !== generation || !main.isConnected) {
       if (typeof teardown === "function") teardown();
       return;

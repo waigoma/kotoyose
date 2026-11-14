@@ -873,3 +873,362 @@ assert.ok(modelHint.textContent.includes('Claude CLI にログインしていな
     script_path.write_text(script, encoding="utf-8")
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_console_providers_families_and_attention_in_node(tmp_path):
+    """providers.js: family mapping, attention rule, card sorting, filters, and collapsible sections."""
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+
+    from pathlib import Path
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.style = {{}};
+    this.className = '';
+    this.hidden = false;
+    this.open = false;
+    this.disabled = false;
+    this._text = '';
+    this._value = '';
+    this.classList = {{
+      contains: (v) => this.className.split(/\\s+/).includes(v),
+      add: (...vs) => {{ this.className = [...new Set(this.className.split(/\\s+/).filter(Boolean).concat(vs))].join(' '); }},
+      remove: (...vs) => {{ this.className = this.className.split(/\\s+/).filter((v) => !vs.includes(v)).join(' '); }},
+      toggle: (v, force) => {{
+        const has = this.classList.contains(v);
+        const on = force === undefined ? !has : Boolean(force);
+        if (on) this.classList.add(v);
+        else this.classList.remove(v);
+        return on;
+      }},
+    }};
+  }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ''); }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'open') this.open = true;
+    if (k === 'hidden') this.hidden = true;
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  closest(sel) {{
+    const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+    let cur = this;
+    while (cur) {{
+      if (tags.includes(cur.tagName)) return cur;
+      cur = cur.parentNode;
+    }}
+    return null;
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (sel === 'a[href]' && c.tagName === 'A' && c.getAttribute('href') !== null) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const storageMap = new Map();
+const appEl = new FakeNode('div');
+const mainEl = new FakeNode('main');
+mainEl.setAttribute('id', 'main');
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+doc.body.append(appEl, mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{
+  matchMedia: () => ({{ matches: true }}),
+  confirm: () => true,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+  localStorage: {{
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => {{ storageMap.set(k, String(v)); }},
+  }},
+}};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/providers', origin: 'http://localhost', pathname: '/admin/ui', search: '' }};
+globalThis.history = {{ replaceState: () => {{}} }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const inFuture = new Date(Date.now() + 4 * 86400 * 1000 + 3600 * 1000).toISOString();
+const inPast = new Date(Date.now() - 60 * 1000).toISOString();
+const config = {{
+  catalog: {{
+    drivers: {{
+      'claude.agent-sdk': {{ provider: 'claude', places: {{ isolated: ['read', 'write'] }} }},
+      'codex.app-server': {{ provider: 'codex', places: {{ isolated: ['write'] }} }},
+      'gemini.cli': {{ provider: 'gemini', places: {{ host: ['read'] }} }},
+    }},
+  }},
+  connections: {{}},
+  routes: {{
+    'r-claude-1': {{ driver: 'claude.agent-sdk', connection: 'c-ok' }},
+    'r-claude-2': {{ driver: 'claude.agent-sdk', connection: 'c-ok' }},
+    'r-claude-3': {{ driver: 'claude.agent-sdk', connection: 'c-hot' }},
+  }},
+  route_sanctions: {{}},
+}};
+
+const apiResponses = {{
+  '/admin/config': config,
+  '/admin/session': {{ user: 'admin' }},
+  '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/connections': {{
+    connections: [
+      {{
+        id: 'c-ok',
+        provider: 'claude',
+        kind: 'subscription',
+        config_dir: '/tmp/claude-ok',
+        routes: ['r-claude-1', 'r-claude-2'],
+        state: {{ auth: 'ok', plan: 'max', expires_at: inFuture, quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'c-hot',
+        provider: 'anthropic',
+        kind: 'subscription',
+        quota_from: 'c-ok',
+        routes: ['r-claude-3'],
+        state: {{ auth: 'ok', quota_via: 'c-ok', quota: [{{ label: 'Weekly', used_percent: 91, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'o-good',
+        provider: 'codex',
+        kind: 'subscription',
+        routes: [],
+        state: {{ auth: 'ok', plan: 'pro', quota: [{{ label: '5h', used_percent: 76, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'o-out',
+        provider: 'openai',
+        kind: 'subscription',
+        routes: [],
+        state: {{ auth: 'logged_out', quota: [] }},
+      }},
+    ],
+  }},
+  '/admin/secrets': {{ secrets: [{{ name: 'my-secret', set: true }}] }},
+}};
+
+globalThis.fetch = async (url) => {{
+  const key = new URL(String(url), 'http://localhost').pathname;
+  const payload = apiResponses[key] || {{}};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(payload),
+  }};
+}};
+
+const {{ parseHash }} = await import({repr((console_dir / "js/main.js").as_uri())});
+const {{
+  PROVIDER_FAMILIES,
+  PROVIDER_TO_FAMILY,
+  connectionAttention,
+  connectionHash,
+  familyForProvider,
+  providersHash,
+  renderProviders,
+}} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+
+// 1. parseHash preserves path and query parameters in URL hash
+const parsedList = parseHash('#/providers?family=claude&attention=1');
+assert.equal(parsedList.page, 'providers');
+assert.deepEqual(parsedList.rest, []);
+assert.equal(parsedList.query.get('family'), 'claude');
+assert.equal(parsedList.query.get('attention'), '1');
+
+const parsedPeek = parseHash('#/providers/connection/c-hot?family=claude&attention=1');
+assert.equal(parsedPeek.page, 'providers');
+assert.deepEqual(parsedPeek.rest, ['connection', 'c-hot']);
+assert.equal(parsedPeek.query.get('family'), 'claude');
+
+// 2. Family mapping table covers all required providers + fallback to other
+assert.equal(familyForProvider('claude'), 'claude');
+assert.equal(familyForProvider('anthropic'), 'claude');
+assert.equal(familyForProvider('codex'), 'openai');
+assert.equal(familyForProvider('openai'), 'openai');
+assert.equal(familyForProvider('antigravity'), 'google');
+assert.equal(familyForProvider('gemini'), 'google');
+assert.equal(familyForProvider('cursor'), 'cursor');
+assert.equal(familyForProvider('custom-llm'), 'other');
+assert.equal(familyForProvider(''), 'other');
+assert.deepEqual(PROVIDER_FAMILIES.map((f) => f.key), ['claude', 'openai', 'google', 'cursor', 'other']);
+assert.equal(PROVIDER_TO_FAMILY.anthropic, 'claude');
+
+// 3. Attention rule covers all conditions
+const setSecrets = new Set(['existing-secret']);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', config_dir: '/d', state: {{ auth: 'ok', expires_at: inFuture, quota: [{{ used_percent: 89 }}] }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', state: {{ auth: 'expired' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'logged_out' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'login_required' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', state: {{ auth: 'ok', expires_at: inPast }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'missing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'existing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'env:CLAUDE_TOKEN', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'ok', last_error: 'boom' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', config_dir: '/d', state: {{ auth: 'ok', quota: [{{ used_percent: 90 }}] }} }}, setSecrets).needsAttention, true);
+
+// 4. Full renderProviders output check
+const findAll = (root, pred, acc = []) => {{
+  if (pred(root)) acc.push(root);
+  for (const c of root.children || []) findAll(c, pred, acc);
+  return acc;
+}};
+
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
+
+const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
+assert.deepEqual(sections.map((s) => s.getAttribute('aria-label')), ['Claude family', 'OpenAI family', 'Google family', 'Cursor family']);
+
+// Claude section: attention card (c-hot) sorts before c-ok; via caption & 1 quota caption
+const claudeCards = findAll(sections[0], (n) => n.classList && n.classList.contains('conn-card'));
+assert.deepEqual(claudeCards.map((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent), ['c-hot', 'c-ok']);
+assert.ok(claudeCards[0].textContent.includes('via c-ok'));
+assert.ok(claudeCards[1].textContent.includes('1 quota'));
+assert.ok(!claudeCards[0].textContent.includes('Delete'));
+
+// Card icon buttons have aria-label and title
+const iconBtns = findAll(claudeCards[1], (n) => n.classList && n.classList.contains('icon-btn'));
+assert.ok(iconBtns.length >= 2);
+for (const btn of iconBtns) {{
+  assert.ok(btn.getAttribute('aria-label'));
+  assert.ok(btn.getAttribute('title'));
+}}
+
+// Google section has driver and empty state
+assert.ok(sections[2].textContent.includes("No connection — this family's drivers use the machine's own login"));
+assert.ok(sections[2].textContent.includes('gemini.cli · host · 0 routes'));
+
+// Collapsible toggle updates aria-expanded & localStorage
+const claudeToggle = findAll(sections[0], (n) => n.classList && n.classList.contains('family-toggle'))[0];
+assert.equal(claudeToggle.getAttribute('aria-expanded'), 'true');
+claudeToggle.dispatch('click');
+assert.equal(claudeToggle.getAttribute('aria-expanded'), 'false');
+assert.ok(storageMap.get('ahs.console.providers.collapsed').includes('claude'));
+
+// Filter query: family=openai&attention=1 shows only OpenAI with o-out
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams('family=openai&attention=1'), refresh: async () => {{}} }});
+const filteredSections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
+assert.equal(filteredSections.length, 1);
+assert.equal(filteredSections[0].getAttribute('aria-label'), 'OpenAI family');
+const filteredCards = findAll(filteredSections[0], (n) => n.classList && n.classList.contains('conn-card'));
+assert.equal(filteredCards.length, 1);
+assert.ok(filteredCards[0].textContent.includes('Not logged in'));
+assert.equal(providersHash({{ family: 'openai', attention: true }}), '#/providers?family=openai&attention=1');
+assert.equal(connectionHash('o-out', {{ family: 'openai', attention: true }}), '#/providers/connection/o-out?family=openai&attention=1');
+"""
+    script_path = tmp_path / "verify_providers.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_console_quota_labels_are_normalized_across_providers(tmp_path):
+    """Claude CLI と Codex の窓の名前を同じ言い方で表示する (元の名前は title に残す)。"""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/providers.js"
+    script = tmp_path / "labels.mjs"
+    script.write_text(
+        f"import {{ quotaDisplayLabel }} from {json.dumps(module.as_uri())};\n"
+        "const cases = ['Current session', '5h', 'Current week (all models)', '7d', 'Current week (Fable)', 'other'];\n"
+        "console.log(JSON.stringify(cases.map(quotaDisplayLabel)));\n",
+        encoding="utf-8",
+    )
+    out = subprocess.run([node, str(script)], capture_output=True, text=True, check=True, timeout=30)
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [
+        "Session (5h)", "Session (5h)", "Weekly (7d)", "Weekly (7d)", "Weekly · Fable", "other",
+    ]

@@ -1,7 +1,7 @@
 // Providers: manage Connections (accounts & endpoints) and inspect installed machine drivers.
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, svgEl } from "../dom.js";
 import {
   authLabel,
   authTone,
@@ -16,17 +16,153 @@ const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
+const COLLAPSED_STORAGE_KEY = "ahs.console.providers.collapsed";
+
+export const PROVIDER_TO_FAMILY = {
+  claude: "claude",
+  anthropic: "claude",
+  codex: "openai",
+  openai: "openai",
+  antigravity: "google",
+  gemini: "google",
+  cursor: "cursor",
+};
+
+export const PROVIDER_FAMILIES = [
+  { key: "claude", label: "Claude", monogram: "C", defaultProvider: "claude" },
+  { key: "openai", label: "OpenAI", monogram: "O", defaultProvider: "codex" },
+  { key: "google", label: "Google", monogram: "G", defaultProvider: "gemini" },
+  { key: "cursor", label: "Cursor", monogram: "Cu", defaultProvider: "cursor" },
+  { key: "other", label: "Other", monogram: "+", defaultProvider: "", optional: true },
+];
+
+const VALID_FAMILY_KEYS = new Set(PROVIDER_FAMILIES.map((f) => f.key));
+let pendingAutoAuth = null;
+
+export function familyForProvider(provider) {
+  const key = String(provider || "").trim().toLowerCase();
+  return PROVIDER_TO_FAMILY[key] || "other";
+}
+
+function driverFamily(driver, catalogEntry) {
+  const provider = (catalogEntry && catalogEntry.provider) || String(driver || "").split(".")[0];
+  return familyForProvider(provider);
+}
 
 function isClaudeSubscription(provider, kind) {
   return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
 }
 
-export function providerHash(driver) {
-  return `#/providers/${encodeURIComponent(driver)}`;
+function filterQueryString(filter = {}) {
+  const params = new URLSearchParams();
+  if (filter.family && filter.family !== "all" && VALID_FAMILY_KEYS.has(filter.family)) {
+    params.set("family", filter.family);
+  }
+  if (filter.attention) {
+    params.set("attention", "1");
+  }
+  if (filter.provider) {
+    params.set("provider", filter.provider);
+  }
+  return params.toString();
 }
 
-export function connectionHash(id) {
-  return `#/providers/connection/${encodeURIComponent(id)}`;
+export function providersHash(filter = {}) {
+  const qs = filterQueryString({ family: filter.family, attention: filter.attention });
+  return qs ? `#/providers?${qs}` : "#/providers";
+}
+
+export function providerHash(driver, filter = {}) {
+  const qs = filterQueryString({ family: filter.family, attention: filter.attention });
+  const base = `#/providers/${encodeURIComponent(driver)}`;
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function connectionHash(id, filter = {}) {
+  const qs = filterQueryString(filter);
+  const base = `#/providers/connection/${encodeURIComponent(id)}`;
+  return qs ? `${base}?${qs}` : base;
+}
+
+function parseFilterFromQuery(query) {
+  const params = query instanceof URLSearchParams
+    ? query
+    : (() => {
+        const raw = typeof location !== "undefined" ? String(location.hash || "") : "";
+        const idx = raw.indexOf("?");
+        return new URLSearchParams(idx >= 0 ? raw.slice(idx + 1) : "");
+      })();
+  const rawFamily = String(params.get("family") || "").trim().toLowerCase();
+  const family = VALID_FAMILY_KEYS.has(rawFamily) ? rawFamily : "all";
+  const attentionVal = params.get("attention");
+  const attention = attentionVal === "1" || attentionVal === "true";
+  const defaultProvider = (params.get("provider") || "").trim();
+  return { family, attention, defaultProvider };
+}
+
+function loadCollapsedFamilies() {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedFamilies(collapsedSet) {
+  try {
+    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify([...collapsedSet]));
+  } catch {
+    // Ignore storage failures (e.g. private browsing).
+  }
+}
+
+function iconSvg(name) {
+  const props = {
+    width: "16",
+    height: "16",
+    viewBox: "0 0 16 16",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.5",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+    focusable: "false",
+  };
+  if (name === "refresh") {
+    return svgEl("svg", props,
+      svgEl("path", { d: "M13.5 8a5.5 5.5 0 1 1-1.4-3.7" }),
+      svgEl("path", { d: "M13.5 2.5v3h-3" }));
+  }
+  if (name === "refreshToken") {
+    return svgEl("svg", props,
+      svgEl("path", { d: "M2.5 8a5.5 5.5 0 0 1 9.4-3.9l1.1 1.1" }),
+      svgEl("path", { d: "M13.5 2.8v2.4h-2.4" }),
+      svgEl("path", { d: "M13.5 8a5.5 5.5 0 0 1-9.4 3.9L3 10.8" }),
+      svgEl("path", { d: "M2.5 13.2v-2.4h2.4" }));
+  }
+  if (name === "login") {
+    return svgEl("svg", props,
+      svgEl("path", { d: "M6.5 3.5H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 12.5H6.5" }),
+      svgEl("path", { d: "M2.5 8h7" }),
+      svgEl("path", { d: "M7 5.5L9.5 8 7 10.5" }));
+  }
+  if (name === "token") {
+    return svgEl("svg", props,
+      svgEl("circle", { cx: "5.5", cy: "8", r: "2.75" }),
+      svgEl("path", { d: "M8.25 8H14" }),
+      svgEl("path", { d: "M11.5 8v2.25" }),
+      svgEl("path", { d: "M13.5 8v1.5" }));
+  }
+  if (name === "edit") {
+    return svgEl("svg", props,
+      svgEl("path", { d: "M11.2 2.6a1.5 1.5 0 0 1 2.1 2.1L5.6 12.4l-2.9.8.8-2.9z" }));
+  }
+  return svgEl("svg", props,
+    svgEl("path", { d: "M5 6.5L8 9.5l3-3" }));
 }
 
 function routesUsingConnection(config, connId) {
@@ -116,6 +252,21 @@ function quotaResetInfo(win) {
   return { text: "", title: null };
 }
 
+/**
+ * Provider ごとに違う窓の名前を同じ言い方にそろえる (表示だけ。title には元の名前を残す)。
+ * Claude CLI: "Current session" / "Current week (all models)" / "Current week (Fable)"
+ * Codex:      "5h" / "7d"
+ */
+export function quotaDisplayLabel(raw) {
+  const label = String(raw || "").trim();
+  const lower = label.toLowerCase();
+  if (lower === "current session" || lower === "5h" || lower === "primary") return "Session (5h)";
+  if (lower === "7d" || lower === "secondary" || lower === "current week (all models)") return "Weekly (7d)";
+  const week = /^current week \((.+)\)$/i.exec(label);
+  if (week) return `Weekly · ${week[1]}`;
+  return label || "Quota";
+}
+
 export function renderQuotaRows(quota, { via = null } = {}) {
   const list = Array.isArray(quota) ? quota : [];
   if (list.length === 0) return null;
@@ -125,11 +276,12 @@ export function renderQuotaRows(quota, { via = null } = {}) {
       const pct = Math.max(0, Math.min(100, Math.round(Number(win.used_percent) || 0)));
       const dotTone = pct >= 90 ? "negative" : pct >= 70 ? "warning" : "positive";
       const fillTone = pct >= 90 ? "danger" : pct >= 70 ? "warning" : "ok";
-      const label = win.label || win.window || "quota";
+      const raw = win.label || win.window || "quota";
+      const label = quotaDisplayLabel(raw);
       const reset = quotaResetInfo(win);
       return el("div", { class: "quota-win" },
         dot(dotTone),
-        el("span", { class: "quota-label", title: label }, label),
+        el("span", { class: "quota-label", title: raw }, label),
         el("div", { class: "quota-track" },
           el("div", { class: `quota-fill ${fillTone}`, style: `width: ${pct}%` })),
         el("span", { class: "quota-pct mono" }, `${pct}% used`),
@@ -151,83 +303,492 @@ function connectionAuthBadge(conn, setSecretNames) {
   return { tone: authTone(auth), label: authLabel(state) };
 }
 
-function probeConnectionControl(id, refresh, statusEl, onError = null) {
-  const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
+function isExpiredByTimestamp(state) {
+  if (!state || !state.expires_at) return false;
+  const diffMs = new Date(state.expires_at).getTime() - Date.now();
+  return Number.isFinite(diffMs) && diffMs <= 0;
+}
+
+export function connectionAttention(conn, setSecretNames = new Set()) {
+  const state = (conn && conn.state) || {};
+  const auth = state.auth || "unknown";
+  const badge = connectionAuthBadge(conn, setSecretNames);
+  const reasons = [];
+  let severity = null; // "negative" | "warning" | null
+
+  const flag = (level, reason) => {
+    reasons.push(reason);
+    if (level === "negative" || severity === null) {
+      severity = level;
+    }
+  };
+
+  if (
+    auth === "expired"
+    || auth === "logged_out"
+    || auth === "login_required"
+    || isExpiredByTimestamp(state)
+    || badge.label === "expired"
+  ) {
+    flag("negative", badge.label === "ok" ? "expired" : badge.label);
+  } else if (badge.label === "token missing") {
+    flag("warning", "token missing");
+  } else if (auth === "expiring") {
+    flag("warning", "expiring");
+  }
+
+  if (state.last_error) {
+    flag("negative", "error");
+  }
+
+  const quota = Array.isArray(state.quota) ? state.quota : [];
+  const hasHotQuota = quota.some((win) => (
+    win
+    && win.used_percent !== null
+    && win.used_percent !== undefined
+    && Number.isFinite(Number(win.used_percent))
+    && Number(win.used_percent) >= 90
+  ));
+  if (hasHotQuota) {
+    flag("negative", "quota >= 90%");
+  }
+
+  return {
+    needsAttention: reasons.length > 0,
+    severity,
+    reasons,
+  };
+}
+
+function familyAttentionSummary(conns, setSecretNames) {
+  let attentionCount = 0;
+  let worstSeverity = null;
+  let tightestWin = null;
+  let tightestPct = -Infinity;
+
+  for (const conn of conns) {
+    const att = connectionAttention(conn, setSecretNames);
+    if (att.needsAttention) {
+      attentionCount += 1;
+      if (att.severity === "negative" || worstSeverity === null) {
+        worstSeverity = att.severity;
+      }
+    }
+    const quota = (conn && conn.state && Array.isArray(conn.state.quota)) ? conn.state.quota : [];
+    for (const win of quota) {
+      if (!win || win.used_percent === null || win.used_percent === undefined) continue;
+      const pct = Number(win.used_percent);
+      if (Number.isFinite(pct) && pct > tightestPct) {
+        tightestPct = pct;
+        tightestWin = win;
+      }
+    }
+  }
+
+  if (attentionCount > 0) {
+    return {
+      attentionCount,
+      tone: worstSeverity === "negative" ? "negative" : "warning",
+      text: `${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`,
+      title: null,
+    };
+  }
+
+  if (tightestWin) {
+    const pct = Math.max(0, Math.min(100, Math.round(tightestPct)));
+    const reset = quotaResetInfo(tightestWin);
+    const resetPart = reset.text ? ` · resets ${reset.text}` : "";
+    return {
+      attentionCount: 0,
+      tone: "",
+      text: `tightest ${pct}%${resetPart}`,
+      title: reset.title,
+    };
+  }
+
+  return { attentionCount: 0, tone: "", text: "", title: null };
+}
+
+function cardStateAndExpires(conn, setSecretNames) {
+  const state = (conn && conn.state) || {};
+  const auth = state.auth || "unknown";
+  const badge = connectionAuthBadge(conn, setSecretNames);
+  const label = authLabel(state);
+  const expired = auth === "expired" || isExpiredByTimestamp(state);
+
+  let chipLabel = badge.label;
+  let expiresMeta = "";
+  if ((auth === "ok" || auth === "expiring") && !expired) {
+    if (state.expires_at && label.startsWith("expires in ")) {
+      expiresMeta = label;
+    }
+    chipLabel = auth === "expiring" ? "expiring" : "ok";
+  }
+
+  return {
+    tone: expired ? "negative" : badge.tone,
+    chipLabel,
+    expiresMeta,
+  };
+}
+
+function primaryAuthSpec(conn) {
+  const state = (conn && conn.state) || {};
+  const auth = state.auth || "unknown";
+  const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
+  const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
+  const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
+  const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
+
+  if (isCodexSub) {
+    if (auth === "ok" || auth === "expiring") {
+      return { kind: "refresh", label: "Refresh now", icon: "refreshToken" };
+    }
+    return { kind: "login", label: "Log in", icon: "login" };
+  }
+  if (usesConfigDir) {
+    return { kind: "login", label: "Log in", icon: "login" };
+  }
+  if (usesSecretStore) {
+    return { kind: "setup_token", label: "Issue token", icon: "token" };
+  }
+  return null;
+}
+
+function probeConnectionControl(id, refresh, statusEl, { iconOnly = false, onError = null } = {}) {
+  const button = el("button", {
+    class: iconOnly ? "icon-btn" : "btn btn-sm",
+    type: "button",
+    "aria-label": iconOnly ? "Check now" : null,
+    title: iconOnly ? "Check now" : null,
+  }, iconOnly ? iconSvg("refresh") : "Check now");
+
   button.addEventListener("click", async (event) => {
     event.preventDefault();
     event.stopPropagation();
     button.disabled = true;
-    button.textContent = "Checking…";
-    if (statusEl) statusEl.textContent = "";
+    if (iconOnly) {
+      button.classList.add("is-busy");
+    } else {
+      button.textContent = "Checking…";
+    }
+    if (statusEl) {
+      statusEl.textContent = "";
+      statusEl.hidden = true;
+    }
     if (onError) onError(false);
     try {
       await api.probeConnection(id);
       await refresh();
     } catch (failure) {
       button.disabled = false;
-      button.textContent = "Check now";
-      if (statusEl) statusEl.textContent = failure.message;
+      if (iconOnly) {
+        button.classList.remove("is-busy");
+      } else {
+        button.textContent = "Check now";
+      }
+      if (statusEl) {
+        statusEl.textContent = failure.message;
+        statusEl.hidden = false;
+      }
       if (onError) onError(true);
     }
   });
   return button;
 }
 
-function connectionRow(conn, selected, refresh, setSecretNames) {
+function connectionCard(conn, selected, refresh, setSecretNames, filterState) {
   const routes = conn.routes || [];
   const state = conn.state || {};
-  const badge = connectionAuthBadge(conn, setSecretNames);
-  const subParts = [conn.provider, conn.kind];
-  if (state.plan) subParts.push(`plan: ${state.plan}`);
-  if (state.cli_version) subParts.push(state.cli_version);
-  if (conn.endpoint) subParts.push(conn.endpoint);
-  if (conn.secret) subParts.push(`secret: ${conn.secret}`);
-  else if (conn.config_dir) subParts.push(`dir: ${conn.config_dir}`);
-  else if (conn.auth_file) subParts.push(`auth: ${conn.auth_file}`);
-  else if (conn.home && conn.home !== "default") subParts.push(`home: ${conn.home}`);
-  const quotaVia = conn.quota_from || state.quota_via || null;
-  if (quotaVia) subParts.push(`via ${quotaVia}`);
+  const auth = state.auth || "unknown";
+  const { tone, chipLabel, expiresMeta } = cardStateAndExpires(conn, setSecretNames);
+  const attention = connectionAttention(conn, setSecretNames);
+  const peekHref = connectionHash(conn.id, filterState);
+  const metaParts = [conn.kind, state.plan, expiresMeta].filter(Boolean);
+  const actionError = el("p", { class: "error small conn-card-error", role: "alert", hidden: true });
 
-  const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
-  const rowError = el("p", { class: "error small", role: "alert" });
-  const bars = renderQuotaRows(state.quota, { via: quotaVia });
-  const quotaWrap = el("div", { class: "conn-row-quota", hidden: !bars }, bars, rowError);
-  return el("div", {
-    class: "row conn-row",
+  const authSpec = primaryAuthSpec(conn);
+  let authIconBtn = null;
+  if (authSpec) {
+    authIconBtn = el("button", {
+      class: "icon-btn icon-btn--primary",
+      type: "button",
+      "aria-label": authSpec.label,
+      title: authSpec.label,
+    }, iconSvg(authSpec.icon));
+    authIconBtn.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (authSpec.kind === "refresh") {
+        authIconBtn.disabled = true;
+        authIconBtn.classList.add("is-busy");
+        actionError.textContent = "";
+        actionError.hidden = true;
+        try {
+          await api.refreshConnection(conn.id);
+          await refresh();
+        } catch (failure) {
+          authIconBtn.disabled = false;
+          authIconBtn.classList.remove("is-busy");
+          actionError.textContent = failure.message;
+          actionError.hidden = false;
+        }
+        return;
+      }
+      pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
+      location.hash = peekHref;
+    });
+  }
+
+  const editBtn = el("a", {
+    class: "icon-btn",
+    href: peekHref,
+    "aria-label": "Edit",
+    title: "Edit",
+  }, iconSvg("edit"));
+
+  const quota = Array.isArray(state.quota) ? state.quota : [];
+  const quotaVia = conn.quota_from || state.quota_via || null;
+  const bars = renderQuotaRows(quota, { via: quotaVia });
+
+  let bodyContent = null;
+  if (bars) {
+    bodyContent = el("div", { class: "conn-card-quota" },
+      !quotaVia
+        ? el("div", { class: "conn-card-caption hint mono" }, `${quota.length} ${quota.length === 1 ? "quota" : "quotas"}`)
+        : null,
+      bars);
+  } else {
+    const isUnauthed = (
+      auth === "logged_out"
+      || auth === "login_required"
+      || auth === "expired"
+      || isExpiredByTimestamp(state)
+      || chipLabel === "token missing"
+    );
+    if (isUnauthed) {
+      const loginInlineBtn = (authSpec && authSpec.kind !== "refresh")
+        ? el("button", {
+            class: "btn btn-sm",
+            type: "button",
+            onclick: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
+              location.hash = peekHref;
+            },
+          }, authSpec.label)
+        : null;
+      bodyContent = el("div", { class: "conn-card-empty" },
+        el("span", { class: "small muted" }, "Not logged in"),
+        loginInlineBtn);
+    } else {
+      bodyContent = el("p", { class: "small muted conn-card-empty-text" }, "Quota not available for this login");
+    }
+  }
+
+  const card = el("article", {
+    class: `conn-card${attention.needsAttention ? " is-attention" : ""}${selected ? " is-selected" : ""}`,
     "aria-current": selected ? "true" : null,
   },
-  el("div", { class: "row-main" },
-    el("a", { class: "conn-row-link", href: connectionHash(conn.id) },
-      el("div", { class: "conn-row-top" },
-        el("span", { class: "row-title mono" }, conn.id),
-        el("span", { class: "row-status mono small" },
-          dot(badge.tone),
-          badge.label)),
-      el("span", { class: "row-sub" }, subParts.join(" · "))),
-    routes.length
-      ? el("div", { class: "chips chips-top" }, routes.map((r) => el("span", { class: "chip" }, r)))
-      : null),
-  el("div", { class: "conn-row-aside" },
-    el("span", { class: "row-status mono small muted" },
-      dot(routes.length > 0 ? "positive" : ""),
-      routeLabel),
-    probeConnectionControl(conn.id, refresh, rowError, (hasErr) => {
-      quotaWrap.hidden = !bars && !hasErr;
-    })),
-  quotaWrap);
+  el("div", { class: "conn-card-head" },
+    el("div", { class: "conn-card-ident" },
+      el("div", { class: "conn-card-title-row" },
+        el("a", { class: "conn-card-id mono", href: peekHref }, conn.id),
+        el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` },
+          dot(tone),
+          chipLabel)),
+      metaParts.length ? el("span", { class: "conn-card-meta small muted" }, metaParts.join(" · ")) : null),
+    el("div", { class: "conn-card-actions" },
+      probeConnectionControl(conn.id, refresh, actionError, { iconOnly: true }),
+      authIconBtn,
+      editBtn)),
+  el("div", { class: "conn-card-body" },
+    state.last_error
+      ? el("p", { class: "error small conn-card-error", title: state.last_error }, state.last_error)
+      : null,
+    actionError,
+    bodyContent),
+  routes.length
+    ? el("div", { class: "chips conn-card-foot" },
+        routes.map((r) => el("a", { class: "chip chip-link", href: `#/routes/${encodeURIComponent(r)}` }, r)))
+    : null);
+
+  card.addEventListener("click", (event) => {
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest("a, button, input, select, textarea")) {
+      return;
+    }
+    const selection = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
+    if (selection && String(selection).length > 0) return;
+    location.hash = peekHref;
+  });
+
+  return card;
 }
 
-function connectionsListCard(connections, selectedConnId, refresh, setSecretNames) {
-  return el("section", { class: "card", "aria-label": "Connection list" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "Connections"),
-      el("span", { class: "mono small muted" }, String(connections.length))),
-    connections.length === 0
-      ? el("p", { class: "card-body muted" }, "No connections yet. Create an account or endpoint connection.")
-      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId, refresh, setSecretNames))));
+function driverChip(driver, catalogEntry, install, routes, machineOk, selected, filterState) {
+  const places = driverPlacesLabel(catalogEntry);
+  const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
+  const parts = [driver, places !== "—" ? places : null, routeLabel].filter(Boolean);
+  return el("a", {
+    class: "chip chip-link driver-chip",
+    href: providerHash(driver, filterState),
+    "aria-current": selected ? "true" : null,
+  },
+  driverStatusDot(install, routes, machineOk),
+  parts.join(" · "));
 }
 
-function deleteConnectionControl(id, setBusy, status, onDeleted) {
+function familySection(family, familyConns, familyDrivers, config, machine, machineOk, {
+  selectedConnId,
+  selectedDriver,
+  refresh,
+  setSecretNames,
+  filterState,
+  collapsedSet,
+}) {
+  const bodyId = `family-body-${family.key}`;
+  const isCollapsed = collapsedSet.has(family.key);
+  const summary = familyAttentionSummary(familyConns, setSecretNames);
+  const connLabel = `${familyConns.length} ${familyConns.length === 1 ? "connection" : "connections"}`;
+  const driverLabel = `${familyDrivers.length} ${familyDrivers.length === 1 ? "driver" : "drivers"}`;
+  const addProvider = family.defaultProvider || (familyConns[0] && familyConns[0].provider) || "claude";
+  const addHref = connectionHash(NEW_CONNECTION, {
+    family: filterState.family,
+    attention: filterState.attention,
+    provider: addProvider,
+  });
+
+  const bodyEl = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed });
+  const toggleBtn = el("button", {
+    type: "button",
+    class: "family-toggle",
+    "aria-expanded": isCollapsed ? "false" : "true",
+    "aria-controls": bodyId,
+  },
+  el("span", { class: "family-chevron", "aria-hidden": "true" }, iconSvg("chevron")),
+  el("span", { class: `family-monogram family-monogram--${family.key}`, "aria-hidden": "true" }, family.monogram),
+  el("span", { class: "family-name" }, family.label),
+  el("span", { class: "family-counts mono small muted" }, `${connLabel} · ${driverLabel}`),
+  summary.text
+    ? el("span", {
+        class: `family-summary mono small${summary.tone ? ` is-${summary.tone}` : " muted"}`,
+        title: summary.title,
+      },
+      summary.tone ? dot(summary.tone) : null,
+      summary.text)
+    : null);
+
+  const section = el("section", {
+    class: `family-section${isCollapsed ? " is-collapsed" : ""}`,
+    "aria-label": `${family.label} family`,
+  },
+  el("div", { class: "family-head" },
+    toggleBtn,
+    el("a", { class: "btn btn-sm family-add", href: addHref }, "+ Add")),
+  bodyEl);
+
+  toggleBtn.addEventListener("click", () => {
+    const nextCollapsed = !collapsedSet.has(family.key);
+    if (nextCollapsed) {
+      collapsedSet.add(family.key);
+    } else {
+      collapsedSet.delete(family.key);
+    }
+    saveCollapsedFamilies(collapsedSet);
+    toggleBtn.setAttribute("aria-expanded", nextCollapsed ? "false" : "true");
+    bodyEl.hidden = nextCollapsed;
+    section.classList.toggle("is-collapsed", nextCollapsed);
+  });
+
+  if (familyConns.length > 0) {
+    bodyEl.append(
+      el("div", { class: "conn-grid" },
+        familyConns.map((conn) => connectionCard(conn, conn.id === selectedConnId, refresh, setSecretNames, filterState))),
+    );
+  } else {
+    const emptyText = familyDrivers.length > 0
+      ? "No connection — this family's drivers use the machine's own login"
+      : "No connections yet.";
+    bodyEl.append(
+      el("div", { class: "family-empty" },
+        el("span", { class: "small muted" }, emptyText)),
+    );
+  }
+
+  if (familyDrivers.length > 0) {
+    const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
+    const machineDrivers = (machine && machine.drivers) || {};
+    const driversOpen = true;
+    bodyEl.append(
+      el("details", { class: "family-drivers", open: driversOpen || familyDrivers.includes(selectedDriver) },
+        el("summary", { class: "family-drivers-summary small muted" },
+          `Drivers (${familyDrivers.length})`),
+        el("div", { class: "chips family-drivers-chips" },
+          familyDrivers.map((driver) => driverChip(
+            driver,
+            catalogDrivers[driver],
+            machineDrivers[driver],
+            routesForDriver(config, driver),
+            machineOk,
+            driver === selectedDriver,
+            filterState,
+          )))),
+    );
+  }
+
+  return section;
+}
+
+function providersToolbar(familiesWithData, totalConns, totalAttention, filterState) {
+  const buttons = [
+    { key: "all", label: "All", count: totalConns },
+    ...familiesWithData
+      .filter((entry) => !entry.family.optional || entry.connections.length > 0 || entry.drivers.length > 0)
+      .map((entry) => ({
+        key: entry.family.key,
+        label: entry.family.label,
+        count: entry.connections.length,
+      })),
+  ];
+
+  const segGroup = el("div", { class: "seg-group providers-seg", role: "group", "aria-label": "Filter by family" },
+    buttons.map((item) => {
+      const pressed = filterState.family === item.key;
+      const btn = el("button", {
+        type: "button",
+        class: "seg-btn",
+        "aria-pressed": pressed ? "true" : "false",
+      },
+      item.label,
+      el("span", { class: "seg-count mono" }, String(item.count)));
+      btn.addEventListener("click", () => {
+        if (filterState.family === item.key) return;
+        location.hash = providersHash({ family: item.key, attention: filterState.attention });
+      });
+      return btn;
+    }));
+
+  const attentionBtn = el("button", {
+    type: "button",
+    class: `btn btn-sm providers-attention-toggle${filterState.attention ? " is-active" : ""}`,
+    "aria-pressed": filterState.attention ? "true" : "false",
+  },
+  totalAttention > 0 ? dot("warning") : null,
+  "Needs attention",
+  totalAttention > 0 ? el("span", { class: "seg-count mono" }, String(totalAttention)) : null);
+
+  attentionBtn.addEventListener("click", () => {
+    location.hash = providersHash({ family: filterState.family, attention: !filterState.attention });
+  });
+
+  return el("div", { class: "providers-toolbar" },
+    segGroup,
+    attentionBtn);
+}
+
+function deleteConnectionControl(id, setBusy, status, onDeleted, afterDeleteHash = "#/providers") {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete connection");
   button.addEventListener("click", async () => {
@@ -242,7 +803,7 @@ function deleteConnectionControl(id, setBusy, status, onDeleted) {
     try {
       await api.deleteConnection(id);
       if (typeof onDeleted === "function") onDeleted();
-      location.hash = "#/providers";
+      location.hash = afterDeleteHash;
     } catch (failure) {
       status.textContent = failure.message;
       setBusy(false);
@@ -253,8 +814,12 @@ function deleteConnectionControl(id, setBusy, status, onDeleted) {
   return button;
 }
 
-function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null } = {}) {
-  const start = isNew ? { provider: "claude", kind: "subscription", home: "default" } : conn;
+function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, {
+  onError = null,
+  defaultProvider = "",
+  filterState = {},
+} = {}) {
+  const start = isNew ? { provider: defaultProvider || "claude", kind: "subscription", home: "default" } : conn;
   const status = el("p", { class: "error", role: "alert" });
   let claudeAuthMode = (!isNew && start.secret && !start.config_dir) ? "secret" : "config_dir";
 
@@ -394,7 +959,13 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
   });
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
-  const remove = isNew ? null : deleteConnectionControl(start.id, (busy) => setBusy(busy), status, () => tracker.markClean());
+  const remove = isNew ? null : deleteConnectionControl(
+    start.id,
+    (busy) => setBusy(busy),
+    status,
+    () => tracker.markClean(),
+    providersHash(filterState),
+  );
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((c) => { c.disabled = busy; });
 
@@ -441,7 +1012,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
         if (targetId === NEW_CONNECTION) throw new Error('"new" is reserved.');
         await api.createConnection(targetId, body);
         tracker.markClean();
-        location.hash = connectionHash(targetId);
+        location.hash = connectionHash(targetId, filterState);
         return;
       }
       await api.updateConnection(start.id, body);
@@ -559,7 +1130,7 @@ function codexLoginSection(conn, refresh, statusEl) {
     );
   };
 
-  loginButton.addEventListener("click", async () => {
+  const startLogin = async () => {
     loginButton.disabled = true;
     if (statusEl) statusEl.textContent = "";
     stopPolling();
@@ -594,9 +1165,11 @@ function codexLoginSection(conn, refresh, statusEl) {
       loginButton.disabled = false;
       if (statusEl) statusEl.textContent = failure.message;
     }
-  });
+  };
 
-  return { loginButton, panelHost: host };
+  loginButton.addEventListener("click", startLogin);
+
+  return { loginButton, panelHost: host, start: startLogin };
 }
 
 function claudeAuthFlow(conn, mode, refresh, statusEl) {
@@ -782,7 +1355,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     );
   };
 
-  startButton.addEventListener("click", async () => {
+  const startFlow = async () => {
     startButton.disabled = true;
     if (statusEl) statusEl.textContent = "";
     stopPolling();
@@ -816,9 +1389,11 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
       host.textContent = "";
       if (statusEl) statusEl.textContent = failure.message;
     }
-  });
+  };
 
-  return { button: startButton, panelHost: host };
+  startButton.addEventListener("click", startFlow);
+
+  return { button: startButton, panelHost: host, start: startFlow };
 }
 
 function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
@@ -938,9 +1513,10 @@ function claudeConfigDirSection(conn, state) {
     el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage."));
 }
 
-function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh) {
+function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState = {}) {
   if (selectedConnId === null) return;
-  const onClose = () => { location.hash = "#/providers"; };
+  const backHash = providersHash(filterState);
+  const onClose = () => { location.hash = backHash; };
   const isNew = selectedConnId === NEW_CONNECTION;
   const conn = isNew ? null : connections.find((c) => c.id === selectedConnId);
   if (!isNew && !conn) {
@@ -949,7 +1525,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
       subtitle: "Not found",
       body: el("div", { class: "stack" },
         el("p", { class: "error", role: "alert" }, `Connection "${selectedConnId}" was not found.`),
-        el("a", { href: "#/providers" }, "Back to providers")),
+        el("a", { href: backHash }, "Back to providers")),
       onClose,
     });
     return;
@@ -959,6 +1535,8 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
   const tokenTracker = createDirtyTracker();
   let settingsDisclosure = null;
   const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
+    defaultProvider: filterState.defaultProvider || "",
+    filterState,
     onError: () => {
       if (settingsDisclosure) settingsDisclosure.open();
     },
@@ -972,6 +1550,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
 
   const sections = [];
   let headerBadge = null;
+  let autoAuthAction = null;
   if (!isNew) {
     const state = conn.state || {};
     const badge = connectionAuthBadge(conn, setSecretNames);
@@ -985,6 +1564,14 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     const claudeFlow = usesConfigDir
       ? claudeAuthFlow(conn, "login", refresh, checkStatus)
       : (usesSecretStore ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus) : null);
+
+    if (pendingAutoAuth && pendingAutoAuth.connId === conn.id) {
+      const mode = pendingAutoAuth.mode;
+      pendingAutoAuth = null;
+      if (mode === "login" && codexLogin) autoAuthAction = codexLogin.start;
+      else if (claudeFlow) autoAuthAction = claudeFlow.start;
+    }
+
     const headControls = el("div", { class: "chips" },
       probeConnectionControl(conn.id, refresh, checkStatus),
       isCodexSub ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
@@ -1054,6 +1641,9 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     onClose,
     isDirty: () => formTracker.isDirty() || tokenTracker.isDirty(),
   });
+  if (typeof autoAuthAction === "function") {
+    autoAuthAction();
+  }
 }
 
 function collectDrivers(config, machine) {
@@ -1098,115 +1688,7 @@ function driverStatusDot(install, routes, machineOk) {
   return dot("");
 }
 
-function driverSummarySub(catalogEntry, install, machine) {
-  const parts = [];
-  if (catalogEntry && catalogEntry.provider) parts.push(catalogEntry.provider);
-  if (install) {
-    if (install.cli_version) parts.push(install.cli_version);
-    else if (install.cli_binary) parts.push(install.cli_binary);
-    else parts.push("SDK / no CLI binary");
-  } else if (machine && machine.enabled) {
-    parts.push("Not declared in machine settings");
-  } else {
-    parts.push(driverPlacesLabel(catalogEntry));
-  }
-  return parts.join(" · ");
-}
-
-function providerRow(driver, catalogEntry, install, routes, machine, machineOk, selected) {
-  const cellKeys = Object.keys((install && install.cells) || {});
-  const chips = cellKeys.map((cell) => el("span", { class: "chip" }, `cell:${cell}`));
-  const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
-  return el("a", {
-    class: "row route-row",
-    href: providerHash(driver),
-    "aria-current": selected ? "true" : null,
-  },
-  el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, driver),
-    el("span", { class: "row-sub" }, driverSummarySub(catalogEntry, install, machine)),
-    chips.length ? el("div", { class: "chips chips-top" }, chips) : null),
-  el("span", { class: "row-status mono small" }, driverStatusDot(install, routes, machineOk), routeLabel));
-}
-
-function listCard(drivers, config, machine, machineOk, selected) {
-  const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
-  const machineDrivers = (machine && machine.drivers) || {};
-  return el("section", { class: "card", "aria-label": "Driver list" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "Drivers"),
-      el("span", { class: "mono small muted" }, String(drivers.length))),
-    drivers.length === 0
-      ? el("p", { class: "card-body muted" }, "No drivers registered.")
-      : el("div", { class: "rows" }, drivers.map((driver) => providerRow(
-        driver,
-        catalogDrivers[driver],
-        machineDrivers[driver],
-        routesForDriver(config, driver),
-        machine,
-        machineOk,
-        driver === selected,
-      ))));
-}
-
-function renderCellsDetail(cells) {
-  const entries = Object.entries(cells || {});
-  if (entries.length === 0) {
-    return el("span", { class: "muted" }, "None");
-  }
-  return el("div", { class: "driver-list" }, entries.map(([cellName, cell]) => {
-    const egress = cell.codex_egress_limits;
-    const rows = [
-      el("dt", {}, "Rootfs"),
-      el("dd", { class: "mono" }, cell.rootfs || "—"),
-      el("dt", {}, "Digest prefix"),
-      el("dd", { class: "mono" }, cell.rootfs_digest_prefix || "—"),
-    ];
-    if (egress) {
-      rows.push(
-        el("dt", {}, "Egress limits"),
-        el("dd", { class: "mono small" },
-          `total ${bytesLabel(egress.total_bytes)} · conns ${egress.total_connections} · req ${bytesLabel(egress.request_bytes)} · resp ${bytesLabel(egress.response_bytes)}`),
-      );
-    }
-    return el("div", { class: "sub-card" },
-      el("div", { class: "sub-card-head" },
-        el("span", { class: "mono small" }, cellName)),
-      el("dl", { class: "kv" }, rows));
-  }));
-}
-
-function renderInstallSection(install, machine, machineError) {
-  if (machineError) {
-    return el("div", { class: "sub-section" },
-      el("h3", { class: "sub-title" }, "Machine installation"),
-      errorLine(`Machine details unavailable: ${machineError.message}`));
-  }
-  if (!machine || !machine.enabled) {
-    return el("div", { class: "sub-section" },
-      el("h3", { class: "sub-title" }, "Machine installation"),
-      el("p", { class: "hint" }, "Native execution settings (HARNESS_EXECUTION_CONFIG) are not active on this server."));
-  }
-  if (!install) {
-    return el("div", { class: "sub-section" },
-      el("h3", { class: "sub-title" }, "Machine installation"),
-      el("p", { class: "hint" }, "This driver is not declared in NativeExecutionConfig.drivers."));
-  }
-  const versionText = install.cli_version
-    ? install.cli_version
-    : (install.cli_version_note || "—");
-  return el("div", { class: "sub-section" },
-    el("h3", { class: "sub-title" }, "Machine installation"),
-    el("dl", { class: "kv" },
-      el("dt", {}, "CLI binary"),
-      el("dd", { class: "mono" }, install.cli_binary || "None"),
-      el("dt", {}, "CLI version"),
-      el("dd", { class: install.cli_version ? "mono" : "muted" }, versionText),
-      el("dt", {}, "Rootfs cells"),
-      el("dd", {}, renderCellsDetail(install.cells))));
-}
-
-function renderRoutesSection(routes) {
+function renderRoutesSection(routes, filterState = {}) {
   return el("div", { class: "sub-section" },
     el("div", { class: "sub-head" },
       el("h3", { class: "sub-title" }, "Routes using this driver"),
@@ -1224,7 +1706,7 @@ function renderRoutesSection(routes) {
             el("dd", { class: "mono" }, route.model || "—"),
             el("dt", {}, "Connection"),
             el("dd", { class: "mono" }, route.connection
-              ? el("a", { href: connectionHash(route.connection) }, route.connection)
+              ? el("a", { href: connectionHash(route.connection, filterState) }, route.connection)
               : "—")),
           sanction && sanction.ack_stale
             ? el("p", { class: "error" }, "Acknowledgement is out of date after route or connection edits.")
@@ -1232,16 +1714,17 @@ function renderRoutesSection(routes) {
       })));
 }
 
-function openDriverPeek(drivers, selected, config, machine, machineError) {
+function openDriverPeek(drivers, selected, config, machine, machineError, filterState = {}) {
   if (selected === null) return;
-  const onClose = () => { location.hash = "#/providers"; };
+  const backHash = providersHash(filterState);
+  const onClose = () => { location.hash = backHash; };
   if (!drivers.includes(selected)) {
     openPeek({
       title: selected,
       subtitle: "Not found",
       body: el("div", { class: "stack" },
         el("p", { class: "error", role: "alert" }, `Driver "${selected}" was not found.`),
-        el("a", { href: "#/providers" }, "Back to providers")),
+        el("a", { href: backHash }, "Back to providers")),
       onClose,
     });
     return;
@@ -1259,15 +1742,43 @@ function openDriverPeek(drivers, selected, config, machine, machineError) {
     subtitle: subtitleParts.join(" · ") || "Driver",
     body: [
       renderInstallSection(install, machine, machineError),
-      renderRoutesSection(routes),
+      renderRoutesSection(routes, filterState),
     ],
     onClose,
   });
 }
 
-export async function renderProviders(main, { config, rest, refresh }) {
+function groupByFamily(connections, drivers, config, setSecretNames) {
+  const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
+  const byFamily = new Map(
+    PROVIDER_FAMILIES.map((family) => [family.key, { family, connections: [], drivers: [] }]),
+  );
+
+  for (const conn of connections) {
+    const key = familyForProvider(conn.provider);
+    byFamily.get(key).connections.push(conn);
+  }
+  for (const driver of drivers) {
+    const key = driverFamily(driver, catalogDrivers[driver]);
+    byFamily.get(key).drivers.push(driver);
+  }
+
+  for (const entry of byFamily.values()) {
+    entry.connections.sort((a, b) => {
+      const attA = connectionAttention(a, setSecretNames).needsAttention ? 0 : 1;
+      const attB = connectionAttention(b, setSecretNames).needsAttention ? 0 : 1;
+      if (attA !== attB) return attA - attB;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }
+
+  return PROVIDER_FAMILIES.map((family) => byFamily.get(family.key));
+}
+
+export async function renderProviders(main, { config, rest, query, refresh }) {
   const selectedConnId = rest[0] === "connection" ? (rest[1] || null) : null;
   const selectedDriver = rest[0] && rest[0] !== "connection" ? rest[0] : null;
+  const filterState = parseFilterFromQuery(query);
 
   const [machineResult, connResult, secretResult] = await Promise.allSettled([
     api.machine(),
@@ -1287,6 +1798,58 @@ export async function renderProviders(main, { config, rest, refresh }) {
 
   const connections = normalizeConnections(config, connResponse);
   const drivers = collectDrivers(config, machine);
+  const familiesWithData = groupByFamily(connections, drivers, config, setSecretNames);
+  const totalAttention = connections.filter((conn) => connectionAttention(conn, setSecretNames).needsAttention).length;
+  const collapsedSet = loadCollapsedFamilies();
+
+  const visibleEntries = familiesWithData.filter((entry) => {
+    if (entry.family.optional && entry.connections.length === 0 && entry.drivers.length === 0) {
+      return false;
+    }
+    if (filterState.family !== "all" && entry.family.key !== filterState.family) {
+      return false;
+    }
+    return true;
+  });
+
+  const renderedSections = [];
+  for (const entry of visibleEntries) {
+    const familyConns = filterState.attention
+      ? entry.connections.filter((conn) => connectionAttention(conn, setSecretNames).needsAttention)
+      : entry.connections;
+    if (filterState.attention && familyConns.length === 0) {
+      continue;
+    }
+    renderedSections.push(
+      familySection(entry.family, familyConns, entry.drivers, config, machine, !machineError, {
+        selectedConnId,
+        selectedDriver,
+        refresh,
+        setSecretNames,
+        filterState,
+        collapsedSet,
+      }),
+    );
+  }
+
+  const newConnFilter = { family: filterState.family, attention: filterState.attention };
+  if (filterState.family !== "all") {
+    const selectedFam = PROVIDER_FAMILIES.find((f) => f.key === filterState.family);
+    if (selectedFam && selectedFam.defaultProvider) {
+      newConnFilter.provider = selectedFam.defaultProvider;
+    }
+  }
+
+  const bodyNodes = renderedSections.length > 0
+    ? renderedSections
+    : [
+      el("div", { class: "card providers-empty-filter" },
+        el("div", { class: "card-body providers-empty-filter-body" },
+          el("span", { class: "muted" }, filterState.attention
+            ? "No connections need attention."
+            : "No providers match this filter."),
+          el("a", { class: "btn btn-sm", href: providersHash({ family: filterState.family, attention: false }) }, "Show all"))),
+    ];
 
   main.append(
     el("header", { class: "page-head" },
@@ -1294,13 +1857,14 @@ export async function renderProviders(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Providers"),
         el("p", { class: "page-sub" },
           "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
-      el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION) }, "New connection")),
-    connectionsListCard(connections, selectedConnId, refresh, setSecretNames),
-    listCard(drivers, config, machine, !machineError, selectedDriver),
+      el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")),
+    providersToolbar(familiesWithData, connections.length, totalAttention, filterState),
+    el("div", { class: "families-list" }, bodyNodes),
   );
+
   if (selectedConnId !== null) {
-    openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh);
+    openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState);
   } else if (selectedDriver !== null) {
-    openDriverPeek(drivers, selectedDriver, config, machine, machineError);
+    openDriverPeek(drivers, selectedDriver, config, machine, machineError, filterState);
   }
 }
