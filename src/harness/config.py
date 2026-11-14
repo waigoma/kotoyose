@@ -28,6 +28,7 @@ from .agent_spec import (
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
+from .print_cli_profiles import get_print_cli_profile, list_print_cli_profiles
 from .secret_store import (
     SecretStore,
     SecretStoreError,
@@ -251,6 +252,11 @@ class Connection(BaseModel):
                     raise ValueError("claude subscription connection cannot specify both secret and config_dir")
                 if not self.secret and self.config_dir is None:
                     raise ValueError("claude subscription connection requires secret or config_dir")
+            elif self.provider.lower() in {p.provider.lower() for p in list_print_cli_profiles()}:
+                if self.auth_file is not None:
+                    raise ValueError("subscription connection cannot specify auth_file")
+                if self.secret is not None:
+                    raise ValueError("subscription connection cannot specify endpoint or secret")
             else:
                 if self.config_dir is not None:
                     raise ValueError("subscription connection cannot specify config_dir")
@@ -294,6 +300,8 @@ class AgentRoute(BaseModel):
     model_provider: str | dict | None = Field(default=None, exclude_if=lambda value: value is None)
     # この connection の組についての owner の断言。model 名や参照名からは推測しない。
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    # cli.print 用の profile ID (e.g. "agy")。
+    profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -318,11 +326,21 @@ class AgentRoute(BaseModel):
     @model_validator(mode="after")
     def _validate_chat_source(self) -> "AgentRoute":
         """model_provider と subscription_only は、driver から決まる provider に縛る。"""
-        provider = driver_manifest(self.driver).provider
+        manifest = driver_manifest(self.driver)
+        provider = manifest.provider
         if self.model_provider is not None and provider != "codex":
             raise ValueError("model_provider は provider='codex' の場合だけ指定できます")
         if self.subscription_only and provider != "claude":
             raise ValueError("subscription_only requires a Claude driver and endpoint connection")
+        if manifest.unmapped_backend == "print_cli":
+            if not self.profile or not self.profile.strip():
+                raise ValueError("profile is required for cli.print routes")
+            try:
+                get_print_cli_profile(self.profile)
+            except KeyError as exc:
+                raise ValueError(f"unknown print CLI profile: {self.profile}") from exc
+        elif self.profile is not None:
+            raise ValueError("profile is supported only for cli.print routes")
         return self
 
     @field_validator("model", "connection")
@@ -1051,8 +1069,21 @@ class HarnessConfig(BaseModel):
             conn = self.connections.get(route.connection)
             if conn is None:
                 raise ValueError(f"routes.{route_name}.connection: 不明な connection '{route.connection}' です")
-            driver_provider = driver_manifest(route.driver).provider
-            if conn.provider != driver_provider:
+            manifest = driver_manifest(route.driver)
+            driver_provider = manifest.provider
+            if manifest.unmapped_backend == "print_cli":
+                assert route.profile is not None
+                cli_profile = get_print_cli_profile(route.profile)
+                if conn.kind != "subscription" or conn.provider != cli_profile.provider:
+                    raise ValueError(
+                        f"routes.{route_name}: cli.print profile '{cli_profile.id}' と "
+                        f"connection '{route.connection}' (provider={conn.provider}, kind={conn.kind}) が一致しません"
+                    )
+                if conn.config_dir is None:
+                    raise ValueError(
+                        f"routes.{route_name}: connection '{route.connection}' requires config_dir (login home) for cli.print"
+                    )
+            elif conn.provider != driver_provider:
                 raise ValueError(
                     f"routes.{route_name}: driver '{route.driver}' と connection '{route.connection}' "
                     f"(provider={conn.provider}) が一致しません"

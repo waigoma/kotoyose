@@ -22,6 +22,7 @@ from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
 from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .connections_probe import codex_home_and_auth_path
+from .print_cli_profiles import get_print_cli_profile
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
@@ -48,8 +49,9 @@ _CLAUDE_LOGIN_REQUIRED_MARKERS = (
     "401",
     "403",
 )
+_AGY_PROFILE = get_print_cli_profile("agy")
 CLI_COMMANDS = {
-    "antigravity": ("agy", "models"),
+    "antigravity": (_AGY_PROFILE.binary, *_AGY_PROFILE.models_command),
 }
 BUNDLED_CATALOGS = {
     # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。gemini は
@@ -101,7 +103,7 @@ async def _read_limited(reader: asyncio.StreamReader) -> bytes:
     return bytes(captured)
 
 
-async def _run_command(*command: str) -> tuple[int, bytes, bytes]:
+async def _run_command(*command: str, env: dict[str, str] | None = None) -> tuple[int, bytes, bytes]:
     """CLI を timeout 付きで実行し、終了コードと標準出力・標準エラーを返す。
 
     Args:
@@ -120,6 +122,7 @@ async def _run_command(*command: str) -> tuple[int, bytes, bytes]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=READ_CHUNK_BYTES,
+        env=env,
     )
     assert process.stdout is not None
     assert process.stderr is not None
@@ -1021,10 +1024,15 @@ def _antigravity_cli_model_details(stdout: bytes) -> list[dict[str, Any]]:
 
 async def _discover_antigravity_subscription_models(conn: Connection) -> dict[str, Any]:
     """Query `agy models` for an antigravity subscription connection, falling back on failure."""
-    del conn
-    command = CLI_COMMANDS["antigravity"]
+    profile = get_print_cli_profile("agy")
+    command = CLI_COMMANDS.get("antigravity") or (profile.binary, *profile.models_command)
     try:
-        return_code, stdout, _stderr = await _run_command(*command)
+        if conn.config_dir is not None:
+            env = {k: os.environ[k] for k in profile.env_allowlist if k in os.environ}
+            env[profile.login_home_env] = str(conn.config_dir)
+            return_code, stdout, _stderr = await _run_command(*command, env=env)
+        else:
+            return_code, stdout, _stderr = await _run_command(*command)
     except FileNotFoundError:
         log.warning(
             "admin.model_discovery.antigravity_cli.failed",

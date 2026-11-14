@@ -53,6 +53,7 @@ SurfaceName = Literal["none", "read", "exec", "write"]
 PlaceName = Literal["host", "isolated"]
 DriverName = Literal[
     "claude.agent-sdk", "codex.app-server", "cursor.sdk", "gemini.cli", "antigravity.agy", "antigravity.sdk",
+    "cli.print",
 ]
 # alias の surface は上限。要求の道具はこの順で下に収まる。
 SURFACE_RANK = {"none": 0, "read": 1, "exec": 2, "write": 3}
@@ -149,7 +150,7 @@ class DriverManifest:
     surfaces: tuple[SurfaceCell, ...]
     host: HostCell | None
     credential_modes: frozenset[str]
-    unmapped_backend: Literal["native", "legacy"]
+    unmapped_backend: Literal["native", "legacy", "print_cli"]
     legacy_allowed: bool
     allows_execution_native: bool
     allows_legacy_output_schema: bool
@@ -172,6 +173,11 @@ _HOST_LEGACY = HostCell(
     tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
     approval_mode=None, default_sandbox=None, credential_mode="shared_host",
     accepted_tools="sandbox-exec subset", surface_enforced=False,
+)
+_HOST_PRINT_CLI = HostCell(
+    tool_refs=frozenset({HOST_CODING}), tool_match="subset", allow_mcp=False, allow_approval=False,
+    approval_mode=None, default_sandbox=None, credential_mode="cli_login_home",
+    accepted_tools="none or host-coding", surface_enforced=False,
 )
 _HOST_CODEX = HostCell(
     tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
@@ -283,6 +289,13 @@ DRIVERS: tuple[DriverManifest, ...] = (
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
         surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
         unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
+        driver="cli.print", provider="print_cli", official_interfaces=("print-cli",),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
+        unmapped_backend="print_cli", legacy_allowed=False, allows_execution_native=False,
         allows_legacy_output_schema=False, surface_selector="none",
     ),
 )
@@ -702,7 +715,11 @@ def rootfs_digest_is_coding(provider: str | None, execution_mode: str | None) ->
 
 
 def _host_accepted_tools() -> str:
-    labels = {row.host.accepted_tools for row in registry.drivers() if row.host is not None}
+    labels = {
+        row.host.accepted_tools
+        for row in registry.drivers()
+        if row.host is not None and row.unmapped_backend == "legacy"
+    }
     if len(labels) != 1:
         raise AssertionError("host tool policy is not uniform")
     return next(iter(labels))
@@ -720,6 +737,11 @@ def accepted_runs(resolved, *, agent_container: bool) -> list[dict[str, str]]:
     """
     if resolved.backend == "legacy":
         return [{"accepted_tools": _host_accepted_tools(), "place": "host"}]
+    if resolved.backend == "print_cli":
+        ceiling = getattr(resolved, "_agent_surface", None)
+        if ceiling == "none":
+            return [{"accepted_tools": "none", "place": "host"}]
+        return [{"accepted_tools": _HOST_PRINT_CLI.accepted_tools, "place": "host"}]
     try:
         manifest = _behavior(resolved.provider)
     except KeyError as exc:

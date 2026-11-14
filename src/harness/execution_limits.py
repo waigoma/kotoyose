@@ -25,7 +25,7 @@ class ExecutionTime(ContractModel):
 
 class ProviderUsageLimit(ContractModel):
     """Provider の利用枠と、その観測時に利用可能な再開経路。"""
-    provider: Literal['codex', 'claude']
+    provider: Literal['codex', 'claude', 'print_cli']
     limit_window: Literal['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'overage', 'rate', 'unknown']
     reset_at: AwareDatetime | None
     detected_at: AwareDatetime
@@ -79,7 +79,7 @@ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_att
               OR (limits_state <> 'legacy_unmeasured' AND limits_active_ms IS NOT NULL AND limits_active_ms >= 0)))) AND
         ((limits_provider IS NULL AND limits_window IS NULL AND limits_reset_at IS NULL AND limits_detected_at IS NULL
           AND limits_resume IS NULL AND limits_unavailable_reason IS NULL)
-         OR (limits_provider IS NOT NULL AND limits_provider IN ('codex','claude')
+         OR (limits_provider IS NOT NULL AND limits_provider IN ('codex','claude','print_cli')
              AND limits_window IS NOT NULL AND limits_window IN ('five_hour','seven_day','seven_day_opus','seven_day_sonnet','overage','rate','unknown')
              AND limits_detected_at IS NOT NULL AND limits_resume IS NOT NULL
              AND limits_resume IN ('native','unavailable')
