@@ -70,16 +70,29 @@ prompt_files:
     description: Cursor でも常時適用できる Task Hub git 運用の最小規範
     path: ./prompts/task-hub/task-hub-coding-git.md
 
+# connection は利用する account / endpoint / secret 参照を一箇所にまとめる。
+connections:
+  claude-oauth:
+    provider: claude
+    kind: subscription
+  codex-chatgpt:
+    provider: codex
+    kind: subscription
+  cursor:
+    provider: cursor
+    kind: api_key
+    secret: "env:CURSOR_API_KEY"
+
 # route は chat と agent の接続先を共通に定義する。
 routes:
   claude-sonnet:
     driver: claude.agent-sdk
     model: claude-sonnet-5
-    credential: claude-oauth
+    connection: claude-oauth
   codex-default:
     driver: codex.app-server
     model: gpt-5.1-codex
-    credential: codex-chatgpt
+    connection: codex-chatgpt
 
 # ---------------------------------------------------------------------------
 # defaults — models に "無い" モデル名が来たときの fallback preset
@@ -250,7 +263,6 @@ models:
 # 環境変数より settings が優先される (resolve_setting)
 # ---------------------------------------------------------------------------
 settings:
-  cursor_api_key: null             # CURSOR_API_KEY より優先
   anthropic_auth_token: null       # ANTHROPIC_AUTH_TOKEN より優先
   anthropic_base_url: null
 
