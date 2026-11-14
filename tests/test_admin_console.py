@@ -106,9 +106,10 @@ def test_console_sidebar_has_the_fixed_order_and_legacy_footer():
 
 def test_console_js_does_not_assign_innerhtml():
     version = _version()
-    for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js",
+    for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js", "library.js",
                  "pages/dashboard.js", "pages/routes.js", "pages/combos.js",
-                 "pages/aliases.js", "pages/placeholder.js"):
+                 "pages/aliases.js", "pages/prompts.js", "pages/skills.js",
+                 "pages/mcps.js", "pages/agents.js", "pages/placeholder.js"):
         body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
         assert not re.search(r"\.innerHTML\s*=", body), name
 
@@ -132,6 +133,35 @@ def test_console_combos_and_aliases_modules_are_referenced_and_served():
     nav_js = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
     assert 'key: "combos", label: "Combos", count: "pools"' in nav_js
     assert 'key: "aliases", label: "Aliases", count: "models"' in nav_js
+
+
+def test_console_library_modules_are_referenced_and_served():
+    html = client.get("/admin/ui", auth=AUTH).text
+    version = _version()
+    for module_path, symbol in (("js/pages/prompts.js", "renderPrompts"),
+                                ("js/pages/skills.js", "renderSkills"),
+                                ("js/pages/mcps.js", "renderMcps"),
+                                ("js/pages/agents.js", "renderAgents")):
+        url = f"/admin/ui/console/{version}/{module_path}"
+        assert url in html
+        res = client.get(url, auth=AUTH)
+        assert res.status_code == 200
+        assert "immutable" in res.headers["cache-control"]
+        assert symbol in res.text
+
+    helper_res = client.get(f"/admin/ui/console/{version}/js/library.js", auth=AUTH)
+    assert helper_res.status_code == 200
+    assert "immutable" in helper_res.headers["cache-control"]
+
+    main_js = client.get(f"/admin/ui/console/{version}/js/main.js", auth=AUTH).text
+    for page_file in ("./pages/prompts.js", "./pages/skills.js", "./pages/mcps.js", "./pages/agents.js"):
+        assert page_file in main_js
+
+    nav_js = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
+    assert 'key: "prompts", label: "Prompts", count: "prompt_files"' in nav_js
+    assert 'key: "skills", label: "Skills", count: "skill_definitions"' in nav_js
+    assert 'key: "mcps", label: "MCPs", count: "mcps"' in nav_js
+    assert 'key: "agents", label: "Agents", count: "agent_definitions"' in nav_js
 
 
 def test_pool_state_returns_empty_without_an_execution_service():
