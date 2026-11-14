@@ -3,8 +3,14 @@
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
 import { LEGACY_HREF, setNavCount } from "../nav.js";
-import { BLOCKED_STATES, authLabel, authTone, count, timeLabel } from "../format.js";
-import { connectionHash, renderQuotaRows } from "./providers.js";
+import { BLOCKED_STATES, authLabel, count, timeLabel } from "../format.js";
+import {
+  connectionAuthBadge,
+  connectionHash,
+  quotaSignature,
+  renderCompactQuota,
+  renderQuotaRows,
+} from "./providers.js";
 
 const ACTIVITY_LIMIT = 10;
 
@@ -114,20 +120,48 @@ function quotaCard() {
   return { card, body };
 }
 
-function renderQuotaList(connections) {
+/** Providers の「Show quota on card」を外した connection は Dashboard の残量にも出さない。 */
+export function quotaConnections(connections) {
   const subs = (connections || []).filter((conn) => conn && conn.kind === "subscription");
+  const shown = subs.filter((conn) => conn.show_quota !== false);
+  return { shown, hidden: subs.length - shown.length };
+}
+
+function renderQuotaList(connections, setSecretNames = new Set()) {
+  const { shown: subs, hidden } = quotaConnections(connections);
+  const hiddenNote = hidden > 0
+    ? el("p", { class: "small muted quota-hidden-note" },
+      `${hidden} hidden by “Show quota on card” in Providers.`)
+    : null;
   if (subs.length === 0) {
-    return el("p", { class: "card-body muted" }, "No subscription connections configured.");
+    return el("div", { class: "card-body" },
+      el("p", { class: "muted" }, hidden > 0
+        ? "Quota is hidden for every subscription connection."
+        : "No subscription connections configured."),
+      hiddenNote);
   }
-  return el("div", { class: "quota-list" }, subs.map((conn) => {
+  // Providers のカードと同じ規則: 参照 (quota_from) と完全一致の残量は 1 行にまとめる。
+  const owners = new Map();
+  return el("div", { class: "quota-list" }, hiddenNote, subs.map((conn) => {
     const state = conn.state || {};
+    const quota = Array.isArray(state.quota) ? state.quota : [];
     const quotaVia = conn.quota_from || state.quota_via || null;
-    const bars = renderQuotaRows(state.quota, { via: quotaVia });
+    let duplicateOf = null;
+    if (!quotaVia && quota.length > 0) {
+      const sig = quotaSignature(quota);
+      if (sig && owners.has(sig)) duplicateOf = owners.get(sig);
+      else if (sig) owners.set(sig, conn.id);
+    }
+    const compactSource = quotaVia || duplicateOf;
+    const bars = compactSource
+      ? renderCompactQuota(quota, { kind: quotaVia ? "via" : "same", sourceId: compactSource, via: quotaVia })
+      : renderQuotaRows(quota, { via: null });
+    const badge = connectionAuthBadge(conn, setSecretNames);
     return el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
           el("a", { class: "row-title mono", href: connectionHash(conn.id) }, conn.id),
-          el("span", { class: "row-status mono small" }, dot(authTone(state.auth)), authLabel(state))),
+          el("span", { class: "row-status mono small" }, dot(badge.tone), badge.label)),
         el("span", { class: "row-sub" },
           [conn.provider, state.plan, state.cli_version].filter(Boolean).join(" · "))),
       bars || el("span", { class: "small muted" }, "No quota telemetry yet"));
@@ -174,12 +208,15 @@ export async function renderDashboard(main, { config, counts }) {
     activity.card,
   );
 
-  const [pools, keys, interactions, connectionsRes] = await Promise.allSettled([
+  const [pools, keys, interactions, connectionsRes, secretsRes] = await Promise.allSettled([
     api.poolState(),
     api.apiKeys(),
     api.interactions(ACTIVITY_LIMIT),
     api.connections(),
+    api.secrets(),
   ]);
+  const secretsList = secretsRes.status === "fulfilled" ? ((secretsRes.value && secretsRes.value.secrets) || []) : [];
+  const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
   const connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
     ? connectionsRes.value.connections
     : [];
@@ -203,7 +240,7 @@ export async function renderDashboard(main, { config, counts }) {
   }
 
   if (connectionsRes.status === "fulfilled") {
-    quota.body.replaceChildren(renderQuotaList(connections));
+    quota.body.replaceChildren(renderQuotaList(connections, setSecretNames));
   } else {
     quota.body.replaceChildren(el("div", { class: "card-body" },
       errorLine(`Quota data is unavailable: ${connectionsRes.reason.message}`)));

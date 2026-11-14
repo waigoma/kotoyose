@@ -1971,3 +1971,32 @@ assert.equal(requests[1].body.show_quota, false);
     script_path.write_text(script, encoding="utf-8")
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_dashboard_quota_respects_show_quota(tmp_path):
+    """Providers で残量を隠した connection は Dashboard の残量にも出さない。"""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/dashboard.js"
+    script = tmp_path / "dash.mjs"
+    script.write_text(
+        "globalThis.document = { getElementById: () => null };\n"
+        f"const {{ quotaConnections }} = await import({json.dumps(module.as_uri())});\n"
+        "const conns = [\n"
+        "  { id: 'a', kind: 'subscription' },\n"
+        "  { id: 'b', kind: 'subscription', show_quota: false },\n"
+        "  { id: 'c', kind: 'api_key' },\n"
+        "];\n"
+        "const r = quotaConnections(conns);\n"
+        "console.log(JSON.stringify({ shown: r.shown.map((c) => c.id), hidden: r.hidden }));\n",
+        encoding="utf-8",
+    )
+    out = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {"shown": ["a"], "hidden": 1}
