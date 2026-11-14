@@ -41,6 +41,25 @@ def build_auth_env(
     os.environ.pop("ANTHROPIC_BASE_URL", None)
     env: dict[str, str] = {}
 
+    from ..config import _find_claude_subscription_connection
+
+    sub_pair = _find_claude_subscription_connection(config, preset)
+    if (
+        sub_pair is not None
+        and sub_pair[1].config_dir is not None
+        and (
+            preset is None
+            or (preset.anthropic_auth_token_secret is None and preset.anthropic_auth_token_env is None)
+        )
+    ):
+        # Owner's rule: config_dir subscription runs use Claude CLI's own login inside
+        # CLAUDE_CONFIG_DIR and must never inject or inherit token/API-key env vars.
+        env["CLAUDE_CONFIG_DIR"] = str(sub_pair[1].config_dir)
+        for token_key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+            if token_key in os.environ:
+                env[token_key] = ""
+        return env
+
     base_url = (
         preset.anthropic_base_url
         if preset is not None and preset.anthropic_base_url is not None

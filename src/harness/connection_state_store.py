@@ -8,8 +8,8 @@ import json
 import math
 from typing import Any
 
-VALID_AUTH_STATES = frozenset({"ok", "expiring", "expired", "logged_out", "unknown"})
-VALID_QUOTA_SOURCES = frozenset({"official_rpc", "official_stream", "metered"})
+VALID_AUTH_STATES = frozenset({"ok", "expiring", "expired", "logged_out", "login_required", "unknown"})
+VALID_QUOTA_SOURCES = frozenset({"official_rpc", "official_stream", "metered", "claude_cli_usage"})
 
 _UNSET = object()
 
@@ -53,7 +53,7 @@ def _dt_or_none(value: datetime | str | int | float | None) -> datetime | None:
 
 
 def _normalize_quota_entry(raw: dict[str, Any], *, default_source: str | None = None) -> dict[str, Any] | None:
-    window = raw.get("window")
+    window = raw.get("window") or raw.get("label")
     if not isinstance(window, str) or not window.strip():
         return None
     used_raw = raw.get("used_percent")
@@ -65,12 +65,19 @@ def _normalize_quota_entry(raw: dict[str, Any], *, default_source: str | None = 
         source = default_source or "official_rpc"
     resets_raw = raw.get("resets_at")
     resets_dt = _dt_or_none(resets_raw) if not isinstance(resets_raw, str) else _dt_or_none(resets_raw)
-    return {
+    entry: dict[str, Any] = {
         "window": window.strip(),
         "used_percent": used_percent,
         "resets_at": _iso_or_none(resets_dt) if resets_dt is not None else None,
         "source": source,
     }
+    label = raw.get("label")
+    if isinstance(label, str) and label.strip():
+        entry["label"] = label.strip()
+    resets_text = raw.get("resets_text")
+    if isinstance(resets_text, str) and resets_text.strip():
+        entry["resets_text"] = resets_text.strip()
+    return entry
 
 
 def normalize_quota_list(
@@ -81,14 +88,14 @@ def normalize_quota_list(
     """Normalize quota entries to deterministic dicts matching `{window, used_percent, resets_at, source}`."""
     if not entries:
         return []
-    out: list[dict[str, Any]] = []
-    for entry in entries:
+    indexed: list[tuple[int, int, dict[str, Any]]] = []
+    for idx, entry in enumerate(entries):
         if isinstance(entry, dict):
             normalized = _normalize_quota_entry(entry, default_source=default_source)
             if normalized is not None:
-                out.append(normalized)
-    out.sort(key=lambda item: (_WINDOW_SORT_ORDER.get(item["window"], 99), item["window"]))
-    return out
+                indexed.append((_WINDOW_SORT_ORDER.get(normalized["window"], 99), idx, normalized))
+    indexed.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in indexed]
 
 
 def default_connection_state(connection: str) -> dict[str, Any]:
@@ -137,11 +144,11 @@ class ConnectionStateStore:
     CREATE SCHEMA IF NOT EXISTS harness;
     CREATE TABLE IF NOT EXISTS harness.connection_state (
         connection TEXT PRIMARY KEY,
-        auth TEXT NOT NULL CHECK (auth IN ('ok', 'expiring', 'expired', 'logged_out', 'unknown')),
+        auth TEXT NOT NULL CHECK (auth IN ('ok', 'expiring', 'expired', 'logged_out', 'login_required', 'unknown')),
         expires_at TIMESTAMPTZ,
         plan TEXT,
         quota JSONB NOT NULL DEFAULT '[]'::jsonb,
-        quota_source TEXT CHECK (quota_source IS NULL OR quota_source IN ('official_rpc', 'official_stream', 'metered')),
+        quota_source TEXT CHECK (quota_source IS NULL OR quota_source IN ('official_rpc', 'official_stream', 'metered', 'claude_cli_usage')),
         cli_version TEXT,
         checked_at TIMESTAMPTZ,
         last_error TEXT

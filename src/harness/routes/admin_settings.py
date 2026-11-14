@@ -66,15 +66,24 @@ def _connection_view(
     conn_id: str,
     conn: Connection,
     state: dict[str, Any] | None = None,
+    states: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     data = conn.model_dump(mode="json")
     if conn.kind == "subscription":
         data.setdefault("home", conn.home or "default")
+    effective_state = dict(state if state is not None else default_connection_state(conn_id))
+    if conn.quota_from:
+        source_state = (states or {}).get(conn.quota_from) or default_connection_state(conn.quota_from)
+        effective_state["quota"] = list(source_state.get("quota") or [])
+        effective_state["quota_source"] = source_state.get("quota_source")
+        effective_state["quota_via"] = conn.quota_from
+        if effective_state.get("checked_at") is None:
+            effective_state["checked_at"] = source_state.get("checked_at")
     return {
         "id": conn_id,
         **data,
         "routes": _connection_routes(cfg, conn_id),
-        "state": state if state is not None else default_connection_state(conn_id),
+        "state": effective_state,
     }
 
 
@@ -93,7 +102,7 @@ async def list_connections(request: Request):
     states = await store.list()
     return {
         "connections": [
-            _connection_view(cfg, conn_id, conn, states.get(conn_id))
+            _connection_view(cfg, conn_id, conn, states.get(conn_id), states=states)
             for conn_id, conn in sorted(cfg.connections.items())
         ]
     }
@@ -101,7 +110,8 @@ async def list_connections(request: Request):
 
 async def _run_connection_probe(conn_id: str, request: Request, *, force_refresh: bool) -> dict[str, Any]:
     cfg = get_config()
-    if conn_id not in cfg.connections:
+    conn = cfg.connections.get(conn_id)
+    if conn is None:
         raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
     store = _resolve_state_store(request)
     execution_service = getattr(request.app.state, "execution_service", None)
@@ -112,10 +122,12 @@ async def _run_connection_probe(conn_id: str, request: Request, *, force_refresh
         store=store,
         force_refresh=force_refresh,
     )
+    states = {conn.quota_from: await store.get(conn.quota_from)} if conn.quota_from else None
+    clean_states = {k: v for k, v in (states or {}).items() if v is not None}
     log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"), force_refresh=force_refresh)
     return {
         "status": "ok",
-        "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state),
+        "connection": _connection_view(cfg, conn_id, conn, state, states=clean_states),
         "state": state,
     }
 
@@ -194,8 +206,11 @@ async def create_connection(conn_id: str, connection: Connection, request: Reque
     result = await _save_resource("connections", conn_id, connection, False)
     log.info("admin.connection.created", connection=conn_id)
     cfg = get_config()
-    state = await _resolve_state_store(request).get(conn_id)
-    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state)}
+    store = _resolve_state_store(request)
+    state = await store.get(conn_id)
+    conn = cfg.connections[conn_id]
+    states = {conn.quota_from: v} if conn.quota_from and (v := await store.get(conn.quota_from)) is not None else None
+    return {**result, "connection": _connection_view(cfg, conn_id, conn, state, states=states)}
 
 
 @router.put("/connections/{conn_id}", summary="connection 更新")
@@ -203,8 +218,11 @@ async def update_connection(conn_id: str, connection: Connection, request: Reque
     result = await _save_resource("connections", conn_id, connection, True)
     log.info("admin.connection.updated", connection=conn_id)
     cfg = get_config()
-    state = await _resolve_state_store(request).get(conn_id)
-    return {**result, "connection": _connection_view(cfg, conn_id, cfg.connections[conn_id], state)}
+    store = _resolve_state_store(request)
+    state = await store.get(conn_id)
+    conn = cfg.connections[conn_id]
+    states = {conn.quota_from: v} if conn.quota_from and (v := await store.get(conn.quota_from)) is not None else None
+    return {**result, "connection": _connection_view(cfg, conn_id, conn, state, states=states)}
 
 
 @router.delete("/connections/{conn_id}", summary="connection 削除")
@@ -216,6 +234,12 @@ async def delete_connection(conn_id: str, request: Request):
         raise HTTPException(
             status_code=409,
             detail=f"connection '{conn_id}' is referenced by routes: {', '.join(references)}",
+        )
+    quota_refs = sorted(cid for cid, c in cfg.connections.items() if c.quota_from == conn_id)
+    if quota_refs:
+        raise HTTPException(
+            status_code=409,
+            detail=f"connection '{conn_id}' is referenced by quota_from on: {', '.join(quota_refs)}",
         )
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.connections[conn_id]

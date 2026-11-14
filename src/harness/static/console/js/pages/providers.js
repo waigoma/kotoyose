@@ -58,7 +58,10 @@ export function connectionBody(values) {
     const home = values.home.trim();
     if (home) body.home = home;
     if (isClaudeSubscription(body.provider, values.kind)) {
-      body.secret = (values.secret || "").trim();
+      const configDir = (values.configDir || "").trim();
+      const secret = (values.secret || "").trim();
+      if (configDir) body.config_dir = configDir;
+      if (secret) body.secret = secret;
     } else {
       const authFile = values.authFile.trim();
       if (authFile) body.auth_file = authFile;
@@ -69,6 +72,8 @@ export function connectionBody(values) {
     body.endpoint = values.endpoint.trim();
     body.secret = values.secret.trim();
   }
+  const quotaFrom = (values.quotaFrom || "").trim();
+  if (quotaFrom) body.quota_from = quotaFrom;
   return body;
 }
 
@@ -79,30 +84,35 @@ function field(label, control, { wide = false, hint = null } = {}) {
     hint);
 }
 
-export function renderQuotaBars(quota, { highlightTightest = false } = {}) {
+export function renderQuotaBars(quota, { highlightTightest = false, via = null } = {}) {
   const list = Array.isArray(quota) ? quota : [];
   if (list.length === 0) return null;
   const tightIdx = highlightTightest ? tightestWindowIndex(list) : -1;
-  return el("div", { class: "quota-bars" }, list.map((win, idx) => {
-    const pct = Math.max(0, Math.min(100, Math.round(Number(win.used_percent) || 0)));
-    const isTightest = idx === tightIdx;
-    const toneClass = pct >= 95
-      ? "danger"
-      : isTightest
-        ? "tightest"
-        : pct >= 80
-          ? "warning"
-          : "";
-    return el("div", { class: `quota-item${isTightest ? " tightest" : ""}` },
-      el("div", { class: "quota-head mono" },
-        el("span", { class: "quota-window" }, win.window || "quota"),
-        el("span", { class: isTightest ? "accent" : "muted" }, `${pct}% used`)),
-      el("div", { class: "quota-track" },
-        el("div", { class: `quota-fill ${toneClass}`.trim(), style: `width: ${pct}%` })),
-      win.resets_at
+  return el("div", { class: "quota-bars" },
+    via ? el("div", { class: "quota-via hint mono" }, `via ${via}`) : null,
+    list.map((win, idx) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(win.used_percent) || 0)));
+      const isTightest = idx === tightIdx;
+      const toneClass = pct >= 95
+        ? "danger"
+        : isTightest
+          ? "tightest"
+          : pct >= 80
+            ? "warning"
+            : "";
+      const resetNode = win.resets_at
         ? el("span", { class: "quota-reset mono" }, `resets in ${resetLabel(win.resets_at)}`)
-        : null);
-  }));
+        : (win.resets_text
+          ? el("span", { class: "quota-reset mono" }, `resets ${win.resets_text}`)
+          : null);
+      return el("div", { class: `quota-item${isTightest ? " tightest" : ""}` },
+        el("div", { class: "quota-head mono" },
+          el("span", { class: "quota-window" }, win.label || win.window || "quota"),
+          el("span", { class: isTightest ? "accent" : "muted" }, `${pct}% used`)),
+        el("div", { class: "quota-track" },
+          el("div", { class: `quota-fill ${toneClass}`.trim(), style: `width: ${pct}%` })),
+        resetNode);
+    }));
 }
 
 function probeConnectionControl(id, refresh, statusEl) {
@@ -133,12 +143,15 @@ function connectionRow(conn, selected, refresh) {
   if (state.cli_version) subParts.push(state.cli_version);
   if (conn.endpoint) subParts.push(conn.endpoint);
   if (conn.secret) subParts.push(`secret: ${conn.secret}`);
+  else if (conn.config_dir) subParts.push(`dir: ${conn.config_dir}`);
   else if (conn.auth_file) subParts.push(`auth: ${conn.auth_file}`);
   else if (conn.home && conn.home !== "default") subParts.push(`home: ${conn.home}`);
+  const quotaVia = conn.quota_from || state.quota_via || null;
+  if (quotaVia) subParts.push(`via ${quotaVia}`);
 
   const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
   const rowError = el("p", { class: "error small", role: "alert" });
-  const bars = renderQuotaBars(state.quota, { highlightTightest: false });
+  const bars = renderQuotaBars(state.quota, { highlightTightest: false, via: quotaVia });
   return el("div", {
     class: "row conn-row",
     "aria-current": selected ? "true" : null,
@@ -198,7 +211,7 @@ function deleteConnectionControl(id, setBusy, status) {
   return button;
 }
 
-function connectionForm(conn, isNew, secretNames, refresh) {
+function connectionForm(conn, isNew, secretNames, connections, refresh) {
   const start = isNew ? { provider: "claude", kind: "subscription", home: "default" } : conn;
   const status = el("p", { class: "error", role: "alert" });
 
@@ -235,6 +248,13 @@ function connectionForm(conn, isNew, secretNames, refresh) {
     placeholder: "/path/to/.codex/auth.json (optional)",
     "aria-label": "Auth file",
   });
+  const configDirInput = el("input", {
+    class: "input input-mono",
+    type: "text",
+    value: start.config_dir || "",
+    placeholder: "/home/you/.local/share/agent-harness/claude-host",
+    "aria-label": "Config dir",
+  });
   const endpointInput = el("input", {
     class: "input input-mono",
     type: "text",
@@ -253,20 +273,40 @@ function connectionForm(conn, isNew, secretNames, refresh) {
     "aria-label": "Secret",
   });
 
+  const quotaChoices = (connections || [])
+    .filter((c) => c.id !== start.id && !c.quota_from)
+    .map((c) => c.id);
+  if (start.quota_from && !quotaChoices.includes(start.quota_from)) {
+    quotaChoices.push(start.quota_from);
+  }
+  const quotaFromSelect = el("select", { class: "input input-mono", "aria-label": "Quota from" },
+    el("option", { value: "" }, "(none)"),
+    quotaChoices.map((id) => el("option", { value: id }, id)));
+  quotaFromSelect.value = start.quota_from || "";
+
   const homeField = field("Home", homeInput, { hint: el("span", { class: "hint" }, "Account profile label (default: default)") });
   const authFileField = field("Auth file", authFileInput, { wide: true, hint: el("span", { class: "hint" }, "Absolute path for Codex subscription auth.json") });
+  const configDirField = field("Config dir", configDirInput, {
+    wide: true,
+    hint: el("span", { class: "hint" }, "Absolute CLAUDE_CONFIG_DIR for official CLI /login + /usage (host placement only; mutually exclusive with Secret)"),
+  });
   const endpointField = field("Endpoint", endpointInput, { wide: true });
   const secretField = field("Secret name or env:VAR", el("div", { class: "field-stack" }, secretInput, secretList), { wide: true });
+  const quotaFromField = field("Quota from", quotaFromSelect, {
+    wide: true,
+    hint: el("span", { class: "hint" }, "Optional: show quota windows from another connection on the same account"),
+  });
 
   const syncVisibility = () => {
     const k = kindSelect.value;
     const claudeSub = isClaudeSubscription(providerSelect.value, k);
     homeField.hidden = k !== "subscription";
     authFileField.hidden = k !== "subscription" || claudeSub;
+    configDirField.hidden = !claudeSub;
     endpointField.hidden = k !== "endpoint";
     secretField.hidden = k === "subscription" && !claudeSub;
     endpointInput.required = k === "endpoint";
-    secretInput.required = k !== "subscription" || claudeSub;
+    secretInput.required = k !== "subscription";
   };
   syncVisibility();
   kindSelect.addEventListener("change", syncVisibility);
@@ -290,8 +330,10 @@ function connectionForm(conn, isNew, secretNames, refresh) {
       kind: kindSelect.value,
       home: homeInput.value,
       authFile: authFileInput.value,
+      configDir: configDirInput.value,
       endpoint: endpointInput.value,
       secret: secretInput.value,
+      quotaFrom: quotaFromSelect.value,
     });
     setBusy(true);
     try {
@@ -316,8 +358,10 @@ function connectionForm(conn, isNew, secretNames, refresh) {
       field("Kind", kindSelect),
       homeField,
       authFileField,
+      configDirField,
       endpointField,
-      secretField),
+      secretField,
+      quotaFromField),
     status,
     el("div", { class: "form-actions" },
       el("span", { class: "hint" }, "Never paste raw tokens here; reference a stored secret name or env:NAME."),
@@ -526,6 +570,43 @@ function claudeTokenSection(conn, secretNames, refresh) {
   return section;
 }
 
+function claudeConfigDirSection(conn, state) {
+  const cmd = `CLAUDE_CONFIG_DIR=${conn.config_dir} claude`;
+  const copyFeedback = el("span", { class: "hint mono", role: "status" });
+  const copyBtn = el("button", {
+    class: "btn btn-sm",
+    type: "button",
+    onclick: async () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(cmd);
+          copyFeedback.textContent = "Copied";
+        } else {
+          copyFeedback.textContent = "Clipboard unavailable";
+        }
+      } catch (_err) {
+        copyFeedback.textContent = "Copy failed";
+      }
+    },
+  }, "Copy");
+  return el("div", { class: "sub-section" },
+    el("div", { class: "sub-head" },
+      el("h3", { class: "sub-title" }, "Claude CLI login"),
+      el("span", { class: "row-status mono small" },
+        dot(authTone(state.auth)),
+        authLabel(state))),
+    el("p", { class: "small" },
+      "Log in from a terminal: ",
+      el("code", { class: "mono" }, cmd),
+      " then ",
+      el("code", { class: "mono" }, "/login"),
+      " ",
+      copyBtn,
+      " ",
+      copyFeedback),
+    el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only runs the CLI for /usage and host runs."));
+}
+
 function connectionDetailCard(connections, selectedConnId, secretNames, refresh) {
   const panel = (...children) => el("aside", { class: "card", "aria-label": "Connection detail" }, ...children);
   if (selectedConnId === null) {
@@ -540,18 +621,19 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
       el("a", { href: "#/providers" }, "Back to providers")));
   }
   const routes = isNew ? [] : (conn.routes || []);
-  const sections = [connectionForm(conn, isNew, secretNames, refresh)];
+  const sections = [connectionForm(conn, isNew, secretNames, connections, refresh)];
   if (!isNew) {
     const state = conn.state || {};
     const checkStatus = el("p", { class: "error small", role: "alert" });
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
+    const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
     const codexLogin = isCodexSub ? codexLoginSection(conn, refresh, checkStatus) : null;
     const headControls = el("div", { class: "chips" },
       probeConnectionControl(conn.id, refresh, checkStatus),
       isCodexSub ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
       codexLogin ? codexLogin.loginButton : null);
-    const claudeSecretStatus = isClaudeSub
+    const claudeSecretStatus = isClaudeSub && !usesConfigDir
       ? [
         el("dt", {}, "Secret configured"),
         el("dd", { class: "mono" },
@@ -562,6 +644,10 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
               : `No (${conn.secret || "unconfigured"})`),
       ]
       : null;
+    const claudeDirStatus = usesConfigDir
+      ? [el("dt", {}, "Config dir"), el("dd", { class: "mono" }, conn.config_dir)]
+      : null;
+    const quotaVia = conn.quota_from || state.quota_via || null;
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Connection health"),
@@ -573,6 +659,7 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
         el("dd", { class: "mono" },
           el("span", { class: "row-status" }, dot(authTone(state.auth)), authLabel(state))),
         claudeSecretStatus,
+        claudeDirStatus,
         el("dt", {}, "Expires at"),
         el("dd", { class: "mono" }, state.expires_at ? timeLabel(state.expires_at) : "—"),
         el("dt", {}, "Plan"),
@@ -580,14 +667,16 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
         el("dt", {}, "CLI version"),
         el("dd", { class: "mono" }, state.cli_version || "—"),
         el("dt", {}, "Quota source"),
-        el("dd", { class: "mono" }, state.quota_source || "—"),
+        el("dd", { class: "mono" }, quotaVia ? `${state.quota_source || "—"} (via ${quotaVia})` : (state.quota_source || "—")),
         el("dt", {}, "Last checked"),
         el("dd", { class: "mono" }, state.checked_at ? timeLabel(state.checked_at) : "Never"),
         state.last_error
           ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
           : null),
-      renderQuotaBars(state.quota, { highlightTightest: true })));
-    if (isClaudeSub) {
+      renderQuotaBars(state.quota, { highlightTightest: true, via: quotaVia })));
+    if (usesConfigDir) {
+      sections.push(claudeConfigDirSection(conn, state));
+    } else if (isClaudeSub) {
       sections.push(claudeTokenSection(conn, secretNames, refresh));
     }
     sections.push(el("div", { class: "field-stack" },

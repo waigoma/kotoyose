@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 
@@ -30,11 +32,32 @@ EXPIRING_THRESHOLD_SECONDS = 48 * 3600
 REFRESH_THRESHOLD_SECONDS = 3 * 24 * 3600
 REFRESH_COOLDOWN_SECONDS = 12 * 3600
 DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
+CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS = 60.0
 DEFAULT_PROBE_INTERVAL_SECONDS = 30 * 60
 
 _CLI_VERSION_TIMEOUT_SECONDS = 1.5
 _CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
 _SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
+_CLAUDE_USAGE_ENV_KEYS = ("PATH", "HOME", "LANG")
+_CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
+_CLAUDE_USAGE_LINE_RE = re.compile(
+    r"^\s*(?P<label>.+?):\s*(?P<percent>\d+(?:\.\d+)?)%\s*used\s*[·•]\s*resets\s+(?P<resets>.+?)\s*$"
+)
+_CLAUDE_RESETS_TZ_RE = re.compile(r"^(?P<body>.+?)\s*\((?P<tz>[^()]+)\)\s*$")
+_CLAUDE_LOGIN_REQUIRED_MARKERS = (
+    "not logged in",
+    "please run /login",
+    "please log in",
+    "login expired",
+    "session expired",
+    "re-authenticate",
+    "reauthenticate",
+    "oauth token has expired",
+    "requires login",
+    "logged out",
+    "authentication_failed",
+)
+_ERROR_TEXT_MAX_LEN = 200
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CLI_VERSION_CACHE: dict[tuple[str, int, int], dict[str, str | None]] = {}
 _LAST_CODEX_REFRESH_AT: dict[str, datetime] = {}
@@ -186,12 +209,13 @@ def resolve_connection_cli_binary(
             if cli is not None:
                 return Path(cli)
 
+    target_provider = "claude" if conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS else conn.provider
     for driver_name in sorted(drivers):
         try:
             manifest_provider = driver_manifest(driver_name).provider
         except Exception:
             manifest_provider = None
-        if manifest_provider == conn.provider:
+        if manifest_provider == target_provider:
             cli = getattr(drivers[driver_name], "cli_binary", None)
             if cli is not None:
                 return Path(cli)
@@ -443,16 +467,281 @@ async def probe_codex_connection(
     return await target_store.upsert(conn_id, **kwargs)
 
 
+def _cap_error(text: str | None) -> str | None:
+    if text is None:
+        return None
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return None
+    return cleaned[:_ERROR_TEXT_MAX_LEN]
+
+
+def parse_claude_usage_resets_at(resets_text: str, *, now: datetime | None = None) -> str | None:
+    """Parse `<date/time> (<IANA Zone>)` from Claude `/usage` output into an ISO UTC timestamp."""
+    match = _CLAUDE_RESETS_TZ_RE.match(resets_text.strip())
+    if match is None:
+        return None
+    body = " ".join(match.group("body").split())
+    tz_name = match.group("tz").strip()
+    try:
+        tzinfo = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return None
+
+    # Normalize e.g. "3 am" -> "3AM" / "3:30pm" -> "3:30PM" for strptime %p.
+    normalized = re.sub(
+        r"(\d)\s*(am|pm)\b",
+        lambda m: f"{m.group(1)}{m.group(2).upper()}",
+        body,
+        flags=re.IGNORECASE,
+    )
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(tzinfo)
+
+    for fmt in (
+        "%b %d, %Y, %I:%M%p",
+        "%b %d, %Y, %I%p",
+        "%b %d, %Y %I:%M%p",
+        "%b %d, %Y %I%p",
+        "%b %d, %Y, %H:%M",
+        "%b %d, %Y %H:%M",
+    ):
+        try:
+            naive = datetime.strptime(normalized, fmt)
+            return naive.replace(tzinfo=tzinfo).astimezone(timezone.utc).isoformat()
+        except ValueError:
+            continue
+
+    for fmt in (
+        "%b %d, %I:%M%p",
+        "%b %d, %I%p",
+        "%b %d %I:%M%p",
+        "%b %d %I%p",
+        "%b %d, %H:%M",
+        "%b %d %H:%M",
+    ):
+        parsed_any = False
+        for year in (ref_now.year, ref_now.year + 1):
+            try:
+                naive = datetime.strptime(f"{year} {normalized}", f"%Y {fmt}")
+                parsed_any = True
+            except ValueError:
+                continue
+            candidate = naive.replace(tzinfo=tzinfo)
+            if year == ref_now.year and candidate < ref_now - timedelta(hours=24):
+                continue
+            return candidate.astimezone(timezone.utc).isoformat()
+        if parsed_any:
+            return None
+
+    for fmt in ("%I:%M%p", "%I%p", "%H:%M"):
+        try:
+            parsed_t = datetime.strptime(normalized, fmt)
+        except ValueError:
+            continue
+        candidate = ref_now.replace(
+            hour=parsed_t.hour,
+            minute=parsed_t.minute,
+            second=0,
+            microsecond=0,
+        )
+        if candidate < ref_now - timedelta(hours=1):
+            candidate = candidate + timedelta(days=1)
+        return candidate.astimezone(timezone.utc).isoformat()
+
+    return None
+
+
+def _extract_claude_usage_text(raw_stdout: bytes | str) -> tuple[str | None, bool]:
+    """Decode stdout from `claude -p '/usage' --output-format json` without storing raw output."""
+    text = raw_stdout.decode("utf-8", errors="replace") if isinstance(raw_stdout, bytes) else str(raw_stdout)
+    cleaned = _ANSI_ESCAPE_RE.sub("", text).strip()
+    if not cleaned:
+        return None, False
+    try:
+        payload = json.loads(cleaned)
+    except ValueError:
+        return None, False
+    if not isinstance(payload, dict):
+        return None, False
+    is_error = bool(payload.get("is_error"))
+    for key in ("result", "message", "error"):
+        val = payload.get(key)
+        if isinstance(val, str):
+            return _ANSI_ESCAPE_RE.sub("", val), is_error
+    return "", is_error
+
+
+def parse_claude_usage_output(
+    raw_stdout: bytes | str,
+    *,
+    stderr: bytes | str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Parse official Claude Code CLI `/usage` JSON output into connection health fields."""
+    result_text, is_error = _extract_claude_usage_text(raw_stdout)
+    stderr_text = (
+        stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else str(stderr)
+    )
+    stderr_clean = _ANSI_ESCAPE_RE.sub("", stderr_text)
+
+    windows: list[dict[str, Any]] = []
+    if result_text:
+        for line in result_text.splitlines():
+            match = _CLAUDE_USAGE_LINE_RE.match(line)
+            if match is None:
+                continue
+            label = match.group("label").strip()
+            used_percent = round(max(0.0, min(100.0, float(match.group("percent")))), 2)
+            resets_text = " ".join(match.group("resets").split())
+            resets_at = parse_claude_usage_resets_at(resets_text, now=now)
+            windows.append(
+                {
+                    "window": label,
+                    "label": label,
+                    "used_percent": used_percent,
+                    "resets_text": resets_text,
+                    "resets_at": resets_at,
+                    "source": "claude_cli_usage",
+                }
+            )
+
+    if windows and not is_error:
+        return {
+            "auth": "ok",
+            "quota": windows,
+            "quota_source": "claude_cli_usage",
+            "last_error": None,
+        }
+
+    combined_lower = f"{result_text or ''}\n{stderr_clean}".lower()
+    if any(marker in combined_lower for marker in _CLAUDE_LOGIN_REQUIRED_MARKERS):
+        return {
+            "auth": "login_required",
+            "quota": [],
+            "quota_source": "claude_cli_usage",
+            "last_error": _cap_error("Claude CLI login required or expired"),
+        }
+
+    return {
+        "auth": "unknown",
+        "quota": [],
+        "quota_source": "claude_cli_usage",
+        "last_error": "quota unavailable from this login",
+    }
+
+
+async def probe_claude_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    cli_binary: Path | str | None,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Run read-only `claude -p '/usage' --output-format json` for a `config_dir` connection."""
+    target_store = store or get_connection_state_store()
+    ref_now = now or datetime.now(timezone.utc)
+
+    resolved_cli: Path | str | None = cli_binary
+    if resolved_cli is None:
+        found = shutil.which("claude")
+        resolved_cli = Path(found) if found else None
+
+    version_info = await probe_cli_version(resolved_cli)
+    cli_version = version_info.get("version")
+
+    if conn.config_dir is None:
+        if cli_version is not None:
+            return await target_store.upsert(conn_id, cli_version=cli_version, checked_at=ref_now)
+        existing = await target_store.get(conn_id)
+        return existing if existing is not None else default_connection_state(conn_id)
+
+    if resolved_cli is None:
+        return await target_store.upsert(
+            conn_id,
+            auth="unknown",
+            quota=[],
+            quota_source="claude_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error("Claude CLI binary not found"),
+        )
+
+    probe_env = {k: os.environ[k] for k in _CLAUDE_USAGE_ENV_KEYS if k in os.environ}
+    probe_env["CLAUDE_CONFIG_DIR"] = str(conn.config_dir)
+
+    parsed: dict[str, Any]
+    with tempfile.TemporaryDirectory(prefix="ahs-claude-usage-") as tmpdir:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                str(resolved_cli),
+                "-p",
+                "/usage",
+                "--output-format",
+                "json",
+                cwd=tmpdir,
+                env=probe_env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            parsed = {
+                "auth": "unknown",
+                "quota": [],
+                "quota_source": "claude_cli_usage",
+                "last_error": _cap_error(f"Could not launch Claude CLI: {type(exc).__name__}"),
+            }
+        else:
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=timeout_seconds,
+                )
+            except TimeoutError:
+                await _stop_probe_process(process)
+                parsed = {
+                    "auth": "unknown",
+                    "quota": [],
+                    "quota_source": "claude_cli_usage",
+                    "last_error": _cap_error(f"Claude usage probe timed out after {int(timeout_seconds)}s"),
+                }
+            except asyncio.CancelledError:
+                await _stop_probe_process(process)
+                raise
+            except OSError as exc:
+                await _stop_probe_process(process)
+                parsed = {
+                    "auth": "unknown",
+                    "quota": [],
+                    "quota_source": "claude_cli_usage",
+                    "last_error": _cap_error(f"Claude usage probe failed: {type(exc).__name__}"),
+                }
+            else:
+                parsed = parse_claude_usage_output(stdout or b"", stderr=stderr or b"", now=ref_now)
+
+    return await target_store.upsert(
+        conn_id,
+        auth=parsed["auth"],
+        quota=parsed["quota"],
+        quota_source=parsed["quota_source"],
+        cli_version=cli_version,
+        checked_at=ref_now,
+        last_error=_cap_error(parsed["last_error"]),
+    )
+
+
 async def probe_connection(
     conn_id: str,
     *,
     cfg: HarnessConfig | None = None,
     execution_service: Any = None,
     store: ConnectionStateStore | None = None,
-    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Probe one connection safely; only Codex subscriptions run an active app-server RPC."""
+    """Probe one connection safely; supports Codex RPC and Claude `config_dir` `/usage`."""
     active_cfg = cfg or get_config()
     conn = active_cfg.connections.get(conn_id)
     if conn is None:
@@ -466,8 +755,21 @@ async def probe_connection(
             conn,
             cli_binary=cli_binary,
             store=target_store,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else DEFAULT_PROBE_TIMEOUT_SECONDS,
             force_refresh=force_refresh,
+        )
+
+    if (
+        conn.kind == "subscription"
+        and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS
+        and conn.config_dir is not None
+    ):
+        return await probe_claude_connection(
+            conn_id,
+            conn,
+            cli_binary=cli_binary,
+            store=target_store,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS,
         )
 
     version_info = await probe_cli_version(cli_binary)
@@ -487,7 +789,7 @@ async def probe_all_connections(
     cfg: HarnessConfig | None = None,
     execution_service: Any = None,
     store: ConnectionStateStore | None = None,
-    timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Run probes sequentially across configured subscription connections without raising."""
     active_cfg = cfg or get_config()
