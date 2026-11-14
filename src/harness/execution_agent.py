@@ -27,6 +27,8 @@ from .mcp_broker import ExternalMcpBroker
 from .runtime.resume import ResumeAdapter
 from .legacy_agent import LegacyAgentJob, LegacyAgentWorker
 from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
+from .print_cli_agent import PrintCliJob, PrintCliWorker
+from .print_cli_profiles import get_print_cli_profile
 from .agent_interactions import AgentInteraction
 from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
@@ -183,6 +185,7 @@ class AgentExecutor:
         self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root,
                                                container_runtime=container_runtime)
         self.legacy_runtime = LegacyAgentWorker()
+        self.print_cli_runtime = PrintCliWorker()
         self.mcp_broker = ExternalMcpBroker(config, store)
 
     def _require_pinned_route(self, snapshot: dict) -> None:
@@ -261,6 +264,9 @@ class AgentExecutor:
         if snapshot.get("backend") == "legacy":
             return await self._execute_legacy(attempt, cancel, interaction=interaction, tracker=tracker,
                                               runtime_entry=runtime_entry)
+        if snapshot.get("backend") == "print_cli":
+            return await self._execute_print_cli(attempt, cancel, interaction=interaction, tracker=tracker,
+                                                 runtime_entry=runtime_entry)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
                        if "codex_preferences" in snapshot else None)
         runtime = self.runtime_for(snapshot.get('provider', 'claude'))
@@ -618,6 +624,114 @@ class AgentExecutor:
         runtime_entry.entered = True
         result = await self.legacy_runtime.execute(job, cancel, on_process_started=on_process_started, on_event=on_event,
             on_runtime_stopped=tracker.clock.stop if tracker else None)
+        await self.store.resolve_operation(operation_id, result.stop_confirmation)
+        return result
+
+    async def _execute_print_cli(self, attempt: dict, cancel: asyncio.Event, *,
+                                 interaction: AgentInteraction | None = None, tracker=None, runtime_entry: RuntimeEntry):
+        """Re-verify pinned print-CLI profile/binary/home and execute in a dedicated process group."""
+        snapshot = attempt["snapshot"]
+        if "alias" not in snapshot:
+            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
+        self._require_pinned_route(snapshot)
+        try:
+            cli_profile = get_print_cli_profile(snapshot["print_cli_profile"])
+        except (KeyError, TypeError) as exc:
+            raise ExecutionError("request_conflict", "Print CLI profile is invalid after admission", 409) from exc
+        if cli_profile.profile_digest() != snapshot.get("profile_digest"):
+            raise ExecutionError("request_conflict", "Print CLI profile digest changed after admission", 409)
+
+        from .execution_resources import resolve_agent_model
+        try:
+            resolved = resolve_agent_model(snapshot["alias"], self.config, resolve_prompts=False)
+        except (OSError, ValueError) as exc:
+            raise ExecutionError("request_conflict", "Print CLI route configuration changed after admission", 409) from exc
+        if (
+            getattr(resolved, "backend", None) != "print_cli"
+            or resolved.profile != cli_profile.id
+            or resolved.model != snapshot.get("model")
+            or resolved.connection_id != snapshot.get("connection_id")
+            or str(resolved.login_home) != snapshot.get("login_home")
+        ):
+            raise ExecutionError("request_conflict", "Print CLI route binding changed after admission", 409)
+
+        try:
+            binary = Path(snapshot["cli_binary"]).resolve(strict=True)
+            with binary.open("rb") as stream:
+                current_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError as exc:
+            raise ExecutionError("request_conflict", "Print CLI binary is unavailable after admission", 409) from exc
+        if current_digest != snapshot.get("cli_digest"):
+            raise ExecutionError("request_conflict", "Print CLI binary changed after admission", 409)
+
+        instructions, prompt, _ = await self._render_inputs(attempt)
+        timeout, budget = snapshot["timeout"], snapshot["budget"]
+        if tracker is not None:
+            self._validate_snapshot_start(snapshot)
+        operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
+
+        async def validate_start():
+            await self._validate_start(attempt, cancel)
+
+        def remaining_seconds():
+            if snapshot.get("hub_activation"):
+                return self.hub_leases.remaining_seconds(self._hub_key(snapshot), tracker.clock.sample().active_ms)
+            return min(self._remaining(snapshot), timeout["hard_seconds"] - tracker.clock.sample().active_ms / 1000)
+
+        async def on_process_started(pid):
+            if tracker is not None:
+                await tracker.start()
+            await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
+            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
+            if snapshot.get("hub_activation"):
+                await self.store.authorize_provider_request(attempt["id"], attempt["principal"])
+            current_attempt = await self.store.attempt(attempt["principal"], attempt["id"])
+            if current_attempt["status"] != "running":
+                raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
+
+        async def on_event(kind, payload):
+            if interaction is not None:
+                interaction.legacy_progress(kind, payload)
+            await self.store.append_event(attempt["id"], kind, payload)
+
+        output_schema = snapshot.get("hub_result_contract", {}).get("json_schema")
+        job = PrintCliJob(
+            profile_id=cli_profile.id,
+            cli_binary=binary,
+            model=snapshot["model"],
+            workspace=Path(snapshot["workspace_path"]),
+            login_home=Path(snapshot["login_home"]),
+            surface=snapshot.get("surface", "read"),
+            instructions=instructions,
+            prompt=prompt,
+            output_contract=snapshot["definition"]["output_contract"],
+            timeout_seconds=(
+                timeout["hard_seconds"]
+                if tracker is not None
+                else max(0, min(self._remaining(snapshot), timeout["hard_seconds"]))
+            ),
+            grace_seconds=timeout["grace_seconds"],
+            output_limit_bytes=budget["output_limit_bytes"],
+            memory_bytes=budget["memory_bytes"],
+            pids_limit=budget["pids_limit"],
+            cpus=budget["cpus"],
+            output_schema=output_schema if isinstance(output_schema, dict) else None,
+            validate_start=validate_start if tracker is not None else None,
+            work_remaining=remaining_seconds if tracker is not None else None,
+        )
+        try:
+            runtime_entry.entered = True
+            result = await self.print_cli_runtime.execute(
+                job,
+                cancel,
+                on_process_started=on_process_started,
+                on_event=on_event,
+                on_runtime_stopped=tracker.clock.stop if tracker else None,
+            )
+        except AgentStartRejected:
+            if tracker is None or tracker.clock.sample().started_at is None:
+                await self.store.resolve_operation(operation_id, "confirmed")
+            raise
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result
 

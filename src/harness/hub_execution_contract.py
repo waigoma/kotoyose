@@ -229,7 +229,7 @@ class HubExecutionAck(HubModel):
 
 
 class HubProviderLimit(HubModel):
-    provider: Literal['codex', 'claude']
+    provider: Literal['codex', 'claude', 'print_cli']
     limit_window: Literal['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'overage', 'rate', 'unknown']
     reset_at: Utc | None
     detected_at: Utc

@@ -171,6 +171,10 @@ class HubExecutionRunner:
                     raise ResumeUnavailable('no_session')
                 previous = await self.hub.execution.store.attempt(row['principal'], previous_id)
                 snapshot = await resume_snapshot(self.hub.execution, row['principal'], request, snapshot, previous)
+            if snapshot.get('backend') == 'print_cli':
+                from .print_cli_agent import has_print_cli_home_capacity
+                if not has_print_cli_home_capacity(snapshot['print_cli_profile'], snapshot['login_home']):
+                    raise AgentStartRejected('capacity_exhausted', 'Print CLI login home concurrency limit reached', 409)
             policy = self.hub.execution.config.callers[row['principal']]
             attempt, created = await self.hub.execution.store.admit(row['principal'], request.model_dump(mode='json'), snapshot,
                 policy.max_concurrent, hub=_Admission(self, eid, act['nonce']))

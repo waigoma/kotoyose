@@ -22,6 +22,18 @@ from pathlib import Path
 from typing import Any
 
 from ..logging_setup import log
+from ..print_cli_events import (
+    CANONICAL_STATUSES as _CANONICAL_STATUSES,
+    TERMINAL_FAILURE_STATUSES as _TERMINAL_FAILURE_STATUSES,
+    extract_session_id as _extract_session_id,
+    extract_text_delta as _extract_text_delta,
+    extract_usage as _extract_usage,
+    parse_agy_error as _parse_agy_error,
+    parse_json_text as _parse_json_text,
+    read_stderr_tail as _read_stderr_tail,
+    runtime_event_from_step as _runtime_event_from_step,
+    structured_error_fields as _structured_error_fields,
+)
 from .antigravity_probe import (
     MIN_ANTIGRAVITY_CLI_VERSION,
     probe_antigravity_cli,
@@ -593,154 +605,6 @@ def _resolve_timeout(config: dict[str, Any]) -> float:
             hint="timeout は数値で指定してください。文字列は --print-timeout フラグとして扱われます",
         )
     return _DEFAULT_TIMEOUT_SECONDS
-
-
-def _parse_json_text(text: str) -> dict[str, Any] | None:
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _extract_session_id(event: dict[str, Any]) -> str | None:
-    for key in (
-        "conversation",
-        "conversation_id",
-        "conversationId",
-        "session_id",
-        "sessionId",
-        "thread_id",
-        "run_id",
-    ):
-        value = event.get(key)
-        if isinstance(value, str) and value:
-            return value
-    for key in ("init", "result", "step_update"):
-        nested = event.get(key)
-        if isinstance(nested, dict):
-            found = _extract_session_id(nested)
-            if found:
-                return found
-    return None
-
-
-def _extract_text_delta(event: dict[str, Any]) -> str:
-    for key in ("text_delta", "text", "response", "output", "message"):
-        value = event.get(key)
-        if isinstance(value, str):
-            return value
-    for key in ("step_update", "result", "content"):
-        nested = event.get(key)
-        if isinstance(nested, dict):
-            found = _extract_text_delta(nested)
-            if found:
-                return found
-    return ""
-
-
-def _extract_usage(event: dict[str, Any]) -> dict | None:
-    usage = event.get("usage") or event.get("stats")
-    if isinstance(usage, dict):
-        return {
-            key: value for key, value in usage.items()
-            if key in {"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"}
-            and isinstance(value, int) and not isinstance(value, bool) and value >= 0
-        } or None
-    result = event.get("result")
-    if isinstance(result, dict):
-        return _extract_usage(result)
-    return None
-
-
-def _runtime_event_from_step(step: dict[str, Any]) -> RuntimeEvent | None:
-    step_type = str(step.get("step_type") or "").lower()
-    if step_type not in {"tool", "checkpoint", "subagent"} and not step.get("subagent_info"):
-        return None
-
-    tool_info = step.get("tool_info")
-    tool_name = step.get("tool_name")
-    if not isinstance(tool_name, str) and isinstance(tool_info, dict):
-        candidate = tool_info.get("name") or tool_info.get("tool_name") or tool_info.get("toolName")
-        tool_name = candidate if isinstance(candidate, str) else None
-    if not isinstance(tool_name, str):
-        tool_name = None
-
-    state = step.get("state")
-    summary_parts = [part for part in (step_type, str(state) if state else None) if part]
-    payload: dict[str, Any] = {}
-    for key in ("step_index", "state", "duration_seconds"):
-        value = step.get(key)
-        if value is not None:
-            payload[key] = value
-
-    if isinstance(tool_info, dict):
-        # Do not persist command lines, arguments, paths, or tool results into the
-        # generic activity event: they may contain source code or credentials.
-        for key in ("id", "status", "server_name", "serverName"):
-            value = tool_info.get(key)
-            if isinstance(value, (str, int, float, bool)):
-                payload[f"tool_{key}"] = value
-
-    subagent = step.get("subagent_info")
-    if isinstance(subagent, dict):
-        # Transcript / prompt payloads may contain user code or secrets. Only keep identifiers.
-        for key in ("name", "agent_name", "status", "conversation_id"):
-            value = subagent.get(key)
-            if isinstance(value, (str, int, float, bool)):
-                payload[f"subagent_{key}"] = value
-
-    return RuntimeEvent(
-        kind="tool" if step_type == "tool" else ("subagent" if subagent else step_type),
-        tool_name=tool_name,
-        summary=" ".join(summary_parts) or None,
-        payload=payload or None,
-    )
-
-
-_TERMINAL_FAILURE_STATUSES = frozenset({"ERROR", "FAILED", "CANCELLED", "CANCELED", "TIMEOUT", "MAX_TURNS"})
-_CANONICAL_STATUSES = _TERMINAL_FAILURE_STATUSES | frozenset({
-    "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED",
-    "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED",
-    "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED", "UNKNOWN", "RATE_LIMITED",
-})
-
-
-async def _read_stderr_tail(reader: asyncio.StreamReader) -> str:
-    """Bound retained diagnostics even when the child emits large stderr output."""
-    tail = bytearray()
-    while chunk := await reader.read(65536):
-        tail.extend(chunk)
-        if len(tail) > 32768:
-            del tail[:-32768]
-    return tail.decode("utf-8", errors="replace")
-
-
-def _structured_error_fields(payload: dict[str, Any]) -> dict[str, str | int | bool]:
-    """Allow typed classification fields, never error messages or arbitrary data."""
-    result: dict[str, str | int | bool] = {}
-    status = payload.get("status") or payload.get("canonical_status") or payload.get("canonicalStatus")
-    if isinstance(status, str) and status.upper() in _CANONICAL_STATUSES:
-        result["status"] = status.upper()
-    code = payload.get("code")
-    if isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 599:
-        result["api_error_status"] = code
-    retryable = payload.get("retryable")
-    if isinstance(retryable, bool):
-        result["retryable"] = retryable
-    error_id = payload.get("error_id") or payload.get("errorId")
-    if isinstance(error_id, str) and re.fullmatch(r"[0-9a-fA-F-]{8,64}", error_id):
-        result["error_id"] = error_id
-    return result
-
-
-def _parse_agy_error(stderr: str) -> dict[str, str | int | bool]:
-    for line in reversed(stderr.splitlines()):
-        if line.startswith("AGY_ERROR:"):
-            value = _parse_json_text(line.removeprefix("AGY_ERROR:").strip())
-            if value is not None:
-                return _structured_error_fields(value)
-    return {}
 
 
 def _turn_error(

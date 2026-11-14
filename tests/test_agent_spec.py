@@ -15,6 +15,7 @@ from harness.codex_coding_policy import CODEX_SANDBOXES, HOST_MODE, HOST_TOOL_RE
 def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert [row.driver for row in DRIVERS] == [
         "claude.agent-sdk", "codex.app-server", "cursor.sdk", "gemini.cli", "antigravity.agy", "antigravity.sdk",
+        "cli.print",
     ]
     admitted = {
         row.driver: tuple(cell.surface for cell in row.surfaces if cell.admitted)
@@ -26,6 +27,7 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert admitted["gemini.cli"] == ()
     assert admitted["antigravity.agy"] == ()
     assert admitted["antigravity.sdk"] == ()
+    assert admitted["cli.print"] == ()
     assert runtime_for("none") == runtime_for("exec") == "jail"
     assert runtime_for("read") == runtime_for("write") == "room"
     codex = next(row for row in DRIVERS if row.driver == "codex.app-server")
@@ -43,6 +45,7 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
 
 @pytest.mark.parametrize("provider,isolated", [
     ("claude", True), ("codex", True), ("cursor", False), ("gemini", False), ("antigravity", False),
+    ("print_cli", False),
 ])
 def test_isolation_follows_places(provider, isolated):
     assert may_be_isolated(provider) is isolated
@@ -79,8 +82,15 @@ def test_accepted_runs_match_the_golden_vocabulary():
     assert accepted_runs(SimpleNamespace(backend="legacy"), agent_container=False) == [
         {"accepted_tools": "sandbox-exec subset", "place": "host"},
     ]
+    assert accepted_runs(SimpleNamespace(backend="print_cli"), agent_container=False) == [
+        {"accepted_tools": "none or host-coding", "place": "host"},
+    ]
+    assert accepted_runs(SimpleNamespace(backend="print_cli", _agent_surface="none"), agent_container=False) == [
+        {"accepted_tools": "none", "place": "host"},
+    ]
     assert published_agent_execution("native") == "sandbox"
     assert published_agent_execution("legacy") == "host"
+    assert published_agent_execution("print_cli") == "host"
 
 
 def test_tool_rejection_text_is_unchanged():

@@ -22,6 +22,7 @@ import structlog
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
+from .print_cli_profiles import get_print_cli_profile
 from .connection_state_store import (
     ConnectionStateStore,
     _dt_or_none,
@@ -1083,14 +1084,14 @@ async def probe_antigravity_connection(
     timeout_seconds: float = ANTIGRAVITY_USAGE_PROBE_TIMEOUT_SECONDS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Run read-only `agy -p /usage --output-format json` with minimal env in a temp cwd."""
-    del conn  # Subscription connection relies on the host's agy login.
+    """Run read-only print-profile quota command with minimal env in a temp cwd."""
+    profile = get_print_cli_profile("agy")
     target_store = store or get_connection_state_store()
     ref_now = now or datetime.now(timezone.utc)
 
     resolved_cli: Path | str | None = cli_binary
     if resolved_cli is None:
-        found = shutil.which("agy")
+        found = shutil.which(profile.binary)
         resolved_cli = Path(found) if found else None
 
     version_info = await probe_cli_version(resolved_cli)
@@ -1108,15 +1109,14 @@ async def probe_antigravity_connection(
         )
 
     probe_env = {k: os.environ[k] for k in _AGY_USAGE_ENV_KEYS if k in os.environ}
+    if conn.config_dir is not None:
+        probe_env[profile.login_home_env] = str(conn.config_dir)
     parsed: dict[str, Any]
     with tempfile.TemporaryDirectory(prefix="ahs-agy-usage-") as tmpdir:
         try:
             process = await asyncio.create_subprocess_exec(
                 str(resolved_cli),
-                "-p",
-                "/usage",
-                "--output-format",
-                "json",
+                *profile.quota_command,
                 cwd=tmpdir,
                 env=probe_env,
                 stdin=asyncio.subprocess.DEVNULL,

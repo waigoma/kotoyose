@@ -615,6 +615,20 @@ class LegacyRuntimeProfile(ContractModel):
     backend: Literal["legacy"]
     legacy_model: str = Field(min_length=1)
 
+
+class PrintCliRuntimeProfile(ContractModel):
+    """Official `-p` CLI host execution profile resolved from a `cli.print` route."""
+
+    _agent_surface: str | None = PrivateAttr(default=None)
+    backend: Literal["print_cli"] = "print_cli"
+    provider: Literal["print_cli"] = "print_cli"
+    profile: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    cli_binary: Path
+    connection_id: str = Field(min_length=1)
+    login_home: Path
+
+
 class AliasRuntimeProfile(ContractModel):
     """config.yml の alias を参照し、Claude の起動設定だけ profile に保持する。"""
 
@@ -626,16 +640,20 @@ class AliasRuntimeProfile(ContractModel):
     credential_name: Literal["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] = "CLAUDE_CODE_OAUTH_TOKEN"
     compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
 
-RuntimeProfile = Annotated[NativeRuntimeProfile | LegacyRuntimeProfile | AliasRuntimeProfile, Field(discriminator="backend")]
+RuntimeProfile = Annotated[
+    NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile,
+    Field(discriminator="backend"),
+]
 
 
 def resolve_runtime_profile(
-    profile: NativeRuntimeProfile | LegacyRuntimeProfile | AliasRuntimeProfile, *, config=None,
-) -> NativeRuntimeProfile | LegacyRuntimeProfile:
+    profile: NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile, *, config=None,
+) -> NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile:
     """alias の provider を確認し、admission で使う backend と model を確定する。"""
-    if isinstance(profile, LegacyRuntimeProfile):
-        from .legacy_runtime import resolve_legacy_model
-        resolve_legacy_model(profile.legacy_model, config)
+    if isinstance(profile, (LegacyRuntimeProfile, PrintCliRuntimeProfile)):
+        if isinstance(profile, LegacyRuntimeProfile):
+            from .legacy_runtime import resolve_legacy_model
+            resolve_legacy_model(profile.legacy_model, config)
         return profile
     if isinstance(profile, NativeRuntimeProfile):
         return profile
@@ -647,15 +665,18 @@ def resolve_runtime_profile(
     if preset.route is not None:
         route = config.routes.get(preset.route)
         route_conn = config.connections.get(route.connection) if route is not None else None
-        if route_conn is not None and route_conn.config_dir is not None:
+        if preset.provider == "claude" and route_conn is not None and route_conn.config_dir is not None:
             raise ValueError(
                 f"Claude alias '{profile.alias}' uses config_dir connection '{route.connection}', "
                 "which supports host placement only; isolated/jail routes are not supported"
             )
-    if unmapped_backend(preset.provider) == "legacy":
+    backend = unmapped_backend(preset.provider)
+    if backend == "legacy":
         from .legacy_runtime import resolve_legacy_model
         resolve_legacy_model(profile.alias, config)
         return LegacyRuntimeProfile(backend="legacy", legacy_model=profile.alias)
+    if backend == "print_cli":
+        raise ValueError(f"cli.print alias '{profile.alias}' supports host placement only")
     if profile.cli_binary is None:
         raise ValueError(f"Claude alias '{profile.alias}' requires cli_binary")
     from .provider_jail import build_jail_command

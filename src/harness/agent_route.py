@@ -6,10 +6,14 @@ agent の無い alias は chat 専用で、ここでは解かない。
 
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
+
 from .agent_spec import (
     driver_manifest, external_execution_environment, native_bypass_error,
     resolved_sdk_sandbox, stores_sdk_sandbox,
 )
+from .print_cli_profiles import get_print_cli_profile
 
 
 def _bind_surface(resolved, surface: str):
@@ -137,6 +141,44 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
     )
 
 
+def _resolve_print_cli(preset, settings, config, route):
+    from .execution_resources import DriverInstall, PrintCliRuntimeProfile
+
+    if not route.profile:
+        raise ValueError(f"Route '{preset.route}' requires profile for cli.print")
+    cli_profile = get_print_cli_profile(route.profile)
+    conn = config.connections.get(route.connection)
+    if conn is None:
+        raise ValueError(f"Unknown connection '{route.connection}' on route '{preset.route}'")
+    if conn.kind != "subscription" or conn.provider != cli_profile.provider:
+        raise ValueError(
+            f"Route '{preset.route}' requires a subscription connection for provider '{cli_profile.provider}'"
+        )
+    if conn.config_dir is None:
+        raise ValueError(f"Connection '{route.connection}' requires config_dir (login home) for cli.print")
+
+    cli_binary: Path | None = None
+    drivers = getattr(settings, "drivers", None) or {}
+    if route.driver in drivers:
+        raw_install = drivers[route.driver]
+        install = raw_install if isinstance(raw_install, DriverInstall) else DriverInstall.model_validate(raw_install)
+        cli_binary = install.cli_binary
+    if cli_binary is None:
+        found = shutil.which(cli_profile.binary)
+        if found:
+            cli_binary = Path(found).resolve()
+    if cli_binary is None:
+        raise ValueError(f"print CLI binary '{cli_profile.binary}' is not installed on this machine")
+
+    return PrintCliRuntimeProfile(
+        profile=cli_profile.id,
+        model=route.model,
+        cli_binary=cli_binary,
+        connection_id=route.connection,
+        login_home=conn.config_dir,
+    )
+
+
 def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_preferences: bool, resolve_prompts: bool):
     """route と agent が揃った alias を、今日の解決器と同じ profile にする。"""
     if preset.agent is None or preset.route is None:
@@ -150,6 +192,11 @@ def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_pref
     if preset.agent.place not in manifest.places:
         raise ValueError(f"agent.place={preset.agent.place!r} is not supported for {route.driver}")
     if preset.agent.place == "host":
+        if manifest.unmapped_backend == "print_cli":
+            return _bind_surface(
+                _resolve_print_cli(preset, settings, config, route),
+                preset.agent.surface,
+            )
         # host は機械の driver を使わない (今までどおり legacy の model 解決だけ)。
         from .execution_resources import LegacyRuntimeProfile
         from .legacy_runtime import resolve_legacy_model

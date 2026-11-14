@@ -45,7 +45,7 @@ class ResolvedAttemptSnapshot(ContractModel):
     runtime_kind: Literal["command", "agent"]
     isolation: Literal["sandbox", "native"]
     network: Literal["none", "unrestricted"]
-    backend: Literal["native", "legacy"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    backend: Literal["native", "legacy", "print_cli"] | None = Field(default=None, exclude_if=lambda value: value is None)
     alias: str | None = Field(default=None, exclude_if=lambda value: value is None)
     base_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     legacy_model: str | None = Field(default=None, exclude_if=lambda value: value is None)

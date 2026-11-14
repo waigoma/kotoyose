@@ -781,7 +781,7 @@ class ExecutionService:
                 await self.store.finish(attempt_id, "cancelled", "cancelled_before_start", "confirmed", None, {})
                 return
             timeout, budget = snapshot["timeout"], snapshot["budget"]
-            worker = None if snapshot.get("backend") == "legacy" else self._worker_for(snapshot)
+            worker = None if snapshot.get("backend") in ("legacy", "print_cli") else self._worker_for(snapshot)
             if snapshot.get("worker_capabilities", {}).get("workspace_locality") == "remote":
                 capability = self.config.worker_capabilities[snapshot["worker_id"]]
                 binding = next(item for item in capability.workspace_bindings
@@ -819,7 +819,7 @@ class ExecutionService:
                     required_action=result.required_action,
                     provider_session_ref=(
                         self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_session_ref(result.provider_session_id)
-                        if snapshot.get('backend') != 'legacy'
+                        if snapshot.get('backend') == 'native'
                         and isinstance(self.agent_executor.runtime_for(snapshot.get('provider', 'claude')), ResumeAdapter)
                         and "native" in self.agent_executor.runtime_for(snapshot.get('provider', 'claude')).resume_support().modes else None
                     ),
@@ -962,7 +962,7 @@ class ExecutionService:
                     if stop == "confirmed" and attempt["snapshot"].get("provider") == "codex":
                         from .codex_egress import forget_unsettled_egress
                         forget_unsettled_egress(attempt["id"])
-                elif attempt["snapshot"].get("backend") == "legacy":
+                elif attempt["snapshot"].get("backend") in ("legacy", "print_cli"):
                     from .legacy_agent import stop_recovered_group
                     stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
                 elif attempt["snapshot"].get("provider") == "codex":

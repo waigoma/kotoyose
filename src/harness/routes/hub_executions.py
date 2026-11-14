@@ -19,7 +19,8 @@ def hub_error_response(exc: Exception) -> JSONResponse:
     elif isinstance(exc, ExecutionError) and (exc.status < 500 or exc.status == 501):
         code, status = {404: ('not_found', 404), 401: ('permission_denied', 403),
             403: ('permission_denied', 403), 501: ('unsupported_capability', 501),
-            409: ('request_conflict', 409), 400: ('invalid_request', 422), 422: ('invalid_request', 422)}.get(exc.status, ('invalid_request', 422))
+            409: ('request_conflict', 409), 413: ('payload_too_large', 413),
+            400: ('invalid_request', 422), 422: ('invalid_request', 422)}.get(exc.status, ('invalid_request', 422))
         message, current = str(exc), None
     else:
         raise exc
