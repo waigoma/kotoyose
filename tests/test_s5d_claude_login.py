@@ -120,7 +120,7 @@ def _write_fake_claude_cli(
             if argv == ["auth", "status", "--json"]:
                 if STATUS_OVERRIDE is not None:
                     print(json.dumps(STATUS_OVERRIDE))
-                    return
+                    sys.exit(0 if STATUS_OVERRIDE.get("loggedIn") else 1)
                 mf = marker_file()
                 is_logged_in = bool(mf and mf.exists())
                 if is_logged_in:
@@ -139,6 +139,7 @@ def _write_fake_claude_cli(
                         "authMethod": "none",
                         "loginExpiresAt": None,
                     }}))
+                    sys.exit(1)  # 本物の CLI (2.1.323) は未ログインで終了コード 1 を返す
                 return
 
             if argv[:2] == ["-p", "/usage"]:
@@ -732,6 +733,23 @@ async def test_s5c_probe_records_claude_auth_status_without_email_or_org(
     )
     assert state_out["auth"] == "logged_out"
     assert state_out["quota"] == []
+
+    # config_dir がまだ無い: CLI を走らせず logged_out。dir も作らない (作るのはログインの流れで 0700)。
+    missing_dir = tmp_path / "never-logged-in"
+    missing_conn = conn.model_copy(update={"config_dir": missing_dir})
+    log_path = tmp_path / "missing-calls.jsonl"
+    cli_missing = _write_fake_claude_cli(tmp_path / "bin-missing", log_path=log_path)
+    state_missing = await probe_claude_connection(
+        "claude-host",
+        missing_conn,
+        cli_binary=cli_missing,
+        store=state_store,
+        now=fixed_now,
+    )
+    assert state_missing["auth"] == "logged_out"
+    assert not missing_dir.exists()
+    calls = [json.loads(line)["argv"] for line in log_path.read_text().splitlines()] if log_path.exists() else []
+    assert ["auth", "status", "--json"] not in calls
 
 
 def test_console_providers_ui_contains_s5d_login_and_issue_token_controls(isolated_s5d_env):

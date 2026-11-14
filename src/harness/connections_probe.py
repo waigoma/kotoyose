@@ -727,12 +727,12 @@ async def run_claude_auth_status(
             await _stop_probe_process(process)
             return None, "failed"
 
-    if process.returncode != 0:
-        return None, "failed"
+    # ログインしていないとき CLI は終了コード 1 で正しい JSON (loggedIn: false) を出す。
+    # 終了コードではなく出力で判断する。
     parsed = parse_claude_auth_status(stdout or b"")
-    if parsed is None:
-        return None, "invalid"
-    return parsed, None
+    if parsed is not None:
+        return parsed, None
+    return None, "failed" if process.returncode != 0 else "invalid"
 
 
 async def probe_claude_connection(
@@ -771,6 +771,18 @@ async def probe_claude_connection(
             cli_version=cli_version,
             checked_at=ref_now,
             last_error=_cap_error("Claude CLI binary not found"),
+        )
+
+    if not Path(conn.config_dir).is_dir():
+        # 未ログインの dir を CLI に作らせない (作られると 0755 になる)。作るのはログインの流れ (0700)。
+        return await target_store.upsert(
+            conn_id,
+            auth="logged_out",
+            quota=[],
+            quota_source="claude_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error="Claude CLI is not logged in",
         )
 
     status_info, status_err = await run_claude_auth_status(
