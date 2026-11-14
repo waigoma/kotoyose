@@ -102,6 +102,19 @@ def require_basic_auth(
     log.info("auth.basic.ok", user=credentials.username)
 
 
+def admin_username(
+    credentials: HTTPBasicCredentials | None = Depends(_basic),
+) -> str:
+    """認証済みの admin の名前 (記録の `acknowledged_by` 用)。
+
+    router 全体の require_basic_auth が先に資格情報を検証する。ここは名前を読むだけで、
+    Bearer (agent / caller の token) は読まない。認証が無効な開発環境では固定の名前を返す。
+    """
+    if API_KEY is None or credentials is None:
+        return "auth-disabled"
+    return credentials.username
+
+
 def require_playground_auth(
     request: Request,
     bearer_credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),

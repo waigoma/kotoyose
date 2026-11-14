@@ -413,3 +413,19 @@ models:
 
 **公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは config で最初の候補）。`sanction` は最も重い候補に従う。Caller の `agent_models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。
 `runtime-authentication` の解決（`resolve_runtime_authentication`）は、どの候補を使うか決まる前なので pool alias を受け付けない。
+
+### 10.3 管理 UI から設定を編集する (route / alias / pool / 承諾)
+
+`/admin/ui` から、config.yml を手で書き換えずに route・alias・pool alias・risk 承諾を編集できる。保存は MCP などと同じ経路（複製 → 変更 → `save_config` の全体検証 → config.yml の書き込みと再読込）で、読込時の規則に反する変更は 422 で拒否され、config.yml は変わらない。保存しても無関係な項目（mcps・settings・skill など）は意味を変えない（既定値は書き出される）。機械ごとの設定（`execution.json` の driver・Caller・`sanction_enforcement`）は UI の対象外で、これまでどおりファイルで編集する。
+
+| 画面 | API (すべて `/admin` 配下・Basic 認証のみ) | 内容 |
+| --- | --- | --- |
+| ROUTES | `POST/PUT/DELETE /admin/routes/{name}` | driver は driver 表から選ぶ。`credential` は `env:NAME` か credential 名で、トークンや API key の値は書かない（UI は秘密らしい値を拒否する）。検証は `AgentRoute` |
+| ROUTES | `POST /admin/routes/{name}/rename` | route 名と、それを指す alias・`defaults`・`risk_acks` を 1 回の保存で変更する。digest は route の名前を含まないので、改名しても承諾は有効のまま |
+| ROUTES | `DELETE /admin/routes/{name}` | alias（`defaults` を含む）か、その alias を候補に持つ pool alias が使っている間は 409 で、参照元を列挙して拒否する。消せるときは、その route への承諾も一緒に消える |
+| MODELS | `POST/PUT /admin/models`、`POST /admin/models/{id}/rename` | alias は `route` と `agent: {place, surface}` を編集する。選べる place / surface は route の driver が受け付ける組み合わせ（`agent_spec` の表）。route を持つ alias には provider / model / endpoint / token の欄は出ない。route の無い既存 alias と `defaults` だけ従来の直接指定欄が残る。alias の改名は pool alias の候補も追従させ、pool alias の候補になっている alias の削除は 409 |
+| POOLS | `POST/PUT/DELETE /admin/pools/{name}` | 候補（優先順）・`policy`（戦略 registry から選ぶ）・`requires`。候補の存在・agent の有無・place と surface の一致・入れ子の禁止は読込時と同じ規則で検証する。名前は alias と衝突できない |
+| ROUTES | `POST/DELETE /admin/routes/{name}/ack` | `needs_ack` の route に、その時点の digest と理由を持つ承諾を記録する（Acknowledge risk）。`acknowledged_by` は認証した admin の名前、`at` は UTC の現在時刻、`note` は任意。Revoke は承諾を消す。公式の route への承諾と、有効な承諾への二重記録は 409 |
+
+route の判定（`official` / `acknowledged` / `needs_ack` と理由）は ROUTES の画面と `GET /admin/config` の `route_sanctions` に出る。route を書き換えて digest が合わなくなった承諾は `ack_stale: true` で、画面に「古くなっている」と出て再承諾できる（再承諾は古い記録を置き換える）。env 変数名だけの変更は digest を動かさない。
+承諾を書く経路は `/admin` の Basic 認証（`HARNESS_BASIC_USER` と `HARNESS_TOKEN`）だけで、agent や Caller の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。

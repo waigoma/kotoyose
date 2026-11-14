@@ -21,7 +21,7 @@ from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_ui, chat, conversations, executions, health, models_api, observability, playground
+from .routes import admin, admin_settings, admin_ui, chat, conversations, executions, health, models_api, observability, playground
 from .session import evict_expired_sessions, session_cache_identities, sessions, session_last_used
 
 log = structlog.get_logger()
@@ -111,6 +111,7 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(executions.router)
 app.include_router(admin.router)
+app.include_router(admin_settings.router)
 app.include_router(admin_ui.router)
 app.include_router(observability.router)
 app.include_router(playground.router)
