@@ -3,6 +3,130 @@
 import { dot, el } from "./dom.js";
 
 const CLOSE_TRANSITION_MS = 220;
+const WIDTH_STORAGE_KEY = "ahs.console.peekWidth";
+const DEFAULT_WIDTH = 640;
+const MIN_WIDTH = 420;
+const MIN_LEFT_GAP = 120; // 一覧の端が少しは見えるように残す幅
+const KEY_STEP = 32;
+
+function viewportWidth() {
+  const width = Number(typeof window !== "undefined" ? window.innerWidth : NaN);
+  return Number.isFinite(width) && width > 0 ? width : DEFAULT_WIDTH + MIN_LEFT_GAP;
+}
+
+function clampWidth(width) {
+  const max = Math.max(MIN_WIDTH, viewportWidth() - MIN_LEFT_GAP);
+  return Math.round(Math.min(Math.max(width, MIN_WIDTH), max));
+}
+
+function loadWidth() {
+  try {
+    const value = Number(window.localStorage.getItem(WIDTH_STORAGE_KEY));
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_WIDTH;
+  } catch {
+    return DEFAULT_WIDTH;
+  }
+}
+
+function saveWidth(width) {
+  try {
+    window.localStorage.setItem(WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // 保存できない環境 (private window 等) でも幅の変更自体は効く。
+  }
+}
+
+function applyWidth(panel, width) {
+  const clamped = clampWidth(width);
+  if (panel.style && typeof panel.style.setProperty === "function") {
+    panel.style.setProperty("--peek-width", `${clamped}px`);
+  }
+  return clamped;
+}
+
+/** 背後のページをスクロールさせない。スクロールバーの幅だけ右に余白を足して横ずれを防ぐ。 */
+function lockPageScroll() {
+  const root = document.documentElement;
+  if (!root || !root.classList || root.classList.contains("peek-scroll-lock")) return;
+  const scrollbar = viewportWidth() - (Number(root.clientWidth) || viewportWidth());
+  if (root.style && typeof root.style.setProperty === "function") {
+    root.style.setProperty("--peek-scrollbar-gap", `${Math.max(scrollbar, 0)}px`);
+  }
+  root.classList.add("peek-scroll-lock");
+}
+
+function unlockPageScroll() {
+  const root = document.documentElement;
+  if (!root || !root.classList) return;
+  root.classList.remove("peek-scroll-lock");
+  if (root.style && typeof root.style.removeProperty === "function") {
+    root.style.removeProperty("--peek-scrollbar-gap");
+  }
+}
+
+/** 左端の把手。drag・矢印キーで幅を変え、double click で既定に戻す。 */
+function createResizeHandle(panel) {
+  const handle = el("div", {
+    class: "peek-resize",
+    role: "separator",
+    "aria-orientation": "vertical",
+    "aria-label": "Resize panel",
+    title: "Drag to resize (double-click to reset)",
+    tabindex: "0",
+  });
+  const sync = (width) => {
+    handle.setAttribute("aria-valuenow", String(width));
+    handle.setAttribute("aria-valuemin", String(MIN_WIDTH));
+    handle.setAttribute("aria-valuemax", String(clampWidth(Number.MAX_SAFE_INTEGER)));
+  };
+  let current = applyWidth(panel, loadWidth());
+  sync(current);
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    panel.classList.add("is-resizing");
+    document.documentElement.classList.add("peek-resizing");
+    const onMove = (moveEvent) => {
+      current = applyWidth(panel, window.innerWidth - moveEvent.clientX);
+      sync(current);
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      panel.classList.remove("is-resizing");
+      document.documentElement.classList.remove("peek-resizing");
+      saveWidth(current);
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  });
+  handle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    current = applyWidth(panel, current + (event.key === "ArrowLeft" ? KEY_STEP : -KEY_STEP));
+    sync(current);
+    saveWidth(current);
+  });
+  handle.addEventListener("dblclick", () => {
+    current = applyWidth(panel, DEFAULT_WIDTH);
+    sync(current);
+    saveWidth(current);
+  });
+  const onWindowResize = () => {
+    current = applyWidth(panel, current);
+    sync(current);
+  };
+  const canListen = typeof window !== "undefined" && typeof window.addEventListener === "function";
+  if (canListen) window.addEventListener("resize", onWindowResize);
+  return {
+    handle,
+    dispose: () => { if (canListen) window.removeEventListener("resize", onWindowResize); },
+  };
+}
 
 let active = null;
 let capturedEl = null;
@@ -90,9 +214,11 @@ function removeActiveNow() {
     state.closeTimer = null;
   }
   document.removeEventListener("keydown", state.onKeyDown);
+  if (state.disposeResize) state.disposeResize();
   if (state.root && state.root.parentNode) {
     state.root.remove();
   }
+  unlockPageScroll();
 }
 
 /** Immediately remove any open peek without running onClose or dirty confirmation. */
@@ -267,6 +393,9 @@ export function openPeek({ title, subtitle = null, badge = null, body, onClose =
     closeBtn),
   bodyEl);
 
+  const resize = createResizeHandle(panel);
+  panel.append(resize.handle); // 位置は CSS の absolute で左端に置く
+
   const backdrop = el("div", { class: "peek-backdrop", "aria-hidden": "true" });
   const root = el("div", { class: "peek-root" }, backdrop, panel);
 
@@ -298,9 +427,11 @@ export function openPeek({ title, subtitle = null, badge = null, body, onClose =
     onKeyDown,
     closing: false,
     closeTimer: null,
+    disposeResize: resize.dispose,
   };
 
   document.body.append(root);
+  lockPageScroll();
   if (prefersReducedMotion()) {
     root.classList.add("is-open");
   } else {

@@ -431,7 +431,7 @@ def test_console_side_peek_centered_main_and_vertical_quota_assets():
     assert "max-width: 1240px" in css
     assert ".main--wide" in css
     assert "max-width: 1440px" in css
-    assert "min(640px, 100vw - 24px)" in css
+    assert "min(var(--peek-width, 640px), 100vw - 24px)" in css  # 幅は把手で変えられる (既定 640px)
     assert "prefers-reduced-motion" in css
     assert "max-width: 760px" in css
     assert "12px 200px minmax(160px, 1fr) 72px 96px" in css
@@ -651,3 +651,17 @@ assert.ok(rows[2].children[2].children[0].className.includes('danger'));
     script_path.write_text(script, encoding="utf-8")
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_console_peek_locks_page_scroll_and_is_resizable():
+    """side peek: 開いている間は背後をスクロールさせず、左端の把手で幅を変えられる。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    js = (root / "js/peek.js").read_text(encoding="utf-8")
+    css = (root / "console.css").read_text(encoding="utf-8")
+    assert "lockPageScroll()" in js and "unlockPageScroll()" in js
+    assert 'role: "separator"' in js and "pointerdown" in js and "localStorage" in js
+    assert "html.peek-scroll-lock" in css and "overflow: hidden" in css
+    assert ".peek-resize" in css and "col-resize" in css
+    assert "var(--peek-width, 640px)" in css
