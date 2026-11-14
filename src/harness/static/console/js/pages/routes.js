@@ -41,7 +41,11 @@ export function routeBody(base, values) {
 
 function sourceLabel(source, connection) {
   if (!source) return "";
-  const label = source === "claude_cli_initialize" ? "Claude CLI" : source;
+  const label = source === "claude_cli_initialize"
+    ? "Claude CLI"
+    : source === "agy_cli_models"
+      ? "Antigravity CLI"
+      : source;
   return connection ? `from ${label} (${connection})` : `from ${label}`;
 }
 

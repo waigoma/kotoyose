@@ -7,9 +7,11 @@ from collections.abc import Mapping
 import contextlib
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import tempfile
 from typing import Any
@@ -35,12 +37,43 @@ REFRESH_THRESHOLD_SECONDS = 3 * 24 * 3600
 REFRESH_COOLDOWN_SECONDS = 12 * 3600
 DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
 CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS = 60.0
+ANTIGRAVITY_USAGE_PROBE_TIMEOUT_SECONDS = 60.0
 DEFAULT_PROBE_INTERVAL_SECONDS = 30 * 60
 
 _CLI_VERSION_TIMEOUT_SECONDS = 1.5
 _CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
 _SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
 _CLAUDE_USAGE_ENV_KEYS = ("PATH", "HOME", "LANG")
+_AGY_USAGE_ENV_KEYS = ("PATH", "HOME", "LANG")
+_AGY_GROUP_SHORT_NAMES = {
+    "gemini models": "Gemini",
+    "claude and gpt models": "Claude & GPT",
+    "gemini 4 argon": "Argon",
+}
+_AGY_LOGIN_REQUIRED_MARKERS = (
+    "sign in required",
+    "sign-in required",
+    "sign in is required",
+    "sign-in is required",
+    "please sign in",
+    "not signed in",
+    "requires sign-in",
+    "requires sign in",
+    "must sign in",
+    "need to sign in",
+    "not logged in",
+    "please log in",
+    "login required",
+    "requires login",
+    "logged out",
+    "login expired",
+    "session expired",
+    "re-authenticate",
+    "reauthenticate",
+    "authentication required",
+    "authentication_failed",
+    "unauthenticated",
+)
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
 _CLAUDE_USAGE_LINE_RE = re.compile(
     r"^\s*(?P<label>.+?):\s*(?P<percent>\d+(?:\.\d+)?)%\s*used\s*[·•]\s*resets\s+(?P<resets>.+?)\s*$"
@@ -193,6 +226,20 @@ def connection_for_model(cfg: HarnessConfig | None, alias: str | None) -> str | 
     return route.connection if route is not None else None
 
 
+def _driver_cli_binary(driver_install: Any) -> Path | None:
+    """Extract the executable Path from a driver install's `cli_binary` or configured `command`."""
+    cli = getattr(driver_install, "cli_binary", None)
+    if cli is not None:
+        return Path(cli)
+    cmd = getattr(driver_install, "command", None)
+    if isinstance(cmd, str) and cmd.strip():
+        parts = shlex.split(cmd)
+        return Path(parts[0]) if parts else None
+    if isinstance(cmd, (list, tuple)) and cmd and isinstance(cmd[0], str) and cmd[0].strip():
+        return Path(cmd[0].strip())
+    return None
+
+
 def resolve_connection_cli_binary(
     cfg: HarnessConfig,
     conn_id: str,
@@ -207,20 +254,20 @@ def resolve_connection_cli_binary(
 
     for route in cfg.routes.values():
         if route.connection == conn_id and route.driver in drivers:
-            cli = getattr(drivers[route.driver], "cli_binary", None)
+            cli = _driver_cli_binary(drivers[route.driver])
             if cli is not None:
-                return Path(cli)
+                return cli
 
-    target_provider = "claude" if conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS else conn.provider
+    target_provider = "claude" if conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS else conn.provider.lower()
     for driver_name in sorted(drivers):
         try:
             manifest_provider = driver_manifest(driver_name).provider
         except Exception:
             manifest_provider = None
         if manifest_provider == target_provider:
-            cli = getattr(drivers[driver_name], "cli_binary", None)
+            cli = _driver_cli_binary(drivers[driver_name])
             if cli is not None:
-                return Path(cli)
+                return cli
     return None
 
 
@@ -904,6 +951,235 @@ async def probe_claude_connection(
     )
 
 
+def _agy_short_group(group_name: Any) -> str:
+    raw = str(group_name or "").strip()
+    if not raw:
+        return ""
+    return _AGY_GROUP_SHORT_NAMES.get(raw.lower(), raw)
+
+
+def _agy_window_label(bucket: Mapping[str, Any]) -> str:
+    raw_window = str(bucket.get("window") or "").strip().lower()
+    if raw_window in {"weekly", "7d", "seven_day"}:
+        return "Weekly"
+    if raw_window in {"5h", "five_hour", "session"}:
+        return "Session (5h)"
+    bucket_name = str(bucket.get("name") or "").strip()
+    return bucket_name or raw_window or "Quota"
+
+
+def _agy_error_text(payload: Any) -> str:
+    if not isinstance(payload, Mapping):
+        return ""
+    parts: list[str] = []
+    for key in ("error", "message", "response", "status"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val)
+        elif isinstance(val, Mapping):
+            msg = val.get("message") or val.get("detail") or val.get("code")
+            if isinstance(msg, str) and msg.strip():
+                parts.append(msg)
+    return "\n".join(parts)
+
+
+def parse_antigravity_usage_output(
+    raw_stdout: bytes | str,
+    *,
+    stderr: bytes | str = "",
+) -> dict[str, Any]:
+    """Parse `agy -p /usage --output-format json` stdout/stderr without storing raw output."""
+    stdout_text = (
+        raw_stdout.decode("utf-8", errors="replace") if isinstance(raw_stdout, bytes) else str(raw_stdout)
+    )
+    stdout_clean = _ANSI_ESCAPE_RE.sub("", stdout_text).strip()
+    stderr_text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else str(stderr)
+    stderr_clean = _ANSI_ESCAPE_RE.sub("", stderr_text).strip()
+
+    payload: dict[str, Any] | None = None
+    if stdout_clean:
+        try:
+            decoded = json.loads(stdout_clean)
+            if isinstance(decoded, dict):
+                payload = decoded
+        except ValueError:
+            payload = None
+
+    if payload is not None:
+        status = str(payload.get("status") or "").strip().upper()
+        is_error = bool(payload.get("is_error")) or (bool(status) and status != "SUCCESS")
+        command_obj = payload.get("command")
+        data_obj = command_obj.get("data") if isinstance(command_obj, Mapping) else None
+        groups = data_obj.get("groups") if isinstance(data_obj, Mapping) else None
+
+        if not is_error and isinstance(groups, list):
+            windows: list[dict[str, Any]] = []
+            for group in groups:
+                if not isinstance(group, Mapping):
+                    continue
+                short_group = _agy_short_group(group.get("name"))
+                buckets = group.get("buckets")
+                if not isinstance(buckets, list):
+                    continue
+                for bucket in buckets:
+                    if not isinstance(bucket, Mapping):
+                        continue
+                    bucket_id = str(bucket.get("id") or bucket.get("window") or "").strip()
+                    if not bucket_id:
+                        continue
+                    rem_raw = bucket.get("remaining_fraction")
+                    if (
+                        isinstance(rem_raw, bool)
+                        or not isinstance(rem_raw, (int, float))
+                        or not math.isfinite(float(rem_raw))
+                    ):
+                        continue
+                    used_percent = round(max(0.0, min(100.0, (1.0 - float(rem_raw)) * 100.0)), 1)
+                    win_label = _agy_window_label(bucket)
+                    label = f"{short_group} · {win_label}" if short_group else win_label
+                    raw_reset = bucket.get("reset_time")
+                    resets_at = raw_reset.strip() if isinstance(raw_reset, str) and raw_reset.strip() else None
+                    windows.append(
+                        {
+                            "window": bucket_id,
+                            "label": label,
+                            "used_percent": used_percent,
+                            "resets_at": resets_at,
+                            "source": "agy_cli_usage",
+                        }
+                    )
+            if windows:
+                return {
+                    "auth": "ok",
+                    "quota": windows,
+                    "quota_source": "agy_cli_usage",
+                    "last_error": None,
+                }
+
+    payload_text = _agy_error_text(payload) if payload is not None else stdout_clean
+    combined_lower = f"{payload_text}\n{stderr_clean}".lower()
+    if any(marker in combined_lower for marker in _AGY_LOGIN_REQUIRED_MARKERS):
+        return {
+            "auth": "logged_out",
+            "quota": [],
+            "quota_source": "agy_cli_usage",
+            "last_error": None,
+        }
+
+    return {
+        "auth": "unknown",
+        "quota": [],
+        "quota_source": "agy_cli_usage",
+        "last_error": _cap_error("Antigravity usage unavailable"),
+    }
+
+
+async def probe_antigravity_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    cli_binary: Path | str | None,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = ANTIGRAVITY_USAGE_PROBE_TIMEOUT_SECONDS,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Run read-only `agy -p /usage --output-format json` with minimal env in a temp cwd."""
+    del conn  # Subscription connection relies on the host's agy login.
+    target_store = store or get_connection_state_store()
+    ref_now = now or datetime.now(timezone.utc)
+
+    resolved_cli: Path | str | None = cli_binary
+    if resolved_cli is None:
+        found = shutil.which("agy")
+        resolved_cli = Path(found) if found else None
+
+    version_info = await probe_cli_version(resolved_cli)
+    cli_version = version_info.get("version")
+
+    if resolved_cli is None:
+        return await target_store.upsert(
+            conn_id,
+            auth="unknown",
+            quota=[],
+            quota_source="agy_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error("Antigravity CLI binary not found"),
+        )
+
+    probe_env = {k: os.environ[k] for k in _AGY_USAGE_ENV_KEYS if k in os.environ}
+    parsed: dict[str, Any]
+    with tempfile.TemporaryDirectory(prefix="ahs-agy-usage-") as tmpdir:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                str(resolved_cli),
+                "-p",
+                "/usage",
+                "--output-format",
+                "json",
+                cwd=tmpdir,
+                env=probe_env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            parsed = {
+                "auth": "unknown",
+                "quota": [],
+                "quota_source": "agy_cli_usage",
+                "last_error": _cap_error(f"Could not launch Antigravity CLI: {type(exc).__name__}"),
+            }
+        else:
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=timeout_seconds,
+                )
+            except TimeoutError:
+                await _stop_probe_process(process)
+                parsed = {
+                    "auth": "unknown",
+                    "quota": [],
+                    "quota_source": "agy_cli_usage",
+                    "last_error": _cap_error(
+                        f"Antigravity usage probe timed out after {timeout_seconds:g}s"
+                    ),
+                }
+            except asyncio.CancelledError:
+                await _stop_probe_process(process)
+                raise
+            except OSError as exc:
+                await _stop_probe_process(process)
+                parsed = {
+                    "auth": "unknown",
+                    "quota": [],
+                    "quota_source": "agy_cli_usage",
+                    "last_error": _cap_error(f"Antigravity usage probe failed: {type(exc).__name__}"),
+                }
+            else:
+                parsed = parse_antigravity_usage_output(stdout or b"", stderr=stderr or b"")
+                if process.returncode != 0 and parsed["auth"] == "ok":
+                    parsed = {
+                        "auth": "unknown",
+                        "quota": [],
+                        "quota_source": "agy_cli_usage",
+                        "last_error": _cap_error(
+                            f"Antigravity CLI exited with status {process.returncode}"
+                        ),
+                    }
+
+    return await target_store.upsert(
+        conn_id,
+        auth=parsed["auth"],
+        quota=parsed["quota"],
+        quota_source=parsed["quota_source"],
+        cli_version=cli_version,
+        checked_at=ref_now,
+        last_error=_cap_error(parsed["last_error"]),
+    )
+
+
 async def probe_connection(
     conn_id: str,
     *,
@@ -913,7 +1189,7 @@ async def probe_connection(
     timeout_seconds: float | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Probe one connection safely; supports Codex RPC and Claude `config_dir` `/usage`."""
+    """Probe one connection safely; supports Codex RPC, Claude `config_dir` `/usage`, and Antigravity `agy` `/usage`."""
     active_cfg = cfg or get_config()
     conn = active_cfg.connections.get(conn_id)
     if conn is None:
@@ -942,6 +1218,17 @@ async def probe_connection(
             cli_binary=cli_binary,
             store=target_store,
             timeout_seconds=timeout_seconds if timeout_seconds is not None else CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS,
+        )
+
+    if conn.kind == "subscription" and conn.provider.lower() == "antigravity":
+        return await probe_antigravity_connection(
+            conn_id,
+            conn,
+            cli_binary=cli_binary,
+            store=target_store,
+            timeout_seconds=(
+                timeout_seconds if timeout_seconds is not None else ANTIGRAVITY_USAGE_PROBE_TIMEOUT_SECONDS
+            ),
         )
 
     version_info = await probe_cli_version(cli_binary)
