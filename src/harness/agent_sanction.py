@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import structlog
 
 from .agent_spec import driver_manifest
+from .plugins.registry import registry
 
 log = structlog.get_logger()
 
@@ -41,6 +42,10 @@ def sanction_reasons(driver: str, model: str, endpoint: str | None,
         if host not in _OFFICIAL_CLAUDE_HOSTS:
             reasons.append("unofficial_endpoint")
     provider = driver_manifest(driver).provider
+    entry = registry.driver_entry(driver)
+    if not entry.builtin and not entry.official:
+        # plugin が公式の口だと宣言していない driver は、公式の組み合わせとは言えない。
+        reasons.append("unofficial_plugin_driver")
     family = model_family(model)
     if provider == "claude" and family != "claude":
         reasons.append("cross_provider_model")

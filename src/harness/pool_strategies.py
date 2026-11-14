@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from .plugins.registry import registry
+
 PoolStateName = Literal["available", "limited", "auth_expired", "unknown"]
 # driver の provider ごとに、`requires` の能力を満たせるか。manifest に能力欄が無いのでここで宣言する。
 CAPABILITY_PROVIDERS: dict[str, frozenset[str]] = {"images": frozenset({"claude", "codex"})}
@@ -40,7 +42,8 @@ class PoolContext:
 
 
 Strategy = Callable[[Sequence[PoolCandidate], PoolContext], list[PoolCandidate]]
-_STRATEGIES: dict[str, Strategy] = {}
+# 戦略の表は plugin registry が持つ。builtin はこの module が登録し、plugin の router も同じ表に入る。
+_STRATEGIES: dict[str, Strategy] = registry.routers
 
 
 def register_strategy(name: str) -> Callable[[Strategy], Strategy]:
@@ -49,15 +52,18 @@ def register_strategy(name: str) -> Callable[[Strategy], Strategy]:
         if name in _STRATEGIES:
             raise ValueError(f"pool strategy {name!r} is already registered")
         _STRATEGIES[name] = function
+        registry.note_router_owner(name)
         return function
     return decorate
 
 
 def strategy_names() -> list[str]:
+    registry.ensure_loaded()
     return sorted(_STRATEGIES)
 
 
 def get_strategy(name: str) -> Strategy:
+    registry.ensure_loaded()
     try:
         return _STRATEGIES[name]
     except KeyError:
@@ -73,7 +79,11 @@ def usable(candidate: PoolCandidate, context: PoolContext) -> bool:
 
 
 def supports(candidate: PoolCandidate, context: PoolContext) -> bool:
-    return all(candidate.provider in CAPABILITY_PROVIDERS.get(item, frozenset()) for item in context.requires)
+    return all(
+        candidate.provider in CAPABILITY_PROVIDERS.get(item, frozenset())
+        or candidate.provider in registry.plugin_providers_with(item)
+        for item in context.requires
+    )
 
 
 def eligible(candidates: Sequence[PoolCandidate], context: PoolContext) -> list[PoolCandidate]:

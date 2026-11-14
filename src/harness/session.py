@@ -16,9 +16,7 @@ import functools
 import hashlib
 import json
 import time
-from collections.abc import Callable
 from typing import TYPE_CHECKING
-from dataclasses import dataclass
 
 from claude_agent_sdk import ClaudeSDKClient
 
@@ -26,7 +24,10 @@ from .config import ModelPreset, build_options, get_config
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .runtime.antigravity import build_antigravity_session
-from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeSession, prompt_text
+from .plugins.registry import registry
+from .runtime.base import (
+    RuntimeEvent, RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, RuntimeSessionBuilder, prompt_text,
+)
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.claude_auth import validate_auth_options
 from .runtime.codex import build_codex_session
@@ -51,25 +52,14 @@ class SDKConnectionError(Exception):
     """Claude SDK の接続失敗を示す例外。503 を返すために使用する。"""
 
 
-RuntimeSessionBuilder = Callable[
-    [ModelPreset, str | None, str | None, dict[str, str] | None], RuntimeSession
-]
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeProviderSpec:
-    """provider registry の 1 行分。生成関数と resume lookup 名を対応づける。"""
-
-    builder: RuntimeSessionBuilder
-    session_provider: str
-
-
-RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = {
-    "codex": RuntimeProviderSpec(build_codex_session, "codex"),
-    "cursor": RuntimeProviderSpec(build_cursor_session, "cursor"),
-    "gemini": RuntimeProviderSpec(build_gemini_session, "gemini"),
-    "antigravity": RuntimeProviderSpec(build_antigravity_session, "antigravity"),
-}
+# host runtime の provider 表は plugin registry が持つ。builtin はここで同じ registry に登録する。
+RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = registry.runtime_providers
+for _name, _builder in (
+    ("codex", build_codex_session), ("cursor", build_cursor_session),
+    ("gemini", build_gemini_session), ("antigravity", build_antigravity_session),
+):
+    registry.register_builtin_runtime(_name, RuntimeProviderSpec(_builder, _name))
+del _name, _builder
 
 
 # ── 共通ヘルパー ───────────────────────────────────────────────────
@@ -209,7 +199,7 @@ async def get_or_resume_client(
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
             return cached, False
 
-    if provider in RUNTIME_PROVIDER_REGISTRY:
+    if provider in RUNTIME_PROVIDER_REGISTRY:  # registry.runtime_providers と同じ dict (tests が差し替える)
         client, was_resumed = await _build_registered_runtime_session(
             provider=provider,
             lookup_key=lookup_key,

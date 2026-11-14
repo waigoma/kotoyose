@@ -29,12 +29,12 @@ async def run(job: dict, emit) -> None:
     """chat session cache / resume を使わず、毎回 fresh provider session を構築する。"""
     from . import config
     from .runtime.base import RuntimeEvent, RuntimeResult
-    from .session import RUNTIME_PROVIDER_REGISTRY
+    from .plugins.registry import registry
     from .legacy_runtime import resolve_legacy_model
 
     config._config = config.HarnessConfig.model_validate(job["config"])
     _, preset = resolve_legacy_model(job["legacy_model"])
-    session = RUNTIME_PROVIDER_REGISTRY[preset.provider].builder(preset, job["workspace"], None, None)
+    session = registry.runtime_provider(preset.provider).builder(preset, job["workspace"], None, None)
     # adapters が max_turns を公開した場合だけ渡す。非対応は snapshot に明記する。
     if hasattr(session, "max_turns"):
         session.max_turns = job["max_turns"]

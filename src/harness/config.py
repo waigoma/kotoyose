@@ -26,6 +26,7 @@ from .agent_spec import (
     host_sandbox_default, native_execution_error, output_schema_error,
 )
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
+from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
 
 if TYPE_CHECKING:
@@ -91,7 +92,8 @@ class AgentRoute(BaseModel):
     """名前の意味。接続先と model はここだけに書き、alias は route を指す。"""
 
     model_config = ConfigDict(extra="forbid")
-    driver: DriverName
+    # builtin の driver 名か、起動時に読み込まれた plugin の driver 名。registry が唯一の根拠。
+    driver: str
     model: str = Field(min_length=1)
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
     credential: str = Field(min_length=1)
@@ -100,6 +102,13 @@ class AgentRoute(BaseModel):
     model_provider: str | dict | None = Field(default=None, exclude_if=lambda value: value is None)
     # この endpoint と credential の組についての owner の断言。model 名や参照名からは推測しない。
     subscription_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @field_validator("driver")
+    @classmethod
+    def _validate_driver(cls, value: str) -> str:
+        if not registry.has_driver(value):
+            raise ValueError(f"unknown driver: {value}")
+        return value
 
     @model_validator(mode="after")
     def _validate_chat_source(self) -> "AgentRoute":
@@ -613,7 +622,7 @@ class PromptFileDefinition(BaseModel):
 
 
 SANCTION_REASONS = frozenset({
-    "unofficial_endpoint", "cross_provider_model", "custom_model_provider",
+    "unofficial_endpoint", "cross_provider_model", "custom_model_provider", "unofficial_plugin_driver",
 })
 
 

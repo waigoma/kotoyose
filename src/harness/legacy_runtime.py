@@ -10,7 +10,7 @@ from .execution_resources import content_digest
 
 def resolve_legacy_model(alias: str, config=None):
     """defaults fallback を許さず、解決後の provider adapter を検証する。"""
-    from .session import RUNTIME_PROVIDER_REGISTRY
+    from .plugins.registry import registry
 
     config = config if config is not None else get_config()
     if alias not in config.models:
@@ -20,7 +20,7 @@ def resolve_legacy_model(alias: str, config=None):
     message = legacy_alias_error(preset.provider, preset.execution_environment)
     if message:
         raise ValueError(message)
-    if preset.provider not in RUNTIME_PROVIDER_REGISTRY:
+    if not registry.has_runtime_provider(preset.provider):
         raise ValueError(f"No legacy runtime adapter for provider: {preset.provider}")
     if preset.execution != "legacy":
         raise ValueError("Legacy runtime profiles require a legacy execution alias")

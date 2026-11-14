@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import Protocol, TypeAlias, runtime_checkable
+from typing import Any, Protocol, TypeAlias, runtime_checkable
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +132,15 @@ class RuntimeSession(Protocol):
     def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
         """テキスト chunk、進捗イベント、最後の実行結果を順に返す。"""
         ...
+
+
+# (preset, cwd_override, existing_session_id, request_headers) -> session。preset は ModelPreset。
+RuntimeSessionBuilder = Callable[[Any, "str | None", "str | None", "dict[str, str] | None"], RuntimeSession]
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeProviderSpec:
+    """host runtime の 1 provider 分。生成関数と resume lookup 名を対応づける。"""
+
+    builder: RuntimeSessionBuilder
+    session_provider: str

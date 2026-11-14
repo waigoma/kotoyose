@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from .plugins.registry import registry
 from .codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST,
     TOOL_POLICY_DIGEST,
@@ -312,14 +313,24 @@ def _check_table() -> None:
 
 
 _check_table()
+# builtin の 6 driver も外部 plugin と同じ registry を通る (plugin 名 ahs-builtin、grant なしで信頼)。
+registry.register_builtin_drivers(DRIVERS)
+
+
+def manifest_from_decl(decl, places: frozenset[str]) -> DriverManifest:
+    """plugin の宣言から DriverManifest を作る。host の closed surface だけで、isolated の道具は持たない。"""
+    return DriverManifest(
+        driver=decl.driver, provider=decl.provider, official_interfaces=tuple(decl.official_interfaces),
+        places=frozenset(places), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
+        allows_legacy_output_schema=decl.capabilities.structured_output, surface_selector="none",
+    )
 
 
 def driver_manifest(driver: str) -> DriverManifest:
-    """driver 名の行。未知の名前は KeyError。"""
-    for row in DRIVERS:
-        if row.driver == driver:
-            return row
-    raise KeyError(driver)
+    """driver 名の行。builtin も plugin も registry を引く。未知の名前は KeyError。"""
+    return registry.driver(driver)
 
 
 def driver_name_for_provider(provider: str, *, interface: str | None = None) -> str:
@@ -335,10 +346,7 @@ def surface_exceeds(surface: str, ceiling: str) -> bool:
 
 
 def _behavior(provider: str) -> DriverManifest:
-    rows = [row for row in DRIVERS if row.provider == provider]
-    if not rows:
-        raise KeyError(provider)
-    return rows[0]
+    return registry.driver_for_provider(provider)
 
 
 def _cell(manifest: DriverManifest, surface: str) -> SurfaceCell | None:
@@ -366,7 +374,7 @@ def mode_requests_room(mode: str | None, *, provider: str | None = None) -> bool
         cell = admitted_execution_cell(provider, mode)
         return cell is not None and runtime_for(cell.surface) == "room"
     seen: set[str] = set()
-    for row in DRIVERS:
+    for row in registry.drivers():
         if row.provider in seen:
             continue
         seen.add(row.provider)
@@ -380,7 +388,7 @@ def room_execution_modes() -> frozenset[str]:
     """部屋の execution mode。容量は write と read を同じ集合で数える。"""
     modes = {
         cell.execution_mode
-        for row in DRIVERS
+        for row in registry.drivers()
         for cell in row.surfaces
         if cell.admitted and cell.execution_mode and runtime_for(cell.surface) == "room"
     }
@@ -694,7 +702,7 @@ def rootfs_digest_is_coding(provider: str | None, execution_mode: str | None) ->
 
 
 def _host_accepted_tools() -> str:
-    labels = {row.host.accepted_tools for row in DRIVERS if row.host is not None}
+    labels = {row.host.accepted_tools for row in registry.drivers() if row.host is not None}
     if len(labels) != 1:
         raise AssertionError("host tool policy is not uniform")
     return next(iter(labels))

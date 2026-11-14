@@ -22,6 +22,8 @@ from .agent_spec import (
     surface_exceeds,
 )
 from .execution_contract import ContractModel, Ref, WorkerRequirements
+from .plugins.manifest import PluginGrant
+from .plugins.registry import registry
 from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
 from .preset_prompts import PresetPromptSnapshot, resolve_preset_prompts
 from .execution_artifacts import ArtifactCaptureSpec
@@ -968,6 +970,8 @@ class NativeExecutionConfig(ContractModel):
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # 外部 plugin の grant。ここに載った plugin だけが起動時に読み込まれる (宣言と grant の積が実効の能力)。
+    plugins: dict[str, PluginGrant] | None = Field(default=None, exclude_if=lambda value: value is None)
     agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
     # 公式の口の外の route (needs_ack) を止める範囲。機械ごとの方針で、admin UI が書き換える config.yml ではなくここに置く。
     sanction_enforcement: Literal["off", "agent", "all"] = "off"
@@ -1009,6 +1013,8 @@ class NativeExecutionConfig(ContractModel):
                     driver_manifest(name)
                 except KeyError as exc:
                     raise ValueError(f"unknown driver: {name}") from exc
+                if not registry.driver_entry(name).builtin:
+                    raise ValueError(f"drivers.{name}: plugin drivers have no isolated launch plan yet (TODO)")
             claude = self.drivers.get("claude.agent-sdk")
             if claude is not None and claude.cli_binary is None:
                 # 書かれていなければ、今までどおり起動時に PATH の claude を実体へ解いて固定する。
