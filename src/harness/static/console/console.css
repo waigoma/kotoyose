@@ -329,6 +329,80 @@ a:hover { color: #6fd3c3; }
 .ack-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .reasons { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 
+/* ── combos & aliases additions ────────────────────── */
+
+.list-filter {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+.chip-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.candidate-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+}
+.candidate-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.candidate-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.candidate-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.inline-add {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.inline-add > select { flex: 1; min-width: 0; }
+.check-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  max-height: 180px;
+  overflow-y: auto;
+}
+.check-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.check-row input { flex: none; align-self: center; }
+
 @media (max-width: 900px) {
   .split { grid-template-columns: minmax(0, 1fr); }
 }
