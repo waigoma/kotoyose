@@ -126,6 +126,7 @@ async def execution_exception_handler(request: Request, exc: ExecutionError):
         "retryable": exc.status >= 500 and exc.status != 501,
         "safe_to_retry": exc.safe_to_retry,
         **({"reason_code": exc.reason_code} if exc.reason_code is not None else {}),
+        **({"recovery_at": exc.recovery_at} if getattr(exc, "recovery_at", None) is not None else {}),
     }})
 
 

@@ -44,8 +44,9 @@ class ExecutionError(Exception):
     """実行の受理可否と、再送の安全性を独立に伝える。"""
 
     def __init__(self, code: str, message: str, status: int = 422, *, safe_to_retry: bool = True,
-                 reason_code: str | None = None):
+                 reason_code: str | None = None, recovery_at: str | None = None):
         super().__init__(message)
+        self.recovery_at = recovery_at
         self.code = code
         self.status = status
         self.safe_to_retry = safe_to_retry
@@ -718,6 +719,18 @@ def agent_profile_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
     """alias を agent_models と、Caller なら places と max_surface で許す。"""
     if not agent_model_allowed(alias, authority):
         return False
+    pool = getattr(config, "pools", None) or {}
+    if config is None:
+        from .config import get_config
+        pool = getattr(get_config(), "pools", None) or {}
+    if alias in pool:
+        # pool alias は候補が共有する place と surface で見る。どれか 1 つでも解ければ許す。
+        return any(_profile_within(candidate, authority, settings, config) for candidate in pool[alias].candidates)
+    return _profile_within(alias, authority, settings, config)
+
+
+def _profile_within(alias: str, authority: CallerPolicy | ExecutionGrant,
+                    settings: "NativeExecutionConfig | None", config) -> bool:
     places = getattr(authority, "places", None)
     if places is not None:
         mode = agent_execution_mode(alias, settings, config=config)

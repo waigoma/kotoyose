@@ -24,6 +24,8 @@ from .input_artifact_store import InputArtifactRepository
 from .client_tool_bridge import ClientToolRepository
 from .artifact_retention_store import ArtifactRetentionRepository
 from .workspace_retention_store import WorkspaceRetentionRepository
+from .model_pool_store import ModelPoolStore
+from .model_pools import ModelPools
 from .runtime_identity import initialize_runtime_identity
 from .workspace_identity import parse_workspace_ref
 from .workspace_registration import reject_workspace_overlap
@@ -164,6 +166,7 @@ class ExecutionStore:
         self.mcp_calls = McpOperationRepository(self.pool, self._event)
         self.checkpoints = CheckpointRepository(self)
         self.workspace_retention = WorkspaceRetentionRepository(self)
+        self.model_pools = ModelPools(ModelPoolStore(pool))
         # ExecutionService が agent_container 設定のあるときだけ入れる。無ければ部屋の枠は見ない。
         self.agent_room_capacity = None
 
@@ -179,6 +182,7 @@ class ExecutionStore:
         await self.mcp_calls.initialize()
         await self.checkpoints.initialize()
         await self.workspace_retention.initialize()
+        await self.model_pools.store.initialize()
         await initialize_hub_execution_schema(self.pool)
 
     async def put_resource(self, principal: str, resource: Resource) -> str:

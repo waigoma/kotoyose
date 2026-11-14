@@ -25,6 +25,17 @@ def internal_agent_request(create, *, idempotency_key: str, workspace_ref: str, 
     })
 
 
+async def _predecessor_candidate(execution, principal: str, create) -> str | None:
+    """pool alias で safe_resume するとき、predecessor が選んだ候補。選び直すと resume の同一性が崩れる。"""
+    body, work = create.execution, create.execution.work
+    if work.model is None or body.predecessor is None or work.continuation_mode != 'safe_resume':
+        return None
+    return await execution.store.pool.fetchval(
+        """SELECT pinned_plan->>'resolved_model' FROM harness.hub_executions
+        WHERE id::text=$1 AND principal=$2 AND idempotency_key=$3 AND pinned_plan->>'requested_model'=$4""",
+        str(body.predecessor.execution_id), principal, body.predecessor.idempotency_key, work.model)
+
+
 async def pin_work(execution, principal: str, policy, create) -> dict:
     body, work = create.execution, create.execution.work
     if set(work.requirements.capabilities) - set(get_args(CapabilityName)):
@@ -45,7 +56,8 @@ async def pin_work(execution, principal: str, policy, create) -> dict:
         raise HubExecutionError('permission_denied', 'Run time exceeds caller ceiling', 403)
     request = internal_agent_request(create, idempotency_key='hub:pending:initial', workspace_ref=work.workspace_ref,
                                      budgets_ref=budgets[0])
-    plan = await execution.admission.resolve(principal, policy, request)
+    pinned = await _predecessor_candidate(execution, principal, create)
+    plan = await execution.admission.resolve(principal, policy, request, **({'pinned_model': pinned} if pinned else {}))
     plan['budgets_ref'] = budgets[0]
     plan['hub_result_contract'] = work.result_contract.model_dump(mode='json')
     return plan

@@ -77,6 +77,8 @@ log = structlog.get_logger()
 # 失われた」と判ずるための唯一の signal である。生の was_resumed は正常な
 # インメモリ cache hit でも False になるため、この 4 値だけが使える。
 SESSION_EVENT_HEADER = "X-Session-Event"
+# pool alias を名指した chat に、選ばれた候補 alias を返す header。
+RESOLVED_MODEL_HEADER = "X-Resolved-Model"
 
 def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
     """Policy 違反を OpenAI 互換の 400 response へ変換する。"""
@@ -167,6 +169,31 @@ async def chat_completions(
     response: Response,
     x_conversation_key: str | None = Header(default=None),
 ):
+    resolved = None
+    if req.model in (getattr(get_config(), "pools", None) or {}):
+        req, resolved = await _resolve_pool_model(request, req)
+    result = await _chat_completions(req, request, response, x_conversation_key)
+    if resolved is not None:
+        if isinstance(result, ChatCompletionResponse):
+            result.resolved_model = resolved
+            response.headers[RESOLVED_MODEL_HEADER] = resolved
+        elif isinstance(result, Response):
+            result.headers[RESOLVED_MODEL_HEADER] = resolved
+    return result
+
+
+async def _resolve_pool_model(request: Request, req: ChatCompletionRequest):
+    """pool alias を候補 1 つへ。以後は、その候補が名指されたときと同じ経路を通る。"""
+    store = getattr(getattr(request.app.state, "execution_service", None), "store", None)
+    if getattr(store, "pool", None) is None or getattr(store, "model_pools", None) is None:
+        raise ExecutionError("unsupported_capability", "Pool aliases require the native execution store", 501)
+    service = request.app.state.execution_service
+    refuse = getattr(service.config, "sanction_enforcement", "off") == "all"
+    ordered = await store.model_pools.select(get_config(), req.model, refuse_needs_ack=refuse)
+    return req.model_copy(update={"model": ordered[0]}), ordered[0]
+
+
+async def _chat_completions(req, request, response, x_conversation_key):
     request_id = getattr(request.state, "request_id", "unknown")
 
     if (refused := _sanction_gate(request, req.model, request_id)) is not None:
