@@ -97,6 +97,7 @@ class ExecutionAdmission:
                 raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
             if not self._model_allowed(request.model, policy):
                 raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
+        sanction = self._route_sanction(request, policy)
         legacy = profile is not None and profile.backend == "legacy"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
         if legacy:
@@ -184,12 +185,33 @@ class ExecutionAdmission:
             "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
             "workspace_path": str(path), "workspace_device": info.st_dev, "workspace_inode": info.st_ino,
             **plan,
+            # official は key を足さない (無い = 公式)。既存 snapshot の bytes と pin を動かさない。
+            **({"sanction": sanction.as_snapshot()} if sanction is not None and sanction.status != "official" else {}),
             **({"limits_mode": request.limits_mode} if request.limits_mode is not None else {}),
             "timeout": timeout.model_dump(mode="json"), "budget": budget.model_dump(mode="json"),
             "deadline": deadline.isoformat(), "grant": grant.model_dump(mode="json"),
             "usage": {"source": "unknown", "cost": None, "input_tokens": None, "output_tokens": None},
             **({"remote_binding": remote_binding.public_snapshot()} if remote_binding else {}),
         }
+
+    def _route_sanction(self, request: ExecutionRequest, policy: CallerPolicy):
+        """alias の route の判定。段階 1 は印を付けるだけで、sanction_enforcement が off 以外のときだけ断る。"""
+        if not isinstance(request, AgentExecution) or request.model is None:
+            return None
+        from .agent_sanction import (
+            acknowledgement_error_message, alias_route_sanction, warn_needs_ack_once,
+        )
+        from .config import get_config
+        found = alias_route_sanction(get_config(), request.model)
+        if found is None:
+            return None
+        route_name, sanction = found
+        if sanction.status == "needs_ack":
+            if getattr(self.settings, "sanction_enforcement", "off") in {"agent", "all"}:
+                raise ExecutionError("route_needs_acknowledgement",
+                                     acknowledgement_error_message(route_name, sanction), 403)
+            warn_needs_ack_once(route_name, sanction, via="agent")
+        return sanction
 
     def _effective_request(self, request: ExecutionRequest, *, resolve_prompts: bool = True):
         """alias の実行 mode を固定し、明示された矛盾する isolation を拒否する。"""

@@ -4,9 +4,15 @@ from ..execution_http import authorize_execution
 from ..compatibility_http import compatibility_adapter
 from ..config import get_config
 from ..agent_route import published_agent
+from ..agent_sanction import with_sanction
 from ..execution_resources import agent_model_allowed
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
+
+
+def _agent_with_sanction(alias, policy, service, config) -> dict | None:
+    """published_agent に route の判定を足す。published_agent 自体は変えない。"""
+    return with_sanction(published_agent(alias, policy, service.config, config=config), config, alias)
 
 
 @router.get(
@@ -35,7 +41,7 @@ async def list_models(request: Request):
         "object": "list",
         "data": [
             {"id": m, "object": "model", "owned_by": "local",
-             "agent": published_agent(m, policy, service.config, config=config)
+             "agent": _agent_with_sanction(m, policy, service, config)
              if service is not None and m in config.models else None}
             for m in model_ids
         ],

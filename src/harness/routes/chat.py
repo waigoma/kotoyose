@@ -90,6 +90,23 @@ def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
             )
         ).model_dump(),
     )
+def _sanction_gate(request: Request, model: str, request_id: str) -> JSONResponse | None:
+    """needs_ack の route を警告し、sanction_enforcement='all' のときだけ chat を断る。"""
+    from ..agent_sanction import acknowledgement_error_message, alias_route_sanction, warn_needs_ack_once
+    found = alias_route_sanction(get_config(), model)
+    if found is None or found[1].status != "needs_ack":
+        return None
+    route_name, sanction = found
+    service = getattr(request.app.state, "execution_service", None)
+    if getattr(getattr(service, "config", None), "sanction_enforcement", "off") == "all":
+        return JSONResponse(status_code=403, content=ErrorResponse(error=ErrorDetail(
+            message=acknowledgement_error_message(route_name, sanction),
+            type="route_needs_acknowledgement", request_id=request_id,
+        )).model_dump())
+    warn_needs_ack_once(route_name, sanction, via="chat")
+    return None
+
+
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, request: Request, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
@@ -151,6 +168,9 @@ async def chat_completions(
     x_conversation_key: str | None = Header(default=None),
 ):
     request_id = getattr(request.state, "request_id", "unknown")
+
+    if (refused := _sanction_gate(request, req.model, request_id)) is not None:
+        return refused
 
     pm_requirements = req.metadata.ahs.pm_saved_preset if req.metadata and req.metadata.ahs else None
     if pm_requirements is None and uses_native_execution(request, req.model):

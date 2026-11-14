@@ -40,6 +40,7 @@ from ..model_discovery import discover_models
 from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
 from ..agent_route import published_agent
+from ..agent_sanction import route_sanction, with_sanction
 from ..execution_resources import agent_model_allowed
 
 log = structlog.get_logger()
@@ -72,6 +73,12 @@ def _settings_to_dict() -> dict[str, Any]:
         else:
             result[field] = value
     return result
+
+
+def _route_sanction_dict(cfg, name: str) -> dict[str, Any]:
+    """route の公式の口かどうかの判定 (表示用。route の定義とは別に返す)。"""
+    sanction = route_sanction(cfg, name)
+    return {"sanction": sanction.status, "sanction_reasons": list(sanction.reasons)}
 
 
 def _config_to_dict() -> dict[str, Any]:
@@ -140,6 +147,7 @@ def _config_to_dict() -> dict[str, Any]:
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
         "routes": {name: route.model_dump(mode="json") for name, route in cfg.routes.items()},
+        "route_sanctions": {name: _route_sanction_dict(cfg, name) for name in cfg.routes},
         "skill_definitions": {
             name: definition.model_dump()
             for name, definition in cfg.skill_definitions.items()
@@ -190,6 +198,11 @@ async def show_config():
     return _config_to_dict()
 
 
+def _admin_agent(alias, policy, service, config) -> dict | None:
+    agent = published_agent(alias, policy, service.config if service is not None else None, config=config)
+    return with_sanction(agent, config, alias)
+
+
 @router.get("/models", summary="モデル一覧と Agent 実行 mode")
 async def list_admin_models(request: Request, caller: str | None = None):
     config = get_config()
@@ -199,9 +212,7 @@ async def list_admin_models(request: Request, caller: str | None = None):
     if caller is not None and service is not None and policy is None:
         raise HTTPException(status_code=404, detail="Unknown Caller")
     return {"data": [
-        {"id": alias, "agent": published_agent(
-            alias, policy, service.config if service is not None else None, config=config,
-        )}
+        {"id": alias, "agent": _admin_agent(alias, policy, service, config)}
         for alias in config.models
     ]}
 
@@ -233,7 +244,7 @@ async def native_options(request: Request):
             for name, policy in config.callers.items()
         ],
         "routes": [
-            {"name": name, **route.model_dump(mode="json")}
+            {"name": name, **route.model_dump(mode="json"), **_route_sanction_dict(harness, name)}
             for name, route in harness.routes.items()
         ],
         "drivers": [

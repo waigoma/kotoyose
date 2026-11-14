@@ -11,6 +11,7 @@ import re
 import stat
 import time
 import urllib.request
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
@@ -610,6 +611,44 @@ class PromptFileDefinition(BaseModel):
         return os.path.expanduser(value)
 
 
+SANCTION_REASONS = frozenset({
+    "unofficial_endpoint", "cross_provider_model", "custom_model_provider",
+})
+
+
+class RiskAck(BaseModel):
+    """route を公式の口の外で使うという、owner の記録済みの承諾。digest が route の姿に縛る。"""
+
+    model_config = ConfigDict(extra="forbid")
+    route: str = Field(min_length=1)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reasons: list[str] = Field(min_length=1)
+    acknowledged_by: str = Field(min_length=1)
+    at: str = Field(min_length=1)
+    note: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("at", mode="before")
+    @classmethod
+    def _normalize_at(cls, value: object) -> object:
+        """YAML は ISO 時刻を datetime にするので、文字列へ戻して検証する。"""
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        if isinstance(value, str):
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("at は ISO 8601 の日時にしてください") from exc
+        return value
+
+    @field_validator("reasons")
+    @classmethod
+    def _known_reasons(cls, value: list[str]) -> list[str]:
+        unknown = sorted(set(value) - SANCTION_REASONS)
+        if unknown:
+            raise ValueError(f"不明な reason: {', '.join(unknown)}")
+        return value
+
+
 class HarnessSettings(BaseModel):
     """管理 UI から更新できる provider 認証・接続設定。"""
 
@@ -625,6 +664,8 @@ class HarnessConfig(BaseModel):
     models: dict[str, ModelPreset] = {}
     # 空なら保存しない。古い config.yml の dump に routes を足さない。
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    # route を公式の口の外で使う承諾。空なら保存しない。
+    risk_acks: list[RiskAck] = Field(default_factory=list, exclude_if=lambda value: not value)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
     agent_definitions: dict[str, AgentPreset] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
@@ -654,6 +695,9 @@ class HarnessConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
+        for ack in self.risk_acks:
+            if ack.route not in self.routes:
+                raise ValueError(f"risk_acks: 不明な route '{ack.route}' です")
         for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
