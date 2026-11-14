@@ -971,8 +971,16 @@ a:hover { color: #6fd3c3; }
   padding: 14px 20px;
   border-top: 1px solid var(--hairline-soft);
 }
-.quota-row:first-child {
+.quota-row:first-child,
+.quota-hidden-note + .quota-row {
   border-top: 0;
+}
+.quota-hidden-note {
+  margin: 0;
+  padding: 10px 20px 0;
+}
+.card-body > .quota-hidden-note {
+  padding: 4px 0 0;
 }
 .quota-conn-meta {
   display: flex;

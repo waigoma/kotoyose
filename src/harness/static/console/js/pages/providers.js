@@ -377,7 +377,7 @@ export function renderCompactQuota(quota, { kind = "via", sourceId, via = null }
   return wrap;
 }
 
-function connectionAuthBadge(conn, setSecretNames) {
+export function connectionAuthBadge(conn, setSecretNames) {
   const state = (conn && conn.state) || {};
   const auth = state.auth || "unknown";
   const isClaudeSecret = isClaudeSubscription(conn.provider, conn.kind) && !conn.config_dir;
