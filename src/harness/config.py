@@ -186,6 +186,7 @@ class Connection(BaseModel):
     quota_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
     secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    show_quota: bool = Field(default=True, exclude_if=lambda value: value is True)
 
     @property
     def env_name(self) -> str | None:

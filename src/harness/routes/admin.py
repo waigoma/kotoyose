@@ -163,6 +163,7 @@ def _config_to_dict() -> dict[str, Any]:
             name: {
                 **conn.model_dump(mode="json"),
                 **({"home": conn.home or "default"} if conn.kind == "subscription" else {}),
+                "show_quota": conn.show_quota,
             }
             for name, conn in cfg.connections.items()
         },

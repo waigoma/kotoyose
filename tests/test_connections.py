@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from harness.agent_sanction import route_digest, route_sanction
 from harness.app import app
-from harness.config import AgentRoute, Connection, HarnessConfig, HarnessSettings, reload_config
+from harness.config import AgentRoute, Connection, HarnessConfig, HarnessSettings, reload_config, save_config
 from harness.execution_limits import ProviderUsageLimit
 from harness.execution_resources import DriverInstall, ExecutionError, NativeExecutionConfig
 from harness.model_pools import ModelPools, pool_name
@@ -430,3 +430,97 @@ def test_converted_agent_resolution_fixtures_reproduce_both_goldens():
             "execution": preset.execution,
         }
     assert actual_chat == chat_golden
+
+
+def test_connection_show_quota_config_roundtrip(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "config.yml"
+    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+
+    cfg = HarnessConfig.model_validate({
+        "connections": {
+            "claude-default": {
+                "provider": "claude",
+                "kind": "subscription",
+                "secret": "env:CLAUDE_TOKEN",
+            },
+            "codex-hidden": {
+                "provider": "codex",
+                "kind": "subscription",
+                "show_quota": False,
+            },
+            "cursor-hidden": {
+                "provider": "cursor",
+                "kind": "api_key",
+                "secret": "env:CURSOR_KEY",
+                "show_quota": False,
+            },
+            "router-hidden": {
+                "provider": "claude",
+                "kind": "endpoint",
+                "endpoint": "https://router.example.invalid/v1",
+                "secret": "env:ROUTER_KEY",
+                "show_quota": False,
+            },
+        },
+    })
+
+    assert cfg.connections["claude-default"].show_quota is True
+    assert cfg.connections["codex-hidden"].show_quota is False
+    assert cfg.connections["cursor-hidden"].show_quota is False
+    assert cfg.connections["router-hidden"].show_quota is False
+
+    dumped = cfg.model_dump(mode="json")
+    assert "show_quota" not in dumped["connections"]["claude-default"]
+    assert dumped["connections"]["codex-hidden"]["show_quota"] is False
+    assert dumped["connections"]["cursor-hidden"]["show_quota"] is False
+    assert dumped["connections"]["router-hidden"]["show_quota"] is False
+
+    save_config(cfg)
+    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert "show_quota" not in raw_yaml["connections"]["claude-default"]
+    assert raw_yaml["connections"]["codex-hidden"]["show_quota"] is False
+    assert raw_yaml["connections"]["cursor-hidden"]["show_quota"] is False
+    assert raw_yaml["connections"]["router-hidden"]["show_quota"] is False
+
+    reloaded = reload_config()
+    assert reloaded.connections["claude-default"].show_quota is True
+    assert reloaded.connections["codex-hidden"].show_quota is False
+    assert reloaded.connections["cursor-hidden"].show_quota is False
+    assert reloaded.connections["router-hidden"].show_quota is False
+    reload_config()
+
+
+def test_admin_connections_show_quota_api(isolated_admin_config):
+    listed = client.get("/admin/connections")
+    assert listed.status_code == 200
+    by_id = {row["id"]: row for row in listed.json()["connections"]}
+    assert by_id["claude-oauth"]["show_quota"] is True
+    assert by_id["nine-router"]["show_quota"] is True
+
+    created = client.post(
+        "/admin/connections/agy-quiet",
+        json={"provider": "antigravity", "kind": "subscription", "show_quota": False},
+    )
+    assert created.status_code == 200
+    assert created.json()["connection"]["show_quota"] is False
+
+    listed_after_create = {
+        row["id"]: row for row in client.get("/admin/connections").json()["connections"]
+    }
+    assert listed_after_create["agy-quiet"]["show_quota"] is False
+    raw_after_create = yaml.safe_load(isolated_admin_config.read_text(encoding="utf-8"))
+    assert raw_after_create["connections"]["agy-quiet"]["show_quota"] is False
+
+    updated = client.put(
+        "/admin/connections/agy-quiet",
+        json={"provider": "antigravity", "kind": "subscription", "show_quota": True},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["connection"]["show_quota"] is True
+
+    listed_after_update = {
+        row["id"]: row for row in client.get("/admin/connections").json()["connections"]
+    }
+    assert listed_after_update["agy-quiet"]["show_quota"] is True
+    raw_after_update = yaml.safe_load(isolated_admin_config.read_text(encoding="utf-8"))
+    assert "show_quota" not in raw_after_update["connections"]["agy-quiet"]
