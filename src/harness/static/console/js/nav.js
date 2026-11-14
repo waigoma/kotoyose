@@ -13,7 +13,7 @@ export const NAV_GROUPS = [
   ] },
   { label: "Build", items: [
     { key: "routes", label: "Routes", count: "routes" },
-    { key: "combos", label: "Combos" },
+    { key: "combos", label: "Combos", count: "pools" },
     { key: "aliases", label: "Aliases", count: "models" },
   ] },
   { label: "Library", items: [

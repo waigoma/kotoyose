@@ -68,4 +68,12 @@ export const api = {
   renameRoute: (name, newName) => request("POST", `/admin/routes/${enc(name)}/rename`, { new_name: newName }),
   ackRoute: (name) => request("POST", `/admin/routes/${enc(name)}/ack`, {}),
   revokeRouteAck: (name) => request("DELETE", `/admin/routes/${enc(name)}/ack`),
+  createPool: (name, body) => request("POST", `/admin/pools/${enc(name)}`, body),
+  updatePool: (name, body) => request("PUT", `/admin/pools/${enc(name)}`, body),
+  deletePool: (name) => request("DELETE", `/admin/pools/${enc(name)}`),
+  createModel: (modelId, preset) => request("POST", "/admin/models", { model_id: modelId, preset }),
+  updateModel: (modelId, preset) => request("PUT", `/admin/models/${enc(modelId)}`, preset),
+  renameModel: (modelId, newName, preset) => request("POST", `/admin/models/${enc(modelId)}/rename`, { new_name: newName, preset }),
+  deleteModel: (modelId) => request("DELETE", `/admin/models/${enc(modelId)}`),
+  nativeOptions: () => request("GET", "/admin/native/options"),
 };

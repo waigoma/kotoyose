@@ -3,6 +3,8 @@
 import { api } from "./api.js";
 import { el } from "./dom.js";
 import { PAGE_KEYS, renderSidebar } from "./nav.js";
+import { renderAliases } from "./pages/aliases.js";
+import { renderCombos } from "./pages/combos.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderPlaceholder } from "./pages/placeholder.js";
 import { renderRoutes } from "./pages/routes.js";
@@ -10,6 +12,8 @@ import { renderRoutes } from "./pages/routes.js";
 const PAGES = {
   dashboard: renderDashboard,
   routes: renderRoutes,
+  combos: renderCombos,
+  aliases: renderAliases,
 };
 
 /** `#/routes/<name>` → { page: "routes", rest: ["<name>"] }. Unknown pages fall back to the dashboard. */
