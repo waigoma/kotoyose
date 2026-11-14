@@ -106,7 +106,68 @@ a:hover { color: #6fd3c3; }
 }
 .nav-link[aria-current="page"] .nav-count { color: var(--accent); }
 
-.sidebar-foot { margin-top: auto; }
+.sidebar-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sidebar-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0 0 12px;
+  border-top: 1px solid var(--hairline);
+}
+.sidebar-user {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.sidebar-user-name {
+  color: var(--text-2);
+}
+.sidebar-signout {
+  flex: none;
+}
+
+/* ── login page ───────────────────────────────────── */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+.login-card {
+  width: 100%;
+  max-width: 400px;
+}
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+  font-size: 16px;
+}
+.login-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 500;
+}
+.login-card .error,
+.login-card .hint {
+  margin-bottom: 14px;
+}
+.login-submit {
+  width: 100%;
+  justify-content: center;
+  height: 36px;
+}
 
 /* ── main and page chrome ─────────────────────────── */
 

@@ -43,7 +43,7 @@ function countOf(item, config, counts) {
 }
 
 /** The sidebar as a node. `counts.attention` is filled in by the dashboard once it has loaded. */
-export function renderSidebar({ current, config, counts }) {
+export function renderSidebar({ current, config, counts, session = null, onSignOut = null }) {
   const groups = NAV_GROUPS.map((group) => el("div", { class: "nav-section" },
     group.label ? el("span", { class: "nav-section-label" }, group.label) : null,
     el("ul", { class: "nav-list" }, group.items.map((item) => {
@@ -59,11 +59,23 @@ export function renderSidebar({ current, config, counts }) {
           : el("span", { class: "nav-count", "data-count": item.key }, String(value))));
     })),
   ));
+  const sessionBlock = session && session.user
+    ? el("div", { class: "sidebar-session" },
+        el("div", { class: "sidebar-user" },
+          "Signed in as ",
+          el("span", { class: "sidebar-user-name mono" }, session.user)),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm sidebar-signout",
+          onclick: onSignOut,
+        }, "Sign out"))
+    : null;
   return el("aside", { class: "sidebar", "aria-label": "Console" },
     el("div", { class: "brand" }, el("span", { class: "brand-ring", "aria-hidden": "true" }), "Agent Harness"),
     el("nav", { "aria-label": "Main" }, groups),
     el("div", { class: "sidebar-foot" },
-      el("a", { class: "nav-link", href: LEGACY_HREF }, "Legacy admin")),
+      el("a", { class: "nav-link", href: LEGACY_HREF }, "Legacy admin"),
+      sessionBlock),
   );
 }
 

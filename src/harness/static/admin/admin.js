@@ -115,8 +115,8 @@ function confirmDiscardChanges(){
 // JS 側で Authorization ヘッダを設定する必要はない。
 async function api(path,opts){
   opts=opts||{};
-  const headers={'Content-Type':'application/json'};
-  const r=await fetch(path,Object.assign({},opts,{headers:headers}));
+  const headers={'Content-Type':'application/json','X-AHS-Admin':'1'};
+  const r=await fetch(path,Object.assign({credentials:'same-origin'},opts,{headers:headers}));
   if(!r.ok){
     let msg=r.statusText;
     try{
@@ -2005,7 +2005,7 @@ async function navigateBrowser(path){
   crumb.textContent='読み込み中…';
   while(entries.firstChild)entries.removeChild(entries.firstChild);
   try{
-    const res=await fetch('/admin/browse?path='+encodeURIComponent(path));
+    const res=await fetch('/admin/browse?path='+encodeURIComponent(path),{credentials:'same-origin'});
     if(!res.ok)throw new Error('HTTP '+res.status);
     const data=await res.json();
     browserCurrent=data.current;
