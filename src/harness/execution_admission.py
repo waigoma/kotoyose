@@ -18,7 +18,7 @@ from .local_artifact_store import LocalArtifactStore
 from .artifact_blob_store import ArtifactStorageError
 from .native_sessions import retention_binding
 from .agent_spec import (
-    HOST_CODING, admission_isolation, admitted_execution_cell, agent_workspace_tool_error, requests_room,
+    HOST_CODING, admission_isolation, surface_exceeds, admitted_execution_cell, agent_workspace_tool_error, requests_room,
     room_builtin_tools, room_requires_host_scope, rootfs_digest_is_coding, stamped_execution_mode,
 )
 from .execution_resources import (
@@ -68,12 +68,14 @@ def validate_print_request(request: ExecutionRequest, profile: PrintCliRuntimePr
             "Print CLI runtime accepts only no tools or builtin:host-coding@1",
             501,
         )
-    surface_ceiling = getattr(profile, "_agent_surface", None)
-    if surface_ceiling == "none" and HOST_CODING in request.tool_refs:
+    # host-coding は write surface (編集とコマンドの allow-rule) を選ぶ。alias の上限が
+    # write を許すときだけ通す。上限が分からないときは none と見なす (fail closed)。
+    surface_ceiling = getattr(profile, "_agent_surface", None) or "none"
+    if HOST_CODING in request.tool_refs and surface_exceeds("write", surface_ceiling):
         raise ExecutionError(
-            "unsupported_capability",
-            "Agent alias surface 'none' does not permit builtin:host-coding@1",
-            501,
+            "permission_denied",
+            f"Agent alias surface '{surface_ceiling}' does not permit builtin:host-coding@1",
+            403,
         )
 
 
