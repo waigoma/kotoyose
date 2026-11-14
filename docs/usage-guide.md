@@ -358,3 +358,29 @@ Agent Attempt として動かす alias は、さらに `agent`（`place` と `su
 Caller は `agent_models`、`places`、`max_surface` で許可する。
 `runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、Caller の `isolation_modes` は読み込めない。
 Codex の `write` cell を `isolated` で解く alias は、容器を境界にして `execution_environment=isolated` を残す。`codex.sandbox` はそのとき働かない SDK 別名として pin し、`full-access` だけ `danger-full-access` に読み替える。jail（`exec`）は `execution_environment` も `codex_sandbox` も持たない。
+
+### 10.1 公式の口と risk_acks (段階 1: 判定と印のみ)
+
+各 provider は既定で公式の口だけから使う。route が外れる理由は `sanction_reasons` が返す。
+`unofficial_endpoint`（Claude Agent SDK を Anthropic 以外の endpoint へ向ける）、`cross_provider_model`（driver の provider と model の家族が違う）、`custom_model_provider`（Codex route が `model_provider` を持つ）。
+
+route の判定は 3 つ。`official`（理由なし）、`acknowledged`（理由があり、一致する承諾がある）、`needs_ack`（理由があり、承諾がない）。
+承諾は config.yml の最上位 `risk_acks` に書く。
+
+```yaml
+risk_acks:
+  - route: router            # routes の名前。存在しない名前は読込時に落ちる
+    digest: <64 桁の hex>     # 下記。route を編集すると一致しなくなり、承諾は外れる
+    reasons: [unofficial_endpoint]
+    acknowledged_by: owner
+    at: 2026-11-14T00:00:00+09:00   # ISO 8601
+    note: 任意
+```
+
+`digest` は SHA-256。入力は route の `driver`、`endpoint`（無ければ null）、`model`、credential の種類（`env:NAME` は `env`、それ以外は credential 名のまま）、`model_provider` を、キー順固定・空白なしの JSON にしたもの。env 変数名は digest に入らない。
+貼る行は `uv run python scripts/sanction_candidates.py config.yml` が出す。`acknowledged_by` と `at` は埋めてから使う（`at` は埋めるまで検証で落ちる）。credential の値は読まない。
+
+段階 1 は印を付けるだけで、何も止めない。
+`/v1/models` と `/admin/models` の `agent`、`/admin/config` の `route_sanctions` に `sanction` と `sanction_reasons` が付く（`/v1/models` と `/admin/models` は `official` の alias では省略する。無い = 公式）。
+Attempt の受理時に、`official` でなければ snapshot へ任意の `sanction`（`{status, reasons}`）を残す（無い = 公式。既存 snapshot の pin を動かさないため）。参考情報で、resume の同一性比較には入らない。`needs_ack` の route を使うと、プロセスごとに route 1 つにつき 1 回だけ警告ログ（`route.needs_acknowledgement`）を出す。
+`NativeExecutionConfig.sanction_enforcement`（`off` 既定 / `agent` / `all`）は休眠スイッチ。`agent` は `needs_ack` の route への Agent 受理を `route_needs_acknowledgement`（403）で断り、`all` は chat completions も断る。機械ごとの方針なので、admin UI が書き換える config.yml の `settings` ではなく Native 実行設定に置く。

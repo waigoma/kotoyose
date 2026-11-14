@@ -231,7 +231,7 @@ function renderAgentExecution(){
     list.appendChild(el);
   }
   if(!routes.length&&!drivers.length&&!agents.length){add('—');return;}
-  routes.forEach(function(route){add('route '+route.name+' → '+route.driver+' / '+route.model);});
+  routes.forEach(function(route){add('route '+route.name+' → '+route.driver+' / '+route.model+(route.sanction&&route.sanction!=='official'?' ['+route.sanction+']':''));});
   drivers.forEach(function(driver){add('driver '+driver.name);});
   agents.forEach(function(agent){add(agent.alias+' '+agent.place+'/'+agent.surface+' @ '+agent.route);});
 }
@@ -374,6 +374,7 @@ function selectItem(type,id,historyMode){
     panel.textContent='';
     const title=document.createElement('h2');title.textContent=id;panel.appendChild(title);
     const details=document.createElement('pre');details.textContent=JSON.stringify(cfg.routes[id],null,2);panel.appendChild(details);
+    const verdict=document.createElement('p');verdict.textContent='sanction: '+JSON.stringify((cfg.route_sanctions||{})[id]||{});panel.appendChild(verdict);
     clearDirty();
   }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'){
     const resources=cfg[RESOURCE_CONFIG[type].collection]||{};

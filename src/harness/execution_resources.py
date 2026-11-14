@@ -956,6 +956,8 @@ class NativeExecutionConfig(ContractModel):
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
     agent_compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
+    # 公式の口の外の route (needs_ack) を止める範囲。機械ごとの方針で、admin UI が書き換える config.yml ではなくここに置く。
+    sanction_enforcement: Literal["off", "agent", "all"] = "off"
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
     native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
