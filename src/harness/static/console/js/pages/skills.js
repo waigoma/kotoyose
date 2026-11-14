@@ -8,7 +8,7 @@ import {
   field,
   itemHash,
   libraryListCard,
-  notFoundPanel,
+  notFoundBody,
   renderLibraryPage,
   textInput,
   usageByRef,
@@ -16,6 +16,7 @@ import {
   usedBySection,
   validateName,
 } from "../library.js";
+import { createDirtyTracker } from "../peek.js";
 
 export function skillHash(name) {
   return itemHash("skills", name);
@@ -37,7 +38,7 @@ function skillRow(name, skill, usage, selected) {
     `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`));
 }
 
-function skillForm(name, skill, refresh) {
+function skillForm(name, skill, refresh, tracker) {
   const isNew = name === null;
   const start = isNew ? { description: "", plugin: "", skill: "", fallback_prompt: null } : skill;
   const status = el("p", { class: "error", role: "alert" });
@@ -74,6 +75,7 @@ function skillForm(name, skill, refresh) {
     setBusy: (busy) => setBusy(busy),
     status,
     backHash: "#/skills",
+    onDeleted: () => tracker.markClean(),
   });
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
@@ -107,10 +109,12 @@ function skillForm(name, skill, refresh) {
     try {
       if (isNew) {
         await api.createSkill(target.name, body);
+        tracker.markClean();
         location.hash = skillHash(target.name);
         return;
       }
       await api.updateSkill(name, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
       status.textContent = failure.message;
@@ -118,7 +122,7 @@ function skillForm(name, skill, refresh) {
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Name", nameInput, {
         wide: true,
@@ -135,31 +139,37 @@ function skillForm(name, skill, refresh) {
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return form;
 }
 
-function detailCard(config, selected, usageMap, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Skill detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select a skill to see its details, or create one."));
-  }
+function buildPeek(config, selected, usageMap, refresh) {
+  if (selected === null) return null;
+  const onClose = () => { location.hash = "#/skills"; };
   const isNew = selected === NEW;
   const skill = isNew ? null : (config.skill_definitions || {})[selected];
   if (!isNew && !skill) {
-    return notFoundPanel("Skill detail", `Skill "${selected}" was not found.`, "#/skills", "Back to skills");
+    return {
+      title: selected,
+      subtitle: "Not found",
+      body: notFoundBody(`Skill "${selected}" was not found.`, "#/skills", "Back to skills"),
+      onClose,
+    };
   }
-  const sections = [skillForm(isNew ? null : selected, skill, refresh)];
+  const tracker = createDirtyTracker();
+  const sections = [skillForm(isNew ? null : selected, skill, refresh, tracker)];
   if (!isNew) {
     sections.push(usedBySection(usageMap.get(selected), "No alias attaches this skill."));
   }
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New skill" : selected),
-        el("span", { class: "small muted" }, isNew
-          ? "A named skill pointing at a plugin directory."
-          : (skill.description || skill.skill)))),
-    el("div", { class: "card-body detail-body" }, sections));
+  return {
+    title: isNew ? "New skill" : selected,
+    subtitle: isNew
+      ? "A named skill pointing at a plugin directory."
+      : (skill.description || skill.skill),
+    body: sections,
+    onClose,
+    isDirty: tracker.isDirty,
+  };
 }
 
 export async function renderSkills(main, { config, rest, refresh }) {
@@ -182,6 +192,6 @@ export async function renderSkills(main, { config, rest, refresh }) {
     newHash: `#/skills/${NEW}`,
     newLabel: "New skill",
     listCard,
-    detailCard: detailCard(config, selected, usageMap, refresh),
+    peek: buildPeek(config, selected, usageMap, refresh),
   });
 }

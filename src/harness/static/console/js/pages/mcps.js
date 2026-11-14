@@ -10,7 +10,7 @@ import {
   itemHash,
   libraryListCard,
   maskSecret,
-  notFoundPanel,
+  notFoundBody,
   renderLibraryPage,
   textInput,
   usageByRef,
@@ -18,6 +18,7 @@ import {
   usedBySection,
   validateName,
 } from "../library.js";
+import { createDirtyTracker, createSettingsDisclosure } from "../peek.js";
 
 const TRANSPORTS = ["stdio", "http", "sse"];
 const STANDARD_STDIO_KEYS = new Set(["type", "command", "args", "env"]);
@@ -333,7 +334,7 @@ function renderProbeResult(container, result, sourceLabel) {
   container.replaceChildren(...children);
 }
 
-function mcpForm(name, mcp, refresh, main, secretNames = []) {
+function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError = null } = {}) {
   const isNew = name === null;
   const start = isNew ? { description: "", server: { type: "stdio", command: "", args: [], env: {} } } : mcp;
   const startServer = start.server || {};
@@ -375,6 +376,11 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     probeResult.replaceChildren();
   };
 
+  const handleFieldChange = () => {
+    tracker.markDirty();
+    clearProbe();
+  };
+
   const commandInput = textInput(startServer.command || "", {
     placeholder: "npx or /path/to/server",
     "aria-label": "Command",
@@ -387,7 +393,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
   });
   urlInput.addEventListener("input", clearProbe);
 
-  const args = argsEditor(startServer.args, clearProbe);
+  const args = argsEditor(startServer.args, handleFieldChange);
   const envEditor = secretKvEditor(
     "Environment variables",
     "VAR_NAME",
@@ -395,7 +401,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     startServer.env,
     "No environment variables.",
     "Add variable",
-    clearProbe,
+    handleFieldChange,
     secretNames,
   );
   const headersEditor = secretKvEditor(
@@ -405,7 +411,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     startServer.headers,
     "No headers.",
     "Add header",
-    clearProbe,
+    handleFieldChange,
     secretNames,
   );
 
@@ -561,21 +567,30 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     setBusy: (busy) => setBusy(busy),
     status,
     backHash: "#/mcps",
+    onDeleted: () => {
+      clearProbe();
+      tracker.markClean();
+    },
   });
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
+
+  const failForm = (message) => {
+    status.textContent = message;
+    if (typeof onError === "function") onError();
+  };
 
   const submit = async (event) => {
     event.preventDefault();
     status.textContent = "";
     const { name: target, error } = validateName(nameInput.value, isNew);
     if (error) {
-      status.textContent = error;
+      failForm(error);
       return;
     }
     const built = buildServer();
     if (built.error) {
-      status.textContent = built.error;
+      failForm(built.error);
       return;
     }
     const body = {
@@ -587,23 +602,26 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     try {
       if (isNew) {
         await api.createMcp(target, body);
+        tracker.markClean();
         location.hash = mcpHash(target);
         return;
       }
       if (target !== name) {
         await api.renameMcp(name, target, body);
+        tracker.markClean();
         location.hash = mcpHash(target);
         return;
       }
       await api.updateMcp(name, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
-      status.textContent = failure.message;
+      failForm(failure.message);
       setBusy(false);
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Name", nameInput, { wide: true }),
       field("Description", descInput, { wide: true }),
@@ -620,36 +638,54 @@ function mcpForm(name, mcp, refresh, main, secretNames = []) {
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return { form, clearProbe };
 }
 
-function detailCard(config, selected, usageMap, refresh, main, secretNames = []) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "MCP detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select an MCP server to inspect, test, or edit it, or create one."));
-  }
+function buildPeek(config, selected, usageMap, refresh, main, secretNames = []) {
+  if (selected === null) return null;
   const isNew = selected === NEW;
   const mcp = isNew ? null : (config.mcps || {})[selected];
   if (!isNew && !mcp) {
-    return notFoundPanel("MCP detail", `MCP "${selected}" was not found.`, "#/mcps", "Back to MCPs");
+    return {
+      title: selected,
+      subtitle: "Not found",
+      body: notFoundBody(`MCP "${selected}" was not found.`, "#/mcps", "Back to MCPs"),
+      onClose: () => { location.hash = "#/mcps"; },
+    };
   }
+  const tracker = createDirtyTracker();
+  let settingsDisclosure = null;
+  const { form, clearProbe } = mcpForm(isNew ? null : selected, mcp, refresh, main, secretNames, tracker, {
+    onError: () => {
+      if (settingsDisclosure) settingsDisclosure.open();
+    },
+  });
+  settingsDisclosure = createSettingsDisclosure({
+    title: "Settings",
+    open: isNew,
+    content: form,
+    form,
+  });
   const sections = [];
   if (!isNew) {
     sections.push(readOnlySummary(mcp.server || {}));
-  }
-  sections.push(mcpForm(isNew ? null : selected, mcp, refresh, main, secretNames));
-  if (!isNew) {
     sections.push(usedBySection(usageMap.get(selected), "No alias attaches this MCP."));
   }
+  sections.push(settingsDisclosure.details);
   const transport = isNew ? null : mcpTransport(mcp.server);
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New MCP" : selected),
-        el("span", { class: "small muted" }, isNew
-          ? "A named MCP server definition (stdio, http, or sse)."
-          : `${transport}${mcp.description ? ` · ${mcp.description}` : ""}`))),
-    el("div", { class: "card-body detail-body" }, sections));
+  return {
+    title: isNew ? "New MCP" : selected,
+    subtitle: isNew
+      ? "A named MCP server definition (stdio, http, or sse)."
+      : `${transport}${mcp.description ? ` · ${mcp.description}` : ""}`,
+    body: sections,
+    onClose: () => {
+      clearProbe();
+      location.hash = "#/mcps";
+    },
+    isDirty: tracker.isDirty,
+  };
 }
 
 export async function renderMcps(main, { config, rest, refresh }) {
@@ -675,6 +711,6 @@ export async function renderMcps(main, { config, rest, refresh }) {
     newHash: `#/mcps/${NEW}`,
     newLabel: "New MCP",
     listCard,
-    detailCard: detailCard(config, selected, usageMap, refresh, main, secretNames),
+    peek: buildPeek(config, selected, usageMap, refresh, main, secretNames),
   });
 }

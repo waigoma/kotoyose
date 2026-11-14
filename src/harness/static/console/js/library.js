@@ -1,6 +1,7 @@
 // Shared helpers for the Library pages (Prompts, Skills, MCPs, Agents).
 
 import { el } from "./dom.js";
+import { openPeek } from "./peek.js";
 
 export const NEW = "new";
 
@@ -32,7 +33,7 @@ export function validateName(raw, isNew) {
   return { name };
 }
 
-export function deleteControl({ label, onDelete, setBusy, status, backHash }) {
+export function deleteControl({ label, onDelete, setBusy, status, backHash, onDeleted = null }) {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, label);
   button.addEventListener("click", async () => {
@@ -46,6 +47,7 @@ export function deleteControl({ label, onDelete, setBusy, status, backHash }) {
     setBusy(true);
     try {
       await onDelete();
+      if (typeof onDeleted === "function") onDeleted();
       location.hash = backHash;
     } catch (failure) {
       status.textContent = failure.message;
@@ -129,20 +131,20 @@ export function libraryListCard({ ariaLabel, title, names, emptyText, renderRow 
       : el("div", { class: "rows" }, names.map(renderRow)));
 }
 
-export function notFoundPanel(ariaLabel, message, backHash, backLabel) {
-  return el("aside", { class: "card", "aria-label": ariaLabel },
-    el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, message),
-      el("a", { href: backHash }, backLabel)));
+export function notFoundBody(message, backHash, backLabel) {
+  return el("div", { class: "stack" },
+    el("p", { class: "error", role: "alert" }, message),
+    el("a", { href: backHash }, backLabel));
 }
 
-export function renderLibraryPage(main, { title, subtitle, newHash, newLabel, listCard, detailCard }) {
+export function renderLibraryPage(main, { title, subtitle, newHash, newLabel, listCard, peek = null }) {
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, title),
         el("p", { class: "page-sub" }, subtitle)),
       el("a", { class: "btn btn-primary", href: newHash }, newLabel)),
-    el("div", { class: "split" }, listCard, detailCard),
+    listCard,
   );
+  if (peek) openPeek(peek);
 }

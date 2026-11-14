@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
 import { LEGACY_HREF, setNavCount } from "../nav.js";
 import { BLOCKED_STATES, authLabel, authTone, count, timeLabel } from "../format.js";
-import { connectionHash, renderQuotaBars } from "./providers.js";
+import { connectionHash, renderQuotaRows } from "./providers.js";
 
 const ACTIVITY_LIMIT = 10;
 
@@ -109,7 +109,7 @@ function quotaCard() {
   const card = el("section", { class: "card", "aria-label": "Subscription quota" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "Quota"),
-      el("span", { class: "small muted" }, "Tightest window highlighted")),
+      el("span", { class: "small muted" }, "Usage by window")),
     body);
   return { card, body };
 }
@@ -121,7 +121,8 @@ function renderQuotaList(connections) {
   }
   return el("div", { class: "quota-list" }, subs.map((conn) => {
     const state = conn.state || {};
-    const bars = renderQuotaBars(state.quota, { highlightTightest: true });
+    const quotaVia = conn.quota_from || state.quota_via || null;
+    const bars = renderQuotaRows(state.quota, { via: quotaVia });
     return el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
@@ -143,17 +144,19 @@ function activityTable(items) {
   if (items.length === 0) {
     return el("p", { class: "card-body muted" }, "No requests yet.");
   }
-  return el("table", { class: "table" },
-    el("thead", {}, el("tr", {},
-      el("th", {}, "Time"), el("th", {}, "Alias"), el("th", {}, "Status"),
-      el("th", { class: "num" }, "Tokens in"), el("th", { class: "num" }, "Tokens out"))),
-    el("tbody", {}, items.map((row) => el("tr", {},
-      el("td", { class: "mono small" }, timeLabel(row.received_at)),
-      el("td", { class: "mono small" }, row.model || "—"),
-      el("td", { class: "small" },
-        el("span", { class: "row-status" }, dot(statusTone(row.status)), row.status || "—")),
-      el("td", { class: "mono small num" }, count(row.tokens_in)),
-      el("td", { class: "mono small num" }, count(row.tokens_out))))),
+  return el("div", { class: "table-scroll" },
+    el("table", { class: "table" },
+      el("thead", {}, el("tr", {},
+        el("th", {}, "Time"), el("th", {}, "Alias"), el("th", {}, "Status"),
+        el("th", { class: "num" }, "Tokens in"), el("th", { class: "num" }, "Tokens out"))),
+      el("tbody", {}, items.map((row) => el("tr", {},
+        el("td", { class: "mono small" }, timeLabel(row.received_at)),
+        el("td", { class: "mono small" }, row.model || "—"),
+        el("td", { class: "small" },
+          el("span", { class: "row-status" }, dot(statusTone(row.status)), row.status || "—")),
+        el("td", { class: "mono small num" }, count(row.tokens_in)),
+        el("td", { class: "mono small num" }, count(row.tokens_out))))),
+    ),
   );
 }
 

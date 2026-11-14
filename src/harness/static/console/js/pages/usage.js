@@ -235,6 +235,7 @@ function renderRecentTable(items) {
 }
 
 export async function renderUsage(main) {
+  main.classList.add("main--wide");
   const statusStamp = el("span", { class: "mono small muted" }, "Loading…");
   const statsGrid = el("div", { class: "stat-grid" },
     renderStatsRow({}));

@@ -8,9 +8,9 @@ import {
   bytesLabel,
   resetLabel,
   sanctionOf,
-  tightestWindowIndex,
   timeLabel,
 } from "../format.js";
+import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
 const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
@@ -55,22 +55,31 @@ export function connectionBody(values) {
     kind: values.kind,
   };
   if (values.kind === "subscription") {
-    const home = values.home.trim();
-    if (home) body.home = home;
     if (isClaudeSubscription(body.provider, values.kind)) {
+      const mode = values.claudeAuthMode;
       const configDir = (values.configDir || "").trim();
       const secret = (values.secret || "").trim();
-      if (configDir) body.config_dir = configDir;
-      if (secret) body.secret = secret;
+      if (mode === "config_dir") {
+        if (configDir) body.config_dir = configDir;
+      } else if (mode === "secret") {
+        if (secret) body.secret = secret;
+      } else {
+        if (configDir) body.config_dir = configDir;
+        if (secret) body.secret = secret;
+      }
     } else {
-      const authFile = values.authFile.trim();
-      if (authFile) body.auth_file = authFile;
+      const home = (values.home || "").trim();
+      if (home) body.home = home;
+      if (body.provider.toLowerCase() === "codex") {
+        const authFile = (values.authFile || "").trim();
+        if (authFile) body.auth_file = authFile;
+      }
     }
   } else if (values.kind === "api_key") {
-    body.secret = values.secret.trim();
+    body.secret = (values.secret || "").trim();
   } else if (values.kind === "endpoint") {
-    body.endpoint = values.endpoint.trim();
-    body.secret = values.secret.trim();
+    body.endpoint = (values.endpoint || "").trim();
+    body.secret = (values.secret || "").trim();
   }
   const quotaFrom = (values.quotaFrom || "").trim();
   if (quotaFrom) body.quota_from = quotaFrom;
@@ -84,38 +93,65 @@ function field(label, control, { wide = false, hint = null } = {}) {
     hint);
 }
 
-export function renderQuotaBars(quota, { highlightTightest = false, via = null } = {}) {
+function quotaResetInfo(win) {
+  if (win && win.resets_at) {
+    const targetMs = new Date(win.resets_at).getTime();
+    const abs = Number.isFinite(targetMs)
+      ? new Date(targetMs).toLocaleString([], {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      : String(win.resets_at);
+    const rel = resetLabel(win.resets_at);
+    const text = /^\d+[dhm]/.test(rel) ? `in ${rel}` : rel;
+    return { text, title: abs };
+  }
+  if (win && win.resets_text) {
+    return { text: win.resets_text, title: win.resets_text };
+  }
+  return { text: "", title: null };
+}
+
+export function renderQuotaRows(quota, { via = null } = {}) {
   const list = Array.isArray(quota) ? quota : [];
   if (list.length === 0) return null;
-  const tightIdx = highlightTightest ? tightestWindowIndex(list) : -1;
-  return el("div", { class: "quota-bars" },
+  return el("div", { class: "quota-rows" },
     via ? el("div", { class: "quota-via hint mono" }, `via ${via}`) : null,
-    list.map((win, idx) => {
+    list.map((win) => {
       const pct = Math.max(0, Math.min(100, Math.round(Number(win.used_percent) || 0)));
-      const isTightest = idx === tightIdx;
-      const toneClass = pct >= 95
-        ? "danger"
-        : isTightest
-          ? "tightest"
-          : pct >= 80
-            ? "warning"
-            : "";
-      const resetNode = win.resets_at
-        ? el("span", { class: "quota-reset mono" }, `resets in ${resetLabel(win.resets_at)}`)
-        : (win.resets_text
-          ? el("span", { class: "quota-reset mono" }, `resets ${win.resets_text}`)
-          : null);
-      return el("div", { class: `quota-item${isTightest ? " tightest" : ""}` },
-        el("div", { class: "quota-head mono" },
-          el("span", { class: "quota-window" }, win.label || win.window || "quota"),
-          el("span", { class: isTightest ? "accent" : "muted" }, `${pct}% used`)),
+      const dotTone = pct >= 90 ? "negative" : pct >= 70 ? "warning" : "positive";
+      const fillTone = pct >= 90 ? "danger" : pct >= 70 ? "warning" : "ok";
+      const label = win.label || win.window || "quota";
+      const reset = quotaResetInfo(win);
+      return el("div", { class: "quota-win" },
+        dot(dotTone),
+        el("span", { class: "quota-label", title: label }, label),
         el("div", { class: "quota-track" },
-          el("div", { class: `quota-fill ${toneClass}`.trim(), style: `width: ${pct}%` })),
-        resetNode);
+          el("div", { class: `quota-fill ${fillTone}`, style: `width: ${pct}%` })),
+        el("span", { class: "quota-pct mono" }, `${pct}% used`),
+        el("span", { class: "quota-reset mono", title: reset.title }, reset.text));
     }));
 }
 
-function probeConnectionControl(id, refresh, statusEl) {
+function connectionAuthBadge(conn, setSecretNames) {
+  const state = (conn && conn.state) || {};
+  const auth = state.auth || "unknown";
+  const isClaudeSecret = isClaudeSubscription(conn.provider, conn.kind) && !conn.config_dir;
+  if (isClaudeSecret && auth === "unknown") {
+    const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
+    const configured = isEnv || Boolean(conn.secret && setSecretNames && setSecretNames.has(conn.secret));
+    return configured
+      ? { tone: "", label: "token set" }
+      : { tone: "warning", label: "token missing" };
+  }
+  return { tone: authTone(auth), label: authLabel(state) };
+}
+
+function probeConnectionControl(id, refresh, statusEl, onError = null) {
   const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
   button.addEventListener("click", async (event) => {
     event.preventDefault();
@@ -123,6 +159,7 @@ function probeConnectionControl(id, refresh, statusEl) {
     button.disabled = true;
     button.textContent = "Checking…";
     if (statusEl) statusEl.textContent = "";
+    if (onError) onError(false);
     try {
       await api.probeConnection(id);
       await refresh();
@@ -130,14 +167,16 @@ function probeConnectionControl(id, refresh, statusEl) {
       button.disabled = false;
       button.textContent = "Check now";
       if (statusEl) statusEl.textContent = failure.message;
+      if (onError) onError(true);
     }
   });
   return button;
 }
 
-function connectionRow(conn, selected, refresh) {
+function connectionRow(conn, selected, refresh, setSecretNames) {
   const routes = conn.routes || [];
   const state = conn.state || {};
+  const badge = connectionAuthBadge(conn, setSecretNames);
   const subParts = [conn.provider, conn.kind];
   if (state.plan) subParts.push(`plan: ${state.plan}`);
   if (state.cli_version) subParts.push(state.cli_version);
@@ -151,7 +190,8 @@ function connectionRow(conn, selected, refresh) {
 
   const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
   const rowError = el("p", { class: "error small", role: "alert" });
-  const bars = renderQuotaBars(state.quota, { highlightTightest: false, via: quotaVia });
+  const bars = renderQuotaRows(state.quota, { via: quotaVia });
+  const quotaWrap = el("div", { class: "conn-row-quota", hidden: !bars }, bars, rowError);
   return el("div", {
     class: "row conn-row",
     "aria-current": selected ? "true" : null,
@@ -161,32 +201,33 @@ function connectionRow(conn, selected, refresh) {
       el("div", { class: "conn-row-top" },
         el("span", { class: "row-title mono" }, conn.id),
         el("span", { class: "row-status mono small" },
-          dot(authTone(state.auth)),
-          authLabel(state))),
+          dot(badge.tone),
+          badge.label)),
       el("span", { class: "row-sub" }, subParts.join(" · "))),
-    bars,
     routes.length
       ? el("div", { class: "chips chips-top" }, routes.map((r) => el("span", { class: "chip" }, r)))
-      : null,
-    rowError),
+      : null),
   el("div", { class: "conn-row-aside" },
     el("span", { class: "row-status mono small muted" },
       dot(routes.length > 0 ? "positive" : ""),
       routeLabel),
-    probeConnectionControl(conn.id, refresh, rowError)));
+    probeConnectionControl(conn.id, refresh, rowError, (hasErr) => {
+      quotaWrap.hidden = !bars && !hasErr;
+    })),
+  quotaWrap);
 }
 
-function connectionsListCard(connections, selectedConnId, refresh) {
+function connectionsListCard(connections, selectedConnId, refresh, setSecretNames) {
   return el("section", { class: "card", "aria-label": "Connection list" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "Connections"),
       el("span", { class: "mono small muted" }, String(connections.length))),
     connections.length === 0
       ? el("p", { class: "card-body muted" }, "No connections yet. Create an account or endpoint connection.")
-      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId, refresh))));
+      : el("div", { class: "rows" }, connections.map((conn) => connectionRow(conn, conn.id === selectedConnId, refresh, setSecretNames))));
 }
 
-function deleteConnectionControl(id, setBusy, status) {
+function deleteConnectionControl(id, setBusy, status, onDeleted) {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete connection");
   button.addEventListener("click", async () => {
@@ -200,6 +241,7 @@ function deleteConnectionControl(id, setBusy, status) {
     setBusy(true);
     try {
       await api.deleteConnection(id);
+      if (typeof onDeleted === "function") onDeleted();
       location.hash = "#/providers";
     } catch (failure) {
       status.textContent = failure.message;
@@ -211,9 +253,10 @@ function deleteConnectionControl(id, setBusy, status) {
   return button;
 }
 
-function connectionForm(conn, isNew, secretNames, connections, refresh) {
+function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null } = {}) {
   const start = isNew ? { provider: "claude", kind: "subscription", home: "default" } : conn;
   const status = el("p", { class: "error", role: "alert" });
+  let claudeAuthMode = (!isNew && start.secret && !start.config_dir) ? "secret" : "config_dir";
 
   const idInput = el("input", {
     class: "input input-mono",
@@ -233,6 +276,22 @@ function connectionForm(conn, isNew, secretNames, connections, refresh) {
   const kindSelect = el("select", { class: "input", "aria-label": "Kind" },
     CONNECTION_KINDS.map((k) => el("option", { value: k }, k)));
   kindSelect.value = start.kind || "subscription";
+
+  const configDirModeBtn = el("button", {
+    type: "button",
+    class: "seg-btn",
+    "aria-pressed": claudeAuthMode === "config_dir" ? "true" : "false",
+  }, "Login on this machine (config dir)");
+  const secretModeBtn = el("button", {
+    type: "button",
+    class: "seg-btn",
+    "aria-pressed": claudeAuthMode === "secret" ? "true" : "false",
+  }, "Long-lived token (secret)");
+  const authModeField = el("div", { class: "field wide" },
+    el("span", { class: "field-label" }, "Auth method"),
+    el("div", { class: "seg-group seg-group--wrap", role: "group", "aria-label": "Auth method" },
+      configDirModeBtn,
+      secretModeBtn));
 
   const homeInput = el("input", {
     class: "input input-mono",
@@ -298,41 +357,82 @@ function connectionForm(conn, isNew, secretNames, connections, refresh) {
   });
 
   const syncVisibility = () => {
+    const p = providerSelect.value.trim().toLowerCase();
     const k = kindSelect.value;
-    const claudeSub = isClaudeSubscription(providerSelect.value, k);
-    homeField.hidden = k !== "subscription";
-    authFileField.hidden = k !== "subscription" || claudeSub;
-    configDirField.hidden = !claudeSub;
+    const claudeSub = isClaudeSubscription(p, k);
+    const codexSub = k === "subscription" && p === "codex";
+    const otherSub = k === "subscription" && !claudeSub && !codexSub;
+
+    authModeField.hidden = !claudeSub;
+    configDirField.hidden = !(claudeSub && claudeAuthMode === "config_dir");
+    homeField.hidden = !(codexSub || otherSub);
+    authFileField.hidden = !codexSub;
     endpointField.hidden = k !== "endpoint";
-    secretField.hidden = k === "subscription" && !claudeSub;
-    endpointInput.required = k === "endpoint";
-    secretInput.required = k !== "subscription";
+    secretField.hidden = !(k === "api_key" || k === "endpoint" || (claudeSub && claudeAuthMode === "secret"));
+
+    configDirInput.required = !configDirField.hidden;
+    endpointInput.required = !endpointField.hidden;
+    secretInput.required = !secretField.hidden;
+
+    configDirModeBtn.setAttribute("aria-pressed", claudeAuthMode === "config_dir" ? "true" : "false");
+    secretModeBtn.setAttribute("aria-pressed", claudeAuthMode === "secret" ? "true" : "false");
   };
   syncVisibility();
   kindSelect.addEventListener("change", syncVisibility);
   providerSelect.addEventListener("change", syncVisibility);
+  configDirModeBtn.addEventListener("click", () => {
+    if (claudeAuthMode === "config_dir") return;
+    claudeAuthMode = "config_dir";
+    syncVisibility();
+    tracker.markDirty();
+  });
+  secretModeBtn.addEventListener("click", () => {
+    if (claudeAuthMode === "secret") return;
+    claudeAuthMode = "secret";
+    syncVisibility();
+    tracker.markDirty();
+  });
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
-  const remove = isNew ? null : deleteConnectionControl(start.id, (busy) => setBusy(busy), status);
+  const remove = isNew ? null : deleteConnectionControl(start.id, (busy) => setBusy(busy), status, () => tracker.markClean());
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((c) => { c.disabled = busy; });
+
+  const failForm = (message) => {
+    status.textContent = message;
+    if (typeof onError === "function") onError();
+  };
 
   const submit = async (event) => {
     event.preventDefault();
     status.textContent = "";
     const targetId = idInput.value.trim();
     if (!targetId) {
-      status.textContent = "Connection ID is required.";
+      failForm("Connection ID is required.");
       return;
     }
+    if (!configDirField.hidden && !configDirInput.value.trim()) {
+      failForm("Config dir is required.");
+      return;
+    }
+    if (!endpointField.hidden && !endpointInput.value.trim()) {
+      failForm("Endpoint is required.");
+      return;
+    }
+    if (!secretField.hidden && !secretInput.value.trim()) {
+      failForm("Secret is required.");
+      return;
+    }
+    const claudeSub = isClaudeSubscription(providerSelect.value, kindSelect.value);
     const body = connectionBody({
       provider: providerSelect.value,
       kind: kindSelect.value,
-      home: homeInput.value,
-      authFile: authFileInput.value,
-      configDir: configDirInput.value,
-      endpoint: endpointInput.value,
-      secret: secretInput.value,
+      claudeAuthMode: claudeSub ? claudeAuthMode : null,
+      home: homeField.hidden ? "" : homeInput.value,
+      authFile: authFileField.hidden ? "" : authFileInput.value,
+      configDir: configDirField.hidden ? "" : configDirInput.value,
+      endpoint: endpointField.hidden ? "" : endpointInput.value,
+      secret: secretField.hidden ? "" : secretInput.value,
       quotaFrom: quotaFromSelect.value,
     });
     setBusy(true);
@@ -340,22 +440,25 @@ function connectionForm(conn, isNew, secretNames, connections, refresh) {
       if (isNew) {
         if (targetId === NEW_CONNECTION) throw new Error('"new" is reserved.');
         await api.createConnection(targetId, body);
+        tracker.markClean();
         location.hash = connectionHash(targetId);
         return;
       }
       await api.updateConnection(start.id, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
-      status.textContent = failure.message;
+      failForm(failure.message);
       setBusy(false);
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Connection ID", idInput, { wide: true }),
       field("Provider", providerSelect),
       field("Kind", kindSelect),
+      authModeField,
       homeField,
       authFileField,
       configDirField,
@@ -366,6 +469,8 @@ function connectionForm(conn, isNew, secretNames, connections, refresh) {
     el("div", { class: "form-actions" },
       el("span", { class: "hint" }, "Never paste raw tokens here; reference a stored secret name or env:NAME."),
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return form;
 }
 
 function refreshConnectionControl(id, refresh, statusEl) {
@@ -716,9 +821,9 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
   return { button: startButton, panelHost: host };
 }
 
-function claudeTokenSection(conn, secretNames, refresh) {
+function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
   const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
-  const configured = Boolean(conn.secret && !isEnv && secretNames.includes(conn.secret));
+  const configured = Boolean(conn.secret && !isEnv && setSecretNames.has(conn.secret));
   const section = el("div", { class: "sub-section" },
     el("div", { class: "sub-head" },
       el("h3", { class: "sub-title" }, "Claude subscription token"),
@@ -771,6 +876,7 @@ function claudeTokenSection(conn, secretNames, refresh) {
       try {
         await api.putSecret(conn.secret, tokenValue, "Claude subscription OAuth token");
         tokenInput.value = "";
+        tracker.markClean();
         feedback.textContent = `Saved to secret '${conn.secret}'.`;
         await refresh();
       } catch (failure) {
@@ -788,6 +894,7 @@ function claudeTokenSection(conn, secretNames, refresh) {
   el("div", { class: "form-actions" },
     el("span", { class: "hint" }, "Fallback (terminal): claude setup-token. Saved values are never displayed back."),
     saveButton));
+  tracker.attach(form);
   section.append(form);
   return section;
 }
@@ -831,23 +938,44 @@ function claudeConfigDirSection(conn, state) {
     el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage."));
 }
 
-function connectionDetailCard(connections, selectedConnId, secretNames, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Connection detail" }, ...children);
-  if (selectedConnId === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select a connection to inspect or edit it, or click New connection."));
-  }
+function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh) {
+  if (selectedConnId === null) return;
+  const onClose = () => { location.hash = "#/providers"; };
   const isNew = selectedConnId === NEW_CONNECTION;
   const conn = isNew ? null : connections.find((c) => c.id === selectedConnId);
   if (!isNew && !conn) {
-    return panel(el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, `Connection "${selectedConnId}" was not found.`),
-      el("a", { href: "#/providers" }, "Back to providers")));
+    openPeek({
+      title: selectedConnId,
+      subtitle: "Not found",
+      body: el("div", { class: "stack" },
+        el("p", { class: "error", role: "alert" }, `Connection "${selectedConnId}" was not found.`),
+        el("a", { href: "#/providers" }, "Back to providers")),
+      onClose,
+    });
+    return;
   }
   const routes = isNew ? [] : (conn.routes || []);
-  const sections = [connectionForm(conn, isNew, secretNames, connections, refresh)];
+  const formTracker = createDirtyTracker();
+  const tokenTracker = createDirtyTracker();
+  let settingsDisclosure = null;
+  const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
+    onError: () => {
+      if (settingsDisclosure) settingsDisclosure.open();
+    },
+  });
+  settingsDisclosure = createSettingsDisclosure({
+    title: "Settings",
+    open: isNew,
+    content: form,
+    form,
+  });
+
+  const sections = [];
+  let headerBadge = null;
   if (!isNew) {
     const state = conn.state || {};
+    const badge = connectionAuthBadge(conn, setSecretNames);
+    headerBadge = badge;
     const checkStatus = el("p", { class: "error small", role: "alert" });
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
@@ -868,7 +996,7 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
         el("dd", { class: "mono" },
           conn.secret && conn.secret.startsWith("env:")
             ? `Yes (${conn.secret})`
-            : conn.secret && secretNames.includes(conn.secret)
+            : conn.secret && setSecretNames.has(conn.secret)
               ? `Yes (${conn.secret})`
               : `No (${conn.secret || "unconfigured"})`),
       ]
@@ -879,7 +1007,7 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
     const quotaVia = conn.quota_from || state.quota_via || null;
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
-        el("h3", { class: "sub-title" }, "Connection health"),
+        el("h3", { class: "sub-title" }, "Status"),
         headControls),
       checkStatus,
       codexLogin ? codexLogin.panelHost : null,
@@ -887,7 +1015,7 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
       el("dl", { class: "kv" },
         el("dt", {}, "Auth"),
         el("dd", { class: "mono" },
-          el("span", { class: "row-status" }, dot(authTone(state.auth)), authLabel(state))),
+          el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         claudeSecretStatus,
         claudeDirStatus,
         el("dt", {}, "Expires at"),
@@ -903,24 +1031,29 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
         state.last_error
           ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
           : null),
-      renderQuotaBars(state.quota, { highlightTightest: true, via: quotaVia })));
+      renderQuotaRows(state.quota, { via: quotaVia })));
     if (usesConfigDir) {
       sections.push(claudeConfigDirSection(conn, state));
     } else if (isClaudeSub) {
-      sections.push(claudeTokenSection(conn, secretNames, refresh));
+      sections.push(claudeTokenSection(conn, setSecretNames, refresh, tokenTracker));
     }
-    sections.push(el("div", { class: "field-stack" },
-      el("span", { class: "field-label" }, "Routes using this connection"),
+    sections.push(el("div", { class: "sub-section" },
+      el("div", { class: "sub-head" },
+        el("h3", { class: "sub-title" }, "Routes using this connection"),
+        el("span", { class: "mono small muted" }, String(routes.length))),
       routes.length
         ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/routes/${encodeURIComponent(r)}` }, r)))
         : el("span", { class: "hint" }, "No route references this connection.")));
   }
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New connection" : conn.id),
-        el("span", { class: "small muted" }, isNew ? "Account login, API key secret, or custom endpoint" : `${conn.provider} · ${conn.kind}`))),
-    el("div", { class: "card-body detail-body" }, sections));
+  sections.push(settingsDisclosure.details);
+  openPeek({
+    title: isNew ? "New connection" : conn.id,
+    subtitle: isNew ? "Account login, API key secret, or custom endpoint" : `${conn.provider} · ${conn.kind}`,
+    badge: headerBadge,
+    body: sections,
+    onClose,
+    isDirty: () => formTracker.isDirty() || tokenTracker.isDirty(),
+  });
 }
 
 function collectDrivers(config, machine) {
@@ -1099,16 +1232,19 @@ function renderRoutesSection(routes) {
       })));
 }
 
-function detailCard(drivers, selected, config, machine, machineError) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Provider detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select a driver to inspect its installation, rootfs cells, and routes."));
-  }
+function openDriverPeek(drivers, selected, config, machine, machineError) {
+  if (selected === null) return;
+  const onClose = () => { location.hash = "#/providers"; };
   if (!drivers.includes(selected)) {
-    return panel(el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, `Driver "${selected}" was not found.`),
-      el("a", { href: "#/providers" }, "Back to providers")));
+    openPeek({
+      title: selected,
+      subtitle: "Not found",
+      body: el("div", { class: "stack" },
+        el("p", { class: "error", role: "alert" }, `Driver "${selected}" was not found.`),
+        el("a", { href: "#/providers" }, "Back to providers")),
+      onClose,
+    });
+    return;
   }
   const catalogEntry = ((config.catalog && config.catalog.drivers) || {})[selected];
   const install = ((machine && machine.drivers) || {})[selected] || null;
@@ -1118,14 +1254,15 @@ function detailCard(drivers, selected, config, machine, machineError) {
   const places = driverPlacesLabel(catalogEntry);
   if (places !== "—") subtitleParts.push(`places: ${places}`);
 
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, selected),
-        el("span", { class: "small muted" }, subtitleParts.join(" · ") || "Driver"))),
-    el("div", { class: "card-body detail-body" },
+  openPeek({
+    title: selected,
+    subtitle: subtitleParts.join(" · ") || "Driver",
+    body: [
       renderInstallSection(install, machine, machineError),
-      renderRoutesSection(routes)));
+      renderRoutesSection(routes),
+    ],
+    onClose,
+  });
 }
 
 export async function renderProviders(main, { config, rest, refresh }) {
@@ -1142,9 +1279,11 @@ export async function renderProviders(main, { config, rest, refresh }) {
   const machine = machineResult.status === "fulfilled" ? machineResult.value : null;
   const machineError = machineResult.status === "rejected" ? machineResult.reason : null;
   const connResponse = connResult.status === "fulfilled" ? connResult.value : null;
-  const secretNames = secretResult.status === "fulfilled"
-    ? ((secretResult.value && secretResult.value.secrets) || []).map((s) => s.name)
+  const secretsList = secretResult.status === "fulfilled"
+    ? ((secretResult.value && secretResult.value.secrets) || [])
     : [];
+  const secretNames = secretsList.map((s) => s.name);
+  const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
 
   const connections = normalizeConnections(config, connResponse);
   const drivers = collectDrivers(config, machine);
@@ -1156,11 +1295,12 @@ export async function renderProviders(main, { config, rest, refresh }) {
         el("p", { class: "page-sub" },
           "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION) }, "New connection")),
-    el("div", { class: "split" },
-      connectionsListCard(connections, selectedConnId, refresh),
-      connectionDetailCard(connections, selectedConnId, secretNames, refresh)),
-    el("div", { class: "split" },
-      listCard(drivers, config, machine, !machineError, selectedDriver),
-      detailCard(drivers, selectedDriver, config, machine, machineError)),
+    connectionsListCard(connections, selectedConnId, refresh, setSecretNames),
+    listCard(drivers, config, machine, !machineError, selectedDriver),
   );
+  if (selectedConnId !== null) {
+    openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh);
+  } else if (selectedDriver !== null) {
+    openDriverPeek(drivers, selectedDriver, config, machine, machineError);
+  }
 }

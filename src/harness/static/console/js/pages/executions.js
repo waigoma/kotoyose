@@ -2,6 +2,7 @@
 
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
+import { openPeek } from "../peek.js";
 import {
   clockLabel,
   count,
@@ -359,44 +360,41 @@ function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAli
   return card;
 }
 
-function detailCard({ title, subtitle, turns, targetId, errorMsg, registerStream, isAlive }) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Execution detail" }, ...children);
+function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registerStream, isAlive }) {
+  const onClose = () => { location.hash = "#/executions"; };
   if (errorMsg) {
-    return panel(
-      el("div", { class: "card-body stack" },
+    return openPeek({
+      title: "Execution unavailable",
+      subtitle: null,
+      body: el("div", { class: "stack" },
         errorLine(errorMsg),
         el("a", { href: "#/executions" }, "Back to executions")),
-    );
+      onClose,
+    });
   }
-  if (!turns) {
-    return panel(
-      el("div", { class: "card-body muted" }, "Select a conversation from the list to inspect its turns."),
-    );
-  }
+  if (!turns) return null;
   if (turns.length === 0) {
-    return panel(
-      el("div", { class: "card-head" },
-        el("div", { class: "title-stack" },
-          el("h2", { class: "card-title mono" }, title),
-          subtitle ? el("span", { class: "small muted" }, subtitle) : null)),
-      el("div", { class: "card-body muted" }, "No turns found for this conversation."),
-    );
+    return openPeek({
+      title,
+      subtitle,
+      body: el("p", { class: "muted" }, "No turns found for this conversation."),
+      onClose,
+    });
   }
 
   const resumeNotes = computeResumeNotes(turns);
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, title),
-        subtitle ? el("span", { class: "small muted mono" }, subtitle) : null)),
-    el("div", { class: "card-body" },
-      el("div", { class: "turns-list" },
-        turns.map((turn, idx) =>
-          renderTurnCard(turn, idx, resumeNotes[idx], turn.id === targetId, registerStream, isAlive)))),
-  );
+  return openPeek({
+    title,
+    subtitle,
+    body: el("div", { class: "turns-list" },
+      turns.map((turn, idx) =>
+        renderTurnCard(turn, idx, resumeNotes[idx], turn.id === targetId, registerStream, isAlive))),
+    onClose,
+  });
 }
 
 export async function renderExecutions(main, { rest }) {
+  main.classList.add("main--wide");
   const route = parseRoute(rest);
   const activeStreams = new Set();
   let disposed = false;
@@ -506,13 +504,15 @@ export async function renderExecutions(main, { rest }) {
         el("h1", { class: "page-title" }, "Executions"),
         el("p", { class: "page-sub" }, "Browse conversations, inspect turns, and follow live activity.")),
       el("a", { class: "btn", href: "#/usage" }, "View usage")),
-    el("div", { class: "exec-split" },
-      sessionsCard(sessions, sessionsError, highlightTarget),
-      detailCard({ ...detailProps, registerStream, isAlive })),
+    sessionsCard(sessions, sessionsError, highlightTarget),
   );
 
-  if (detailProps.targetId) {
-    const targetNode = main.querySelector(`[data-interaction-id="${detailProps.targetId}"]`);
+  const peekBody = route.mode !== "empty"
+    ? openExecutionPeek({ ...detailProps, registerStream, isAlive })
+    : null;
+
+  if (peekBody && detailProps.targetId) {
+    const targetNode = peekBody.querySelector(`[data-interaction-id="${detailProps.targetId}"]`);
     if (targetNode && typeof targetNode.scrollIntoView === "function") {
       targetNode.scrollIntoView({ block: "nearest" });
     }

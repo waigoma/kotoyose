@@ -8,7 +8,7 @@ import {
   field,
   itemHash,
   libraryListCard,
-  notFoundPanel,
+  notFoundBody,
   renderLibraryPage,
   textInput,
   usageByRef,
@@ -16,6 +16,7 @@ import {
   usedBySection,
   validateName,
 } from "../library.js";
+import { createDirtyTracker } from "../peek.js";
 
 const AGENT_MODELS = ["inherit", "haiku", "sonnet", "opus"];
 
@@ -47,7 +48,7 @@ function parseToolsList(raw) {
     .filter(Boolean);
 }
 
-function agentForm(name, agent, refresh) {
+function agentForm(name, agent, refresh, tracker) {
   const isNew = name === null;
   const start = isNew
     ? { description: "", prompt: "", tools: null, model: "inherit" }
@@ -97,6 +98,7 @@ function agentForm(name, agent, refresh) {
     setBusy: (busy) => setBusy(busy),
     status,
     backHash: "#/agents",
+    onDeleted: () => tracker.markClean(),
   });
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
@@ -131,15 +133,18 @@ function agentForm(name, agent, refresh) {
     try {
       if (isNew) {
         await api.createAgent(target, body);
+        tracker.markClean();
         location.hash = agentHash(target);
         return;
       }
       if (target !== name) {
         await api.renameAgent(name, target, body);
+        tracker.markClean();
         location.hash = agentHash(target);
         return;
       }
       await api.updateAgent(name, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
       status.textContent = failure.message;
@@ -147,7 +152,7 @@ function agentForm(name, agent, refresh) {
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Name", nameInput, { wide: true }),
       field("Description", descInput, { wide: true }),
@@ -161,31 +166,37 @@ function agentForm(name, agent, refresh) {
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return form;
 }
 
-function detailCard(config, selected, usageMap, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Agent detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" },
-      "Select an agent to see its details, or create one."));
-  }
+function buildPeek(config, selected, usageMap, refresh) {
+  if (selected === null) return null;
+  const onClose = () => { location.hash = "#/agents"; };
   const isNew = selected === NEW;
   const agent = isNew ? null : (config.agent_definitions || {})[selected];
   if (!isNew && !agent) {
-    return notFoundPanel("Agent detail", `Agent "${selected}" was not found.`, "#/agents", "Back to agents");
+    return {
+      title: selected,
+      subtitle: "Not found",
+      body: notFoundBody(`Agent "${selected}" was not found.`, "#/agents", "Back to agents"),
+      onClose,
+    };
   }
-  const sections = [agentForm(isNew ? null : selected, agent, refresh)];
+  const tracker = createDirtyTracker();
+  const sections = [agentForm(isNew ? null : selected, agent, refresh, tracker)];
   if (!isNew) {
     sections.push(usedBySection(usageMap.get(selected), "No alias attaches this agent."));
   }
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New agent" : selected),
-        el("span", { class: "small muted" }, isNew
-          ? "A named subagent definition with prompt, tools, and model."
-          : `${agent.model || "inherit"} · ${agent.description || "Agent"}`))),
-    el("div", { class: "card-body detail-body" }, sections));
+  return {
+    title: isNew ? "New agent" : selected,
+    subtitle: isNew
+      ? "A named subagent definition with prompt, tools, and model."
+      : `${agent.model || "inherit"} · ${agent.description || "Agent"}`,
+    body: sections,
+    onClose,
+    isDirty: tracker.isDirty,
+  };
 }
 
 export async function renderAgents(main, { config, rest, refresh }) {
@@ -208,6 +219,6 @@ export async function renderAgents(main, { config, rest, refresh }) {
     newHash: `#/agents/${NEW}`,
     newLabel: "New agent",
     listCard,
-    detailCard: detailCard(config, selected, usageMap, refresh),
+    peek: buildPeek(config, selected, usageMap, refresh),
   });
 }

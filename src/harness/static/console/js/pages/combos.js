@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
 import { timeLabel } from "../format.js";
+import { createDirtyTracker, openPeek } from "../peek.js";
 
 const NEW = "new";
 
@@ -89,7 +90,7 @@ function field(label, control, { wide = false, hint = null } = {}) {
     hint);
 }
 
-function deleteControl(name, setBusy, status) {
+function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
   const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete combo");
   button.addEventListener("click", async () => {
@@ -103,6 +104,7 @@ function deleteControl(name, setBusy, status) {
     setBusy(true);
     try {
       await api.deletePool(name);
+      if (typeof onDeleted === "function") onDeleted();
       location.hash = "#/combos";
     } catch (failure) {
       status.textContent = failure.message;
@@ -114,7 +116,7 @@ function deleteControl(name, setBusy, status) {
   return button;
 }
 
-function comboForm(config, poolState, name, pool, refresh) {
+function comboForm(config, poolState, name, pool, refresh, tracker) {
   const isNew = name === null;
   const start = isNew ? { candidates: [], policy: "", requires: [] } : pool;
   const catalogPool = (config.catalog && config.catalog.pool) || {};
@@ -192,14 +194,17 @@ function comboForm(config, poolState, name, pool, refresh) {
 
         up.addEventListener("click", () => {
           [candidates[index - 1], candidates[index]] = [candidates[index], candidates[index - 1]];
+          tracker.markDirty();
           renderCandidates();
         });
         down.addEventListener("click", () => {
           [candidates[index + 1], candidates[index]] = [candidates[index], candidates[index + 1]];
+          tracker.markDirty();
           renderCandidates();
         });
         remove.addEventListener("click", () => {
           candidates.splice(index, 1);
+          tracker.markDirty();
           renderCandidates();
         });
 
@@ -245,12 +250,13 @@ function comboForm(config, poolState, name, pool, refresh) {
   addButton.addEventListener("click", () => {
     if (!addSelect.value) return;
     candidates.push(addSelect.value);
+    tracker.markDirty();
     renderCandidates();
   });
   renderCandidates();
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create combo" : "Save changes");
-  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status);
+  const remove = isNew ? null : deleteControl(name, (busy) => setBusy(busy), status, () => tracker.markClean());
   const controls = [save, remove].filter(Boolean);
   const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
 
@@ -272,10 +278,12 @@ function comboForm(config, poolState, name, pool, refresh) {
       if (isNew) {
         if (target === NEW) throw new Error("\"new\" is reserved for this form. Choose another name.");
         await api.createPool(target, body);
+        tracker.markClean();
         location.hash = comboHash(target);
         return;
       }
       await api.updatePool(name, body);
+      tracker.markClean();
       await refresh();
     } catch (failure) {
       status.textContent = failure.message;
@@ -283,7 +291,7 @@ function comboForm(config, poolState, name, pool, refresh) {
     }
   };
 
-  return el("form", { class: "form", onsubmit: submit },
+  const form = el("form", { class: "form", onsubmit: submit },
     el("div", { class: "form-grid" },
       field("Name", nameInput, {
         wide: true,
@@ -301,30 +309,37 @@ function comboForm(config, poolState, name, pool, refresh) {
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));
+  tracker.attach(form);
+  return form;
 }
 
-function detailCard(config, poolState, selected, refresh) {
-  const panel = (...children) => el("aside", { class: "card", "aria-label": "Combo detail" }, ...children);
-  if (selected === null) {
-    return panel(el("div", { class: "card-body muted" }, "Select a combo to see its details, or create one."));
-  }
+function openComboPeek(config, poolState, selected, refresh) {
+  if (selected === null) return;
+  const onClose = () => { location.hash = "#/combos"; };
   const isNew = selected === NEW;
   const pool = isNew ? null : (config.pools || {})[selected];
   if (!isNew && !pool) {
-    return panel(el("div", { class: "card-body stack" },
-      el("p", { class: "error", role: "alert" }, `Combo "${selected}" was not found.`),
-      el("a", { href: "#/combos" }, "Back to combos")));
+    openPeek({
+      title: selected,
+      subtitle: "Not found",
+      body: el("div", { class: "stack" },
+        el("p", { class: "error", role: "alert" }, `Combo "${selected}" was not found.`),
+        el("a", { href: "#/combos" }, "Back to combos")),
+      onClose,
+    });
+    return;
   }
   const sub = isNew
     ? "A combo groups aliases behind a selection policy."
     : `${(pool.candidates || []).length} ${(pool.candidates || []).length === 1 ? "candidate" : "candidates"} · ${pool.policy}`;
-  return panel(
-    el("div", { class: "card-head" },
-      el("div", { class: "title-stack" },
-        el("h2", { class: "card-title mono" }, isNew ? "New combo" : selected),
-        el("span", { class: "small muted" }, sub))),
-    el("div", { class: "card-body detail-body" },
-      comboForm(config, poolState, isNew ? null : selected, pool, refresh)));
+  const tracker = createDirtyTracker();
+  openPeek({
+    title: isNew ? "New combo" : selected,
+    subtitle: sub,
+    body: comboForm(config, poolState, isNew ? null : selected, pool, refresh, tracker),
+    onClose,
+    isDirty: tracker.isDirty,
+  });
 }
 
 export async function renderCombos(main, { config, rest, refresh }) {
@@ -344,8 +359,7 @@ export async function renderCombos(main, { config, rest, refresh }) {
         el("h1", { class: "page-title" }, "Combos"),
         el("p", { class: "page-sub" }, "Ordered groups of agent aliases with a selection policy and fallback.")),
       el("a", { class: "btn btn-primary", href: `#/combos/${NEW}` }, "New combo")),
-    el("div", { class: "split" },
-      listCard(config, poolState, poolStateError, selected),
-      detailCard(config, poolState, selected, refresh)),
+    listCard(config, poolState, poolStateError, selected),
   );
+  openComboPeek(config, poolState, selected, refresh);
 }

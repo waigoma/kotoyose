@@ -3,6 +3,15 @@
 import { api } from "./api.js";
 import { el } from "./dom.js";
 import { PAGE_KEYS, renderSidebar } from "./nav.js";
+import {
+  beginPeekRender,
+  captureTriggerFocus,
+  closePeek,
+  destroyPeek,
+  isPeekOpen,
+  restoreTriggerFocus,
+  wasPeekReused,
+} from "./peek.js";
 import { renderAgents } from "./pages/agents.js";
 import { renderAliases } from "./pages/aliases.js";
 import { renderCombos } from "./pages/combos.js";
@@ -51,6 +60,7 @@ export function parseHash(hash) {
 
 let generation = 0;
 let cleanupPage = null;
+let currentPage = null;
 
 function runCleanup() {
   if (!cleanupPage) return;
@@ -77,6 +87,11 @@ async function render() {
   runCleanup();
   const app = document.getElementById("app");
   const { page, rest } = parseHash(location.hash);
+  captureTriggerFocus();
+  if (currentPage && currentPage !== page) {
+    destroyPeek();
+  }
+  currentPage = page;
   const [configResult, sessionResult] = await Promise.allSettled([
     api.config(),
     api.session(),
@@ -95,20 +110,31 @@ async function render() {
   );
 
   if (configError) {
+    destroyPeek();
     main.append(el("p", { class: "error", role: "alert" },
       `Could not load the configuration: ${configError.message}`));
     return;
   }
+  beginPeekRender();
   const renderPage = PAGES[page];
   if (renderPage) {
     const teardown = await renderPage(main, { config, rest, counts, refresh: render });
+    if (run !== generation || !main.isConnected) {
+      if (typeof teardown === "function") teardown();
+      return;
+    }
     if (typeof teardown === "function") {
-      if (run === generation && main.isConnected) {
-        cleanupPage = teardown;
+      cleanupPage = teardown;
+    }
+    if (!wasPeekReused()) {
+      if (isPeekOpen()) {
+        closePeek({ force: true, skipOnClose: true });
       } else {
-        teardown();
+        restoreTriggerFocus(main);
       }
     }
+  } else {
+    destroyPeek();
   }
 }
 
