@@ -277,6 +277,7 @@ function renderSidebar(){
   renderAgentExecution();
   const defEl=document.getElementById('item-defaults');
   defEl.className='sidebar-item'+(cur&&cur.type==='defaults'?' active':'');
+  document.getElementById('item-api-keys').classList.toggle('active',!!cur&&cur.type==='api-keys');
   const settingsEl=document.getElementById('item-settings');
   settingsEl.className='sidebar-item'+(cur&&cur.type==='settings'?' active':'');
   // obs 系 (Recent / Sessions / Stats) も cur に同期させる。
@@ -314,7 +315,7 @@ const URL_RESOURCE_VIEWS=['model','route','pool','skill','agent','mcp','prompt_f
 function parseViewState(search){
   const params=new URLSearchParams(search),view=params.get('view')||'defaults';
   if(URL_RESOURCE_VIEWS.includes(view))return {view:view,id:params.get('id')||'',isNew:params.get('new')==='1'};
-  if(['defaults','settings','obs-recent','obs-sessions','obs-stats'].includes(view))return {view:view,detail:view==='obs-recent'?params.get('detail')||'':''};
+  if(['defaults','settings','api-keys','obs-recent','obs-sessions','obs-stats'].includes(view))return {view:view,detail:view==='obs-recent'?params.get('detail')||'':''};
   if(view==='obs-session')return {view:view,id:params.get('id')||'',session:params.get('session')||'',provider:params.get('provider')||''};
   return null;
 }
@@ -350,7 +351,7 @@ function restoreViewState(state,mode){
     if(!state.id||!collection||!Object.prototype.hasOwnProperty.call(collection,state.id)){selectItem('defaults','defaults','replace');return;}
     selectItem(state.view,state.id,mode);return;
   }
-  if(state.view==='defaults'||state.view==='settings'){selectItem(state.view,state.view,mode);return;}
+  if(state.view==='defaults'||state.view==='settings'||state.view==='api-keys'){selectItem(state.view,state.view,mode);return;}
   if(state.view==='obs-session'){
     if(!state.id){selectItem('defaults','defaults','replace');return;}
     openSessionView(state.id,state.session||null,state.provider||null,mode);return;
@@ -374,6 +375,8 @@ function selectItem(type,id,historyMode){
   if(sectionKey)expandSidebarSection(sectionKey);
   if(type==='settings'){
     renderSettingsForm();
+  }else if(type==='api-keys'){
+    renderApiKeys();
   }else if(type==='route'){
     renderRouteForm(id,cfg.routes[id],false);
   }else if(type==='pool'){
@@ -2361,6 +2364,9 @@ document.getElementById('item-defaults').addEventListener('click',function(){
   if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('defaults','defaults');
 });
+document.getElementById('item-api-keys').addEventListener('click',function(){
+  if(confirmDiscardChanges())selectItem('api-keys','api-keys');
+});
 document.getElementById('item-settings').addEventListener('click',function(){
   if(!confirmDiscardChanges())return;
   stopObsPoll();selectItem('settings','settings');
@@ -3268,6 +3274,43 @@ async function handlePoolDelete(){
   try{
     await api('/admin/pools/'+encodeURIComponent(sourceId),{method:'DELETE'});
     clearDirty();await loadConfig();selectItem('defaults','defaults','replace');
+  }catch(e){showErr(e.message);}
+}
+
+async function renderApiKeys(){
+  const panel=document.getElementById('panel');
+  panel.textContent='';
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('h2');title.textContent='API keys';header.appendChild(title);panel.appendChild(header);
+  const body=document.createElement('div');body.className='fields-grid';panel.appendChild(body);
+  try{
+    const data=await api('/admin/api-keys');
+    if(!cur||cur.type!=='api-keys')return;
+    const legacy=document.createElement('p');
+    legacy.textContent='Legacy bearer: '+(data.legacy_bearer?'enabled':'disabled')+'; uses: '+data.legacy.use_count+'; last use: '+(data.legacy.last_used_at||'never');body.appendChild(legacy);
+    const form=document.createElement('form');form.className='field-inline';
+    const name=document.createElement('input');name.className='field-input';name.placeholder='Client name';name.required=true;form.appendChild(name);
+    const caller=document.createElement('select');caller.className='field-input';
+    const none=document.createElement('option');none.value='';none.textContent='Chat only';caller.appendChild(none);
+    data.callers.forEach(function(value){const opt=document.createElement('option');opt.value=value;opt.textContent=value;caller.appendChild(opt);});form.appendChild(caller);
+    const create=document.createElement('button');create.className='btn btn-save';create.textContent='Create';form.appendChild(create);body.appendChild(form);
+    form.addEventListener('submit',async function(e){
+      e.preventDefault();create.disabled=true;
+      try{
+        const result=await api('/admin/api-keys',{method:'POST',body:JSON.stringify({name:name.value,caller:caller.value||null})});
+        const dialog=document.createElement('dialog');const text=document.createElement('p');text.textContent='Copy this key now. You will not see it again.';dialog.appendChild(text);
+        const secret=document.createElement('input');secret.readOnly=true;secret.value=result.key;secret.className='field-input';dialog.appendChild(secret);
+        const copy=document.createElement('button');copy.className='btn btn-save';copy.textContent='Copy';copy.addEventListener('click',async function(){try{await navigator.clipboard.writeText(secret.value);copy.textContent='Copied';}catch(e){secret.select();copy.textContent='Select and copy';}});dialog.appendChild(copy);
+        const close=document.createElement('button');close.className='btn btn-cancel';close.textContent='Close';close.addEventListener('click',function(){dialog.close();});dialog.appendChild(close);
+        dialog.addEventListener('close',function(){secret.value='';dialog.remove();if(cur&&cur.type==='api-keys')renderApiKeys();});document.body.appendChild(dialog);dialog.showModal();
+      }catch(e){showErr(e.message);create.disabled=false;}
+    });
+    data.keys.forEach(function(key){
+      const row=document.createElement('div');row.className='field-inline';
+      const label=document.createElement('span');label.textContent=key.name+' | '+(key.caller||'Chat only')+' | '+key.prefix+'…'+key.last4+' | Created: '+key.created_at+' | Last used: '+(key.last_used_at||'never')+' | '+(key.revoked_at?'Revoked: '+key.revoked_at:'Active');row.appendChild(label);
+      const action=document.createElement('button');action.className='btn btn-delete';action.textContent=key.revoked_at?'Delete':'Revoke';
+      action.addEventListener('click',async function(){if(!confirm(action.textContent+' '+key.name+'?'))return;try{await api('/admin/api-keys/'+encodeURIComponent(key.name)+(key.revoked_at?'':'/revoke'),{method:key.revoked_at?'DELETE':'POST'});renderApiKeys();}catch(e){showErr(e.message);}});row.appendChild(action);body.appendChild(row);
+    });
   }catch(e){showErr(e.message);}
 }
 

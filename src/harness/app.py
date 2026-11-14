@@ -13,6 +13,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from . import db
+from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS
 from .conversation.compose import create_conversations
 from .db import close_db, init_db
@@ -21,7 +23,7 @@ from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_settings, admin_ui, chat, conversations, executions, health, models_api, observability, playground
+from .routes import admin, admin_settings, admin_ui, api_keys, chat, conversations, executions, health, models_api, observability, playground
 from .session import evict_expired_sessions, session_cache_identities, sessions, session_last_used
 
 log = structlog.get_logger()
@@ -42,6 +44,7 @@ async def lifespan(app: FastAPI):
     configure_logging()
     await init_db()
     try:
+        app.state.api_key_store = ApiKeyStore(db._pool)
         app.state.conversations = create_conversations()
         app.state.execution_service = await start_execution_service()
     except BaseException:
@@ -93,7 +96,7 @@ app = FastAPI(
         "Claude を OpenAI 互換 API でラップする AI 実行ハーネス。\n\n"
         "Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。\n\n"
         "## 認証\n\n"
-        "`Authorization: Bearer <HARNESS_TOKEN>` ヘッダが必要です。\n"
+        "`Authorization: Bearer <API key>` ヘッダが必要です。\n"
         "`HARNESS_TOKEN` 環境変数未設定時は認証なし (開発用)。\n\n"
         "## 会話キー\n\n"
         "- `X-Conversation-Key` ヘッダ: n8n / Discord / curl から明示指定\n"
@@ -104,6 +107,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.state.api_key_store = ApiKeyStore()
 app.add_middleware(RequestIDMiddleware)
 app.include_router(health.router)
 app.include_router(models_api.router)
@@ -112,6 +116,8 @@ app.include_router(conversations.router)
 app.include_router(executions.router)
 app.include_router(admin.router)
 app.include_router(admin_settings.router)
+app.include_router(api_keys.router)
+app.include_router(api_keys.client_router)
 app.include_router(admin_ui.router)
 app.include_router(observability.router)
 app.include_router(playground.router)

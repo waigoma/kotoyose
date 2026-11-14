@@ -147,6 +147,8 @@ async def init_db() -> None:
             WHERE runtime_session_id IS NULL
               AND claude_session_id IS NOT NULL
         """)
+        await conn.execute("ALTER TABLE harness.interactions ADD COLUMN IF NOT EXISTS api_key_name TEXT")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_interactions_key_session ON harness.interactions (conversation_key, api_key_name, received_at)")
         # soft-delete 用 deleted_at + 部分インデックス
         await conn.execute("""
             ALTER TABLE harness.interactions
@@ -161,6 +163,8 @@ async def init_db() -> None:
             DELETE FROM harness.interaction_events
             WHERE ts < NOW() - INTERVAL '14 days'
         """)
+        from .api_key_store import ApiKeyStore
+        await ApiKeyStore(conn).initialize()
     log.info("db.ready")
 
 

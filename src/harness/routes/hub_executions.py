@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
-from ..execution_http import authorize_execution, execution_service
+from ..execution_http import authorize_native_execution, execution_service
 from ..execution_resources import ExecutionError
 from ..hub_execution_contract import EVENT_CURSOR_START, HubExecutionError
 from ..hub_execution_digest import read_hub_json
@@ -37,7 +37,7 @@ class HubExecutionRoute(APIRoute):
         return wrapped
 
 
-router = APIRouter(route_class=HubExecutionRoute, dependencies=[Depends(authorize_execution)])
+router = APIRouter(route_class=HubExecutionRoute, dependencies=[Depends(authorize_native_execution)])
 
 
 @router.get('/v1/executions/by-key/{key}')
@@ -102,7 +102,8 @@ async def hub_client_reconcile(key: str, call_id: str, request: Request):
 async def hub_create(request: Request) -> JSONResponse:
     try:
         raw = read_hub_json(await request.body())
-        result = await execution_service(request).hub.create(request.state.execution_principal, request.state.execution_policy, raw)
+        result = await execution_service(request).hub.create(
+            request.state.execution_principal, request.state.execution_policy, raw, request.state.api_key_name)
         return JSONResponse(status_code=202, content=result)
     except (HubExecutionError, ExecutionError, ValidationError, RequestValidationError) as exc:
         return hub_error_response(exc)

@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 
 from ..conversation.contracts import Continue, Limits, Start
 from ..conversation.service import Conversations
-from ..execution_http import authorize_execution
+from ..execution_http import authorize_native_execution
 from ..execution_resources import ExecutionError
 
 class BoundedBodyRoute(APIRoute):
@@ -46,7 +46,7 @@ class BoundedBodyRoute(APIRoute):
 
 
 router = APIRouter(prefix="/v1/conversations", route_class=BoundedBodyRoute,
-                   dependencies=[Depends(authorize_execution)])
+                   dependencies=[Depends(authorize_native_execution)])
 
 
 def service(request: Request) -> Conversations:

@@ -19,13 +19,23 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 
 ## 2. 認証
 
-`HARNESS_TOKEN` 環境変数が設定されている場合、全リクエストに Bearer トークンが必要です。
+管理画面 (`/admin/ui`) の Basic 認証には `HARNESS_BASIC_USER` と `HARNESS_TOKEN` を使います。`HARNESS_TOKEN` は管理者パスワードです。
 
-```
-Authorization: Bearer <HARNESS_TOKEN>
+モデル利用には管理画面の **API keys** でクライアントごとにキーを発行し、Bearer ヘッダーに指定します。
+
+```text
+Authorization: Bearer <API key>
 ```
 
-未設定時は認証なし (開発用)。
+キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。任意の Caller を選んだキーは、その Caller の権限上限の範囲で native execution を利用できます。Caller を指定しないキーはチャット専用です。失効は即時に反映され、失効済みキーは削除できます。
+
+### 旧トークンからの移行
+
+1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。Task Hub には `execution.json` に定義した Caller に結び付くキーを作成します。
+2. Task Hub の PM interaction 復旧は、管理者パスワードによる `/admin/sessions/{conversation_key}` の代わりに、API キーで `GET /v1/sessions/{conversation_key}` を呼びます。レスポンスの形は同じで、同じキー名による interaction のみ返します。旧トークンでは旧トークンの interaction のみ返します。切替前の履歴は新しいキーには見えません。スコープはキー名に基づくため、失効・削除後に同じ名前で発行したキーには、その名前の過去の履歴も見えます。
+3. 管理画面の **Legacy bearer** の利用回数と最終利用時刻を確認し、全クライアントを移行した後、機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Caller の `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
+
+`legacy_bearer` は既定で `true` です。DB 未設定時のキーはメモリ内に保持され、再起動すると消えます。`HARNESS_TOKEN` 未設定時の認証なしモードは開発専用です。
 
 ---
 
@@ -35,7 +45,7 @@ Authorization: Bearer <HARNESS_TOKEN>
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "harness-chat",
@@ -49,7 +59,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   --no-buffer \
   -d '{
@@ -73,7 +83,7 @@ Gemini / Antigravity provider は画像を黙って破棄せず `400` を返し�
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "harness-chat",
@@ -91,7 +101,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -H "X-Conversation-Key: my-session-001" \
   -d '{
@@ -116,7 +126,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 | URL | `http://<harness-host>:8000/v1/chat/completions` |
 | Authentication | Header Auth |
 | Header Name | `Authorization` |
-| Header Value | `Bearer <HARNESS_TOKEN>` |
+| Header Value | `Bearer <API key>` |
 | Body Content Type | JSON |
 
 ### 4.2 Body (JSON)
@@ -223,7 +233,7 @@ HTTP Request の応答から `choices[0].message.content` を取り出して Dis
 1. Open WebUI の Settings → Connections を開く
 2. OpenAI API の接続を追加:
    - **API Base URL**: `http://<harness-host>:8000/v1`
-   - **API Key**: `<HARNESS_TOKEN>`
+   - **API Key**: 発行した API キー
 3. 保存後、モデル選択で `harness-chat` などが表示される
 
 ### 6.2 動作

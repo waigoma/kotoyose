@@ -3,7 +3,7 @@
 
 FastAPI の Depends() で各ルートに差し込む。
 
-- require_api_key:          /v1/* (OpenAI 互換 API) 用。Authorization: Bearer <HARNESS_TOKEN>
+- require_api_key:          /v1/* 用。検証済み API key または移行中の旧 Bearer token
 - require_basic_auth:       /admin/* (管理 UI + API) 用。HTTP Basic (user=HARNESS_BASIC_USER, pass=HARNESS_TOKEN)
 - require_playground_auth:  Playground 用。Bearer または HTTP Basic
 
@@ -33,8 +33,11 @@ _BASIC_CHALLENGE = {"WWW-Authenticate": f'Basic realm="{_BASIC_REALM}"'}
 
 def require_api_key(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    *, verified_key: dict | None = None,
 ) -> None:
-    """API_KEY が設定されているエンドポイントに差し込む Bearer 認証 dependency。"""
+    """Accept a store-verified key, or validate the legacy bearer token."""
+    if verified_key is not None:
+        return
     if API_KEY is None:
         # 環境変数未設定 = 認証なし (開発用)
         return

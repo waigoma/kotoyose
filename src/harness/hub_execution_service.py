@@ -150,7 +150,7 @@ class HubExecutionService:
         return HubExecutionAck.model_validate({'schema_version': 'hub_execution_v1', 'execution_id': str(existing['id']),
             'idempotency_key': key, 'request_digest': digest}).model_dump(mode='json')
 
-    async def create(self, principal, policy, raw) -> dict:
+    async def create(self, principal, policy, raw, api_key_name: str | None = None) -> dict:
         try:
             create = HubExecutionCreate.model_validate(raw)
             validate_create(create, raw)
@@ -166,7 +166,7 @@ class HubExecutionService:
             return replay
         self.execution._require_accepting()
         try:
-            plan = await pin_work(self.execution, principal, policy, create)
+            plan = await pin_work(self.execution, principal, policy, create, api_key_name)
             self.execution._require_accepting()
         except Exception:
             replay = await self._replay(principal, key, digest)

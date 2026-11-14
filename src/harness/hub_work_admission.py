@@ -36,7 +36,7 @@ async def _predecessor_candidate(execution, principal: str, create) -> str | Non
         str(body.predecessor.execution_id), principal, body.predecessor.idempotency_key, work.model)
 
 
-async def pin_work(execution, principal: str, policy, create) -> dict:
+async def pin_work(execution, principal: str, policy, create, api_key_name: str | None = None) -> dict:
     body, work = create.execution, create.execution.work
     if set(work.requirements.capabilities) - set(get_args(CapabilityName)):
         raise HubExecutionError('unsupported_capability', 'Unknown capability', 501)
@@ -58,6 +58,8 @@ async def pin_work(execution, principal: str, policy, create) -> dict:
                                      budgets_ref=budgets[0])
     pinned = await _predecessor_candidate(execution, principal, create)
     plan = await execution.admission.resolve(principal, policy, request, **({'pinned_model': pinned} if pinned else {}))
+    if api_key_name is not None:  # 旧 token の実行は snapshot を変えない (digest が変わる)
+        plan['api_key_name'] = api_key_name
     plan['budgets_ref'] = budgets[0]
     plan['hub_result_contract'] = work.result_contract.model_dump(mode='json')
     return plan

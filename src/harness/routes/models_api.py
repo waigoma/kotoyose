@@ -28,7 +28,7 @@ def _agent_with_sanction(alias, policy, service, config) -> dict | None:
 async def list_models(request: Request):
     config = get_config()
     service = getattr(request.app.state, "execution_service", None)
-    if service is not None:
+    if service is not None and request.state.execution_principal is not None:
         adapter = compatibility_adapter(request)
         principal, policy = request.state.execution_principal, request.state.execution_policy
         model_ids = [alias for alias, preset in config.models.items() if preset.execution == "legacy"]
@@ -38,14 +38,14 @@ async def list_models(request: Request):
             and alias not in model_ids
         )
     else:
-        model_ids = list(config.models) or ["harness-chat"]
+        model_ids = [alias for alias, preset in config.models.items() if service is None or preset.execution == "legacy"] or (["harness-chat"] if service is None else [])
     data = [
         {"id": m, "object": "model", "owned_by": "local",
          "agent": _agent_with_sanction(m, policy, service, config)
-         if service is not None and m in config.models else None}
+         if service is not None and request.state.execution_policy is not None and m in config.models else None}
         for m in model_ids
     ]
-    if service is not None:
+    if service is not None and request.state.execution_policy is not None:
         data.extend(await _pool_entries(request, service, policy, config))
     return {"object": "list", "data": data}
 
@@ -87,7 +87,7 @@ async def _pool_entries(request, service, policy, config) -> list[dict]:
 async def list_pools(request: Request):
     config = get_config()
     service = getattr(request.app.state, "execution_service", None)
-    if service is None:
+    if service is None or request.state.execution_policy is None:
         return {"object": "list", "data": []}
     policy = request.state.execution_policy
     view = await pool_view(service, config) or {}
