@@ -503,7 +503,8 @@ def test_individual_mcp_and_prompt_file_resources_are_crud_and_model_selectable(
     assert client.delete("/admin/prompt-files/identity").status_code == 409
 
 
-def test_routes_are_read_only_in_admin_config(isolated_config):
+def test_routes_are_listed_in_admin_config(isolated_config):
+    """route の編集は /admin/routes に移った (tests/test_admin_routes.py)。一覧は /admin/config に残る。"""
     definition = {"driver": "codex.app-server", "model": "gpt-runtime", "credential": "codex-host",
                   "model_provider": {"id": "proxy", "base_url": "https://proxy.example/v1"}}
     isolated_config.write_text(yaml.safe_dump({"routes": {"daily": definition}}), encoding="utf-8")
@@ -511,10 +512,6 @@ def test_routes_are_read_only_in_admin_config(isolated_config):
     config = client.get("/admin/config")
     assert config.status_code == 200
     assert config.json()["routes"]["daily"] == definition
-    assert client.post("/admin/routes/daily", json=definition).status_code in (404, 405)
-    assert client.put("/admin/routes/daily", json=definition).status_code in (404, 405)
-    assert client.delete("/admin/routes/daily").status_code in (404, 405)
-    assert client.get("/admin/config").json()["routes"]["daily"] == definition
 
 
 def test_individual_skill_crud_and_model_selection(isolated_config, tmp_path):
@@ -910,7 +907,7 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "resizeMcpServerEditor(editor)" in js
     assert "if(type==='mcp')resizeMcpServerEditor(document.getElementById('resource-server'))" in js
     assert "title.readOnly=!isNew&&type!=='prompt_file'&&type!=='mcp'" in js
-    assert "route:{collection:'routes',label:'Route'}" in js
+    assert "route:{collection:'routes',base:'/admin/routes',label:'Route'}" in js
     assert "function replaceResourceRefs(type,oldName,newName)" in js
     assert "textarea.field-input.mcp-server-editor{min-height:320px;max-height:65vh;overflow-y:auto}" in css
     assert "el.style.overflowY=contentHeight>maxHeight?'auto':'hidden'" in js
@@ -964,20 +961,21 @@ def test_admin_ui_contains_individual_resource_choices(isolated_config):
     assert "promptContentSaveRequestToken+=1;" in js
 
 
-def test_admin_ui_contains_read_only_routes_and_preset_reference(isolated_config):
+def test_admin_ui_contains_routes_and_preset_reference(isolated_config):
     html = admin_html().text
     js = admin_js().text
     assert "section-runtime-models" in html
     assert "runtime-models-list" in html
     assert "add-runtime-model-btn" not in html
+    assert "add-route-btn" in html and "add-pool-btn" in html
     assert "f-route" in js
     assert "route:((document.getElementById('f-route')" in js
     assert "renderResourceSidebar('route','runtime-models-list',cfg.routes||{})" in js
-    assert "details.textContent=JSON.stringify(cfg.routes[id],null,2)" in js
+    assert "renderRouteForm(id,cfg.routes[id],false)" in js
     assert "providerBlock.classList.toggle('hidden',usesRuntimeModel)" in js
     assert "mb.classList.toggle('hidden',usesRuntimeModel)" in js
-    assert "codexEndpointSection.classList.toggle('hidden',provider!=='codex')" in js
-    assert "cmpb.classList.toggle('hidden',provider!=='codex')" in js
+    assert "codexEndpointSection.classList.toggle('hidden',provider!=='codex'||usesRuntimeModel)" in js
+    assert "cmpb.classList.toggle('hidden',provider!=='codex'||usesRuntimeModel)" in js
     assert "if(!usesRuntimeModel)loadProviderModels(provider)" in js
     assert "applyRuntimeRefSelection(false)" in js
     assert "model-fields-grid" in js

@@ -40,7 +40,8 @@ from ..model_discovery import discover_models
 from ..runtime.antigravity_probe import probe_antigravity_cli
 from ..session import session_cache_identities, session_last_used, sessions
 from ..agent_route import published_agent
-from ..agent_sanction import route_sanction, with_sanction
+from ..agent_sanction import with_sanction
+from .admin_catalog import driver_catalog, pool_catalog, route_sanction_view
 from ..execution_resources import agent_model_allowed
 
 log = structlog.get_logger()
@@ -76,9 +77,8 @@ def _settings_to_dict() -> dict[str, Any]:
 
 
 def _route_sanction_dict(cfg, name: str) -> dict[str, Any]:
-    """route の公式の口かどうかの判定 (表示用。route の定義とは別に返す)。"""
-    sanction = route_sanction(cfg, name)
-    return {"sanction": sanction.status, "sanction_reasons": list(sanction.reasons)}
+    """route の公式の口かどうかの判定と承諾の記録 (表示用。route の定義とは別に返す)。"""
+    return route_sanction_view(cfg, name)
 
 
 def _config_to_dict() -> dict[str, Any]:
@@ -148,6 +148,8 @@ def _config_to_dict() -> dict[str, Any]:
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
         "routes": {name: route.model_dump(mode="json") for name, route in cfg.routes.items()},
         "route_sanctions": {name: _route_sanction_dict(cfg, name) for name in cfg.routes},
+        "pools": {name: pool.model_dump(mode="json") for name, pool in cfg.pools.items()},
+        "catalog": {"drivers": driver_catalog(), "pool": pool_catalog()},
         "skill_definitions": {
             name: definition.model_dump()
             for name, definition in cfg.skill_definitions.items()
@@ -532,7 +534,7 @@ def _open_managed_prompt_file(path: str, *, write: bool):
 @router.post("/models", summary="モデル追加")
 async def create_model(body: CreateModelRequest):
     cfg = get_config()
-    if body.model_id in cfg.models:
+    if body.model_id in cfg.models or body.model_id in cfg.pools:
         raise HTTPException(status_code=409, detail=f"Model '{body.model_id}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.models[body.model_id] = body.preset
@@ -558,11 +560,14 @@ async def rename_model(model_id: str, body: RenameModelRequest):
     cfg = get_config()
     if model_id not in cfg.models:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
-    if body.new_name != model_id and body.new_name in cfg.models:
+    if body.new_name != model_id and (body.new_name in cfg.models or body.new_name in cfg.pools):
         raise HTTPException(status_code=409, detail=f"Model '{body.new_name}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     if body.new_name != model_id:
         del new_cfg.models[model_id]
+        # pool alias の候補は alias 名で参照している。名前だけ追従させる。
+        for pool in new_cfg.pools.values():
+            pool.candidates = [body.new_name if item == model_id else item for item in pool.candidates]
     new_cfg.models[body.new_name] = body.preset
     _save_config_or_422(new_cfg)
     return {"status": "ok", "model_id": body.new_name}
@@ -573,6 +578,9 @@ async def delete_model(model_id: str):
     cfg = get_config()
     if model_id not in cfg.models:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    if pools := [name for name, pool in cfg.pools.items() if model_id in pool.candidates]:
+        raise HTTPException(
+            status_code=409, detail=f"Model '{model_id}' is referenced by pool: {', '.join(pools)}")
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.models[model_id]
     _save_config_or_422(new_cfg)

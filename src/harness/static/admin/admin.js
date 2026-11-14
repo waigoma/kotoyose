@@ -157,12 +157,15 @@ async function loadConfig(){
 // プライベートモード等で localStorage が使えない環境でも壊れないよう try/catch で保護する。
 const SIDEBAR_COLLAPSE_KEY='harness-admin-sidebar-collapsed';
 const SIDEBAR_COLLAPSE_DEFAULTS={
-  models:false,routes:false,skills:false,agents:false,mcps:false,prompt_files:false,
+  models:false,routes:false,pools:false,skills:false,agents:false,mcps:false,prompt_files:false,
 };
 const SIDEBAR_SECTIONS=[
   {key:'models',type:'model',cfgKey:'models',wrapperId:'section-models',headerId:'section-models-header',countId:'count-models',addBtnId:'add-model-btn',
     onAdd:function(){handleNewModel();}},
-  {key:'routes',type:'route',cfgKey:'routes',wrapperId:'section-runtime-models',headerId:'section-runtime-models-header',countId:'count-runtime-models'},
+  {key:'routes',type:'route',cfgKey:'routes',wrapperId:'section-runtime-models',headerId:'section-runtime-models-header',countId:'count-runtime-models',addBtnId:'add-route-btn',
+    onAdd:function(){handleNewRoute();}},
+  {key:'pools',type:'pool',cfgKey:'pools',wrapperId:'section-pools',headerId:'section-pools-header',countId:'count-pools',addBtnId:'add-pool-btn',
+    onAdd:function(){handleNewPool();}},
   {key:'skills',type:'skill',cfgKey:'skill_definitions',wrapperId:'section-skills',headerId:'section-skills-header',countId:'count-skills',addBtnId:'add-skill-btn',
     onAdd:function(){handleNewResource('skill');}},
   {key:'agents',type:'agent',cfgKey:'agent_definitions',wrapperId:'section-agents',headerId:'section-agents-header',countId:'count-agents',addBtnId:'add-agent-btn',
@@ -267,6 +270,8 @@ function renderSidebar(){
   renderResourceSidebar('skill','skills-list',cfg.skill_definitions||{});
   renderResourceSidebar('agent','agents-list',cfg.agent_definitions||{});
   renderResourceSidebar('route','runtime-models-list',cfg.routes||{});
+  decorateRouteSidebar();
+  renderResourceSidebar('pool','pools-list',cfg.pools||{});
   renderResourceSidebar('mcp','mcps-list',cfg.mcps||{});
   renderResourceSidebar('prompt_file','prompt-files-list',cfg.prompt_files||{});
   renderAgentExecution();
@@ -305,7 +310,7 @@ function renderResourceSidebar(type,listId,resources){
 // ?view=defaults|settings|obs-recent|obs-sessions|obs-stats,
 // ?view=obs-recent&detail=<interaction>, ?view=obs-session&id=<conversation>&session=<runtime id>&provider=<provider>.
 // User actions push; refreshes and popstate restores render without adding history.
-const URL_RESOURCE_VIEWS=['model','route','skill','agent','mcp','prompt_file'];
+const URL_RESOURCE_VIEWS=['model','route','pool','skill','agent','mcp','prompt_file'];
 function parseViewState(search){
   const params=new URLSearchParams(search),view=params.get('view')||'defaults';
   if(URL_RESOURCE_VIEWS.includes(view))return {view:view,id:params.get('id')||'',isNew:params.get('new')==='1'};
@@ -340,7 +345,7 @@ function writeViewUrl(mode){
 function restoreViewState(state,mode){
   if(!state){selectItem('defaults','defaults','replace');return;}
   if(URL_RESOURCE_VIEWS.includes(state.view)){
-    if(state.isNew){if(state.view==='route'){selectItem('defaults','defaults','replace');return;}if(state.view==='model')handleNewModel(mode);else handleNewResource(state.view,mode);return;}
+    if(state.isNew){if(state.view==='route')handleNewRoute(mode);else if(state.view==='pool')handleNewPool(mode);else if(state.view==='model')handleNewModel(mode);else handleNewResource(state.view,mode);return;}
     const collection=state.view==='model'?cfg.models:cfg[RESOURCE_CONFIG[state.view].collection];
     if(!state.id||!collection||!Object.prototype.hasOwnProperty.call(collection,state.id)){selectItem('defaults','defaults','replace');return;}
     selectItem(state.view,state.id,mode);return;
@@ -370,12 +375,9 @@ function selectItem(type,id,historyMode){
   if(type==='settings'){
     renderSettingsForm();
   }else if(type==='route'){
-    const panel=document.getElementById('panel');
-    panel.textContent='';
-    const title=document.createElement('h2');title.textContent=id;panel.appendChild(title);
-    const details=document.createElement('pre');details.textContent=JSON.stringify(cfg.routes[id],null,2);panel.appendChild(details);
-    const verdict=document.createElement('p');verdict.textContent='sanction: '+JSON.stringify((cfg.route_sanctions||{})[id]||{});panel.appendChild(verdict);
-    clearDirty();
+    renderRouteForm(id,cfg.routes[id],false);
+  }else if(type==='pool'){
+    renderPoolForm(id,cfg.pools[id],false);
   }else if(type==='skill'||type==='agent'||type==='mcp'||type==='prompt_file'){
     const resources=cfg[RESOURCE_CONFIG[type].collection]||{};
     renderResourceForm(type,id,resources[id],false);
@@ -441,7 +443,7 @@ function promptDefaultPath(name){
   return (dir==='.'?'':dir+'/')+'prompts/'+name+'.md';
 }
 
-const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},agent:{collection:'agent_definitions',refsField:'agent_refs',base:'/admin/agents',label:'agent'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},route:{collection:'routes',label:'Route'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
+const RESOURCE_CONFIG={skill:{collection:'skill_definitions',base:'/admin/skills',label:'Skill'},agent:{collection:'agent_definitions',refsField:'agent_refs',base:'/admin/agents',label:'agent'},mcp:{collection:'mcps',refsField:'mcp_refs',base:'/admin/mcps',label:'MCP'},route:{collection:'routes',base:'/admin/routes',label:'Route'},pool:{collection:'pools',base:'/admin/pools',label:'Pool alias'},prompt_file:{collection:'prompt_files',refsField:'prompt_file_refs',base:'/admin/prompt-files',label:'prompt file'}};
 function resourceBase(type){return RESOURCE_CONFIG[type].base;}
 function resourceLabel(type){return RESOURCE_CONFIG[type].label;}
 
@@ -884,9 +886,12 @@ function renderForm(type,id,p,isNew){
   grid.appendChild(mkSection('Provider & Model'));
   const runtimeBlock=mkBlock(true);runtimeBlock.classList.add('provider-card');runtimeBlock.appendChild(mkLabel('ROUTE'));
   const runtimeSelect=document.createElement('select');runtimeSelect.className='field-input';runtimeSelect.id='f-route';
-  const directRuntime=document.createElement('option');directRuntime.value='';directRuntime.textContent='— 直接指定 —';runtimeSelect.appendChild(directRuntime);
+  // 新しい alias は route を持つ。route の無い既存 alias と defaults だけ、従来の直接指定欄を残す。
+  const allowDirect=isDef||(!isNew&&!p.route);
+  if(allowDirect){const directRuntime=document.createElement('option');directRuntime.value='';directRuntime.textContent='— 直接指定 (旧形式) —';runtimeSelect.appendChild(directRuntime);}
   Object.keys((cfg&&cfg.routes)||{}).forEach(function(name){const option=document.createElement('option');option.value=name;option.textContent=name;runtimeSelect.appendChild(option);});
-  runtimeSelect.value=p.route||'';runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp('選択時は定義側の Provider / Model ID / Endpoint を使用するため、個別指定欄を省略します。'));grid.appendChild(runtimeBlock);
+  runtimeSelect.value=p.route||(allowDirect?'':Object.keys((cfg&&cfg.routes)||{})[0]||'');runtimeBlock.appendChild(runtimeSelect);runtimeBlock.appendChild(mkHelp(Object.keys((cfg&&cfg.routes)||{}).length?'接続先 (driver / model / endpoint / credential) は route が決めます。この alias では指定しません。route は ROUTES で編集します。':'先に ROUTES で route を追加してください。'));grid.appendChild(runtimeBlock);
+  if(!isDef)grid.appendChild(renderAgentBinding(p,runtimeSelect));
   const providerBlock=mkBlock(false);
   providerBlock.classList.add('provider-card');
   providerBlock.appendChild(mkLabel('PROVIDER'));
@@ -943,8 +948,8 @@ function renderForm(type,id,p,isNew){
     applyProviderVisibility(provider);
     providerBlock.classList.toggle('hidden',usesRuntimeModel);
     mb.classList.toggle('hidden',usesRuntimeModel);
-    codexEndpointSection.classList.toggle('hidden',provider!=='codex');
-    cmpb.classList.toggle('hidden',provider!=='codex');
+    codexEndpointSection.classList.toggle('hidden',provider!=='codex'||usesRuntimeModel);
+    cmpb.classList.toggle('hidden',provider!=='codex'||usesRuntimeModel);
     if(!usesRuntimeModel)loadProviderModels(provider);
     if(provider==='cursor')renderCursorModelParameters(effectivePresetModel());
     if(markChanged)markDirty();
@@ -2095,6 +2100,11 @@ function collectPreset(){
     provider:(document.getElementById('f-provider')||{}).value||'claude',
     model:document.getElementById('f-model').value.trim()||null,
     route:((document.getElementById('f-route')||{}).value||'').trim()||null,
+    agent:(function(){
+      const agentPlace=((document.getElementById('f-agent-place')||{}).value||'').trim();
+      const agentSurface=((document.getElementById('f-agent-surface')||{}).value||'').trim();
+      return agentPlace&&agentSurface?{place:agentPlace,surface:agentSurface}:null;
+    })(),
     bare:!!(document.getElementById('bare-on')&&document.getElementById('bare-on').classList.contains('active')),
     codex_home:((document.getElementById('f-codex-home')||{}).value||'').trim()||null,
     cwd:document.getElementById('f-cwd').value.trim()||'~/harness-workspace',
@@ -2161,14 +2171,15 @@ function collectPreset(){
   // 専用 UI を追加するまで API 経由でのみ変更可能とし、PM の認証境界を守る。(existing は preset 定義より前で解決済み)
   if(existing){
     // tools / require_isolation を落とすと、tools: [] (ツール一切不可) が null
-    // (制限なし) へ黙って緩む。route / agent は専用 UI が無い新しい形なので、
-    // 既存値を残す。tests/test_admin_ui_field_parity.py が ModelPreset の全
+    // (制限なし) へ黙って緩む。route は専用の選択欄、agent は place / surface の選択欄から収集する。
+    // ここに並ぶのは専用 UI が無く、既存値を残す field。tests/test_admin_ui_field_parity.py が ModelPreset の全
     // field を「収集する or ここで保持する」のどちらかに収まっているか検査する。
-    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema','agent'].forEach(function(key){
+    ['timeout_seconds','permission_mode','required_request_headers','anthropic_base_url','anthropic_auth_token_env','tools','require_isolation','strict_mcp_config','system_prompt_snapshot','output_schema'].forEach(function(key){
       if(Object.prototype.hasOwnProperty.call(existing,key))preset[key]=existing[key];
     });
   }
   if(!preset.route)delete preset.route;
+  if(!preset.agent||!preset.route)delete preset.agent;
   if(preset.route){delete preset.provider;delete preset.model;delete preset.anthropic_base_url;delete preset.anthropic_auth_token_env;}
   return preset;
 }
@@ -2200,6 +2211,7 @@ async function handleSave(){
         if(cfg.models[newKey]){showErr('キー "'+newKey+'" は既に存在します');return;}
         await api('/admin/models/'+encodeURIComponent(sourceId)+'/rename',{method:'POST',body:JSON.stringify({new_name:newKey,preset:p})});
         delete cfg.models[sourceId];
+        Object.keys(cfg.pools||{}).forEach(function(poolName){cfg.pools[poolName].candidates=cfg.pools[poolName].candidates.map(function(c){return c===sourceId?newKey:c;});});
         cfg.models[newKey]=p;
         shouldClear=isCurrentItem(sourceType,sourceId);if(shouldClear)cur={type:'model',id:newKey};
       }else{
@@ -2974,6 +2986,290 @@ document.getElementById('obs-drawer-close').addEventListener('click',closeDrawer
 document.getElementById('obs-drawer-overlay').addEventListener('click',closeDrawer);
 
 document.getElementById('obs-recent').addEventListener('click',function(){if(confirmDiscardChanges())showObs('recent');});
+
+// ── Route / Pool alias / Risk 承諾の編集 ─────────────────────────────────
+// 接続先 (driver / model / endpoint / credential) を書く場所は route だけ。
+// credential は env:NAME か credential 名で、秘密の値そのものは書かない。
+function driverCatalog(){return (cfg&&cfg.catalog&&cfg.catalog.drivers)||{};}
+function decorateRouteSidebar(){
+  const list=document.getElementById('runtime-models-list');if(!list)return;
+  Array.prototype.forEach.call(list.children,function(el){
+    const sanction=(cfg.route_sanctions||{})[el.textContent];if(!sanction)return;
+    if(sanction.ack_stale||sanction.sanction==='needs_ack'||sanction.sanction==='acknowledged'){
+      const badge=document.createElement('span');badge.className='agent-mode-badge';
+      badge.textContent=sanction.ack_stale?'stale':sanction.sanction;el.appendChild(badge);
+    }
+  });
+}
+function agentPlaceChoices(driver){
+  const entry=driverCatalog()[driver];return entry?Object.keys(entry.places):[];
+}
+function agentSurfaceChoices(driver,place){
+  const entry=driverCatalog()[driver];return entry&&entry.places[place]?entry.places[place]:[];
+}
+// select を values で作り直す。current が values に無ければ「未対応の既存値」として残し、黙って書き換えない。
+function fillSelect(select,values,current,blankLabel){
+  select.textContent='';
+  if(blankLabel!==undefined){const blank=document.createElement('option');blank.value='';blank.textContent=blankLabel;select.appendChild(blank);}
+  values.forEach(function(value){const option=document.createElement('option');option.value=value;option.textContent=value;select.appendChild(option);});
+  if(current&&!values.includes(current)){const option=document.createElement('option');option.value=current;option.textContent='未対応の既存値: '+current;select.appendChild(option);}
+  select.value=current||(blankLabel!==undefined?'':(values[0]||''));
+}
+function renderAgentBinding(p,routeSelect){
+  const block=mkBlock(true);block.appendChild(mkLabel('AGENT (place / surface)'));
+  const row=document.createElement('div');row.className='field-inline';
+  const place=document.createElement('select');place.className='field-input';place.id='f-agent-place';
+  const surface=document.createElement('select');surface.className='field-input';surface.id='f-agent-surface';
+  row.appendChild(place);row.appendChild(surface);block.appendChild(row);
+  block.appendChild(mkHelp('Agent として公開する場所と surface の上限です。選べるのは route の driver が受け付ける組み合わせだけです。「公開しない」は chat 専用の alias です。'));
+  function driver(){const route=((cfg&&cfg.routes)||{})[routeSelect.value];return route?route.driver:'';}
+  function fillSurface(current){
+    fillSelect(surface,place.value?agentSurfaceChoices(driver(),place.value):[],place.value?current:'');
+    surface.disabled=!place.value;
+  }
+  fillSelect(place,agentPlaceChoices(driver()),(p.agent&&p.agent.place)||'','公開しない (chat 専用)');
+  fillSurface((p.agent&&p.agent.surface)||'');
+  place.addEventListener('change',function(){fillSurface('');markDirty();});
+  surface.addEventListener('change',markDirty);
+  routeSelect.addEventListener('change',function(){
+    fillSelect(place,agentPlaceChoices(driver()),place.value,'公開しない (chat 専用)');
+    fillSurface(surface.value);
+  });
+  return block;
+}
+const SECRET_LIKE=/^(sk-|sk_|ghp_|gho_|github_pat_|xox[abpr]-|AIza|eyJ|Bearer\s)/i;
+function credentialError(value){
+  if(!value)return 'credential を入力してください';
+  if(SECRET_LIKE.test(value))return 'credential に秘密の値は書けません。env:NAME か credential 名を指定してください';
+  if(value.startsWith('env:'))return /^env:[A-Za-z_][A-Za-z0-9_]*$/.test(value)?'':'env: の後は環境変数名です';
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)?'':'credential 名は英数字と . _ - だけです (秘密の値は書かないでください)';
+}
+
+function handleNewRoute(historyMode){
+  if(!confirmDiscardChanges())return;
+  navigationGeneration++;
+  cur={type:'route',id:'__new__'};
+  const drivers=Object.keys(driverCatalog());
+  renderRouteForm('',{driver:drivers[0]||'claude.agent-sdk',model:'',credential:'env:'},true);
+  renderSidebar();
+  writeViewUrl(historyMode||'push');
+}
+
+function renderRouteForm(id,route,isNew){
+  invalidateMcpProbe(true);
+  const panel=document.getElementById('panel');
+  const data=JSON.parse(JSON.stringify(route||{}));
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('input');title.className='panel-title-input';title.id='route-name';title.type='text';title.value=isNew?'':id;title.placeholder='Route name';title.addEventListener('input',markDirty);header.appendChild(title);
+  const buttons=document.createElement('div');buttons.className='btn-group';
+  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
+  const save=document.createElement('button');save.className='btn btn-save';save.id='route-save';save.textContent='保存';save.addEventListener('click',handleRouteSave);buttons.appendChild(save);
+  if(!isNew){const del=document.createElement('button');del.className='btn btn-delete';del.id='route-delete';del.textContent='削除';del.addEventListener('click',handleRouteDelete);buttons.appendChild(del);}
+  header.appendChild(buttons);
+  const grid=document.createElement('div');grid.className='fields-grid';grid.appendChild(mkSection('Route'));
+  function field(label,idName,value,full,help,placeholder){
+    const b=mkBlock(!!full);b.appendChild(mkLabel(label));
+    const input=document.createElement('input');input.className='field-input';input.id=idName;input.type='text';input.value=value||'';input.setAttribute('autocomplete','off');input.setAttribute('spellcheck','false');
+    if(placeholder)input.placeholder=placeholder;input.addEventListener('input',markDirty);b.appendChild(input);
+    if(help)b.appendChild(mkHelp(help));grid.appendChild(b);return input;
+  }
+  const driverBlock=mkBlock(false);driverBlock.appendChild(mkLabel('DRIVER'));
+  const driver=document.createElement('select');driver.className='field-input';driver.id='route-driver';
+  fillSelect(driver,Object.keys(driverCatalog()),data.driver||'');driver.addEventListener('change',markDirty);
+  driverBlock.appendChild(driver);driverBlock.appendChild(mkHelp('driver 表にある実行方式です。'));grid.appendChild(driverBlock);
+  field('MODEL','route-model',data.model,false,'provider に渡す model id。');
+  field('ENDPOINT (任意)','route-endpoint',data.endpoint,true,'空なら公式の口。userinfo の無い絶対 http(s) URL。','https://…');
+  field('CREDENTIAL (env:NAME または credential 名)','route-credential',data.credential,true,'環境変数名は env:NAME、machine の drivers.credentials に置いた名前はそのまま。トークンや API key の値は絶対に貼らないでください (値の欄ではありません)。','env:ANTHROPIC_AUTH_TOKEN');
+  field('POOL (任意)','route-pool',data.pool,false,'利用枠を共有する route は同じ名前にします。空なら route 名。');
+  const sub=mkBlock(false);sub.appendChild(mkLabel('SUBSCRIPTION ONLY'));
+  const subCheck=document.createElement('input');subCheck.type='checkbox';subCheck.id='route-subscription-only';subCheck.checked=!!data.subscription_only;subCheck.addEventListener('change',markDirty);sub.appendChild(subCheck);
+  sub.appendChild(mkHelp('この endpoint と credential の組が定額 (subscription) 専用だと断言します。Claude の明示 endpoint と env credential だけに付けられます。'));grid.appendChild(sub);
+  const mp=mkBlock(true);mp.appendChild(mkLabel('MODEL PROVIDER (Codex のみ・任意)'));
+  const mpInput=document.createElement('textarea');mpInput.className='field-input';mpInput.id='route-model-provider';mpInput.rows=3;
+  mpInput.value=data.model_provider==null?'':(typeof data.model_provider==='string'?data.model_provider:JSON.stringify(data.model_provider,null,2));mpInput.addEventListener('input',markDirty);mp.appendChild(mpInput);
+  mp.appendChild(mkHelp('config.toml 定義済みの provider id (文字列)、または {"id":"…","base_url":"…"} の JSON。'));grid.appendChild(mp);
+  if(!isNew)grid.appendChild(renderRouteSanction(id));
+  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);
+  clearDirty();
+}
+
+function renderRouteSanction(id){
+  const info=(cfg.route_sanctions||{})[id]||{};
+  const wrap=document.createElement('div');wrap.className='field-block full';wrap.id='route-sanction';
+  wrap.appendChild(mkSection('Risk 承諾'));
+  const status=document.createElement('div');status.id='route-sanction-status';
+  const reasons=info.sanction==='official'?[]:(info.sanction_reasons||[]);
+  status.textContent='状態: '+(info.sanction||'official')+(reasons.length?' ('+reasons.join(', ')+')':'');wrap.appendChild(status);
+  if(info.ack){
+    const ack=document.createElement('div');ack.id='route-ack-record';ack.className='field-help';
+    ack.textContent='承諾: '+info.ack.acknowledged_by+' / '+info.ack.at+(info.ack.note?' / '+info.ack.note:'')+' (digest '+info.ack.digest.slice(0,12)+'…)';wrap.appendChild(ack);
+  }
+  if(info.ack_stale){
+    const stale=document.createElement('div');stale.id='route-ack-stale';stale.className='field-help native-warning';
+    stale.textContent='この承諾は古くなっています。route が変わり、承諾した時点の姿と一致しません。今の route を確認して承諾し直してください。';wrap.appendChild(stale);
+  }
+  if(info.sanction==='needs_ack'){
+    const note=document.createElement('input');note.className='field-input';note.id='route-ack-note';note.type='text';note.placeholder='メモ (任意)';note.maxLength=500;wrap.appendChild(note);
+    const ack=document.createElement('button');ack.className='btn btn-save';ack.id='route-ack-btn';ack.type='button';ack.textContent=info.ack_stale?'再承諾 (Acknowledge risk)':'Acknowledge risk';
+    ack.addEventListener('click',function(){handleRouteAck(id);});wrap.appendChild(ack);
+  }
+  if(info.ack){
+    const revoke=document.createElement('button');revoke.className='btn btn-delete';revoke.id='route-ack-revoke';revoke.type='button';revoke.textContent='Revoke';
+    revoke.addEventListener('click',function(){handleRouteRevoke(id);});wrap.appendChild(revoke);
+  }
+  if(info.sanction==='official'&&!info.ack)wrap.appendChild(mkHelp('公式の口です。承諾は不要です。'));
+  return wrap;
+}
+
+function collectRoute(){
+  const get=function(idName){return (document.getElementById(idName).value||'').trim();};
+  const definition={driver:get('route-driver'),model:get('route-model'),credential:get('route-credential')};
+  const credentialMessage=credentialError(definition.credential);
+  if(credentialMessage)throw new Error(credentialMessage);
+  if(!definition.model)throw new Error('model を入力してください');
+  if(get('route-endpoint'))definition.endpoint=get('route-endpoint');
+  if(get('route-pool'))definition.pool=get('route-pool');
+  if(document.getElementById('route-subscription-only').checked)definition.subscription_only=true;
+  const raw=get('route-model-provider');
+  if(raw){
+    if(raw.charAt(0)==='{'){try{definition.model_provider=JSON.parse(raw);}catch(e){throw new Error('model_provider の JSON が不正です: '+e.message);}}
+    else definition.model_provider=raw;
+  }
+  return definition;
+}
+
+async function handleRouteSave(){
+  const name=(document.getElementById('route-name').value||'').trim();
+  if(!name){showErr('Route name を入力してください');return;}
+  let definition;
+  try{definition=collectRoute();}catch(e){showErr(e.message);return;}
+  const sourceId=cur.id;
+  const renamed=sourceId!=='__new__'&&name!==sourceId;
+  try{
+    if(sourceId==='__new__'){
+      await api('/admin/routes/'+encodeURIComponent(name),{method:'POST',body:JSON.stringify(definition)});
+    }else{
+      if(renamed)await api('/admin/routes/'+encodeURIComponent(sourceId)+'/rename',{method:'POST',body:JSON.stringify({new_name:name})});
+      await api('/admin/routes/'+encodeURIComponent(name),{method:'PUT',body:JSON.stringify(definition)});
+    }
+    clearDirty();
+    await loadConfig();
+    selectItem('route',name,sourceId==='__new__'||renamed?'replace':'none');
+  }catch(e){showErr(e.message);if(renamed)await loadConfig();}
+}
+
+async function handleRouteDelete(){
+  const sourceId=cur.id;
+  if(!confirm('route "'+sourceId+'" を削除しますか？ (この route への承諾も消えます)'))return;
+  try{
+    await api('/admin/routes/'+encodeURIComponent(sourceId),{method:'DELETE'});
+    clearDirty();await loadConfig();selectItem('defaults','defaults','replace');
+  }catch(e){showErr(e.message);}
+}
+
+async function handleRouteAck(id){
+  if(hasUnsavedChanges()){showErr('未保存の変更があります。承諾は保存済みの route に対して行うため、先に保存してください');return;}
+  const note=((document.getElementById('route-ack-note')||{}).value||'').trim();
+  try{
+    await api('/admin/routes/'+encodeURIComponent(id)+'/ack',{method:'POST',body:JSON.stringify({note:note||null})});
+    await loadConfig();selectItem('route',id,'none');
+  }catch(e){showErr(e.message);}
+}
+
+async function handleRouteRevoke(id){
+  if(!confirm('route "'+id+'" の承諾を取り消しますか？'))return;
+  try{
+    await api('/admin/routes/'+encodeURIComponent(id)+'/ack',{method:'DELETE'});
+    await loadConfig();selectItem('route',id,'none');
+  }catch(e){showErr(e.message);}
+}
+
+function handleNewPool(historyMode){
+  if(!confirmDiscardChanges())return;
+  navigationGeneration++;
+  cur={type:'pool',id:'__new__'};
+  const strategies=(cfg.catalog&&cfg.catalog.pool&&cfg.catalog.pool.strategies)||[];
+  renderPoolForm('',{candidates:[],policy:strategies[0]||'first_available',requires:[]},true);
+  renderSidebar();
+  writeViewUrl(historyMode||'push');
+}
+
+function renderPoolForm(id,pool,isNew){
+  invalidateMcpProbe(true);
+  const panel=document.getElementById('panel');
+  const data=JSON.parse(JSON.stringify(pool||{candidates:[],requires:[]}));
+  const candidates=(data.candidates||[]).slice();
+  const header=document.createElement('div');header.className='panel-header';
+  const title=document.createElement('input');title.className='panel-title-input';title.id='pool-name';title.type='text';title.value=isNew?'':id;title.readOnly=!isNew;title.placeholder='Pool alias name';title.addEventListener('input',markDirty);header.appendChild(title);
+  const buttons=document.createElement('div');buttons.className='btn-group';
+  const cancel=document.createElement('button');cancel.className='btn btn-cancel';cancel.textContent='キャンセル';cancel.addEventListener('click',handleCancel);buttons.appendChild(cancel);
+  const save=document.createElement('button');save.className='btn btn-save';save.id='pool-save';save.textContent='保存';save.addEventListener('click',function(){handlePoolSave(candidates);});buttons.appendChild(save);
+  if(!isNew){const del=document.createElement('button');del.className='btn btn-delete';del.id='pool-delete';del.textContent='削除';del.addEventListener('click',handlePoolDelete);buttons.appendChild(del);}
+  header.appendChild(buttons);
+  const grid=document.createElement('div');grid.className='fields-grid';grid.appendChild(mkSection('Pool alias'));
+  const list=document.createElement('div');list.id='pool-candidates';
+  const cb=mkBlock(true);cb.appendChild(mkLabel('CANDIDATES (優先順)'));cb.appendChild(list);
+  const picker=document.createElement('select');picker.className='field-input';picker.id='pool-candidate-add';
+  const addBtn=document.createElement('button');addBtn.type='button';addBtn.className='btn btn-cancel';addBtn.id='pool-candidate-add-btn';addBtn.textContent='候補を追加';
+  function shape(alias){const preset=cfg.models[alias];return preset&&preset.agent?preset.agent.place+'/'+preset.agent.surface:'agent なし';}
+  function renderCandidates(){
+    list.textContent='';
+    candidates.forEach(function(alias,index){
+      const row=document.createElement('div');row.className='field-inline';
+      const label=document.createElement('span');label.textContent=(index+1)+'. '+alias+' ('+shape(alias)+')';row.appendChild(label);
+      [['↑',-1],['↓',1]].forEach(function(item){
+        const b=document.createElement('button');b.type='button';b.className='btn btn-cancel';b.textContent=item[0];b.disabled=index+item[1]<0||index+item[1]>=candidates.length;
+        b.addEventListener('click',function(){const swap=candidates[index+item[1]];candidates[index+item[1]]=candidates[index];candidates[index]=swap;markDirty();renderCandidates();});row.appendChild(b);
+      });
+      const rm=document.createElement('button');rm.type='button';rm.className='btn btn-delete';rm.textContent='外す';rm.addEventListener('click',function(){candidates.splice(index,1);markDirty();renderCandidates();});row.appendChild(rm);
+      list.appendChild(row);
+    });
+    picker.textContent='';
+    Object.keys(cfg.models).filter(function(alias){return !candidates.includes(alias)&&cfg.models[alias].agent;}).forEach(function(alias){const option=document.createElement('option');option.value=alias;option.textContent=alias+' ('+shape(alias)+')';picker.appendChild(option);});
+    addBtn.disabled=!picker.options.length;
+  }
+  addBtn.addEventListener('click',function(){if(picker.value){candidates.push(picker.value);markDirty();renderCandidates();}});
+  const addRow=document.createElement('div');addRow.className='field-inline';addRow.appendChild(picker);addRow.appendChild(addBtn);cb.appendChild(addRow);
+  cb.appendChild(mkHelp('候補は agent を持つ通常の alias で、place と surface が全員同じでなければなりません。pool alias は入れ子にできません。'));
+  grid.appendChild(cb);
+  const pb=mkBlock(false);pb.appendChild(mkLabel('POLICY'));
+  const policy=document.createElement('select');policy.className='field-input';policy.id='pool-policy';
+  fillSelect(policy,((cfg.catalog&&cfg.catalog.pool&&cfg.catalog.pool.strategies)||[]),data.policy||'');
+  policy.addEventListener('change',markDirty);pb.appendChild(policy);grid.appendChild(pb);
+  const rb=mkBlock(false);rb.appendChild(mkLabel('REQUIRES'));
+  const requiresBox=document.createElement('div');requiresBox.id='pool-requires';
+  ((cfg.catalog&&cfg.catalog.pool&&cfg.catalog.pool.requires)||[]).forEach(function(name){
+    const label=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.value=name;check.checked=(data.requires||[]).includes(name);check.addEventListener('change',markDirty);
+    label.appendChild(check);label.appendChild(document.createTextNode(' '+name+' '));requiresBox.appendChild(label);
+  });
+  rb.appendChild(requiresBox);rb.appendChild(mkHelp('候補の driver が満たせるものだけが選ばれます。'));grid.appendChild(rb);
+  renderCandidates();
+  while(panel.firstChild)panel.removeChild(panel.firstChild);panel.appendChild(header);panel.appendChild(grid);
+  clearDirty();
+}
+
+async function handlePoolSave(candidates){
+  const name=(document.getElementById('pool-name').value||'').trim();
+  if(!name){showErr('Pool alias name を入力してください');return;}
+  const body={
+    candidates:candidates.slice(),policy:document.getElementById('pool-policy').value,
+    requires:Array.from(document.querySelectorAll('#pool-requires input:checked')).map(function(el){return el.value;}),
+  };
+  const isNew=cur.id==='__new__';
+  try{
+    await api('/admin/pools/'+encodeURIComponent(name),{method:isNew?'POST':'PUT',body:JSON.stringify(body)});
+    clearDirty();await loadConfig();selectItem('pool',name,isNew?'replace':'none');
+  }catch(e){showErr(e.message);}
+}
+
+async function handlePoolDelete(){
+  const sourceId=cur.id;
+  if(!confirm('pool alias "'+sourceId+'" を削除しますか？'))return;
+  try{
+    await api('/admin/pools/'+encodeURIComponent(sourceId),{method:'DELETE'});
+    clearDirty();await loadConfig();selectItem('defaults','defaults','replace');
+  }catch(e){showErr(e.message);}
+}
 
 // パネルへの入力で dirty フラグを立てる (フォーム表示中のみ反応)
 const _panelEl=document.getElementById('panel');
