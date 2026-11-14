@@ -137,6 +137,22 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
     }
 
 
+def _sql_list(values: frozenset[str]) -> str:
+    return ", ".join("'" + value.replace("'", "''") + "'" for value in sorted(values))
+
+
+def _constraint_ddl() -> str:
+    """CHECK 制約を VALID_AUTH_STATES / VALID_QUOTA_SOURCES から作り直す DDL。"""
+    return f"""
+    ALTER TABLE harness.connection_state DROP CONSTRAINT IF EXISTS connection_state_auth_check;
+    ALTER TABLE harness.connection_state ADD CONSTRAINT connection_state_auth_check
+        CHECK (auth IN ({_sql_list(VALID_AUTH_STATES)}));
+    ALTER TABLE harness.connection_state DROP CONSTRAINT IF EXISTS connection_state_quota_source_check;
+    ALTER TABLE harness.connection_state ADD CONSTRAINT connection_state_quota_source_check
+        CHECK (quota_source IS NULL OR quota_source IN ({_sql_list(VALID_QUOTA_SOURCES)}));
+    """
+
+
 class ConnectionStateStore:
     """Async store for `harness.connection_state` with in-memory fallback for tests/dev."""
 
@@ -161,9 +177,15 @@ class ConnectionStateStore:
         self._lock = asyncio.Lock()
 
     async def initialize(self) -> None:
-        """Create `harness.connection_state` if backed by Postgres."""
+        """Create `harness.connection_state` if backed by Postgres.
+
+        `CREATE TABLE IF NOT EXISTS` は既存の CHECK を書き換えないため、許す値を
+        Python 側の集合から毎回作り直す。値を足したときに本番の表が追従しないと
+        probe が CheckViolationError で静かに失敗する (S5c で踏んだ)。
+        """
         if self._pool is not None:
             await self._pool.execute(self._SCHEMA)
+            await self._pool.execute(_constraint_ddl())
 
     async def get(self, connection: str) -> dict[str, Any] | None:
         """Return stored state dict for `connection`, or None if unrecorded."""
