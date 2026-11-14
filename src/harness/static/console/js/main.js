@@ -7,11 +7,13 @@ import { renderAgents } from "./pages/agents.js";
 import { renderAliases } from "./pages/aliases.js";
 import { renderCombos } from "./pages/combos.js";
 import { renderDashboard } from "./pages/dashboard.js";
+import { renderExecutions } from "./pages/executions.js";
 import { renderMcps } from "./pages/mcps.js";
 import { renderPlaceholder } from "./pages/placeholder.js";
 import { renderPrompts } from "./pages/prompts.js";
 import { renderRoutes } from "./pages/routes.js";
 import { renderSkills } from "./pages/skills.js";
+import { renderUsage } from "./pages/usage.js";
 
 const PAGES = {
   dashboard: renderDashboard,
@@ -22,6 +24,8 @@ const PAGES = {
   skills: renderSkills,
   mcps: renderMcps,
   agents: renderAgents,
+  usage: renderUsage,
+  executions: renderExecutions,
 };
 
 /** `#/routes/<name>` → { page: "routes", rest: ["<name>"] }. Unknown pages fall back to the dashboard. */
@@ -39,9 +43,22 @@ export function parseHash(hash) {
 }
 
 let generation = 0;
+let cleanupPage = null;
+
+function runCleanup() {
+  if (!cleanupPage) return;
+  const fn = cleanupPage;
+  cleanupPage = null;
+  try {
+    fn();
+  } catch (error) {
+    // Ignore teardown errors during navigation.
+  }
+}
 
 async function render() {
   const run = ++generation;
+  runCleanup();
   const app = document.getElementById("app");
   const { page, rest } = parseHash(location.hash);
   let config = null;
@@ -65,7 +82,14 @@ async function render() {
   }
   const renderPage = PAGES[page];
   if (renderPage) {
-    await renderPage(main, { config, rest, counts, refresh: render });
+    const teardown = await renderPage(main, { config, rest, counts, refresh: render });
+    if (typeof teardown === "function") {
+      if (run === generation && main.isConnected) {
+        cleanupPage = teardown;
+      } else {
+        teardown();
+      }
+    }
   } else {
     renderPlaceholder(main, page);
   }

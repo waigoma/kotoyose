@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, is_dataclass
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -630,3 +631,76 @@ def _empty_stats() -> dict:
         "by_model": {},
         "by_source": {},
     }
+
+
+def _normalize_utc_hour(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    elif isinstance(value, datetime):
+        dt = value
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.replace(minute=0, second=0, microsecond=0)
+
+
+async def compute_hourly_stats(hours: int = 24) -> dict:
+    """直近 `hours` 時間 (UTC 時間境界) の 1 時間ごとのリクエスト・トークン集計。"""
+    current_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    slots = [current_hour - timedelta(hours=offset) for offset in range(hours - 1, -1, -1)]
+    buckets: dict[datetime, dict] = {
+        slot: {
+            "hour": slot.isoformat(),
+            "requests": 0,
+            "successful": 0,
+            "failed": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+        }
+        for slot in slots
+    }
+
+    pool = _get_pool()
+    if pool is None:
+        return {"hours": hours, "items": list(buckets.values())}
+
+    rows = await pool.fetch(
+        """
+        SELECT
+            date_trunc('hour', received_at AT TIME ZONE 'UTC') AS hour,
+            COUNT(*) AS requests,
+            COUNT(*) FILTER (WHERE status = 'completed') AS successful,
+            COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+            COALESCE(SUM(tokens_in), 0) AS tokens_in,
+            COALESCE(SUM(tokens_out), 0) AS tokens_out
+        FROM harness.interactions
+        WHERE received_at >= $1
+          AND deleted_at IS NULL
+        GROUP BY 1
+        ORDER BY 1 ASC
+        """,
+        slots[0],
+    )
+    for row in rows:
+        bucket_hour = _normalize_utc_hour(row.get("hour"))
+        if bucket_hour is None or bucket_hour not in buckets:
+            continue
+        buckets[bucket_hour].update(
+            {
+                "requests": int(row["requests"] or 0),
+                "successful": int(row["successful"] or 0),
+                "failed": int(row["failed"] or 0),
+                "tokens_in": int(row["tokens_in"] or 0),
+                "tokens_out": int(row["tokens_out"] or 0),
+            }
+        )
+
+    return {"hours": hours, "items": list(buckets.values())}

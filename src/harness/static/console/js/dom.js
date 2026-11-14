@@ -36,3 +36,16 @@ export function dot(tone) {
 export function errorLine(message) {
   return el("p", { class: "error", role: "alert" }, message || null);
 }
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** Create an SVG element with attributes (no innerHTML). */
+export function svgEl(tag, props = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    node.setAttribute(key, String(value));
+  }
+  append(node, children);
+  return node;
+}

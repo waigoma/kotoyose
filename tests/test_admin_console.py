@@ -1,5 +1,7 @@
 """新しい管理 console (/admin/ui)・旧 UI (/admin/legacy)・pool 状態 API の配信と認証。"""
+from datetime import datetime, timezone
 import re
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -109,7 +111,8 @@ def test_console_js_does_not_assign_innerhtml():
     for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js", "library.js",
                  "pages/dashboard.js", "pages/routes.js", "pages/combos.js",
                  "pages/aliases.js", "pages/prompts.js", "pages/skills.js",
-                 "pages/mcps.js", "pages/agents.js", "pages/placeholder.js"):
+                 "pages/mcps.js", "pages/agents.js", "pages/usage.js",
+                 "pages/executions.js", "pages/placeholder.js"):
         body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
         assert not re.search(r"\.innerHTML\s*=", body), name
 
@@ -168,3 +171,69 @@ def test_pool_state_returns_empty_without_an_execution_service():
     res = client.get("/admin/pools/state", auth=AUTH)
     assert res.status_code == 200
     assert res.json() == {"pools": {}}
+
+
+def test_console_monitor_modules_are_referenced_and_served():
+    html = client.get("/admin/ui", auth=AUTH).text
+    version = _version()
+    for module_path, symbol in (("js/pages/usage.js", "renderUsage"),
+                                ("js/pages/executions.js", "renderExecutions")):
+        url = f"/admin/ui/console/{version}/{module_path}"
+        assert url in html
+        res = client.get(url, auth=AUTH)
+        assert res.status_code == 200
+        assert "immutable" in res.headers["cache-control"]
+        assert symbol in res.text
+
+    main_js = client.get(f"/admin/ui/console/{version}/js/main.js", auth=AUTH).text
+    assert "./pages/usage.js" in main_js
+    assert "./pages/executions.js" in main_js
+
+    nav_js = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
+    assert 'key: "usage", label: "Usage"' in nav_js
+    assert 'key: "executions", label: "Executions"' in nav_js
+
+
+def test_hourly_stats_requires_basic_auth():
+    unauth = client.get("/admin/stats/hourly")
+    assert unauth.status_code == 401
+    assert unauth.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+
+    bearer = client.get("/admin/stats/hourly", headers={"Authorization": "Bearer secret-token"})
+    assert bearer.status_code == 401
+
+    wrong = client.get("/admin/stats/hourly", auth=("harness-service", "wrong"))
+    assert wrong.status_code == 401
+
+
+def test_hourly_stats_aggregates_24h_buckets():
+    current_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    fake_pool = MagicMock()
+    fake_pool.fetch = AsyncMock(return_value=[
+        {
+            "hour": current_hour,
+            "requests": 4,
+            "successful": 3,
+            "failed": 1,
+            "tokens_in": 1200,
+            "tokens_out": 450,
+        },
+    ])
+
+    with patch("harness.interactions._get_pool", return_value=fake_pool):
+        res = client.get("/admin/stats/hourly?hours=24", auth=AUTH)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["hours"] == 24
+    assert len(body["items"]) == 24
+    assert body["items"][-1]["hour"] == current_hour.isoformat()
+    assert body["items"][-1]["requests"] == 4
+    assert body["items"][-1]["successful"] == 3
+    assert body["items"][-1]["failed"] == 1
+    assert body["items"][-1]["tokens_in"] == 1200
+    assert body["items"][-1]["tokens_out"] == 450
+    assert body["items"][0]["requests"] == 0
+    sql = fake_pool.fetch.await_args.args[0]
+    assert "deleted_at IS NULL" in sql
+    assert client.get("/admin/stats/hourly?hours=0", auth=AUTH).status_code == 422
