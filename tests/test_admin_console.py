@@ -1,6 +1,7 @@
 """新しい管理 console (/admin/ui)・旧 UI (/admin/legacy)・pool 状態 API の配信と認証。"""
 from datetime import datetime, timezone
 import re
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -8,6 +9,16 @@ from fastapi.testclient import TestClient
 
 from harness.app import app
 from harness.config import reload_config
+from harness.execution_resources import (
+    AgentContainerConfig,
+    CallerPolicy,
+    CodexEgressLimits,
+    DriverCell,
+    DriverCredential,
+    DriverInstall,
+    NativeExecutionConfig,
+)
+from harness.plugins.manifest import GrantScope, PluginGrant
 
 client = TestClient(app)
 AUTH = ("harness-service", "secret-token")
@@ -33,7 +44,7 @@ def _version() -> str:
     return match.group(1)
 
 
-@pytest.mark.parametrize("path", ["/admin/ui", "/admin/legacy", "/admin/pools/state"])
+@pytest.mark.parametrize("path", ["/admin/ui", "/admin/legacy", "/admin/pools/state", "/admin/machine"])
 def test_console_pages_require_basic_auth(path):
     res = client.get(path)
     assert res.status_code == 401
@@ -109,10 +120,11 @@ def test_console_sidebar_has_the_fixed_order_and_legacy_footer():
 def test_console_js_does_not_assign_innerhtml():
     version = _version()
     for name in ("main.js", "api.js", "dom.js", "format.js", "nav.js", "library.js",
-                 "pages/dashboard.js", "pages/routes.js", "pages/combos.js",
-                 "pages/aliases.js", "pages/prompts.js", "pages/skills.js",
-                 "pages/mcps.js", "pages/agents.js", "pages/usage.js",
-                 "pages/executions.js", "pages/placeholder.js"):
+                 "pages/dashboard.js", "pages/providers.js", "pages/endpoint.js",
+                 "pages/routes.js", "pages/combos.js", "pages/aliases.js",
+                 "pages/prompts.js", "pages/skills.js", "pages/mcps.js",
+                 "pages/agents.js", "pages/usage.js", "pages/executions.js",
+                 "pages/machine.js", "pages/secrets.js", "pages/placeholder.js"):
         body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
         assert not re.search(r"\.innerHTML\s*=", body), name
 
@@ -237,3 +249,175 @@ def test_hourly_stats_aggregates_24h_buckets():
     sql = fake_pool.fetch.await_args.args[0]
     assert "deleted_at IS NULL" in sql
     assert client.get("/admin/stats/hourly?hours=0", auth=AUTH).status_code == 422
+
+
+def test_console_connect_and_settings_modules_are_referenced_and_served():
+    html = client.get("/admin/ui", auth=AUTH).text
+    version = _version()
+    for module_path, symbol in (("js/pages/providers.js", "renderProviders"),
+                                ("js/pages/endpoint.js", "renderEndpoint"),
+                                ("js/pages/machine.js", "renderMachine"),
+                                ("js/pages/secrets.js", "renderSecrets")):
+        url = f"/admin/ui/console/{version}/{module_path}"
+        assert url in html
+        res = client.get(url, auth=AUTH)
+        assert res.status_code == 200
+        assert "immutable" in res.headers["cache-control"]
+        assert symbol in res.text
+
+    main_js = client.get(f"/admin/ui/console/{version}/js/main.js", auth=AUTH).text
+    for page_file in ("./pages/providers.js", "./pages/endpoint.js", "./pages/machine.js", "./pages/secrets.js"):
+        assert page_file in main_js
+    assert "placeholder" not in main_js
+
+    nav_js = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
+    assert 'key: "providers", label: "Providers"' in nav_js
+    assert 'key: "endpoint", label: "Endpoint"' in nav_js
+    assert 'key: "machine", label: "Machine"' in nav_js
+    assert 'key: "secrets", label: "Secrets"' in nav_js
+
+
+def test_machine_endpoint_requires_basic_auth():
+    unauth = client.get("/admin/machine")
+    assert unauth.status_code == 401
+    assert unauth.headers.get("WWW-Authenticate", "").lower().startswith("basic")
+
+    bearer = client.get("/admin/machine", headers={"Authorization": "Bearer secret-token"})
+    assert bearer.status_code == 401
+
+    wrong = client.get("/admin/machine", auth=("harness-service", "wrong"))
+    assert wrong.status_code == 401
+
+
+def test_machine_endpoint_returns_empty_without_execution_service():
+    res = client.get("/admin/machine", auth=AUTH)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["enabled"] is False
+    assert body["drivers"] == {}
+    assert body["callers"] == []
+    assert body["plugins"] == []
+    assert body["legacy_bearer"] is True
+    assert body["sanction_enforcement"] == "off"
+
+
+def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch):
+    fake_secret = "super-secret-caller-token-9999"
+    auth_secret = "never-read-auth-file-secret"
+    monkeypatch.setenv("FAKE_CALLER_TOKEN_ENV", fake_secret)
+
+    auth_file = tmp_path / "codex_auth.json"
+    auth_file.write_text(f'{{"token": "{auth_secret}"}}\n', encoding="utf-8")
+
+    fake_cli = tmp_path / "fake-claude"
+    fake_cli.write_text("#!/bin/sh\necho 'fake-cli 1.2.3'\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+
+    exec_config = NativeExecutionConfig.model_construct(
+        schema_version="1",
+        legacy_bearer=False,
+        image_id="sha256:" + "0" * 64,
+        sanction_enforcement="agent",
+        native_worker="systemd-bwrap-v1",
+        callers={
+            "hub": CallerPolicy(
+                token_env="FAKE_CALLER_TOKEN_ENV",
+                workspace_roots=[tmp_path],
+                places=["isolated"],
+                max_surface="write",
+                agent_models=["chat-a"],
+                max_seconds=60.0,
+                max_memory_bytes=64 * 1024 * 1024,
+                max_pids=32,
+                max_cpus=1.0,
+                max_concurrent=3,
+            ),
+        },
+        drivers={
+            "claude.agent-sdk": DriverInstall(
+                cli_binary=fake_cli,
+                credentials={"oauth": DriverCredential(mode="runtime_managed")},
+            ),
+            "codex.app-server": DriverInstall(
+                cli_binary=tmp_path / "missing-codex",
+                credentials={"codex-host": DriverCredential(mode="chatgpt_subscription", auth_file=auth_file)},
+                cells={
+                    "coding": DriverCell(
+                        rootfs=tmp_path / "rootfs",
+                        rootfs_digest="a" * 64,
+                        codex_egress_limits=CodexEgressLimits(
+                            version=1,
+                            total_bytes=1024,
+                            total_connections=4,
+                            request_bytes=512,
+                            response_bytes=512,
+                        ),
+                    ),
+                },
+            ),
+        },
+        agent_container=AgentContainerConfig(
+            agent_root=str(tmp_path / "agent"),
+            home_root=str(tmp_path / "home"),
+            max_containers=4,
+        ),
+        plugins={
+            "demo-plugin": PluginGrant(
+                version="1.0.0",
+                manifest_digest="b" * 64,
+                grant=GrantScope(
+                    places=["host"],
+                    max_surface="read",
+                    drivers=["demo.driver"],
+                    routers=["demo-router"],
+                ),
+            ),
+        },
+    )
+    monkeypatch.setattr(app.state, "execution_service", SimpleNamespace(config=exec_config), raising=False)
+
+    res = client.get("/admin/machine", auth=AUTH)
+    assert res.status_code == 200
+    assert fake_secret not in res.text
+    assert "FAKE_CALLER_TOKEN_ENV" not in res.text
+    assert auth_secret not in res.text
+    assert "token_env" not in res.text
+
+    body = res.json()
+    assert body["enabled"] is True
+    assert body["legacy_bearer"] is False
+    assert body["sanction_enforcement"] == "agent"
+    assert body["native_worker"] == "systemd-bwrap-v1"
+    assert body["drivers"]["claude.agent-sdk"]["cli_version"] == "fake-cli 1.2.3"
+    assert body["drivers"]["codex.app-server"]["cli_version"] is None
+    assert body["drivers"]["codex.app-server"]["cli_version_note"]
+    assert body["drivers"]["codex.app-server"]["credentials"]["codex-host"] == {
+        "mode": "chatgpt_subscription",
+        "auth_file": str(auth_file),
+    }
+    assert body["drivers"]["codex.app-server"]["cells"]["coding"]["rootfs_digest_prefix"] == "a" * 12
+    assert body["callers"] == [
+        {
+            "name": "hub",
+            "places": ["isolated"],
+            "max_surface": "write",
+            "agent_models": ["chat-a"],
+            "max_concurrent": 3,
+            "max_seconds": 60.0,
+            "max_memory_bytes": 64 * 1024 * 1024,
+            "max_pids": 32,
+            "max_cpus": 1.0,
+        },
+    ]
+    assert body["agent_container"]["max_containers"] == 4
+    assert body["plugins"] == [
+        {
+            "name": "demo-plugin",
+            "version": "1.0.0",
+            "loaded": False,
+            "drivers": ["demo.driver"],
+            "routers": ["demo-router"],
+            "places": ["host"],
+            "max_surface": "read",
+        },
+    ]

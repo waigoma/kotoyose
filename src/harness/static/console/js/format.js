@@ -13,6 +13,17 @@ export function count(value) {
   return value === null || value === undefined ? "—" : Number(value).toLocaleString("en-US");
 }
 
+export function bytesLabel(bytes) {
+  if (bytes === null || bytes === undefined) return "—";
+  if (bytes === "disabled") return "disabled";
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num < 0) return String(bytes);
+  if (num >= 1024 ** 3) return `${(num / 1024 ** 3).toFixed(num % 1024 ** 3 === 0 ? 0 : 1)} GiB`;
+  if (num >= 1024 ** 2) return `${(num / 1024 ** 2).toFixed(num % 1024 ** 2 === 0 ? 0 : 1)} MiB`;
+  if (num >= 1024) return `${(num / 1024).toFixed(num % 1024 === 0 ? 0 : 1)} KiB`;
+  return `${num} B`;
+}
+
 export function hourLabel(iso) {
   if (!iso) return "—";
   const date = new Date(iso);

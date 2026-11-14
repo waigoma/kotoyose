@@ -7,16 +7,21 @@ import { renderAgents } from "./pages/agents.js";
 import { renderAliases } from "./pages/aliases.js";
 import { renderCombos } from "./pages/combos.js";
 import { renderDashboard } from "./pages/dashboard.js";
+import { renderEndpoint } from "./pages/endpoint.js";
 import { renderExecutions } from "./pages/executions.js";
+import { renderMachine } from "./pages/machine.js";
 import { renderMcps } from "./pages/mcps.js";
-import { renderPlaceholder } from "./pages/placeholder.js";
 import { renderPrompts } from "./pages/prompts.js";
+import { renderProviders } from "./pages/providers.js";
 import { renderRoutes } from "./pages/routes.js";
+import { renderSecrets } from "./pages/secrets.js";
 import { renderSkills } from "./pages/skills.js";
 import { renderUsage } from "./pages/usage.js";
 
 const PAGES = {
   dashboard: renderDashboard,
+  providers: renderProviders,
+  endpoint: renderEndpoint,
   routes: renderRoutes,
   combos: renderCombos,
   aliases: renderAliases,
@@ -26,6 +31,8 @@ const PAGES = {
   agents: renderAgents,
   usage: renderUsage,
   executions: renderExecutions,
+  machine: renderMachine,
+  secrets: renderSecrets,
 };
 
 /** `#/routes/<name>` → { page: "routes", rest: ["<name>"] }. Unknown pages fall back to the dashboard. */
@@ -90,8 +97,6 @@ async function render() {
         teardown();
       }
     }
-  } else {
-    renderPlaceholder(main, page);
   }
 }
 
