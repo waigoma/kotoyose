@@ -75,6 +75,7 @@ class CompatibilityExecution:
     async def dispatch(
         self, principal: str, policy: CallerPolicy, request: ChatCompletionRequest,
         *, request_key: str | None = None, conversation_key: str | None = None,
+        api_key_name: str | None = None,
     ) -> tuple[str, str]:
         """同じ request key の再接続を、別 Attempt の再実行から分離する。"""
         profile = self.profile(principal, policy, request.model)
@@ -101,7 +102,7 @@ class CompatibilityExecution:
                 principal, key, digest,
                 lambda: self._prepare(principal, policy, request, profile, key, conversation_key, images),
             )
-        attempt_id = await self.service.dispatch(principal, policy, execution)
+        attempt_id = await self.service.dispatch(principal, policy, execution, api_key_name)
         return attempt_id, key
 
     async def _prepare(

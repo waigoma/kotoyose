@@ -30,6 +30,8 @@ def uses_native_execution(request: Request, model: str) -> bool:
     config = get_config().compatibility_config
     if not config.has_model(model):
         return False
+    if request.state.execution_principal is None:
+        raise ExecutionError("authentication_failed", "Caller-bound credential required", 401)
     config.profile(request.state.execution_principal, model)
     return True
 
@@ -100,7 +102,7 @@ async def native_chat_response(
     principal, policy = request.state.execution_principal, request.state.execution_policy
     attempt_id, request_key = await adapter.dispatch(
         principal, policy, body, request_key=request.headers.get("x-ahs-request-key"),
-        conversation_key=conversation_key,
+        conversation_key=conversation_key, api_key_name=request.state.api_key_name,
     )
     headers = {
         "X-AHS-Attempt-ID": attempt_id, "X-AHS-Request-Key": request_key,

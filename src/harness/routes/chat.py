@@ -112,7 +112,9 @@ def _sanction_gate(request: Request, model: str, request_id: str) -> JSONRespons
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, request: Request, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
-    interaction = await get_interaction_for_conversation(conversation_key)
+    # 旧 token (key 名なし) の呼び出しは従来どおり 1 引数のまま。None は既定値と同じ scope になる。
+    key_scope = {"api_key_name": request.state.api_key_name} if request.state.api_key_name is not None else {}
+    interaction = await get_interaction_for_conversation(conversation_key, **key_scope)
     # interaction が無いときは、Native 無効時と同じく空の stream を返す (最初の要求前に
     # 購読する legacy client を 501 にしない)。Native alias の会話だけ Attempt events へ誘導する。
     if (
@@ -280,6 +282,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
         source=request.headers.get("x-memory-source"),
         prompt=prompt_audit_text(prepared.prompt),
         streamed=req.stream,
+        api_key_name=getattr(request.state, "api_key_name", None),
     )
 
     # ── セッション取得 ──────────────────────────────────────────

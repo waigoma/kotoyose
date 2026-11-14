@@ -76,6 +76,7 @@ async def record_received(
     provider: str = "claude",
     metadata: dict | None = None,
     idempotent: bool = False,
+    api_key_name: str | None = None,
 ) -> int | None:
     """
     リクエスト受付時に INSERT する。返り値は新規行の id (no-op 時は None)。
@@ -88,8 +89,8 @@ async def record_received(
             """
             INSERT INTO harness.interactions
                 (request_id, conversation_key, provider, model, source,
-                 prompt, prompt_chars, streamed, status, metadata)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress', $9::jsonb)
+                 prompt, prompt_chars, streamed, status, metadata, api_key_name)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'in_progress', $9::jsonb, $10)
             """ + ("ON CONFLICT (request_id) DO NOTHING" if idempotent else "") + """
             RETURNING id
             """,
@@ -102,6 +103,7 @@ async def record_received(
             len(prompt),
             streamed,
             json.dumps(metadata or {}),
+            api_key_name,
         )
         return row["id"] if row else None
     except Exception as e:
@@ -276,7 +278,7 @@ async def list_interaction_events(
     return [dict(row) for row in rows]
 
 
-async def get_interaction_for_conversation(conversation_key: str) -> dict | None:
+async def get_interaction_for_conversation(conversation_key: str, api_key_name: str | None = None) -> dict | None:
     """会話キーの進行中 interaction、なければ最新 interaction を返す。"""
     pool = _get_pool()
     if pool is None:
@@ -286,11 +288,12 @@ async def get_interaction_for_conversation(conversation_key: str) -> dict | None
         SELECT id, status, model
         FROM harness.interactions
         WHERE conversation_key = $1
+          AND api_key_name IS NOT DISTINCT FROM $2
           AND deleted_at IS NULL
         ORDER BY (status = 'in_progress') DESC, received_at DESC
         LIMIT 1
         """,
-        conversation_key,
+        conversation_key, api_key_name,
     )
     return dict(row) if row else None
 
@@ -514,6 +517,26 @@ async def get_session_turns(
             conversation_key,
         )
     return [_with_output_throughput(r) for r in rows]
+
+
+async def get_scoped_session_turns(
+    conversation_key: str, api_key_name: str | None,
+    runtime_session_id: str | None = None, provider: str | None = None,
+) -> list[dict]:
+    pool = _get_pool()
+    if pool is None:
+        return []
+    rows = await pool.fetch(
+        """SELECT * FROM harness.interactions
+        WHERE conversation_key=$1 AND api_key_name IS NOT DISTINCT FROM $2
+          AND deleted_at IS NULL
+          AND (NOT $3::boolean OR COALESCE(runtime_session_id, claude_session_id) IS NOT DISTINCT FROM $4)
+          AND ($5::text IS NULL OR provider=$5)
+        ORDER BY received_at ASC""",
+        conversation_key, api_key_name, runtime_session_id is not None or provider is not None,
+        runtime_session_id, provider,
+    )
+    return [_with_output_throughput(row) for row in rows]
 
 
 async def soft_delete_session(

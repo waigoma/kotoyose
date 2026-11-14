@@ -5,7 +5,7 @@ from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from ..execution_http import authorize_execution as authorize, execution_service
+from ..execution_http import authorize_native_execution as authorize, execution_service
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope, RuntimeAuthenticationResolution
 from ..execution_response import unsupported_response
@@ -81,6 +81,7 @@ async def create_execution(request: Request) -> JSONResponse:
     if service is not None:
         attempt_id = await service.dispatch(
             request.state.execution_principal, request.state.execution_policy, body.execution,
+            request.state.api_key_name,
         )
         return JSONResponse(status_code=202, content={"schema_version": "1", "attempt_id": attempt_id})
     capability: CapabilityName = "command_execution"

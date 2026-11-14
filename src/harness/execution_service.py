@@ -494,7 +494,8 @@ class ExecutionService:
         path = workspace_path(policy, body.path)
         return await self.store.register_workspace(principal, body.caller_workspace_ref, path)
 
-    async def dispatch(self, principal: str, policy: CallerPolicy, request: ExecutionRequest) -> str:
+    async def dispatch(self, principal: str, policy: CallerPolicy, request: ExecutionRequest,
+                       api_key_name: str | None = None) -> str:
         """受理済み key は再実行せず、初回だけ永続 admission の後に worker へ渡す。"""
         payload = request.model_dump(mode="json")
         prior = await replay_execution(self.store, principal, request.idempotency_key, content_digest(payload),
@@ -504,6 +505,8 @@ class ExecutionService:
         self._require_accepting()
         try:
             snapshot = await self.admission.resolve(principal, policy, request)
+            if api_key_name is not None:  # 旧 token の実行は snapshot を変えない (digest が変わる)
+                snapshot["api_key_name"] = api_key_name
             await self._prepare_remote(snapshot)
             self._require_accepting()
         except ExecutionError:
@@ -565,7 +568,8 @@ class ExecutionService:
             self.manifest.safe_resume_modes = support.modes
         return support
 
-    async def resume(self, principal: str, policy: CallerPolicy, attempt_id: str, request: ResumeRequest) -> str:
+    async def resume(self, principal: str, policy: CallerPolicy, attempt_id: str, request: ResumeRequest,
+                     api_key_name: str | None = None) -> str:
         """受理済み再送を先に返し、初回だけ安全条件と fencing を原子的に固定する。"""
         prior = await replay_execution(self.store, principal, request.execution.idempotency_key,
                                        resume_request_digest(attempt_id, request), operation="resume",
@@ -590,6 +594,8 @@ class ExecutionService:
             raise unsafe("adapter_unsupported")
         try:
             snapshot = await self.admission.resolve_resume(principal, policy, previous, request, support)
+            if api_key_name is not None:  # 旧 token の実行は snapshot を変えない (digest が変わる)
+                snapshot["api_key_name"] = api_key_name
             self._require_accepting()
             attempt, created = await self.store.admit(
                 principal, request.execution.model_dump(mode="json"), snapshot, policy.max_concurrent,

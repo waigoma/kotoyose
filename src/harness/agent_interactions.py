@@ -111,6 +111,7 @@ class AgentInteraction:
             streamed=True,
             metadata={"principal": self.attempt["principal"], "generation": self.attempt["generation"]},
             idempotent=True,
+            api_key_name=snapshot.get("api_key_name", "!internal"),
         )
         if interaction_id is None:
             if db._pool is None:

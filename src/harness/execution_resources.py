@@ -967,6 +967,7 @@ class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
     schema_version: Literal["1"]
+    legacy_bearer: bool = True
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     callers: dict[str, CallerPolicy] = Field(min_length=1)
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1029,12 +1030,16 @@ class NativeExecutionConfig(ContractModel):
         ))
         return self
 
-    def authenticate(self, authorization: str) -> tuple[str, CallerPolicy]:
-        """環境から取得した token と照合し、自己申告ではない principal を返す。"""
+    def authenticate(self, authorization: str, key_caller: str | None = None) -> tuple[str, CallerPolicy]:
+        """Return the Caller for a verified key binding or a legacy environment token."""
         scheme, _, token = authorization.partition(" ")
+        if key_caller is not None:
+            if scheme.lower() == "bearer" and key_caller in self.callers:
+                return key_caller, self.callers[key_caller]
+            raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
         matches = []
         for principal, policy in self.callers.items():
-            expected = os.environ.get(policy.token_env, "")
+            expected = os.environ.get(policy.token_env, "") if self.legacy_bearer else ""
             if expected and secrets.compare_digest(token.encode(), expected.encode()):
                 matches.append((principal, policy))
         if scheme.lower() != "bearer" or len(matches) != 1:
@@ -1044,7 +1049,7 @@ class NativeExecutionConfig(ContractModel):
     def validate_credentials(self) -> None:
         """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
         tokens = [os.environ.get(policy.token_env) for policy in self.callers.values()]
-        if not all(tokens) or len(set(tokens)) != len(tokens):
+        if self.legacy_bearer and (not all(tokens) or len(set(tokens)) != len(tokens)):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
             if "host" in policy.places and self.native_worker is None:
