@@ -22,6 +22,9 @@ function describeDetail(status, data) {
       })
       .join("; ");
   }
+  if (data && data.error && typeof data.error.message === "string") {
+    return data.error.message;
+  }
   return `Request failed (${status})`;
 }
 
@@ -54,8 +57,12 @@ async function request(method, path, body, options = {}) {
 
 export const api = {
   config: () => request("GET", "/admin/config"),
+  machine: () => request("GET", "/admin/machine"),
   poolState: () => request("GET", "/admin/pools/state"),
   apiKeys: () => request("GET", "/admin/api-keys"),
+  createApiKey: (name, caller = null) => request("POST", "/admin/api-keys", { name, caller: caller || null }),
+  revokeApiKey: (name) => request("POST", `/admin/api-keys/${enc(name)}/revoke`, {}),
+  deleteApiKey: (name) => request("DELETE", `/admin/api-keys/${enc(name)}`),
   interactions: (limit) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
   interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
   interactionEvents: (id, afterSeq = -1) =>

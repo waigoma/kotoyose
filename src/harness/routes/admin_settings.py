@@ -11,6 +11,13 @@ Bearer の agent / caller token では 401 になる。
 """
 
 from datetime import datetime, timezone
+import asyncio
+import contextlib
+import os
+from pathlib import Path
+import re
+import shutil
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,6 +26,7 @@ from pydantic import BaseModel, Field
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
 from ..config import AgentRoute, PoolAlias, RiskAck, get_config
+from ..plugins.registry import registry
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
 from .models_api import pool_view
@@ -188,3 +196,228 @@ async def delete_pool(name: str):
     _save_config_or_422(new_cfg)
     log.info("admin.pool.deleted", pool=name)
     return {"status": "ok", "name": name}
+
+
+_CLI_VERSION_TIMEOUT_SECONDS = 1.5
+_CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
+_SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CLI_VERSION_CACHE: dict[tuple[str, int, int], dict[str, str | None]] = {}
+
+
+async def _stop_probe_process(process: asyncio.subprocess.Process) -> None:
+    """Stop and reap a CLI version probe process after timeout or cancellation."""
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        async with asyncio.timeout(_CLI_PROBE_REAP_TIMEOUT_SECONDS):
+            await process.wait()
+
+
+async def _probe_cli_version(cli_binary: Path | str | None) -> dict[str, str | None]:
+    """Safely run `<binary> --version` with a tight timeout, minimal env, and per-process cache."""
+    if cli_binary is None:
+        return {"version": None, "note": None}
+    raw = str(cli_binary).strip()
+    if not raw:
+        return {"version": None, "note": None}
+
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        found = shutil.which(raw)
+        if found is None:
+            return {"version": None, "note": "Skipped: binary not found on PATH"}
+        candidate = Path(found)
+
+    try:
+        resolved = candidate.resolve(strict=True)
+        stat_result = resolved.stat()
+    except OSError:
+        return {"version": None, "note": "Skipped: binary not found on host"}
+
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        return {"version": None, "note": "Skipped: binary is not an executable file"}
+
+    cache_key = (str(resolved), stat_result.st_mtime_ns, stat_result.st_size)
+    cached = _CLI_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    safe_env = {k: v for k, v in os.environ.items() if k in _SAFE_SUBPROCESS_ENV_KEYS}
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(resolved),
+            "--version",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=safe_env,
+        )
+    except OSError:
+        result = {"version": None, "note": "Skipped: could not execute binary"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=_CLI_VERSION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        await _stop_probe_process(process)
+        result = {"version": None, "note": "Skipped: --version timed out"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+    except asyncio.CancelledError:
+        await _stop_probe_process(process)
+        raise
+    except OSError:
+        await _stop_probe_process(process)
+        result = {"version": None, "note": "Skipped: --version failed"}
+        _CLI_VERSION_CACHE[cache_key] = result
+        return result
+
+    raw_bytes = (stdout or b"")[:512] or (stderr or b"")[:512]
+    text = _ANSI_ESCAPE_RE.sub("", raw_bytes.decode("utf-8", errors="replace"))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    version_line = lines[0][:120] if lines else ""
+
+    if process.returncode != 0:
+        result = {"version": None, "note": f"Skipped: exited with status {process.returncode}"}
+    elif not version_line:
+        result = {"version": None, "note": "Skipped: no version output"}
+    else:
+        result = {"version": version_line, "note": None}
+
+    _CLI_VERSION_CACHE[cache_key] = result
+    return result
+
+
+def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> dict[str, Any]:
+    """Safe view of DriverInstall: paths, modes, digest prefixes; never file contents or token values."""
+    credentials: dict[str, dict[str, Any]] = {}
+    for cred_name, cred in sorted((getattr(install, "credentials", None) or {}).items()):
+        entry: dict[str, Any] = {"mode": cred.mode}
+        auth_file = getattr(cred, "auth_file", None)
+        if auth_file is not None:
+            entry["auth_file"] = str(auth_file)
+        credentials[cred_name] = entry
+
+    cells: dict[str, dict[str, Any]] = {}
+    for cell_name, cell in sorted((getattr(install, "cells", None) or {}).items()):
+        egress = getattr(cell, "codex_egress_limits", None)
+        digest = getattr(cell, "rootfs_digest", "") or ""
+        cells[cell_name] = {
+            "rootfs": str(cell.rootfs),
+            "rootfs_digest_prefix": digest[:12],
+            "codex_egress_limits": egress.model_dump(mode="json") if egress is not None else None,
+        }
+
+    cli_binary = getattr(install, "cli_binary", None)
+    return {
+        "cli_binary": str(cli_binary) if cli_binary is not None else None,
+        "cli_version": version_info.get("version"),
+        "cli_version_note": version_info.get("note"),
+        "credentials": credentials,
+        "cells": cells,
+    }
+
+
+def _machine_caller_view(name: str, policy: Any) -> dict[str, Any]:
+    """Safe view of CallerPolicy ceilings; never touches token_env or environment values."""
+    return {
+        "name": name,
+        "places": list(getattr(policy, "places", []) or []),
+        "max_surface": getattr(policy, "max_surface", None),
+        "agent_models": list(getattr(policy, "agent_models", []) or []),
+        "max_concurrent": getattr(policy, "max_concurrent", None),
+        "max_seconds": getattr(policy, "max_seconds", None),
+        "max_memory_bytes": getattr(policy, "max_memory_bytes", None),
+        "max_pids": getattr(policy, "max_pids", None),
+        "max_cpus": getattr(policy, "max_cpus", None),
+    }
+
+
+def _machine_container_view(container: Any) -> dict[str, Any] | None:
+    if container is None:
+        return None
+    return {
+        "max_containers": container.max_containers,
+        "workspace_memory_bytes": container.workspace_memory_bytes,
+        "cpus": container.cpus,
+        "pids_limit": container.pids_limit,
+        "min_free_disk_bytes": container.min_free_disk_bytes,
+        "agent_root": container.agent_root,
+        "home_root": container.home_root,
+        "egress_socket_root": container.egress_socket_root,
+    }
+
+
+def _machine_plugins_view(config: Any) -> list[dict[str, Any]]:
+    loaded_plugins = getattr(registry, "plugins", {}) or {}
+    items: list[dict[str, Any]] = []
+    for name, grant in sorted((getattr(config, "plugins", None) or {}).items()):
+        loaded_info = loaded_plugins.get(name)
+        scope = grant.grant
+        items.append({
+            "name": name,
+            "version": grant.version,
+            "loaded": loaded_info is not None,
+            "drivers": list(
+                loaded_info.get("drivers")
+                if isinstance(loaded_info, dict) and "drivers" in loaded_info
+                else (scope.drivers or [])
+            ),
+            "routers": list(
+                loaded_info.get("routers")
+                if isinstance(loaded_info, dict) and "routers" in loaded_info
+                else (scope.routers or [])
+            ),
+            "places": list(scope.places),
+            "max_surface": scope.max_surface,
+        })
+    return items
+
+
+@router.get("/machine", summary="ホスト実行設定の安全な読み取りビュー")
+async def get_machine(request: Request):
+    """Return a read-only, secret-free summary of NativeExecutionConfig and plugin grants."""
+    service = getattr(request.app.state, "execution_service", None)
+    if service is None:
+        return {
+            "enabled": False,
+            "sanction_enforcement": "off",
+            "legacy_bearer": True,
+            "native_worker": None,
+            "drivers": {},
+            "callers": [],
+            "agent_container": None,
+            "plugins": [],
+            "plugin_warnings": list(getattr(registry, "warnings", [])),
+        }
+
+    config = service.config
+    raw_drivers = dict(sorted((getattr(config, "drivers", None) or {}).items()))
+    driver_names = list(raw_drivers.keys())
+    version_results = await asyncio.gather(
+        *(_probe_cli_version(getattr(raw_drivers[name], "cli_binary", None)) for name in driver_names),
+    )
+    drivers_view = {
+        name: _machine_driver_view(raw_drivers[name], version_info)
+        for name, version_info in zip(driver_names, version_results, strict=True)
+    }
+    callers_view = [
+        _machine_caller_view(name, policy)
+        for name, policy in sorted((getattr(config, "callers", None) or {}).items())
+    ]
+
+    return {
+        "enabled": True,
+        "sanction_enforcement": getattr(config, "sanction_enforcement", "off"),
+        "legacy_bearer": bool(getattr(config, "legacy_bearer", True)),
+        "native_worker": getattr(config, "native_worker", None),
+        "drivers": drivers_view,
+        "callers": callers_view,
+        "agent_container": _machine_container_view(getattr(config, "agent_container", None)),
+        "plugins": _machine_plugins_view(config),
+        "plugin_warnings": list(getattr(registry, "warnings", [])),
+    }
