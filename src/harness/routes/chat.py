@@ -32,7 +32,11 @@ from ..chat_policy import (
 )
 from ..chat_request import RequestPreparationPorts, prepare_chat_request
 from ..chat_selection import pin_pm_saved_preset
-from ..config import resolve_preset_secrets_async, resolve_preset_secrets_with_versions_async
+from ..config import (
+    ClaudeSubscriptionAuthError,
+    resolve_preset_secrets_async,
+    resolve_preset_secrets_with_versions_async,
+)
 from ..connections_probe import connection_for_model, is_auth_failure_error, record_connection_auth_failure
 from ..secret_store import SecretStoreError, use_resolved_secrets
 from ..chat_session import (
@@ -269,6 +273,19 @@ async def _chat_completions(req, request, response, x_conversation_key):
     if selection is None:
         try:
             _, secret_versions = await resolve_preset_secrets_with_versions_async(get_config(), preset)
+        except ClaudeSubscriptionAuthError as exc:
+            log.error("sdk.authentication_failed", error=str(exc))
+            await record_connection_auth_failure(connection_for_model(get_config(), req.model), error=str(exc))
+            return JSONResponse(
+                status_code=401,
+                content=ErrorResponse(
+                    error=ErrorDetail(
+                        message=str(exc),
+                        type="authentication_failed",
+                        request_id=request_id,
+                    )
+                ).model_dump(),
+            )
         except SecretStoreError as exc:
             log.error("sdk.connection_error", error=str(exc))
             return JSONResponse(
@@ -333,6 +350,18 @@ async def _chat_completions(req, request, response, x_conversation_key):
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
         await record_failed(interaction_id, str(e))
+        if getattr(e, "code", None) == "authentication_failed":
+            await record_connection_auth_failure(connection_for_model(get_config(), req.model), error=str(e))
+            return JSONResponse(
+                status_code=401,
+                content=ErrorResponse(
+                    error=ErrorDetail(
+                        message=str(e),
+                        type="authentication_failed",
+                        request_id=request_id,
+                    )
+                ).model_dump(),
+            )
         return JSONResponse(
             status_code=503,
             content=ErrorResponse(

@@ -15,6 +15,11 @@ import {
 const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
+const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
+
+function isClaudeSubscription(provider, kind) {
+  return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
+}
 
 export function providerHash(driver) {
   return `#/providers/${encodeURIComponent(driver)}`;
@@ -52,8 +57,12 @@ export function connectionBody(values) {
   if (values.kind === "subscription") {
     const home = values.home.trim();
     if (home) body.home = home;
-    const authFile = values.authFile.trim();
-    if (authFile) body.auth_file = authFile;
+    if (isClaudeSubscription(body.provider, values.kind)) {
+      body.secret = (values.secret || "").trim();
+    } else {
+      const authFile = values.authFile.trim();
+      if (authFile) body.auth_file = authFile;
+    }
   } else if (values.kind === "api_key") {
     body.secret = values.secret.trim();
   } else if (values.kind === "endpoint") {
@@ -251,15 +260,17 @@ function connectionForm(conn, isNew, secretNames, refresh) {
 
   const syncVisibility = () => {
     const k = kindSelect.value;
+    const claudeSub = isClaudeSubscription(providerSelect.value, k);
     homeField.hidden = k !== "subscription";
-    authFileField.hidden = k !== "subscription";
+    authFileField.hidden = k !== "subscription" || claudeSub;
     endpointField.hidden = k !== "endpoint";
-    secretField.hidden = k === "subscription";
+    secretField.hidden = k === "subscription" && !claudeSub;
     endpointInput.required = k === "endpoint";
-    secretInput.required = k !== "subscription";
+    secretInput.required = k !== "subscription" || claudeSub;
   };
   syncVisibility();
   kindSelect.addEventListener("change", syncVisibility);
+  providerSelect.addEventListener("change", syncVisibility);
 
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
   const remove = isNew ? null : deleteConnectionControl(start.id, (busy) => setBusy(busy), status);
@@ -313,6 +324,208 @@ function connectionForm(conn, isNew, secretNames, refresh) {
       el("div", { class: "form-actions-end" }, remove, save)));
 }
 
+function refreshConnectionControl(id, refresh, statusEl) {
+  const button = el("button", { class: "btn btn-sm", type: "button" }, "Refresh now");
+  button.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    button.disabled = true;
+    button.textContent = "Refreshing…";
+    if (statusEl) statusEl.textContent = "";
+    try {
+      await api.refreshConnection(id);
+      await refresh();
+    } catch (failure) {
+      button.disabled = false;
+      button.textContent = "Refresh now";
+      if (statusEl) statusEl.textContent = failure.message;
+    }
+  });
+  return button;
+}
+
+function codexLoginSection(conn, refresh, statusEl) {
+  const host = el("div", { class: "field-stack" });
+  const loginButton = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "Log in");
+  let pollTimer = null;
+  let activeSessionId = null;
+
+  const stopPolling = () => {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const renderPanel = (session) => {
+    host.textContent = "";
+    if (!session) return;
+    const statusText = el("span", { class: "mono small" }, `Status: ${session.status}`);
+    const copyButton = el("button", { class: "btn btn-sm", type: "button" }, "Copy code");
+    copyButton.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(session.user_code || "");
+        copyButton.textContent = "Copied";
+      } catch {
+        copyButton.textContent = "Copy failed";
+      }
+    });
+    const cancelButton = el("button", { class: "btn btn-sm btn-danger", type: "button" }, "Cancel");
+    cancelButton.addEventListener("click", async () => {
+      cancelButton.disabled = true;
+      stopPolling();
+      try {
+        if (activeSessionId) {
+          await api.cancelConnectionLogin(conn.id, activeSessionId);
+        }
+      } catch (failure) {
+        if (statusEl) statusEl.textContent = failure.message;
+      } finally {
+        activeSessionId = null;
+        loginButton.disabled = false;
+        host.textContent = "";
+      }
+    });
+    const codeRow = el("div", { class: "chips" },
+      el("code", { class: "mono" }, session.user_code || ""),
+      copyButton,
+      session.status === "waiting" ? cancelButton : null);
+    host.append(
+      el("div", { class: "sub-section" },
+        el("div", { class: "sub-head" },
+          el("h4", { class: "sub-title" }, "Codex device-code login"),
+          statusText),
+        el("p", { class: "small" },
+          "Open ",
+          el("a", {
+            href: session.verification_url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "mono",
+          }, session.verification_url),
+          " and enter code:"),
+        codeRow,
+        session.expires_at ? el("p", { class: "hint" }, `Expires: ${timeLabel(session.expires_at)}`) : null,
+        session.error ? el("p", { class: "error small" }, session.error) : null),
+    );
+  };
+
+  loginButton.addEventListener("click", async () => {
+    loginButton.disabled = true;
+    if (statusEl) statusEl.textContent = "";
+    stopPolling();
+    try {
+      const started = await api.startConnectionLogin(conn.id);
+      activeSessionId = started.session_id;
+      renderPanel({ ...started, status: "waiting", error: null });
+      pollTimer = setInterval(async () => {
+        if (!host.isConnected || !activeSessionId) {
+          stopPolling();
+          return;
+        }
+        try {
+          const state = await api.pollConnectionLogin(conn.id, activeSessionId);
+          renderPanel(state);
+          if (state.status !== "waiting") {
+            stopPolling();
+            activeSessionId = null;
+            loginButton.disabled = false;
+            if (state.status === "completed") {
+              await refresh();
+            }
+          }
+        } catch (failure) {
+          stopPolling();
+          activeSessionId = null;
+          loginButton.disabled = false;
+          if (statusEl) statusEl.textContent = failure.message;
+        }
+      }, 2000);
+    } catch (failure) {
+      loginButton.disabled = false;
+      if (statusEl) statusEl.textContent = failure.message;
+    }
+  });
+
+  return { loginButton, panelHost: host };
+}
+
+function claudeTokenSection(conn, secretNames, refresh) {
+  const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
+  const configured = Boolean(conn.secret && !isEnv && secretNames.includes(conn.secret));
+  const section = el("div", { class: "sub-section" },
+    el("div", { class: "sub-head" },
+      el("h3", { class: "sub-title" }, "Claude subscription token"),
+      el("span", { class: "row-status mono small" },
+        dot(isEnv ? "positive" : configured ? "positive" : "warning"),
+        isEnv
+          ? `Env (${conn.secret})`
+          : configured
+            ? `Secret configured (${conn.secret})`
+            : `Missing (${conn.secret || "none"})`)),
+    el("p", { class: "small" },
+      "Run ",
+      el("code", { class: "mono" }, "claude setup-token"),
+      " in a terminal, then save the token here."));
+
+  if (isEnv) {
+    section.append(el("p", { class: "hint" },
+      `This connection reads ${conn.secret.slice(4)} from the server environment. Switch Secret to a store name above to manage it here.`));
+    return section;
+  }
+  if (!conn.secret) {
+    section.append(el("p", { class: "error small" }, "Configure a secret name above before saving a token."));
+    return section;
+  }
+
+  const tokenInput = el("input", {
+    class: "input input-mono",
+    type: "password",
+    autocomplete: "off",
+    value: "",
+    placeholder: `Paste claude setup-token value for ${conn.secret}`,
+    "aria-label": "Claude setup-token value",
+  });
+  const feedback = el("p", { class: "small", role: "status" });
+  const saveButton = el("button", { class: "btn btn-primary btn-sm", type: "submit" }, "Save token");
+  const form = el("form", {
+    class: "form",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      feedback.className = "small";
+      feedback.textContent = "";
+      const tokenValue = tokenInput.value.trim();
+      if (!tokenValue) {
+        feedback.className = "error small";
+        feedback.textContent = "Paste a token from `claude setup-token` first.";
+        return;
+      }
+      saveButton.disabled = true;
+      tokenInput.disabled = true;
+      try {
+        await api.putSecret(conn.secret, tokenValue, "Claude subscription OAuth token");
+        tokenInput.value = "";
+        feedback.textContent = `Saved to secret '${conn.secret}'.`;
+        await refresh();
+      } catch (failure) {
+        feedback.className = "error small";
+        feedback.textContent = failure.message;
+      } finally {
+        tokenInput.value = "";
+        saveButton.disabled = false;
+        tokenInput.disabled = false;
+      }
+    },
+  },
+  field(`Write-only token -> secret '${conn.secret}'`, tokenInput, { wide: true }),
+  feedback,
+  el("div", { class: "form-actions" },
+    el("span", { class: "hint" }, "Write-only: saved token values are never displayed back."),
+    saveButton));
+  section.append(form);
+  return section;
+}
+
 function connectionDetailCard(connections, selectedConnId, secretNames, refresh) {
   const panel = (...children) => el("aside", { class: "card", "aria-label": "Connection detail" }, ...children);
   if (selectedConnId === null) {
@@ -331,15 +544,35 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
   if (!isNew) {
     const state = conn.state || {};
     const checkStatus = el("p", { class: "error small", role: "alert" });
+    const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
+    const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
+    const codexLogin = isCodexSub ? codexLoginSection(conn, refresh, checkStatus) : null;
+    const headControls = el("div", { class: "chips" },
+      probeConnectionControl(conn.id, refresh, checkStatus),
+      isCodexSub ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
+      codexLogin ? codexLogin.loginButton : null);
+    const claudeSecretStatus = isClaudeSub
+      ? [
+        el("dt", {}, "Secret configured"),
+        el("dd", { class: "mono" },
+          conn.secret && conn.secret.startsWith("env:")
+            ? `Yes (${conn.secret})`
+            : conn.secret && secretNames.includes(conn.secret)
+              ? `Yes (${conn.secret})`
+              : `No (${conn.secret || "unconfigured"})`),
+      ]
+      : null;
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Connection health"),
-        probeConnectionControl(conn.id, refresh, checkStatus)),
+        headControls),
       checkStatus,
+      codexLogin ? codexLogin.panelHost : null,
       el("dl", { class: "kv" },
         el("dt", {}, "Auth"),
         el("dd", { class: "mono" },
           el("span", { class: "row-status" }, dot(authTone(state.auth)), authLabel(state))),
+        claudeSecretStatus,
         el("dt", {}, "Expires at"),
         el("dd", { class: "mono" }, state.expires_at ? timeLabel(state.expires_at) : "—"),
         el("dt", {}, "Plan"),
@@ -354,6 +587,9 @@ function connectionDetailCard(connections, selectedConnId, secretNames, refresh)
           ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
           : null),
       renderQuotaBars(state.quota, { highlightTightest: true })));
+    if (isClaudeSub) {
+      sections.push(claudeTokenSection(conn, secretNames, refresh));
+    }
     sections.push(el("div", { class: "field-stack" },
       el("span", { class: "field-label" }, "Routes using this connection"),
       routes.length

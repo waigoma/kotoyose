@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from . import auth, db
 from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS
+from .codex_login import shutdown_login_sessions
 from .connection_state_store import ConnectionStateStore, set_connection_state_store
 from .connections_probe import connection_probe_loop
 from .conversation.compose import create_conversations
@@ -103,6 +104,7 @@ async def lifespan(app: FastAPI):
             await probe_task
         except asyncio.CancelledError:
             pass
+        await shutdown_login_sessions()
         set_connection_state_store(None)
         if app.state.conversations is not None:
             await app.state.conversations.close()

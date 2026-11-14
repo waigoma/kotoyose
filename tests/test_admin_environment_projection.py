@@ -72,7 +72,10 @@ def _seed(admin_client, *, environment=_OMITTED, provider="codex", sandbox="read
     if runtime_provider is not None:
         driver = {"claude": "claude.agent-sdk", "codex": "codex.app-server", "cursor": "cursor.sdk",
                   "gemini": "gemini.cli", "antigravity": "antigravity.agy"}[runtime_provider]
-        data["connections"] = {"host": {"provider": runtime_provider, "kind": "subscription"}}
+        connection = {"provider": runtime_provider, "kind": "subscription"}
+        if runtime_provider == "claude":
+            connection["secret"] = "claude-oauth"  # Claude の subscription は setup-token の secret が必須
+        data["connections"] = {"host": connection}
         data["routes"] = {"review-route": {"driver": driver, "model": "runtime-model", "connection": "host"}}
         for preset in (data["defaults"], data["models"]["review"]):
             preset.pop("provider")

@@ -9,8 +9,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-import time
-import urllib.request
+from contextvars import ContextVar
 from datetime import date, datetime
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
@@ -31,6 +30,7 @@ from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
 from .secret_store import (
     SecretStore,
+    SecretStoreError,
     get_secret_store,
     resolve_secret_sync,
     validate_secret_name,
@@ -171,6 +171,9 @@ def _validate_connection_secret_ref(value: str | None) -> str | None:
     return validate_secret_name(value)
 
 
+_CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
+
+
 class Connection(BaseModel):
     """1 つのアカウント login または接続先 endpoint。秘密の値そのものは持たない。"""
 
@@ -214,7 +217,14 @@ class Connection(BaseModel):
     @model_validator(mode="after")
     def _validate_kind_fields(self) -> "Connection":
         if self.kind == "subscription":
-            if self.endpoint is not None or self.secret is not None:
+            if self.endpoint is not None:
+                raise ValueError("subscription connection cannot specify endpoint")
+            if self.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+                if self.auth_file is not None:
+                    raise ValueError("claude subscription connection cannot specify auth_file")
+                if not self.secret:
+                    raise ValueError("claude subscription connection requires secret")
+            elif self.secret is not None:
                 raise ValueError("subscription connection cannot specify endpoint or secret")
             if self.home is None:
                 self.home = "default"
@@ -913,7 +923,7 @@ class HarnessConfig(BaseModel):
             return resolve_secret_sync(secret_name)
         return value if value else os.environ.get(env_var) or None
 
-    def secret_users(self) -> dict[str, list[str]]:
+    def _secret_users_map(self, *, include_claude_subscription: bool = True) -> dict[str, list[str]]:
         """Map each referenced secret name to the config entries referencing it."""
         users: dict[str, set[str]] = {}
 
@@ -921,8 +931,15 @@ class HarnessConfig(BaseModel):
             users.setdefault(secret_name, set()).add(label)
 
         for conn_name, conn in self.connections.items():
-            if conn.secret_name:
-                add_user(conn.secret_name, f"connection:{conn_name}")
+            if not conn.secret_name:
+                continue
+            if (
+                not include_claude_subscription
+                and conn.kind == "subscription"
+                and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS
+            ):
+                continue
+            add_user(conn.secret_name, f"connection:{conn_name}")
 
         for mcp_name, mcp_def in self.mcps.items():
             for secret_name in collect_mcp_secret_names({"mcp": mcp_def.server}):
@@ -940,6 +957,10 @@ class HarnessConfig(BaseModel):
 
         return {name: sorted(labels) for name, labels in sorted(users.items())}
 
+    def secret_users(self) -> dict[str, list[str]]:
+        """Map each referenced secret name to the config entries referencing it."""
+        return self._secret_users_map(include_claude_subscription=True)
+
     def referenced_secret_names(self) -> set[str]:
         """Return the set of all secret names referenced in this config."""
         return set(self.secret_users())
@@ -950,8 +971,8 @@ class HarnessConfig(BaseModel):
         *,
         store: SecretStore | None = None,
     ) -> None:
-        """Ensure every secret reference resolves to an existing secret in `known_secrets`/`store`."""
-        users = self.secret_users()
+        """Ensure non-subscription secret references resolve to an existing secret in `known_secrets`/`store`."""
+        users = self._secret_users_map(include_claude_subscription=False)
         if not users:
             return
         if known_secrets is not None:
@@ -968,8 +989,8 @@ class HarnessConfig(BaseModel):
             raise ValueError(f"Unknown secret reference(s): {details}")
 
     async def validate_secret_references_async(self, store: SecretStore | None = None) -> None:
-        """Async check that every referenced secret exists in Postgres or in-memory store."""
-        users = self.secret_users()
+        """Async check that non-subscription secret references exist in Postgres or in-memory store."""
+        users = self._secret_users_map(include_claude_subscription=False)
         if not users:
             return
         target = store or get_secret_store()
@@ -1109,8 +1130,12 @@ class HarnessConfig(BaseModel):
         }
         if provider == "claude":
             update["anthropic_base_url"] = conn.endpoint if conn.kind == "endpoint" else None
-            update["anthropic_auth_token_env"] = conn.env_name
-            update["anthropic_auth_token_secret"] = conn.secret_name
+            if conn.kind == "subscription":
+                update["anthropic_auth_token_env"] = None
+                update["anthropic_auth_token_secret"] = None
+            else:
+                update["anthropic_auth_token_env"] = conn.env_name
+                update["anthropic_auth_token_secret"] = conn.secret_name
         return preset.model_copy(update=update)
 
     def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
@@ -1421,23 +1446,144 @@ def resolve_skill_fallback_texts(
     return resolved
 
 
-_CREDENTIALS_PATH = Path.home() / ".claude" / ".credentials.json"
+_ACTIVE_OAUTH_CONTEXT: ContextVar[
+    tuple[HarnessConfig, ModelPreset | None, Mapping[str, str] | None] | None
+] = ContextVar("_ACTIVE_OAUTH_CONTEXT", default=None)
 
-def _get_oauth_token() -> str | None:
-    """互換 path を保ったまま Claude OAuth adapter を呼び出す。
 
-    Wrapper に依存を明示することで、既存運用と test が patch している
-    `_CREDENTIALS_PATH` / `urllib.request.urlopen` の seam を維持する。
-    """
-    from .runtime.claude_auth import get_oauth_token
+class ClaudeSubscriptionAuthError(SecretStoreError):
+    """Claude subscription の token (`claude setup-token`) が未設定または不在のときのエラー。"""
 
-    return get_oauth_token(
-        _CREDENTIALS_PATH,
-        request_factory=urllib.request.Request,
-        urlopen=urllib.request.urlopen,
-        now_ms=lambda: time.time() * 1000,
-        logger=log,
+
+def _find_claude_subscription_connection(
+    cfg: HarnessConfig,
+    preset: ModelPreset | None = None,
+) -> tuple[str, Connection] | None:
+    """Resolve the active Claude subscription connection ID and Connection, if any."""
+    if preset is not None and preset.route:
+        route = cfg.routes.get(preset.route)
+        if route is None:
+            return None
+        conn_id = route.connection
+        conn = cfg.connections.get(conn_id)
+        if conn is not None and conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+            return conn_id, conn
+        return None
+    direct = cfg.connections.get("claude")
+    if (
+        direct is not None
+        and direct.kind == "subscription"
+        and direct.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS
+    ):
+        return "claude", direct
+    for conn_id, conn in cfg.connections.items():
+        if conn.kind == "subscription" and conn.provider.lower() in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+            return conn_id, conn
+    return None
+
+
+def _missing_claude_subscription_message(conn_id: str, conn: Connection | None) -> str:
+    if conn is not None and conn.env_name:
+        return (
+            f"Claude subscription token env var '{conn.env_name}' for connection '{conn_id}' is not set. "
+            f"Run `claude setup-token` in a terminal and set '{conn.env_name}' or save it in the AHS secret store."
+        )
+    if conn is not None and conn.secret_name:
+        return (
+            f"Claude subscription secret '{conn.secret_name}' for connection '{conn_id}' is missing. "
+            f"Run `claude setup-token` in a terminal and save it under secret name '{conn.secret_name}'."
+        )
+    return (
+        f"Claude subscription connection '{conn_id}' has no secret configured. "
+        "Run `claude setup-token` in a terminal and save the token in the AHS secret store."
     )
+
+
+def resolve_claude_subscription_token_sync(
+    cfg: HarnessConfig,
+    preset: ModelPreset | None = None,
+    *,
+    resolved_secrets: Mapping[str, str] | None = None,
+    require_configured: bool = False,
+) -> str | None:
+    """Resolve `CLAUDE_CODE_OAUTH_TOKEN` from the active Claude subscription connection's secret."""
+    pair = _find_claude_subscription_connection(cfg, preset)
+    if pair is None:
+        if require_configured:
+            raise ClaudeSubscriptionAuthError(
+                "No Claude subscription secret is configured. "
+                "Run `claude setup-token` in a terminal and save it in the AHS secret store."
+            )
+        return None
+    conn_id, conn = pair
+    if conn.env_name:
+        token = os.environ.get(conn.env_name, "").strip()
+        if not token:
+            raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+        return token
+    if not conn.secret_name:
+        raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+    if resolved_secrets is not None and conn.secret_name in resolved_secrets:
+        token = resolved_secrets[conn.secret_name].strip()
+    else:
+        try:
+            token = resolve_secret_sync(conn.secret_name).strip()
+        except SecretStoreError as exc:
+            raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn)) from exc
+    if not token:
+        raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+    return token
+
+
+async def resolve_claude_subscription_token_async(
+    cfg: HarnessConfig,
+    preset: ModelPreset | None = None,
+    *,
+    require_configured: bool = False,
+) -> str | None:
+    """Async counterpart to `resolve_claude_subscription_token_sync`."""
+    from .secret_store import resolve_secret_async
+
+    pair = _find_claude_subscription_connection(cfg, preset)
+    if pair is None:
+        if require_configured:
+            raise ClaudeSubscriptionAuthError(
+                "No Claude subscription secret is configured. "
+                "Run `claude setup-token` in a terminal and save it in the AHS secret store."
+            )
+        return None
+    conn_id, conn = pair
+    if conn.env_name:
+        token = os.environ.get(conn.env_name, "").strip()
+        if not token:
+            raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+        return token
+    if not conn.secret_name:
+        raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+    try:
+        token = (await resolve_secret_async(conn.secret_name)).strip()
+    except SecretStoreError as exc:
+        raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn)) from exc
+    if not token:
+        raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
+    return token
+
+
+def _default_get_oauth_token() -> str | None:
+    """Resolve the active Claude subscription connection's OAuth secret synchronously."""
+    ctx = _ACTIVE_OAUTH_CONTEXT.get()
+    if ctx is not None:
+        cfg, preset, resolved_secrets = ctx
+    else:
+        cfg, preset, resolved_secrets = _config, None, None
+    return resolve_claude_subscription_token_sync(
+        cfg,
+        preset,
+        resolved_secrets=resolved_secrets,
+    )
+
+
+_get_oauth_token = _default_get_oauth_token
 
 
 def _build_auth_env(
@@ -1452,12 +1598,16 @@ def _build_auth_env(
     """
     from .runtime.claude_auth import build_auth_env
 
-    return build_auth_env(
-        preset,
-        _config,
-        _get_oauth_token,
-        resolved_secrets=resolved_secrets,
-    )
+    token_ctx = _ACTIVE_OAUTH_CONTEXT.set((_config, preset, resolved_secrets))
+    try:
+        return build_auth_env(
+            preset,
+            _config,
+            _get_oauth_token,
+            resolved_secrets=resolved_secrets,
+        )
+    finally:
+        _ACTIVE_OAUTH_CONTEXT.reset(token_ctx)
 
 
 def build_options(
@@ -1575,11 +1725,25 @@ async def resolve_preset_secrets_with_versions_async(
     names = collect_preset_secret_names(cfg, preset)
     if not names:
         return {}, {}
+    pair = _find_claude_subscription_connection(cfg, preset)
+    claude_sub_secret = pair[1].secret_name if pair is not None else None
+    env_oauth_override = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
     target = store or get_secret_store()
     values: dict[str, str] = {}
     versions: dict[str, int] = {}
     for name in sorted(names):
-        value, version = await target.get_with_version(name)
+        try:
+            value, version = await target.get_with_version(name)
+        except SecretStoreError as exc:
+            if pair is not None and name == claude_sub_secret:
+                if env_oauth_override:
+                    other_preset = preset.model_copy(update={"route": None})
+                    if name not in collect_preset_secret_names(cfg, other_preset):
+                        continue
+                raise ClaudeSubscriptionAuthError(
+                    _missing_claude_subscription_message(pair[0], pair[1])
+                ) from exc
+            raise
         values[name] = value
         versions[name] = version
     return values, versions

@@ -723,6 +723,7 @@ class ExecutionService:
         limit,
         *,
         reason: str | None = None,
+        error_detail: str | None = None,
     ) -> None:
         """終わった attempt の証拠を pool と connection の状態へ。失敗しても attempt の結果は変えない。"""
         try:
@@ -737,7 +738,7 @@ class ExecutionService:
             alias = snapshot.get("alias")
             conn_id = connection_for_model(cfg, alias)
             if reason == "authentication_failed":
-                await record_connection_auth_failure(conn_id, error=reason)
+                await record_connection_auth_failure(conn_id, error=error_detail or reason)
             if limit is not None:
                 await record_provider_usage_limit(conn_id, limit)
             await self.store.model_pools.observe_attempt(cfg, alias, status, limit)
@@ -878,7 +879,8 @@ class ExecutionService:
             if finished is not None:
                 status, reason, stop = finished
             if reason == "authentication_failed":
-                await self._observe_pool(snapshot, status, None, reason=reason)
+                error_detail = str(exc) if isinstance(exc, ExecutionError) else None
+                await self._observe_pool(snapshot, status, None, reason=reason, error_detail=error_detail)
             terminal = (status, reason, stop, b"", {})
             log.warning("execution.failed", attempt_id=attempt_id, reason=reason)
         finally:

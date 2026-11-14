@@ -107,8 +107,15 @@ def test_unknown_connection_and_provider_mismatch_rejected():
 
 
 def test_subscription_connection_default_home():
-    conn = Connection(provider="claude", kind="subscription")
+    conn = Connection(provider="claude", kind="subscription", secret="claude-oauth")
     assert conn.home == "default"
+    assert conn.secret_name == "claude-oauth"
+    with pytest.raises(ValidationError, match="secret"):
+        Connection(provider="claude", kind="subscription")
+    with pytest.raises(ValidationError, match="secret"):
+        Connection(provider="anthropic", kind="subscription")
+    with pytest.raises(ValidationError, match="secret"):
+        Connection(provider="codex", kind="subscription", secret="codex-secret")
     with pytest.raises(ValidationError, match="endpoint"):
         Connection(provider="claude", kind="endpoint", secret="env:TOKEN")
 
@@ -147,7 +154,11 @@ def isolated_admin_config(tmp_path, monkeypatch):
     path.write_text(
         yaml.safe_dump({
             "connections": {
-                "claude-oauth": {"provider": "claude", "kind": "subscription"},
+                "claude-oauth": {
+                    "provider": "claude",
+                    "kind": "subscription",
+                    "secret": "env:CLAUDE_CODE_OAUTH_TOKEN",
+                },
                 "nine-router": {
                     "provider": "claude",
                     "kind": "endpoint",
