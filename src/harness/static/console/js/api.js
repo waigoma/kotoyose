@@ -25,8 +25,9 @@ function describeDetail(status, data) {
   return `Request failed (${status})`;
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, options = {}) {
   const init = { method, credentials: "same-origin", headers: { Accept: "application/json" } };
+  if (options.signal) init.signal = options.signal;
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -35,6 +36,7 @@ async function request(method, path, body) {
   try {
     response = await fetch(path, init);
   } catch (cause) {
+    if (cause && cause.name === "AbortError") throw cause;
     throw new ApiError(0, "Could not reach the server.");
   }
   const text = await response.text();
@@ -76,4 +78,23 @@ export const api = {
   renameModel: (modelId, newName, preset) => request("POST", `/admin/models/${enc(modelId)}/rename`, { new_name: newName, preset }),
   deleteModel: (modelId) => request("DELETE", `/admin/models/${enc(modelId)}`),
   nativeOptions: () => request("GET", "/admin/native/options"),
+  createPromptFile: (name, body) => request("POST", `/admin/prompt-files/${enc(name)}`, body),
+  updatePromptFile: (name, body) => request("PUT", `/admin/prompt-files/${enc(name)}`, body),
+  renamePromptFile: (name, newName, body) => request("POST", `/admin/prompt-files/${enc(name)}/rename`, { new_name: newName, ...body }),
+  deletePromptFile: (name) => request("DELETE", `/admin/prompt-files/${enc(name)}`),
+  promptFileContent: (name) => request("GET", `/admin/prompt-files/${enc(name)}/content`),
+  updatePromptFileContent: (name, content) => request("PUT", `/admin/prompt-files/${enc(name)}/content`, { content }),
+  createSkill: (name, body) => request("POST", `/admin/skills/${enc(name)}`, body),
+  updateSkill: (name, body) => request("PUT", `/admin/skills/${enc(name)}`, body),
+  deleteSkill: (name) => request("DELETE", `/admin/skills/${enc(name)}`),
+  createMcp: (name, body) => request("POST", `/admin/mcps/${enc(name)}`, body),
+  updateMcp: (name, body) => request("PUT", `/admin/mcps/${enc(name)}`, body),
+  renameMcp: (name, newName, body) => request("POST", `/admin/mcps/${enc(name)}/rename`, { new_name: newName, ...body }),
+  deleteMcp: (name) => request("DELETE", `/admin/mcps/${enc(name)}`),
+  probeMcp: (name, options = {}) => request("POST", `/admin/mcps/${enc(name)}/probe`, {}, options),
+  probeMcpDraft: (server, options = {}) => request("POST", "/admin/mcp-probe", { server }, options),
+  createAgent: (name, body) => request("POST", `/admin/agents/${enc(name)}`, body),
+  updateAgent: (name, body) => request("PUT", `/admin/agents/${enc(name)}`, body),
+  renameAgent: (name, newName, body) => request("POST", `/admin/agents/${enc(name)}/rename`, { new_name: newName, ...body }),
+  deleteAgent: (name) => request("DELETE", `/admin/agents/${enc(name)}`),
 };

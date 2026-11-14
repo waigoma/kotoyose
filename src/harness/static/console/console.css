@@ -414,3 +414,75 @@ a:hover { color: #6fd3c3; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .table th, .table td { padding-left: 12px; padding-right: 12px; }
 }
+
+/* ── library pages additions ──────────────────────── */
+
+.textarea {
+  height: auto;
+  min-height: 112px;
+  padding: 8px 10px;
+  line-height: 20px;
+  resize: vertical;
+}
+.textarea-tall { min-height: 240px; }
+.input[readonly], .textarea[readonly] { opacity: 0.82; }
+
+.sub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hairline);
+}
+.sub-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sub-title { margin: 0; font-size: 14px; font-weight: 500; }
+
+.kv-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.kv-arg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.probe-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+}
+.probe-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.probe-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.success-note { margin: 0; color: var(--positive); font-size: 13px; }
+
+@media (max-width: 600px) {
+  .kv-row { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,294 @@
+// Prompts: prompt file definitions and managed content preview/edit. Uses /admin/prompt-files endpoints.
+
+import { api } from "../api.js";
+import { el } from "../dom.js";
+import {
+  NEW,
+  deleteControl,
+  field,
+  itemHash,
+  libraryListCard,
+  notFoundPanel,
+  renderLibraryPage,
+  textInput,
+  usageByRef,
+  usageSummaryChips,
+  usedBySection,
+  validateName,
+} from "../library.js";
+
+export function promptHash(name) {
+  return itemHash("prompts", name);
+}
+
+function byteStats(text) {
+  const value = String(text || "");
+  const bytes = new TextEncoder().encode(value).length;
+  const lines = value === "" ? 0 : value.split(/\r?\n/).length;
+  return `${bytes.toLocaleString("en-US")} bytes · ${lines} ${lines === 1 ? "line" : "lines"}`;
+}
+
+function promptRow(name, prompt, usage, selected) {
+  const sub = prompt.description ? `${prompt.description} · ${prompt.path}` : prompt.path;
+  const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
+  return el("a", {
+    class: "row route-row",
+    href: promptHash(name),
+    "aria-current": selected ? "true" : null,
+  },
+  el("div", { class: "row-main" },
+    el("span", { class: "row-title mono" }, name),
+    el("span", { class: "row-sub" }, sub || "—"),
+    usageSummaryChips(usage)),
+  el("span", { class: "row-status mono small muted" },
+    `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`));
+}
+
+function contentSection(name, main) {
+  const meta = el("span", { class: "mono small muted" }, "Loading…");
+  const pathHint = el("span", { class: "hint mono" });
+  const status = el("p", { class: "error", role: "alert" });
+  const savedNote = el("p", { class: "success-note", role: "status" });
+  const textarea = el("textarea", {
+    class: "input input-mono textarea textarea-tall",
+    placeholder: "Prompt content",
+    "aria-label": "Prompt content",
+    disabled: true,
+  });
+  const saveButton = el("button", {
+    class: "btn btn-primary",
+    type: "button",
+    disabled: true,
+  }, "Save content");
+  const modeHint = el("span", { class: "hint" });
+
+  let loadedWritable = false;
+
+  const updateMeta = () => {
+    const mode = loadedWritable ? "Writable" : "Read-only";
+    meta.textContent = `${byteStats(textarea.value)} · ${mode}`;
+  };
+
+  textarea.addEventListener("input", () => {
+    savedNote.textContent = "";
+    status.textContent = "";
+    updateMeta();
+  });
+
+  saveButton.addEventListener("click", async () => {
+    if (!loadedWritable) return;
+    status.textContent = "";
+    savedNote.textContent = "";
+    saveButton.disabled = true;
+    try {
+      const result = await api.updatePromptFileContent(name, textarea.value);
+      if (!main.isConnected) return;
+      if (result && result.path) pathHint.textContent = result.path;
+      updateMeta();
+      savedNote.textContent = "Content saved.";
+    } catch (failure) {
+      if (!main.isConnected) return;
+      status.textContent = failure.message;
+    } finally {
+      if (main.isConnected) saveButton.disabled = !loadedWritable;
+    }
+  });
+
+  (async () => {
+    try {
+      const data = await api.promptFileContent(name);
+      if (!main.isConnected) return;
+      loadedWritable = Boolean(data && data.writable);
+      textarea.value = (data && data.content) || "";
+      textarea.disabled = false;
+      textarea.readOnly = !loadedWritable;
+      saveButton.disabled = !loadedWritable;
+      pathHint.textContent = (data && data.path) || "";
+      modeHint.textContent = loadedWritable
+        ? "Stored under the managed prompt root."
+        : "External path outside the managed prompt root: preview is read-only.";
+      updateMeta();
+    } catch (failure) {
+      if (!main.isConnected) return;
+      meta.textContent = "Unavailable";
+      textarea.disabled = true;
+      saveButton.disabled = true;
+      status.textContent = failure.message;
+    }
+  })();
+
+  return el("div", { class: "sub-section" },
+    el("div", { class: "sub-head" },
+      el("h3", { class: "sub-title" }, "Content"),
+      meta),
+    pathHint,
+    textarea,
+    modeHint,
+    status,
+    savedNote,
+    el("div", { class: "form-actions" },
+      el("div", { class: "form-actions-end" }, saveButton)));
+}
+
+function promptForm(config, name, prompt, refresh) {
+  const isNew = name === null;
+  const start = isNew ? { description: "", path: "" } : prompt;
+  const status = el("p", { class: "error", role: "alert" });
+  const createdLinkWrap = el("div", { class: "stack" });
+
+  const nameInput = textInput(isNew ? "" : name, {
+    placeholder: "prompt-name",
+    "aria-label": "Prompt name",
+  });
+  const descInput = textInput(start.description || "", {
+    placeholder: "Short description (optional)",
+    "aria-label": "Description",
+  }, { mono: false });
+  const defaultPlaceholder = config.prompt_root
+    ? `${config.prompt_root}/<name>.md`
+    : "prompts/<name>.md";
+  const pathInput = textInput(start.path || "", {
+    placeholder: isNew ? `${defaultPlaceholder} (optional)` : defaultPlaceholder,
+    required: !isNew,
+    "aria-label": "Path",
+  });
+  const initialContentInput = isNew
+    ? el("textarea", {
+        class: "input input-mono textarea",
+        placeholder: "Optional initial prompt content (for managed paths)",
+        "aria-label": "Initial content",
+      })
+    : null;
+
+  const save = el("button", { class: "btn btn-primary", type: "submit" },
+    isNew ? "Create prompt" : "Save definition");
+  const remove = isNew ? null : deleteControl({
+    label: "Delete prompt",
+    onDelete: () => api.deletePromptFile(name),
+    setBusy: (busy) => setBusy(busy),
+    status,
+    backHash: "#/prompts",
+  });
+  const controls = [save, remove].filter(Boolean);
+  const setBusy = (busy) => controls.forEach((control) => { control.disabled = busy; });
+
+  const submit = async (event) => {
+    event.preventDefault();
+    status.textContent = "";
+    createdLinkWrap.replaceChildren();
+    const { name: target, error } = validateName(nameInput.value, isNew);
+    if (error) {
+      status.textContent = error;
+      return;
+    }
+    const description = descInput.value.trim();
+    const path = pathInput.value.trim();
+    if (!isNew && !path) {
+      status.textContent = "Path is required.";
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (isNew) {
+        await api.createPromptFile(target, { description, path });
+        const initialContent = initialContentInput ? initialContentInput.value : "";
+        if (initialContent) {
+          try {
+            await api.updatePromptFileContent(target, initialContent);
+          } catch (contentErr) {
+            status.textContent = `Prompt created, but saving initial content failed: ${contentErr.message}`;
+            createdLinkWrap.replaceChildren(
+              el("a", { href: promptHash(target) }, `Open ${target}`),
+            );
+            setBusy(false);
+            return;
+          }
+        }
+        location.hash = promptHash(target);
+        return;
+      }
+      if (target !== name) {
+        await api.renamePromptFile(name, target, { description, path });
+        location.hash = promptHash(target);
+        return;
+      }
+      await api.updatePromptFile(name, { description, path });
+      await refresh();
+    } catch (failure) {
+      status.textContent = failure.message;
+      setBusy(false);
+    }
+  };
+
+  const fields = [
+    field("Name", nameInput, { wide: true }),
+    field("Description", descInput, { wide: true }, ),
+    field("Path", pathInput, {
+      wide: true,
+      hint: el("span", { class: "hint" }, isNew
+        ? "Leave blank to create at the managed prompt root."
+        : "Managed root paths allow editing content; external paths are read-only preview."),
+    }),
+  ];
+  if (initialContentInput) {
+    fields.push(field("Initial content", initialContentInput, { wide: true }));
+  }
+
+  return el("form", { class: "form", onsubmit: submit },
+    el("div", { class: "form-grid" }, fields),
+    status,
+    createdLinkWrap,
+    el("div", { class: "form-actions" },
+      el("div", { class: "form-actions-end" }, remove, save)));
+}
+
+function detailCard(config, selected, usageMap, refresh, main) {
+  const panel = (...children) => el("aside", { class: "card", "aria-label": "Prompt detail" }, ...children);
+  if (selected === null) {
+    return panel(el("div", { class: "card-body muted" },
+      "Select a prompt file to preview or edit it, or create one."));
+  }
+  const isNew = selected === NEW;
+  const prompt = isNew ? null : (config.prompt_files || {})[selected];
+  if (!isNew && !prompt) {
+    return notFoundPanel("Prompt detail", `Prompt "${selected}" was not found.`, "#/prompts", "Back to prompts");
+  }
+  const sections = [promptForm(config, isNew ? null : selected, prompt, refresh)];
+  if (!isNew) {
+    sections.push(contentSection(selected, main));
+    sections.push(usedBySection(usageMap.get(selected), "No alias attaches this prompt file."));
+  }
+  return panel(
+    el("div", { class: "card-head" },
+      el("div", { class: "title-stack" },
+        el("h2", { class: "card-title mono" }, isNew ? "New prompt" : selected),
+        el("span", { class: "small muted" }, isNew
+          ? "A named system prompt file referenced by aliases."
+          : (prompt.description || prompt.path || "Prompt file")))),
+    el("div", { class: "card-body detail-body" }, sections));
+}
+
+export async function renderPrompts(main, { config, rest, refresh }) {
+  const selected = rest[0] || null;
+  const prompts = config.prompt_files || {};
+  const names = Object.keys(prompts).sort();
+  const usageMap = usageByRef(config, "prompt_file_refs");
+
+  const listCard = libraryListCard({
+    ariaLabel: "Prompt list",
+    title: "All prompts",
+    names,
+    emptyText: "No prompt files yet. Create one to attach reusable instructions to aliases.",
+    renderRow: (name) => promptRow(name, prompts[name], usageMap.get(name), name === selected),
+  });
+
+  renderLibraryPage(main, {
+    title: "Prompts",
+    subtitle: "Reusable system prompt files. Attach them to aliases in Build.",
+    newHash: `#/prompts/${NEW}`,
+    newLabel: "New prompt",
+    listCard,
+    detailCard: detailCard(config, selected, usageMap, refresh, main),
+  });
+}
