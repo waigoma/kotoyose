@@ -1,8 +1,13 @@
 """Native API の認証と wire 変換。実行保証は構成済み service に委ねる。"""
 
-from fastapi import APIRouter, Depends, Query, Request
+import asyncio
+from collections.abc import AsyncIterator, Mapping
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.routing import APIRoute
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..execution_http import authorize_native_execution as authorize, execution_service
@@ -215,11 +220,177 @@ async def reconcile_attempt(attempt_id: str, body: ContractModel, request: Reque
     return await execution_service(request).reconcile(request.state.execution_principal, attempt_id)
 
 
+SSE_POLL_MIN_SECONDS = 0.5
+SSE_POLL_MAX_SECONDS = 2.0
+SSE_POLL_BACKOFF_FACTOR = 2.0
+SSE_HEARTBEAT_SECONDS = 15.0
+SSE_MAX_LIFETIME_SECONDS = 3600.0
+SSE_BATCH_LIMIT = 100
+_TERMINAL_ATTEMPT_STATUSES = frozenset({
+    "succeeded",
+    "completed",
+    "failed",
+    "cancelled",
+    "timeout",
+    "worker_lost",
+    "budget_exceeded",
+    "approval_required",
+})
+
+
+def _resolve_stream_after(after: int, last_event_id: str | None) -> int:
+    """Last-Event-ID が有効な非負整数なら優先し、それ以外は after を使う。"""
+    if last_event_id is not None:
+        candidate = last_event_id.strip()
+        if candidate.isascii() and candidate.isdigit():
+            return int(candidate)
+    return after
+
+
+def _is_terminal_attempt(attempt: Mapping[str, Any] | None) -> bool:
+    if attempt is None:
+        return True
+    if attempt.get("finished_at") is not None:
+        return True
+    status = attempt.get("status")
+    return isinstance(status, str) and status in _TERMINAL_ATTEMPT_STATUSES
+
+
+_EVENT_JSON_ADAPTER = TypeAdapter(dict[str, Any])
+
+
+def _format_attempt_sse_event(event: Mapping[str, Any]) -> str:
+    raw_kind = event.get("type") or event.get("kind")
+    kind = raw_kind.replace("\r", "").replace("\n", "").strip() if isinstance(raw_kind, str) else ""
+    event_name = kind or "event"
+    normalized = _EVENT_JSON_ADAPTER.dump_python(dict(event), mode="json")
+    payload = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    return f"id: {int(event['sequence'])}\nevent: {event_name}\ndata: {payload}\n\n"
+
+
+async def _attempt_event_stream(
+    store: Any,
+    principal: str,
+    attempt_id: str,
+    start_after: int,
+    request: Request,
+    initial_attempt: Mapping[str, Any],
+) -> AsyncIterator[str]:
+    """Attempt の永続 event を SSE で配信し、終端で end event を送って閉じる。"""
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    deadline = now + SSE_MAX_LIFETIME_SECONDS
+    last_output_at = now
+    poll_interval = SSE_POLL_MIN_SECONDS
+    next_poll_at = now
+    cursor = start_after
+    sent_any = False
+    attempt: Mapping[str, Any] | None = initial_attempt
+    first_poll = True
+
+    while True:
+        if await request.is_disconnected():
+            return
+        now = loop.time()
+        if now >= deadline:
+            return
+
+        if now >= next_poll_at:
+            batch_sent = False
+            while True:
+                batch = await store.events(principal, attempt_id, cursor, SSE_BATCH_LIMIT)
+                for event in batch:
+                    seq = int(event["sequence"])
+                    if seq <= cursor:
+                        continue
+                    cursor = seq
+                    sent_any = True
+                    batch_sent = True
+                    last_output_at = loop.time()
+                    yield _format_attempt_sse_event(event)
+                if len(batch) < SSE_BATCH_LIMIT:
+                    break
+                if await request.is_disconnected() or loop.time() >= deadline:
+                    return
+
+            already_terminal = first_poll and _is_terminal_attempt(attempt)
+            if not already_terminal:
+                attempt = await store.attempt(principal, attempt_id)
+            first_poll = False
+
+            if _is_terminal_attempt(attempt):
+                if not already_terminal:
+                    while True:
+                        tail = await store.events(principal, attempt_id, cursor, SSE_BATCH_LIMIT)
+                        for event in tail:
+                            seq = int(event["sequence"])
+                            if seq <= cursor:
+                                continue
+                            cursor = seq
+                            sent_any = True
+                            yield _format_attempt_sse_event(event)
+                        if len(tail) < SSE_BATCH_LIMIT:
+                            break
+                        if await request.is_disconnected() or loop.time() >= deadline:
+                            return
+                if attempt is not None:
+                    last_seq = (
+                        cursor
+                        if sent_any
+                        else (int(attempt["sequence"]) if attempt.get("sequence") is not None else cursor)
+                    )
+                    end_data = json.dumps(
+                        {"status": attempt.get("status"), "sequence": last_seq},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"event: end\ndata: {end_data}\n\n"
+                return
+
+            if batch_sent:
+                poll_interval = SSE_POLL_MIN_SECONDS
+            else:
+                poll_interval = min(SSE_POLL_MAX_SECONDS, poll_interval * SSE_POLL_BACKOFF_FACTOR)
+            next_poll_at = loop.time() + poll_interval
+
+        now = loop.time()
+        if now >= deadline:
+            return
+        if now - last_output_at >= SSE_HEARTBEAT_SECONDS:
+            yield ": keep-alive\n\n"
+            last_output_at = loop.time()
+            continue
+
+        next_wakeup = min(next_poll_at, last_output_at + SSE_HEARTBEAT_SECONDS, deadline)
+        delay = max(0.0, next_wakeup - now)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+
 @router.get("/v1/attempts/{attempt_id}/events")
 async def get_events(attempt_id: str, request: Request, after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000)) -> dict:
     """再接続時も同じ sequence を返し、consumer に重複排除可能な cursor を渡す。"""
     events = await execution_service(request).store.events(request.state.execution_principal, attempt_id, after, limit)
     return {"schema_version": "1", "events": events, "next_cursor": events[-1]["sequence"] if events else after}
+
+
+@router.get("/v1/attempts/{attempt_id}/events/stream")
+async def stream_events(
+    attempt_id: str,
+    request: Request,
+    after: int = Query(0, ge=0),
+    last_event_id: str | None = Header(default=None),
+) -> StreamingResponse:
+    """Attempt の永続 event を SSE で push 配信する。"""
+    service = execution_service(request)
+    principal = request.state.execution_principal
+    initial_attempt = await service.store.attempt(principal, attempt_id)
+    start_after = _resolve_stream_after(after, last_event_id)
+    return StreamingResponse(
+        _attempt_event_stream(service.store, principal, attempt_id, start_after, request, initial_attempt),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/v1/attempts/{attempt_id}/snapshot")
