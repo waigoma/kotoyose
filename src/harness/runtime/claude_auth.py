@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+from .. import process_env
 from ..secret_store import resolve_secret_sync
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ def build_auth_env(
         # CLAUDE_CONFIG_DIR and must never inject or inherit token/API-key env vars.
         env["CLAUDE_CONFIG_DIR"] = str(sub_pair[1].config_dir)
         for token_key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-            if token_key in os.environ:
+            if process_env.get(token_key) is not None:
                 env[token_key] = ""
         return env
 
@@ -76,7 +77,7 @@ def build_auth_env(
             else resolve_secret_sync(secret_name)
         )
     elif preset is not None and preset.anthropic_auth_token_env is not None:
-        token = os.environ.get(preset.anthropic_auth_token_env)
+        token = process_env.get(preset.anthropic_auth_token_env)
         if token is None:
             raise ValueError(
                 "anthropic_auth_token_env が参照する環境変数 "
@@ -89,15 +90,15 @@ def build_auth_env(
                 "ANTHROPIC_AUTH_TOKEN",
                 resolved_secrets=resolved_secrets,
             )
-            or os.environ.get("ANTHROPIC_API_KEY")
+            or process_env.get("ANTHROPIC_API_KEY")
         )
     if token:
         env["ANTHROPIC_API_KEY"] = token
         # 明示 API 認証へ host の OAuth が混入するのを防ぐ。
-        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        if process_env.get("CLAUDE_CODE_OAUTH_TOKEN"):
             env["CLAUDE_CODE_OAUTH_TOKEN"] = ""
     else:
-        oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or oauth_token_provider()
+        oauth_token = process_env.get("CLAUDE_CODE_OAUTH_TOKEN") or oauth_token_provider()
         if oauth_token:
             # CLI 2.1.286 以降は API key と OAuth を区別する。bare mode は
             # OAuth 非対応なので、API key に偽装せず CLI の認証拒否を維持する。

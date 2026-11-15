@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .. import process_env
 from ..config import get_config
 from ..execution_resources import ExecutionError
 from ..secret_store import SecretStoreError, resolve_secret_sync
@@ -37,7 +38,7 @@ def create_conversations() -> Conversations | None:
                 raise ExecutionError("agent_contract_unsupported", "Explicit Messages API secret is unavailable", 503) from exc
         else:
             token = (
-                os.environ.get(preset.anthropic_auth_token_env)
+                process_env.get(preset.anthropic_auth_token_env)
                 if preset.anthropic_auth_token_env
                 else harness.resolve_setting("anthropic_auth_token", "ANTHROPIC_AUTH_TOKEN")
             )

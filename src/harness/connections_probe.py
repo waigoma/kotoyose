@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 import structlog
 
+from . import process_env
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
@@ -309,7 +310,7 @@ def codex_home_and_auth_path(conn: Connection) -> tuple[str | None, Path | None]
     if conn.home and conn.home != "default":
         home_dir = Path(conn.home).expanduser()
         return str(home_dir), home_dir / "auth.json"
-    env_home = os.environ.get("CODEX_HOME")
+    env_home = process_env.get("CODEX_HOME")
     if env_home:
         expanded = Path(env_home).expanduser()
         return str(expanded), expanded / "auth.json"
@@ -1235,7 +1236,7 @@ async def _resolve_connection_secret_for_probe(conn: Connection) -> tuple[str | 
     if not conn.secret:
         return None, None
     if conn.env_name:
-        raw = os.environ.get(conn.env_name)
+        raw = process_env.get(conn.env_name)
         token = raw.strip() if isinstance(raw, str) else ""
         if not token:
             return None, f"secret '{conn.env_name}' is not set"

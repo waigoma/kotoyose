@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import process_env
 from ..logging_setup import log
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import apply_common_timeout, translate_runtime_config
@@ -89,7 +90,8 @@ class GeminiRuntimeSession:
             async with asyncio.timeout(timeout):
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                    cwd=self.cwd, limit=_STREAM_READER_LIMIT_BYTES,
+                    cwd=self.cwd, env=process_env.build_minimal_env(),
+                    limit=_STREAM_READER_LIMIT_BYTES,
                 )
             assert proc.stdout is not None and proc.stderr is not None
             stderr_task = asyncio.create_task(drain_stderr(proc.stderr))

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from starlette.datastructures import Headers
 
+from . import process_env
 from .chat_policy import validate_cwd, validate_required_headers
 from .execution_billing import owner_claude_subscription_billing
 from .execution_resources import ExecutionError
@@ -123,7 +124,7 @@ def pin_pm_saved_preset(
                 reason_code="pm_credential_unavailable",
             ) from exc
     else:
-        token = os.environ.get(preset.anthropic_auth_token_env)
+        token = process_env.get(preset.anthropic_auth_token_env)
     if not token:
         raise ExecutionError("unsupported_capability", "Saved PM preset credential source is unavailable", 503,
                              reason_code="pm_credential_unavailable")

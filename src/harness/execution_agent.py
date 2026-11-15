@@ -13,6 +13,7 @@ from pathlib import Path
 import structlog
 
 from .agent_work_clock import WorkClockTracker
+from . import process_env
 from .agent_deadlines import AgentStartRejected, validate_agent_start
 from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_image_artifact
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
@@ -131,7 +132,7 @@ async def resolve_runtime_credential(snapshot: dict) -> str:
             raise ExecutionError("authentication_failed", "Codex ChatGPT login changed or requires renewal", 401) from exc
         return ""
     if credential_mode == "runtime_managed":
-        credential = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+        credential = process_env.get("CLAUDE_CODE_OAUTH_TOKEN", "")
         if not credential:
             from . import config as _cfg_mod
 
@@ -154,7 +155,7 @@ async def resolve_runtime_credential(snapshot: dict) -> str:
         except SecretStoreError as exc:
             raise ExecutionError("authentication_failed", f"Runtime secret is unavailable: {exc}", 401) from exc
     else:
-        credential = os.environ.get(credential_env, "")
+        credential = process_env.get(credential_env, "")
     if not credential:
         raise ExecutionError("authentication_failed", "Runtime credential is unavailable", 401)
     return credential

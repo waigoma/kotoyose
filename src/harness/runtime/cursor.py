@@ -16,6 +16,7 @@ from cursor_sdk import (
     TokenUsage, UserMessage,
 )
 
+from .. import process_env
 from ..config import get_config
 from ..logging_setup import log
 from ..secret_store import SecretStoreError, resolve_secret_async
@@ -376,11 +377,11 @@ class CursorRuntimeSession:
             except SecretStoreError as exc:
                 raise RuntimeError(f"Cursor SDK の secret '{conn.secret_name}' を解決できません: {exc}") from exc
         elif conn is not None and conn.env_name:
-            api_key = os.environ.get(conn.env_name) or None
+            api_key = process_env.get(conn.env_name) or None
         elif conn is not None:
             api_key = None
         else:
-            api_key = os.environ.get("CURSOR_API_KEY") or None
+            api_key = process_env.get("CURSOR_API_KEY") or None
         if not api_key:
             raise RuntimeError(
                 "Cursor SDK の API key が未設定です。Connections 画面 (cursor connection) または CURSOR_API_KEY で設定してください"

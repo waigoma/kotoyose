@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 
 import structlog
 
+from . import process_env
 from .native_claude import NativeAgentResult
 from .agent_deadlines import AgentStartRejected
 from .process_identity import ProcessIdentity, capture_process_identity
@@ -41,6 +42,48 @@ class LegacyAgentJob:
     cpus: float
     validate_start: Callable[[], Awaitable[None]] | None = None
     work_remaining: Callable[[], float] | None = None
+
+
+def _legacy_child_env(job: LegacyAgentJob) -> dict[str, str]:
+    """Build a minimal env for legacy_agent_runner plus only the job's credential env."""
+    overrides: dict[str, str] = {
+        "HARNESS_CONFIG": "/dev/null",
+        "PYTHON_DOTENV_DISABLED": "1",
+    }
+    cfg = job.config if isinstance(job.config, dict) else {}
+    models = cfg.get("models") if isinstance(cfg.get("models"), dict) else {}
+    preset = models.get(job.legacy_model) if isinstance(models.get(job.legacy_model), dict) else {}
+    routes = cfg.get("routes") if isinstance(cfg.get("routes"), dict) else {}
+    connections = cfg.get("connections") if isinstance(cfg.get("connections"), dict) else {}
+
+    route_name = preset.get("route")
+    route = routes.get(route_name) if isinstance(route_name, str) and isinstance(routes.get(route_name), dict) else {}
+    provider = route.get("driver", "").split(".", 1)[0] or preset.get("provider") or ""
+    conn_name = route.get("connection")
+    conn = connections.get(conn_name) if isinstance(conn_name, str) and isinstance(connections.get(conn_name), dict) else {}
+
+    candidate_names: list[str] = []
+    auth_token_env = preset.get("anthropic_auth_token_env")
+    if isinstance(auth_token_env, str) and auth_token_env:
+        candidate_names.append(auth_token_env)
+    secret = conn.get("secret")
+    if isinstance(secret, str) and secret.startswith("env:") and secret[4:]:
+        candidate_names.append(secret[4:])
+    antigravity = preset.get("antigravity")
+    if isinstance(antigravity, dict) and isinstance(antigravity.get("api_key_env"), str) and antigravity.get("api_key_env"):
+        candidate_names.append(antigravity["api_key_env"])
+
+    if provider == "claude":
+        candidate_names.extend(("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"))
+    elif provider == "cursor" and not candidate_names:
+        candidate_names.append("CURSOR_API_KEY")
+
+    for name in candidate_names:
+        value = process_env.get(name)
+        if value is not None:
+            overrides[name] = value
+
+    return process_env.build_minimal_env(include_python=True, overrides=overrides)
 
 
 class LegacyAgentWorker:
@@ -74,7 +117,7 @@ class LegacyAgentWorker:
                 *self.runner_command, cwd=job.workspace, start_new_session=True,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, limit=max(65536, job.output_limit_bytes * 6 + 65536),
-                env={**os.environ, "HARNESS_CONFIG": "/dev/null", "PYTHON_DOTENV_DISABLED": "1"},
+                env=_legacy_child_env(job),
             ))
             process = await asyncio.shield(spawn)
 

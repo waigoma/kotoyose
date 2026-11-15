@@ -20,6 +20,8 @@ import structlog
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .process_env import get as process_env_get
+
 log = structlog.get_logger()
 
 MASTER_KEY_BYTES = 32
@@ -247,8 +249,8 @@ def load_master_key_from_env(
     Returns (master_key, source_description). Returns (None, None) if unconfigured.
     Raises SecretKeyError if a key file is missing or invalid.
     """
-    env = os.environ if environ is None else environ
-    creds_dir = (env.get("CREDENTIALS_DIRECTORY") or "").strip()
+    creds_dir = (process_env_get("CREDENTIALS_DIRECTORY") if environ is None else environ.get("CREDENTIALS_DIRECTORY")) or ""
+    creds_dir = creds_dir.strip()
     if creds_dir:
         cred_path = Path(creds_dir) / "ahs-master"
         if cred_path.exists() or cred_path.is_symlink():
@@ -257,14 +259,15 @@ def load_master_key_from_env(
                 f"systemd:{cred_path}",
             )
 
-    env_file = (env.get("AHS_MASTER_KEY_FILE") or "").strip()
+    env_file = (process_env_get("AHS_MASTER_KEY_FILE") if environ is None else environ.get("AHS_MASTER_KEY_FILE")) or ""
+    env_file = env_file.strip()
     if env_file:
         return load_master_key_file(env_file, allow_systemd_credential=False), env_file
 
     if not allow_default:
         return None, None
 
-    default_path = default_master_key_path(env)
+    default_path = default_master_key_path(environ)
     if default_path.exists() or default_path.is_symlink():
         return load_master_key_file(default_path, allow_systemd_credential=False), str(default_path)
 
