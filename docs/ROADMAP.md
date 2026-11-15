@@ -1,16 +1,53 @@
 ---
 project: agent-harness-server
-subtitle: 個人用 AI 実行ハーネス (OpenAI 互換 / Claude Agent SDK)
+subtitle: 複数のサブスクと endpoint を 1 つの口で、安全に実行する個人用 AI 実行基盤
 started: 2026-04-13
-target: 2026-06-30
+updated: 2026-11-15
 vision: |
-  どこからでも (スマホ / PC / サーバ / cron / Discord / airi) Claude にタスクを依頼でき、
-  既存資産 (n8n / mem0 / memU / Postgres / Tailscale) を活かす自分専用の実行基盤を作る。
-  「対話」は目的ではなく手段の一つであり、本質は OpenClaw 廃止後の AI 活用基盤を自前で持つこと。
-  クライアントごとの仕様差は preset で吸収し、ハーネス本体は OpenAI 互換 API 一枚で勝負する。
+  任意の複数サブスク (Claude / ChatGPT / Antigravity …) と endpoint (API key・gateway) を、
+  1 つの API と 1 つの管理画面から使えるようにする。各社が似た機能を作っているが、
+  特定の 1 社に縛られずに組み合わせられることがこのプロジェクトの本質である。
+  実行は jail で閉じ込め、サブスクは公式 CLI を通してだけ使う (ADR-0001)。
+  将来は child (別の機械、Windows を含む) を実行場所として足し、host に登録したクライアントから
+  別環境の AI を動かせるようにする (Cursor の Cloud Agent に近いが、自分の機械で動く)。
 ---
 
-# agent-harness-server 構築ロードマップ
+# agent-harness-server ロードマップ
+
+判断の記録は [docs/adr/](adr/README.md)、全体の仕組みの図解は console 作り直しの記録とあわせて ADR から辿る。
+
+## 原則
+
+- 変わるのは「何で (モデル)」と「どの道具 (MCP・skills)」だけ。「どこで (place)」「どこまで (allow)」と中の処理は全モデル共通にする ([ADR-0010](adr/0010-execution-axes.md))。
+- サブスクは公式 CLI 経由だけ。トークンを取り出さない・自分で更新しない・中継しない ([ADR-0001](adr/0001-subscriptions-through-official-clients.md))。
+- v1 までは互換を作らない。邪魔な旧実装は破壊的に置き換えてよい ([ADR-0009](adr/0009-breaking-changes-before-v1.md))。
+
+## v1: 1 台 (host + jail) で、複数のサブスクと endpoint を 1 つの口から安全に使える
+
+- [ ] **実行の軸の共通化**: alias が持つのは model・道具・place・allow だけ。chat と execution は出入口の形だけが違い、閉じ込めは同じ runner で決める。今の chat (閉じ込めなし)・legacy (環境変数を丸ごと継承) を無くす ([ADR-0010](adr/0010-execution-axes.md))
+- [ ] **呼び出し元ごとの API key と alias の制限**: key ごとに呼べる alias を絞る。全クライアントを移したら `legacy_bearer: false`
+- [ ] **AHS 用の jail image**: 今は Hub の検証用 image を借りている。AHS のリポジトリで作る
+- [ ] **console の chat 画面**: 複雑な agent 実行を試す最小の画面 (DSH の plugin は v2)
+- [ ] **インストールと運用の docs**: 新しい機械に入れて、connection を作ってログインするまで
+- [x] connection を 1 つの entity に、秘密は暗号化した store に ✅ 2026-11-14 ([ADR-0003](adr/0003-secrets-store.md), [ADR-0004](adr/0004-connections.md))
+- [x] Claude は setup-token と公式 /login、9router は廃止 ✅ 2026-11-15 ([ADR-0002](adr/0002-drop-9router.md))
+- [x] console からのログインと残量の表示 (Claude・Codex・agy) ✅ 2026-11-15 ([ADR-0006](adr/0006-console-login-via-cli-pty.md), [ADR-0007](adr/0007-quota-from-official-sources.md))
+- [x] -p 系 CLI の共通 driver `cli.print` と agy の jail 実行 ✅ 2026-11-15 ([ADR-0005](adr/0005-print-mode-cli-driver.md))
+- [x] Execution の SSE、API key / endpoint の有効性確認 ✅ 2026-11-15
+
+## v2: child と広い道具
+
+- [ ] **child**: 別の機械 (Linux → Windows) を実行場所 `child:<名前>` として足す。接続設定は host、ログインは child の上で (トークンは運ばない)。今の remote worker はコマンド専用で、作業場の共有マウントが前提
+- [ ] **browser use / computer use**: allow の段として許可制で。Windows で UE・Blender の開発を頼む想定
+- [ ] **AHS を MCP サーバーに**: host で動く agent から「この alias を別の場所で動かす」を道具として呼べる。Execution の SSE を土台にする
+- [ ] **クライアントが tool を回す chat** (OpenAI の `tools` 互換)
+- [ ] **DSH の plugin**
+- [ ] 2 本目の -p 系 CLI (例: Cursor の `agent -p`) で `cli.print` の共通化を確かめる
+- [ ] Codex の jail を agy と同じ「CONNECT の素通し + CLI 自身の home」に寄せる (今は broker が auth.json を読む。ADR-0001 の残り)
+
+## これまでの段 (履歴)
+
+以下は 2026-11 以前の段の記録。番号は当時のもの。
 
 ## Agent Platform v2 Phase 1A: 共通実行境界
 
