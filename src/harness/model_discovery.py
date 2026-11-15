@@ -22,7 +22,7 @@ from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
 from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .connections_probe import codex_home_and_auth_path
-from .print_cli_profiles import get_print_cli_profile
+from .print_cli_profiles import build_print_cli_env, get_print_cli_profile
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
@@ -1026,10 +1026,12 @@ async def _discover_antigravity_subscription_models(conn: Connection) -> dict[st
     """Query `agy models` for an antigravity subscription connection, falling back on failure."""
     profile = get_print_cli_profile("agy")
     command = CLI_COMMANDS.get("antigravity") or (profile.binary, *profile.models_command)
+    if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
+        log.warning("admin.model_discovery.antigravity_cli.failed", error_code="not_logged_in")
+        return _bundled_fallback("antigravity", "Antigravity CLI にログインしていないため")
     try:
         if conn.config_dir is not None:
-            env = {k: os.environ[k] for k in profile.env_allowlist if k in os.environ}
-            env[profile.login_home_env] = str(conn.config_dir)
+            env = build_print_cli_env(profile, conn.config_dir)
             return_code, stdout, _stderr = await _run_command(*command, env=env)
         else:
             return_code, stdout, _stderr = await _run_command(*command)

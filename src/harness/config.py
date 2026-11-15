@@ -224,11 +224,13 @@ class Connection(BaseModel):
         if value is None:
             return None
         raw = str(value)
-        if not raw.strip() or "\x00" in raw:
+        cleaned = raw.strip()
+        if not cleaned or "\x00" in raw:
             raise ValueError("config_dir は有効なパスである必要があります")
-        if not value.is_absolute():
+        expanded = Path(cleaned).expanduser() if (cleaned == "~" or cleaned.startswith("~/")) else value
+        if not expanded.is_absolute():
             raise ValueError("config_dir must be an absolute path")
-        return value
+        return expanded
 
     @field_validator("quota_from")
     @classmethod

@@ -3,27 +3,43 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 from collections.abc import Awaitable, Callable
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import errno
-import fcntl
 import os
 from pathlib import Path
-import pty
 import re
 import shutil
-import signal
-import struct
 import tempfile
-import termios
 from typing import Any, Literal
 import uuid
 
 import structlog
 
+from .cli_login import (
+    DEFAULT_START_TIMEOUT_SECONDS,
+    DEFAULT_SUBMIT_TIMEOUT_SECONDS,
+    CliLoginConflictError,
+    CliLoginInvalidCodeError,
+    CliLoginNotSupportedError,
+    CliLoginSessionNotFoundError,
+    CliLoginStartupError,
+    PtyLoginSession,
+    attach_pty_reader,
+    build_pty_env,
+    cleanup_session_resources,
+    ensure_login_home_0700,
+    expire_if_elapsed,
+    extract_matching_url,
+    sanitize_error_line,
+    spawn_pty_process,
+    strip_ansi,
+    validate_login_code,
+    wait_for_pty_url,
+    watch_expiry,
+    write_pty_line,
+)
 from .config import Connection, HarnessConfig, get_config
 from .connection_state_store import ConnectionStateStore, get_connection_state_store
 from .connections_probe import (
@@ -37,67 +53,41 @@ from .secret_store import SecretStore, get_secret_store
 log = structlog.get_logger()
 
 DEFAULT_CLAUDE_LOGIN_TTL_SECONDS = 10 * 60
-DEFAULT_START_TIMEOUT_SECONDS = 20.0
-DEFAULT_SUBMIT_TIMEOUT_SECONDS = 60.0
-_CLOSE_REAP_TIMEOUT_SECONDS = 2.0
-_MAX_OUTPUT_BUFFER_CHARS = 4096
-_ERROR_TEXT_MAX_LEN = 200
-_URL_SETTLE_SECONDS = 0.15
 
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
 _CLAUDE_COMMAND_LOGIN: tuple[str, ...] = ("auth", "login", "--claudeai")
 _CLAUDE_COMMAND_SETUP_TOKEN: tuple[str, ...] = ("setup-token",)
 _ALLOWED_CLAUDE_COMMANDS = frozenset({_CLAUDE_COMMAND_LOGIN, _CLAUDE_COMMAND_SETUP_TOKEN})
-_PTY_ENV_KEYS = ("PATH", "HOME", "LANG", "TERM")
 
-_ANSI_SEQUENCE_RE = re.compile(
-    r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
-)
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_OAUTH_URL_TERMINATED_RE = re.compile(
-    r"(https://(?:claude\.com|claude\.ai|platform\.claude\.com)/[^\s<>\"'\x00-\x1f\x7f]+)(?=\s)"
-)
 _OAUTH_URL_RE = re.compile(
     r"https://(?:claude\.com|claude\.ai|platform\.claude\.com)/[^\s<>\"'\x00-\x1f\x7f]+"
 )
 _SETUP_TOKEN_RE = re.compile(r"sk-ant-oat[0-9A-Za-z_-]+")
-_REDACT_TOKEN_RE = re.compile(r"sk-ant-[0-9A-Za-z_-]+")
-_REDACT_URL_RE = re.compile(r"https?://\S+")
 
 
-class ClaudeLoginConflictError(RuntimeError):
+class ClaudeLoginConflictError(CliLoginConflictError):
     """Raised when a Claude PTY login/setup-token session is already active for a connection."""
 
 
-class ClaudeLoginNotSupportedError(ValueError):
+class ClaudeLoginNotSupportedError(CliLoginNotSupportedError):
     """Raised when Claude login/setup-token is requested for an incompatible connection or missing CLI."""
 
 
-class ClaudeLoginInvalidCodeError(ValueError):
+class ClaudeLoginInvalidCodeError(CliLoginInvalidCodeError):
     """Raised when the pasted authorization code fails input validation."""
 
 
-class ClaudeLoginSessionNotFoundError(KeyError):
+class ClaudeLoginSessionNotFoundError(CliLoginSessionNotFoundError):
     """Raised when a Claude login/setup-token session ID does not exist for the connection."""
 
 
-class ClaudeLoginStartupError(RuntimeError):
+class ClaudeLoginStartupError(CliLoginStartupError):
     """Raised when the Claude CLI fails to start or exits before printing an OAuth URL."""
-
-
-def strip_ansi(text: str) -> str:
-    """Strip ANSI/OSC/CSI escape sequences and normalize carriage returns."""
-    cleaned = _ANSI_SEQUENCE_RE.sub("", text)
-    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
-    return _CONTROL_CHARS_RE.sub("", cleaned)
 
 
 def extract_claude_oauth_url(text: str, *, require_terminated: bool = True) -> str | None:
     """Return the first official Claude OAuth URL from stripped PTY output."""
-    cleaned = strip_ansi(text)
-    pattern = _OAUTH_URL_TERMINATED_RE if require_terminated else _OAUTH_URL_RE
-    match = pattern.search(cleaned)
-    return match.group(1 if require_terminated else 0) if match is not None else None
+    return extract_matching_url(text, _OAUTH_URL_RE, require_terminated=require_terminated)
 
 
 def extract_setup_token(text: str) -> str | None:
@@ -112,24 +102,10 @@ def extract_setup_token(text: str) -> str | None:
 
 def validate_claude_code(code: str) -> str:
     """Validate pasted OAuth code: 1-512 printable chars, no whitespace or newlines."""
-    if not isinstance(code, str) or not (1 <= len(code) <= 512):
-        raise ClaudeLoginInvalidCodeError("Code must be between 1 and 512 characters")
-    if any(ch.isspace() or not ch.isprintable() for ch in code):
-        raise ClaudeLoginInvalidCodeError("Code must contain only printable non-whitespace characters")
-    return code
-
-
-def _sanitize_error_line(text: str, *, fallback: str) -> str:
-    """Extract a short, redacted error line without tokens or OAuth URLs."""
-    cleaned = strip_ansi(text)
-    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    for line in reversed(lines):
-        redacted = _REDACT_TOKEN_RE.sub("[redacted]", line)
-        redacted = _REDACT_URL_RE.sub("[url]", redacted)
-        collapsed = " ".join(redacted.split())
-        if collapsed:
-            return collapsed[:_ERROR_TEXT_MAX_LEN]
-    return fallback[:_ERROR_TEXT_MAX_LEN]
+    try:
+        return validate_login_code(code)
+    except CliLoginInvalidCodeError as exc:
+        raise ClaudeLoginInvalidCodeError(str(exc)) from exc
 
 
 def _resolve_claude_cli(
@@ -147,74 +123,20 @@ def _resolve_claude_cli(
 
 def _build_pty_env(config_dir: Path) -> dict[str, str]:
     """Build minimal PTY environment with `BROWSER=true` and no inherited API/OAuth tokens."""
-    env = {k: os.environ[k] for k in _PTY_ENV_KEYS if k in os.environ}
-    env.setdefault("TERM", "xterm-256color")
-    env["BROWSER"] = "true"
-    env["CLAUDE_CONFIG_DIR"] = str(config_dir)
-    return env
-
-
-def _ensure_config_dir_0700(path: Path) -> None:
-    """Create `config_dir` with mode 0700 if missing, without opening files inside it."""
-    if not path.exists():
-        path.mkdir(parents=True, mode=0o700, exist_ok=True)
-        os.chmod(path, 0o700)
+    return build_pty_env("CLAUDE_CONFIG_DIR", config_dir)
 
 
 @dataclass
-class ClaudeLoginSession:
+class ClaudeLoginSession(PtyLoginSession):
     """In-memory state for a single interactive Claude CLI PTY session."""
 
-    session_id: str
-    connection_id: str
     kind: Literal["login", "setup_token"]
-    url: str
-    expires_at: datetime
-    cli_binary: Path
     config_dir: Path
     temp_config_dir: Path | None = None
-    temp_cwd: Path | None = None
-    state: Literal["waiting_for_code", "submitting", "completed", "failed", "expired", "cancelled"] = "waiting_for_code"
-    error: str | None = None
-    result: dict[str, Any] | None = None
-    _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
-    _master_fd: int | None = field(default=None, repr=False)
-    _loop: asyncio.AbstractEventLoop | None = field(default=None, repr=False)
-    _decoder: Any = field(default=None, repr=False)
-    _output_buf: str = field(default="", repr=False)
-    _eof_event: asyncio.Event | None = field(default=None, repr=False)
-    _data_event: asyncio.Event | None = field(default=None, repr=False)
-    _expiry_task: asyncio.Task[None] | None = field(default=None, repr=False)
-    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-
-    def append_output_bytes(self, chunk: bytes) -> None:
-        if not chunk:
-            return
-        if self._decoder is None:
-            self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        text = self._decoder.decode(chunk, final=False)
-        if text:
-            combined = self._output_buf + text
-            if len(combined) > _MAX_OUTPUT_BUFFER_CHARS:
-                combined = combined[-_MAX_OUTPUT_BUFFER_CHARS:]
-            self._output_buf = combined
-
-    def wipe_buffers(self) -> None:
-        self._output_buf = ""
-        self._decoder = None
 
     def public_view(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "session_id": self.session_id,
-            "connection_id": self.connection_id,
-            "kind": self.kind,
-            "state": self.state,
-            "url": self.url if self.state == "waiting_for_code" else None,
-            "expires_at": self.expires_at.isoformat(),
-            "error": self.error,
-        }
-        if self.state == "completed" and self.result is not None:
-            payload.update(self.result)
+        payload = super().public_view()
+        payload["kind"] = self.kind
         return payload
 
 
@@ -223,228 +145,40 @@ _ACTIVE_BY_CONNECTION: dict[str, str] = {}
 _SESSION_LOCK = asyncio.Lock()
 
 
-def _close_master_fd(session: ClaudeLoginSession) -> None:
-    fd = session._master_fd
-    if fd is None:
-        return
-    session._master_fd = None
-    if session._loop is not None:
-        with contextlib.suppress(RuntimeError, ValueError):
-            session._loop.remove_reader(fd)
-    with contextlib.suppress(OSError):
-        os.close(fd)
-
-
-async def _terminate_pty_process(proc: asyncio.subprocess.Process | None) -> None:
-    if proc is None:
-        return
-    if proc.returncode is None:
-        pid = proc.pid
-        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=0.4)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(pid, signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(TimeoutError, BaseException):
-                await asyncio.wait_for(proc.wait(), timeout=_CLOSE_REAP_TIMEOUT_SECONDS)
-
-
 async def _cleanup_session_resources(
     session: ClaudeLoginSession,
     *,
     cancel_expiry_task: bool = True,
 ) -> None:
-    if cancel_expiry_task and session._expiry_task is not None:
-        current = asyncio.current_task()
-        if session._expiry_task is not current and not session._expiry_task.done():
-            session._expiry_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, BaseException):
-                await session._expiry_task
-        session._expiry_task = None
-
-    proc = session._process
-    session._process = None
-    await _terminate_pty_process(proc)
-    _close_master_fd(session)
-    session.wipe_buffers()
-
-    if session.temp_config_dir is not None:
-        shutil.rmtree(session.temp_config_dir, ignore_errors=True)
-        session.temp_config_dir = None
-    if session.temp_cwd is not None:
-        shutil.rmtree(session.temp_cwd, ignore_errors=True)
-        session.temp_cwd = None
-
-    if _ACTIVE_BY_CONNECTION.get(session.connection_id) == session.session_id:
-        _ACTIVE_BY_CONNECTION.pop(session.connection_id, None)
+    temp_dirs = (session.temp_config_dir,)
+    session.temp_config_dir = None
+    await cleanup_session_resources(
+        session,
+        active_by_connection=_ACTIVE_BY_CONNECTION,
+        extra_temp_dirs=temp_dirs,
+        cancel_expiry_task=cancel_expiry_task,
+    )
 
 
-def _attach_pty_reader(session: ClaudeLoginSession, master_fd: int) -> None:
-    loop = asyncio.get_running_loop()
-    session._loop = loop
-    session._master_fd = master_fd
-    session._eof_event = asyncio.Event()
-    session._data_event = asyncio.Event()
-    os.set_blocking(master_fd, False)
-
-    def _on_readable() -> None:
-        if session._master_fd != master_fd:
-            return
-        while True:
-            try:
-                chunk = os.read(master_fd, 4096)
-            except BlockingIOError:
-                break
-            except OSError as exc:
-                if exc.errno in (errno.EIO, errno.EBADF):
-                    _close_master_fd(session)
-                    if session._eof_event is not None:
-                        session._eof_event.set()
-                    if session._data_event is not None:
-                        session._data_event.set()
-                    return
-                _close_master_fd(session)
-                if session._eof_event is not None:
-                    session._eof_event.set()
-                if session._data_event is not None:
-                    session._data_event.set()
-                return
-            if not chunk:
-                _close_master_fd(session)
-                if session._eof_event is not None:
-                    session._eof_event.set()
-                if session._data_event is not None:
-                    session._data_event.set()
-                return
-            session.append_output_bytes(chunk)
-            if session._data_event is not None:
-                session._data_event.set()
-
-    loop.add_reader(master_fd, _on_readable)
-
-
-async def _spawn_claude_pty(
-    cli_binary: Path,
-    command_args: tuple[str, ...],
-    *,
-    config_dir: Path,
-    cwd: Path,
-) -> tuple[asyncio.subprocess.Process, int]:
-    """Start an allow-listed Claude CLI command inside a fresh PTY (never a shell)."""
-    if command_args not in _ALLOWED_CLAUDE_COMMANDS:
-        raise ValueError(f"Disallowed Claude CLI command: {command_args!r}")
-
-    env = _build_pty_env(config_dir)
-    master_fd, slave_fd = pty.openpty()
-    try:
-        with contextlib.suppress(OSError):
-            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 1024, 0, 0))
-        with contextlib.suppress(termios.error, OSError):
-            attrs = termios.tcgetattr(slave_fd)
-            attrs[3] &= ~termios.ECHO
-            termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
-
-        process = await asyncio.create_subprocess_exec(
-            str(cli_binary),
-            *command_args,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=str(cwd),
-            env=env,
-            start_new_session=True,
-        )
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.close(master_fd)
-        raise
-    finally:
-        with contextlib.suppress(OSError):
-            os.close(slave_fd)
-
-    return process, master_fd
-
-
-async def _wait_for_oauth_url(session: ClaudeLoginSession, *, timeout_seconds: float) -> str:
-    """Wait until the PTY prints a Claude OAuth URL or fail fast if the CLI exits."""
-    assert session._data_event is not None
-    assert session._eof_event is not None
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + max(0.05, timeout_seconds)
-    unterminated_since: float | None = None
-
-    while True:
-        terminated_url = extract_claude_oauth_url(session._output_buf, require_terminated=True)
-        if terminated_url is not None:
-            return terminated_url
-
-        candidate_url = extract_claude_oauth_url(session._output_buf, require_terminated=False)
-        if candidate_url is not None:
-            if session._eof_event.is_set():
-                return candidate_url
-            now = loop.time()
-            if unterminated_since is None:
-                unterminated_since = now
-            elif now - unterminated_since >= _URL_SETTLE_SECONDS:
-                return candidate_url
-
-        if session._eof_event.is_set():
-            proc = session._process
-            exit_code = None
-            if proc is not None:
-                with contextlib.suppress(TimeoutError):
-                    exit_code = await asyncio.wait_for(proc.wait(), timeout=0.5)
-            fallback = (
-                f"Claude CLI exited with status {exit_code}"
-                if exit_code is not None
-                else "Claude CLI exited before printing sign-in URL"
-            )
-            raise ClaudeLoginStartupError(_sanitize_error_line(session._output_buf, fallback=fallback))
-
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            raise ClaudeLoginStartupError("Timed out waiting for Claude CLI sign-in URL")
-
-        wait_slice = remaining
-        if unterminated_since is not None:
-            wait_slice = min(wait_slice, max(0.01, _URL_SETTLE_SECONDS - (loop.time() - unterminated_since)))
-
-        session._data_event.clear()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(session._data_event.wait(), timeout=wait_slice)
+def _log_claude_failed(session: PtyLoginSession) -> None:
+    log.info("claude_login.failed", connection=session.connection_id, session_id=session.session_id)
 
 
 async def _expire_if_elapsed(session: ClaudeLoginSession, now: datetime | None = None) -> bool:
-    ref = now or datetime.now(timezone.utc)
-    if session.state == "waiting_for_code" and ref >= session.expires_at:
-        session.state = "expired"
-        session.error = "Login session expired"
-        await _cleanup_session_resources(session)
-        log.info("claude_login.failed", connection=session.connection_id, session_id=session.session_id)
-        return True
-    return False
+    return await expire_if_elapsed(
+        session,
+        cleanup=lambda s: _cleanup_session_resources(s),  # type: ignore[arg-type]
+        on_expire=_log_claude_failed,
+        now=now,
+    )
 
 
 async def _watch_expiry(session: ClaudeLoginSession) -> None:
-    try:
-        remaining = max(0.0, (session.expires_at - datetime.now(timezone.utc)).total_seconds())
-        await asyncio.sleep(remaining)
-        async with session._lock:
-            if session.state == "waiting_for_code":
-                session.state = "expired"
-                session.error = "Login session expired"
-                await _cleanup_session_resources(session, cancel_expiry_task=False)
-                log.info(
-                    "claude_login.failed",
-                    connection=session.connection_id,
-                    session_id=session.session_id,
-                )
-    except asyncio.CancelledError:
-        return
+    await watch_expiry(
+        session,
+        cleanup=lambda s: _cleanup_session_resources(s, cancel_expiry_task=False),  # type: ignore[arg-type]
+        on_expire=_log_claude_failed,
+    )
 
 
 def _validate_claude_connection(
@@ -505,13 +239,16 @@ async def start_claude_login_session(
         if kind == "login":
             assert conn.config_dir is not None
             config_dir = conn.config_dir
-            _ensure_config_dir_0700(config_dir)
+            ensure_login_home_0700(config_dir)
             cmd_args = _CLAUDE_COMMAND_LOGIN
         else:
             temp_config_dir = Path(tempfile.mkdtemp(prefix="ahs-claude-setup-token-"))
             os.chmod(temp_config_dir, 0o700)
             config_dir = temp_config_dir
             cmd_args = _CLAUDE_COMMAND_SETUP_TOKEN
+
+        if cmd_args not in _ALLOWED_CLAUDE_COMMANDS:
+            raise ValueError(f"Disallowed Claude CLI command: {cmd_args!r}")
 
         effective_ttl = DEFAULT_CLAUDE_LOGIN_TTL_SECONDS if ttl_seconds is None else ttl_seconds
         effective_start_timeout = DEFAULT_START_TIMEOUT_SECONDS if start_timeout is None else start_timeout
@@ -523,21 +260,31 @@ async def start_claude_login_session(
             expires_at=datetime.now(timezone.utc) + timedelta(seconds=effective_ttl),
             cli_binary=cli_binary,
             config_dir=config_dir,
+            login_home=config_dir,
             temp_config_dir=temp_config_dir,
             temp_cwd=temp_cwd,
         )
 
         try:
-            proc, master_fd = await _spawn_claude_pty(
+            proc, master_fd = await spawn_pty_process(
                 cli_binary,
                 cmd_args,
-                config_dir=config_dir,
+                env=_build_pty_env(config_dir),
                 cwd=temp_cwd,
             )
             session._process = proc
-            _attach_pty_reader(session, master_fd)
-            url = await _wait_for_oauth_url(session, timeout_seconds=effective_start_timeout)
+            attach_pty_reader(session, master_fd)
+            try:
+                url = await wait_for_pty_url(
+                    session,
+                    _OAUTH_URL_RE,
+                    timeout_seconds=effective_start_timeout,
+                    cli_label="Claude CLI",
+                )
+            except CliLoginStartupError as exc:
+                raise ClaudeLoginStartupError(str(exc)) from exc
             session.url = url
+            session.wipe_buffers()
         except BaseException:
             await _cleanup_session_resources(session, cancel_expiry_task=False)
             raise
@@ -551,23 +298,6 @@ async def start_claude_login_session(
             "url": session.url,
             "expires_at": session.expires_at.isoformat(),
         }
-
-
-async def _write_pty_line(session: ClaudeLoginSession, line: str) -> None:
-    fd = session._master_fd
-    if fd is None:
-        raise OSError("PTY is closed")
-    data = (line + "\r").encode("utf-8")
-    view = memoryview(data)
-    written = 0
-    while written < len(view):
-        try:
-            n = os.write(fd, view[written:])
-            if n <= 0:
-                raise OSError("Short write to PTY")
-            written += n
-        except BlockingIOError:
-            await asyncio.sleep(0.01)
 
 
 async def submit_claude_login_code(
@@ -613,7 +343,7 @@ async def submit_claude_login_code(
             return {"state": "failed", "error": session.error}
 
         try:
-            await _write_pty_line(session, validated_code)
+            await write_pty_line(session, validated_code)
         except OSError as exc:
             session.state = "failed"
             session.error = f"Failed to send code to Claude CLI: {type(exc).__name__}"
@@ -646,7 +376,7 @@ async def submit_claude_login_code(
 
         try:
             if returncode != 0:
-                sanitized = _sanitize_error_line(
+                sanitized = sanitize_error_line(
                     raw_output,
                     fallback=f"Claude CLI exited with status {returncode}",
                 )

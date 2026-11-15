@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -77,6 +78,30 @@ class QuotaErrorPattern:
 
 
 @dataclass(frozen=True)
+class PrintCliLoginSpec:
+    """Declarative interactive PTY login specification for a print-mode CLI profile."""
+
+    command: tuple[str, ...]
+    url_pattern: str
+    code_prompt_pattern: str
+    cli_timeout_seconds: int
+    success_exit_code: int = 0
+    success_json_field: str | None = "status"
+    success_json_value: str | None = "SUCCESS"
+
+    def to_canonical_dict(self) -> dict[str, Any]:
+        return {
+            "command": list(self.command),
+            "url_pattern": self.url_pattern,
+            "code_prompt_pattern": self.code_prompt_pattern,
+            "cli_timeout_seconds": self.cli_timeout_seconds,
+            "success_exit_code": self.success_exit_code,
+            "success_json_field": self.success_json_field,
+            "success_json_value": self.success_json_value,
+        }
+
+
+@dataclass(frozen=True)
 class PrintCliProfile:
     """Declarative specification for a print-mode (`-p`) CLI binary."""
 
@@ -98,6 +123,7 @@ class PrintCliProfile:
     models_command: tuple[str, ...] = ()
     add_dir_flag: str | None = "--add-dir"
     env_allowlist: tuple[str, ...] = ("PATH", "LANG", "TERM")
+    login: PrintCliLoginSpec | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "surfaces", MappingProxyType(dict(self.surfaces)))
@@ -193,6 +219,7 @@ class PrintCliProfile:
             "models_command": list(self.models_command),
             "add_dir_flag": self.add_dir_flag,
             "env_allowlist": list(self.env_allowlist),
+            "login": self.login.to_canonical_dict() if self.login is not None else None,
         }
 
     def profile_digest(self) -> str:
@@ -296,6 +323,15 @@ AGY_PROFILE = PrintCliProfile(
     models_command=("models",),
     add_dir_flag="--add-dir",
     env_allowlist=("PATH", "LANG", "TERM"),
+    login=PrintCliLoginSpec(
+        command=("-p", "/usage", "--output-format", "json"),
+        url_pattern=r"https://accounts\.google\.com/[^\s<>\"'\x00-\x1f\x7f]+",
+        code_prompt_pattern=r"(?i)paste the authorization code",
+        cli_timeout_seconds=60,
+        success_exit_code=0,
+        success_json_field="status",
+        success_json_value="SUCCESS",
+    ),
 )
 
 
@@ -316,3 +352,23 @@ def get_print_cli_profile(profile_id: str) -> PrintCliProfile:
 def list_print_cli_profiles() -> tuple[PrintCliProfile, ...]:
     """Return all registered print-CLI profiles in registration order."""
     return tuple(PRINT_CLI_PROFILES.values())
+
+
+def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
+    """Return the first registered print-CLI profile matching `provider`, or None."""
+    target = provider.strip().lower()
+    for profile in PRINT_CLI_PROFILES.values():
+        if profile.provider.lower() == target:
+            return profile
+    return None
+
+
+def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str) -> dict[str, str]:
+    """Build a strictly allowlisted child environment with only the profile login home added."""
+    env: dict[str, str] = {}
+    for key in profile.env_allowlist:
+        value = os.environ.get(key)
+        if value is not None:
+            env[key] = value
+    env[profile.login_home_env] = str(login_home)
+    return env

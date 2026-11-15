@@ -17,6 +17,8 @@ const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
+const PRINT_CLI_LOGIN_PROVIDERS = new Set(["antigravity"]);
+const DEFAULT_AGY_CONFIG_DIR = "~/.local/share/agent-harness/agy-home";
 const COLLAPSED_STORAGE_KEY = "ahs.console.providers.collapsed";
 
 export const PROVIDER_TO_FAMILY = {
@@ -52,6 +54,10 @@ function driverFamily(driver, catalogEntry) {
 
 function isClaudeSubscription(provider, kind) {
   return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
+}
+
+function isPrintCliLogin(provider, kind) {
+  return kind === "subscription" && PRINT_CLI_LOGIN_PROVIDERS.has(String(provider || "").trim().toLowerCase());
 }
 
 function filterQueryString(filter = {}) {
@@ -204,6 +210,11 @@ export function connectionBody(values) {
         if (configDir) body.config_dir = configDir;
         if (secret) body.secret = secret;
       }
+    } else if (isPrintCliLogin(body.provider, values.kind)) {
+      const configDir = (values.configDir || "").trim();
+      if (configDir) body.config_dir = configDir;
+      const home = (values.home || "").trim();
+      if (home) body.home = home;
     } else {
       const home = (values.home || "").trim();
       if (home) body.home = home;
@@ -529,6 +540,7 @@ function primaryAuthSpec(conn) {
   const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
   const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
   const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
+  const usesPrintCliLogin = Boolean(isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
   const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
 
   if (isCodexSub) {
@@ -539,6 +551,9 @@ function primaryAuthSpec(conn) {
   }
   if (usesConfigDir) {
     return { kind: "login", label: "Log in", icon: "login" };
+  }
+  if (usesPrintCliLogin) {
+    return { kind: "cli_login", label: "Log in", icon: "login" };
   }
   if (usesSecretStore) {
     return { kind: "setup_token", label: "Issue token", icon: "token" };
@@ -992,12 +1007,16 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     placeholder: "/path/to/.codex/auth.json (optional)",
     "aria-label": "Auth file",
   });
+  let configDirUserEdited = false;
   const configDirInput = el("input", {
     class: "input input-mono",
     type: "text",
     value: start.config_dir || "",
     placeholder: "/home/you/.local/share/agent-harness/claude-host",
     "aria-label": "Config dir",
+  });
+  configDirInput.addEventListener("input", () => {
+    configDirUserEdited = true;
   });
   const endpointInput = el("input", {
     class: "input input-mono",
@@ -1032,7 +1051,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
   const authFileField = field("Auth file", authFileInput, { wide: true, hint: el("span", { class: "hint" }, "Absolute path for Codex subscription auth.json") });
   const configDirField = field("Config dir", configDirInput, {
     wide: true,
-    hint: el("span", { class: "hint" }, "Absolute CLAUDE_CONFIG_DIR for official CLI /login + /usage (host placement only; mutually exclusive with Secret)"),
+    hint: el("span", { class: "hint" }, "Dedicated login home directory for official CLI login + /usage (host placement only; ~ is expanded on the server)"),
   });
   const endpointField = field("Endpoint", endpointInput, { wide: true });
   const secretField = field("Secret name or env:VAR", el("div", { class: "field-stack" }, secretInput, secretList), { wide: true });
@@ -1057,16 +1076,28 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     const k = kindSelect.value;
     const claudeSub = isClaudeSubscription(p, k);
     const codexSub = k === "subscription" && p === "codex";
-    const otherSub = k === "subscription" && !claudeSub && !codexSub;
+    const printCliSub = isPrintCliLogin(p, k);
+    const otherSub = k === "subscription" && !claudeSub && !codexSub && !printCliSub;
 
     authModeField.hidden = !claudeSub;
-    configDirField.hidden = !(claudeSub && claudeAuthMode === "config_dir");
+    configDirField.hidden = !((claudeSub && claudeAuthMode === "config_dir") || printCliSub);
     homeField.hidden = !(codexSub || otherSub);
     authFileField.hidden = !codexSub;
     endpointField.hidden = k !== "endpoint";
     secretField.hidden = !(k === "api_key" || k === "endpoint" || (claudeSub && claudeAuthMode === "secret"));
 
-    configDirInput.required = !configDirField.hidden;
+    if (isNew && !configDirUserEdited) {
+      if (printCliSub && !configDirInput.value) {
+        configDirInput.value = DEFAULT_AGY_CONFIG_DIR;
+      } else if (!printCliSub && configDirInput.value === DEFAULT_AGY_CONFIG_DIR) {
+        configDirInput.value = "";
+      }
+    }
+    configDirInput.placeholder = printCliSub
+      ? DEFAULT_AGY_CONFIG_DIR
+      : "/home/you/.local/share/agent-harness/claude-host";
+
+    configDirInput.required = Boolean(claudeSub && claudeAuthMode === "config_dir");
     endpointInput.required = !endpointField.hidden;
     secretInput.required = !secretField.hidden;
 
@@ -1113,7 +1144,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       failForm("Connection ID is required.");
       return;
     }
-    if (!configDirField.hidden && !configDirInput.value.trim()) {
+    if (!configDirField.hidden && configDirInput.required && !configDirInput.value.trim()) {
       failForm("Config dir is required.");
       return;
     }
@@ -1306,43 +1337,92 @@ function codexLoginSection(conn, refresh, statusEl) {
 }
 
 function claudeAuthFlow(conn, mode, refresh, statusEl) {
+  const isCliLogin = mode === "cli_login";
   const isLogin = mode === "login";
+  const isSetupToken = mode === "setup_token";
+  const title = isCliLogin
+    ? "CLI login"
+    : (isLogin ? "Claude CLI login" : "Issue Claude setup-token");
+  const loadingMessage = isCliLogin ? "Starting CLI…" : "Starting Claude CLI…";
+  const submittingMessage = isCliLogin ? "Submitting code to CLI…" : "Submitting code to Claude CLI…";
+  const pollIntervalMs = isCliLogin ? 1500 : 3000;
+
   const host = el("div", { class: "field-stack" });
   const startButton = el("button", {
     class: "btn btn-sm btn-primary",
     type: "button",
-  }, isLogin ? "Log in" : "Issue token");
+  }, isSetupToken ? "Issue token" : "Log in");
   let pollTimer = null;
+  let countdownTimer = null;
   let activeSessionId = null;
   let submitting = false;
 
+  const stopCountdown = () => {
+    if (countdownTimer !== null) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  };
+
   const stopPolling = () => {
+    stopCountdown();
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
   };
 
-  const startApi = () => (isLogin ? api.startClaudeLogin(conn.id) : api.startClaudeSetupToken(conn.id));
-  const pollApi = (sid) => (isLogin ? api.pollClaudeLogin(conn.id, sid) : api.pollClaudeSetupToken(conn.id, sid));
-  const submitApi = (sid, code) => (
-    isLogin ? api.submitClaudeLoginCode(conn.id, sid, code) : api.submitClaudeSetupTokenCode(conn.id, sid, code)
+  const startApi = () => (
+    isCliLogin
+      ? api.startCliLogin(conn.id)
+      : (isLogin ? api.startClaudeLogin(conn.id) : api.startClaudeSetupToken(conn.id))
   );
-  const cancelApi = (sid) => (isLogin ? api.cancelClaudeLogin(conn.id, sid) : api.cancelClaudeSetupToken(conn.id, sid));
+  const pollApi = (sid) => (
+    isCliLogin
+      ? api.pollCliLogin(conn.id, sid)
+      : (isLogin ? api.pollClaudeLogin(conn.id, sid) : api.pollClaudeSetupToken(conn.id, sid))
+  );
+  const submitApi = (sid, code) => (
+    isCliLogin
+      ? api.submitCliLoginCode(conn.id, sid, code)
+      : (isLogin ? api.submitClaudeLoginCode(conn.id, sid, code) : api.submitClaudeSetupTokenCode(conn.id, sid, code))
+  );
+  const cancelApi = (sid) => (
+    isCliLogin
+      ? api.cancelCliLogin(conn.id, sid)
+      : (isLogin ? api.cancelClaudeLogin(conn.id, sid) : api.cancelClaudeSetupToken(conn.id, sid))
+  );
 
   const renderLoading = (message) => {
     host.textContent = "";
     host.append(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
-        el("h4", { class: "sub-title" }, isLogin ? "Claude CLI login" : "Issue Claude setup-token"),
+        el("h4", { class: "sub-title" }, title),
         el("span", { class: "mono small" }, "Starting")),
       el("p", { class: "small muted", role: "status" }, message)));
   };
 
+  const pollOnce = async () => {
+    if (!host.isConnected || !activeSessionId || submitting) return;
+    try {
+      const st = await pollApi(activeSessionId);
+      if (st.state !== "waiting_for_code") {
+        stopPolling();
+        activeSessionId = null;
+        startButton.disabled = false;
+        renderPanel(st);
+      }
+    } catch (_err) {
+      stopPolling();
+      activeSessionId = null;
+      startButton.disabled = false;
+    }
+  };
+
   const renderPanel = (session) => {
+    stopCountdown();
     host.textContent = "";
     if (!session) return;
-    const title = isLogin ? "Claude CLI login" : "Issue Claude setup-token";
     const stateLabel = session.state === "waiting_for_code"
       ? "Waiting for code"
       : session.state === "submitting"
@@ -1403,7 +1483,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
           codeInput.disabled = true;
           submitBtn.disabled = true;
           statusText.textContent = "Status: Submitting";
-          progressEl.textContent = "Submitting code to Claude CLI…";
+          progressEl.textContent = submittingMessage;
           const sid = activeSessionId;
           try {
             const res = await submitApi(sid, code);
@@ -1432,6 +1512,31 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
       field("Step 2: Paste code", codeInput, { wide: true }),
       el("div", { class: "chips" }, submitBtn, cancelBtn));
 
+      let expiryHint = null;
+      const expiresMs = session.expires_at ? Date.parse(session.expires_at) : NaN;
+      if (isCliLogin && Number.isFinite(expiresMs)) {
+        const formatCountdown = () => {
+          const sec = Math.max(0, Math.ceil((expiresMs - Date.now()) / 1000));
+          return `Expires in ${sec}s`;
+        };
+        const countdownEl = el("p", { class: "hint mono", role: "timer" }, formatCountdown());
+        expiryHint = countdownEl;
+        countdownTimer = setInterval(() => {
+          if (!countdownEl.isConnected || !host.isConnected || !activeSessionId || submitting) {
+            stopCountdown();
+            return;
+          }
+          const sec = Math.max(0, Math.ceil((expiresMs - Date.now()) / 1000));
+          countdownEl.textContent = `Expires in ${sec}s`;
+          if (sec <= 0) {
+            stopCountdown();
+            void pollOnce();
+          }
+        }, 1000);
+      } else if (session.expires_at) {
+        expiryHint = el("p", { class: "hint" }, `Expires: ${timeLabel(session.expires_at)}`);
+      }
+
       bodyNodes.push(
         el("p", { class: "small" },
           "Step 1: ",
@@ -1441,7 +1546,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
             target: "_blank",
             rel: "noopener noreferrer",
           }, "Open sign-in page")),
-        session.expires_at ? el("p", { class: "hint" }, `Expires: ${timeLabel(session.expires_at)}`) : null,
+        expiryHint,
         codeForm,
         progressEl,
       );
@@ -1455,7 +1560,9 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
         },
       }, "Done");
       const summaryParts = [];
-      if (isLogin) {
+      if (isCliLogin) {
+        summaryParts.push("Signed in.");
+      } else if (isLogin) {
         summaryParts.push(session.email ? `Signed in as ${session.email}.` : "Signed in.");
         if (session.plan) summaryParts.push(`Plan: ${session.plan}.`);
         if (session.login_expires_at) summaryParts.push(`Expires: ${timeLabel(session.login_expires_at)}.`);
@@ -1468,6 +1575,15 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
         el("div", { class: "chips" }, doneBtn),
       );
     } else {
+      const startAgainBtn = session.state === "expired"
+        ? el("button", {
+            class: "btn btn-sm btn-primary",
+            type: "button",
+            onclick: () => {
+              void startFlow();
+            },
+          }, "Start again")
+        : null;
       const closeBtn = el("button", {
         class: "btn btn-sm",
         type: "button",
@@ -1475,7 +1591,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
           host.textContent = "";
         },
       }, "Close");
-      bodyNodes.push(el("div", { class: "chips" }, closeBtn));
+      bodyNodes.push(el("div", { class: "chips" }, startAgainBtn, closeBtn));
     }
 
     host.append(
@@ -1492,31 +1608,18 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     startButton.disabled = true;
     if (statusEl) statusEl.textContent = "";
     stopPolling();
-    renderLoading("Starting Claude CLI…");
+    renderLoading(loadingMessage);
     try {
       const started = await startApi();
       activeSessionId = started.session_id;
       renderPanel({ ...started, state: "waiting_for_code", error: null });
-      pollTimer = setInterval(async () => {
+      pollTimer = setInterval(() => {
         if (!host.isConnected || !activeSessionId) {
           stopPolling();
           return;
         }
-        if (submitting) return;
-        try {
-          const st = await pollApi(activeSessionId);
-          if (st.state !== "waiting_for_code") {
-            stopPolling();
-            activeSessionId = null;
-            startButton.disabled = false;
-            renderPanel(st);
-          }
-        } catch (_err) {
-          stopPolling();
-          activeSessionId = null;
-          startButton.disabled = false;
-        }
-      }, 3000);
+        void pollOnce();
+      }, pollIntervalMs);
     } catch (failure) {
       startButton.disabled = false;
       host.textContent = "";
@@ -1607,8 +1710,18 @@ function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
   return section;
 }
 
-function claudeConfigDirSection(conn, state) {
-  const cmd = `CLAUDE_CONFIG_DIR=${conn.config_dir} claude`;
+function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
+  const cmd = isPrintCli
+    ? `HOME=${conn.config_dir} agy`
+    : `CLAUDE_CONFIG_DIR=${conn.config_dir} claude`;
+  const heading = isPrintCli ? "CLI login" : "Claude CLI login";
+  const intro = isPrintCli
+    ? "Click Log in above to sign in through the official CLI."
+    : "Click Log in above to sign in through the official Claude Code CLI.";
+  const slashHint = isPrintCli ? "/usage" : "/login";
+  const footer = isPrintCli
+    ? "The official CLI manages credentials inside its own login home; AHS only acts as a terminal for login and runs /usage."
+    : "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage.";
   const copyFeedback = el("span", { class: "hint mono", role: "status" });
   const copyBtn = el("button", {
     class: "btn btn-sm",
@@ -1628,22 +1741,21 @@ function claudeConfigDirSection(conn, state) {
   }, "Copy");
   return el("div", { class: "sub-section" },
     el("div", { class: "sub-head" },
-      el("h3", { class: "sub-title" }, "Claude CLI login"),
+      el("h3", { class: "sub-title" }, heading),
       el("span", { class: "row-status mono small" },
         dot(authTone(state.auth)),
         authLabel(state))),
-    el("p", { class: "small" },
-      "Click Log in above to sign in through the official Claude Code CLI."),
+    el("p", { class: "small" }, intro),
     el("p", { class: "hint" },
       "Fallback (terminal): ",
       el("code", { class: "mono" }, cmd),
       " then ",
-      el("code", { class: "mono" }, "/login"),
+      el("code", { class: "mono" }, slashHint),
       " ",
       copyBtn,
       " ",
       copyFeedback),
-    el("p", { class: "hint" }, "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage."));
+    el("p", { class: "hint" }, footer));
 }
 
 function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState = {}) {
@@ -1692,11 +1804,14 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
     const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
+    const usesPrintCliLogin = Boolean(isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
     const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
     const codexLogin = isCodexSub ? codexLoginSection(conn, refresh, checkStatus) : null;
     const claudeFlow = usesConfigDir
       ? claudeAuthFlow(conn, "login", refresh, checkStatus)
-      : (usesSecretStore ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus) : null);
+      : (usesSecretStore
+          ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus)
+          : (usesPrintCliLogin ? claudeAuthFlow(conn, "cli_login", refresh, checkStatus) : null));
 
     if (pendingAutoAuth && pendingAutoAuth.connId === conn.id) {
       const mode = pendingAutoAuth.mode;
@@ -1721,7 +1836,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
               : `No (${conn.secret || "unconfigured"})`),
       ]
       : null;
-    const claudeDirStatus = usesConfigDir
+    const claudeDirStatus = (usesConfigDir || usesPrintCliLogin)
       ? [el("dt", {}, "Config dir"), el("dd", { class: "mono" }, conn.config_dir)]
       : null;
     const quotaVia = conn.quota_from || state.quota_via || null;
@@ -1753,7 +1868,9 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
           : null),
       renderQuotaRows(state.quota, { via: quotaVia })));
     if (usesConfigDir) {
-      sections.push(claudeConfigDirSection(conn, state));
+      sections.push(cliConfigDirSection(conn, state, { isPrintCli: false }));
+    } else if (usesPrintCliLogin) {
+      sections.push(cliConfigDirSection(conn, state, { isPrintCli: true }));
     } else if (isClaudeSub) {
       sections.push(claudeTokenSection(conn, setSecretNames, refresh, tokenTracker));
     }
