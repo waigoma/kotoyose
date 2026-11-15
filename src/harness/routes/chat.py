@@ -205,7 +205,7 @@ async def _resolve_pool_model(request: Request, req: ChatCompletionRequest):
     if policy is not None:
         ordered = [candidate for candidate in ordered if _profile_within(candidate, policy, service.config, cfg)]
         if not ordered:
-            raise ExecutionError("permission_denied", f"Model '{req.model}' is outside this API key's caller scope", 403)
+            raise ExecutionError("permission_denied", f"Model '{req.model}' is outside this API key's client scope", 403)
     return req.model_copy(update={"model": ordered[0]}), ordered[0]
 
 

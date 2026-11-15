@@ -10,6 +10,7 @@ from harness.mcp_contract import ExternalMcpServerConfig, McpPinRequest
 from tests.fixtures.client_tool_transport import app
 from tests.test_execution_agent import _resources
 from tests.test_mcp_transport import TOOL
+from tests.fixtures.clients import clients, set_client
 
 
 @app.api_route('/mcp-remote', methods=['POST', 'GET', 'DELETE'])
@@ -40,7 +41,7 @@ async def mcp_fixture(request: Request):
         trust_profile_ref='operator:fixture', allow_insecure_loopback=True, tools={'append': {'effect': 'write'}})
     service.config.mcp_servers['fixture'] = server
     service.admission.mcp_resolver.servers = service.config.mcp_servers
-    policy = service.config.callers['caller-a']
+    policy = clients()['caller-a']
     if 'fixture' not in policy.mcp_servers:
         policy.mcp_servers.append('fixture')
     app.state.mcp_calls = []
@@ -81,7 +82,7 @@ async def mcp_narrowing_fixture(request: Request):
     )
     service.config.mcp_servers['fixture'] = server
     service.admission.mcp_resolver.servers = service.config.mcp_servers
-    policy = service.config.callers['caller-a']
+    policy = clients()['caller-a']
     if 'fixture' not in policy.mcp_servers:
         policy.mcp_servers.append('fixture')
     narrowing = {

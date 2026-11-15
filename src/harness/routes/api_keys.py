@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..auth import require_basic_auth
+from ..config import Client, get_clients
 from ..execution_http import authorize_execution
 from ..interactions import get_scoped_session_turns
 
@@ -15,20 +16,26 @@ router = APIRouter(prefix="/admin", dependencies=[Depends(require_basic_auth)])
 
 class CreateKey(BaseModel):
     name: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
-    caller: str = Field(min_length=1, max_length=128)
+    client: str = Field(min_length=1, max_length=128)
 
 
-def _caller_policies(service) -> list[dict]:
-    if service is None:
-        return []
+def _serialize_key(row: dict) -> dict:
+    return {
+        **{k: v for k, v in row.items() if k != "caller"},
+        "client": row.get("caller"),
+    }
+
+
+def _client_policies(clients: dict[str, Client]) -> list[dict]:
     policies = []
-    for name in sorted(service.config.callers):
-        policy = service.config.callers[name]
+    for name in sorted(clients):
+        policy = clients[name]
         policies.append({
             "name": name,
-            "aliases": list(getattr(policy, "agent_models", ()) or ()),
+            "models": list(getattr(policy, "models", ()) or ()),
             "places": list(getattr(policy, "places", ()) or ()),
             "max_surface": getattr(policy, "max_surface", None),
+            "workspace_roots": [str(root) for root in (getattr(policy, "workspace_roots", ()) or ())],
             "workspace_roots_count": len(getattr(policy, "workspace_roots", ()) or ()),
         })
     return policies
@@ -37,23 +44,28 @@ def _caller_policies(service) -> list[dict]:
 @router.get("/api-keys")
 async def list_keys(request: Request):
     service = getattr(request.app.state, "execution_service", None)
-    return {"keys": await request.app.state.api_key_store.list(),
+    clients = get_clients()
+    keys = await request.app.state.api_key_store.list()
+    return {"keys": [_serialize_key(row) for row in keys],
             "legacy": await request.app.state.api_key_store.legacy_usage(),
             "legacy_bearer": getattr(getattr(service, "config", None), "legacy_bearer", True),
-            "callers": sorted(service.config.callers) if service is not None else [],
-            "caller_policies": _caller_policies(service)}
+            "clients": sorted(clients),
+            "client_policies": _client_policies(clients)}
 
 
 @router.post("/api-keys")
 async def create_key(body: CreateKey, request: Request):
-    service = getattr(request.app.state, "execution_service", None)
-    if service is None or body.caller not in service.config.callers:
-        raise HTTPException(status_code=422, detail="Unknown caller")
+    clients = get_clients()
+    if body.client not in clients:
+        raise HTTPException(status_code=422, detail="Unknown client")
     try:
-        row, key = await request.app.state.api_key_store.create(body.name, body.caller)
+        row, key = await request.app.state.api_key_store.create(body.name, body.client)
     except (ValueError, asyncpg.UniqueViolationError):
         raise HTTPException(status_code=409, detail="Key name already exists") from None
-    return JSONResponse(jsonable_encoder({**row, "key": key}), headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        jsonable_encoder({**_serialize_key(row), "key": key}),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/api-keys/{name}/revoke")
@@ -61,7 +73,7 @@ async def revoke_key(name: str, request: Request):
     row = await request.app.state.api_key_store.revoke(name)
     if row is None:
         raise HTTPException(status_code=404, detail="Key not found")
-    return row
+    return _serialize_key(row)
 
 
 @router.delete("/api-keys/{name}")

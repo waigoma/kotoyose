@@ -15,6 +15,8 @@ from harness.execution_resources import ExecutionError, NativeExecutionConfig
 from harness.execution_store import ExecutionStore
 from harness.local_artifact_store import LocalArtifactStore
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
+from harness.config import Client
+from tests.fixtures.clients import set_client
 
 
 def policy(*, version=0, request='change-1', pins=(), acknowledgement=None):
@@ -173,9 +175,9 @@ async def test_changed_backend_identity_cannot_be_used_to_confirm_deletion(store
 async def test_retention_http_requires_caller_authorization_and_returns_deleted_metadata(store, tmp_path, monkeypatch):
     _, ref = await artifact(store, tmp_path)
     monkeypatch.setenv('RETENTION_TEST_TOKEN', 'retention-fixture-token')
-    config = NativeExecutionConfig.model_validate({'schema_version': '1', 'image_id': 'sha256:' + 'a' * 64,
-        'callers': {'caller-a': {'token_env': 'RETENTION_TEST_TOKEN', 'workspace_roots': [str(tmp_path)],
-            'max_seconds': 30, 'max_memory_bytes': 67108864, 'max_pids': 8, 'max_cpus': 1, 'max_concurrent': 1}}})
+    config = NativeExecutionConfig.model_validate({'schema_version': '1', 'image_id': 'sha256:' + 'a' * 64})
+    set_client('caller-a', Client(token_env='RETENTION_TEST_TOKEN', workspace_roots=[tmp_path],
+        max_run_seconds=30, max_memory_bytes=67108864, max_processes=8, max_cpus=1, max_concurrent_runs=1))
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:

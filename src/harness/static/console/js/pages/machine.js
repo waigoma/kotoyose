@@ -1,4 +1,4 @@
-// Machine: read-only snapshot of host execution settings (drivers, cells, callers, rooms capacity, plugins, policy).
+// Machine: read-only snapshot of host execution settings (drivers, cells, clients, rooms capacity, plugins, policy).
 
 import { api } from "../api.js";
 import { dot, el, errorLine } from "../dom.js";
@@ -93,38 +93,38 @@ function driversCard(machine) {
         }))));
 }
 
-function callersCard(machine) {
-  const callers = machine.callers || [];
-  return el("section", { class: "card", "aria-label": "Callers' ceilings" },
+function clientsCard(machine) {
+  const clients = machine.clients || [];
+  return el("section", { class: "card", "aria-label": "Clients' ceilings" },
     el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "Callers' ceilings"),
-      el("span", { class: "mono small muted" }, String(callers.length))),
-    callers.length === 0
-      ? el("p", { class: "card-body muted" }, "No callers configured.")
+      el("h2", { class: "card-title" }, "Clients' ceilings"),
+      el("span", { class: "mono small muted" }, String(clients.length))),
+    clients.length === 0
+      ? el("p", { class: "card-body muted" }, "No clients configured.")
       : el("div", { class: "table-scroll" },
         el("table", { class: "table" },
           el("thead", {}, el("tr", {},
-            el("th", {}, "Caller"),
+            el("th", {}, "Client"),
             el("th", {}, "Places"),
             el("th", {}, "Max surface"),
             el("th", { class: "num" }, "Concurrent"),
-            el("th", {}, "Agent models"),
+            el("th", {}, "Models"),
             el("th", {}, "Limits"))),
-          el("tbody", {}, callers.map((caller) => {
+          el("tbody", {}, clients.map((client) => {
             const limits = [
-              caller.max_seconds !== null && caller.max_seconds !== undefined ? `${caller.max_seconds}s` : null,
-              caller.max_memory_bytes !== null && caller.max_memory_bytes !== undefined ? bytesLabel(caller.max_memory_bytes) : null,
-              caller.max_cpus !== null && caller.max_cpus !== undefined ? `${caller.max_cpus} CPU` : null,
-              caller.max_pids !== null && caller.max_pids !== undefined ? `${caller.max_pids} PIDs` : null,
+              client.max_run_seconds !== null && client.max_run_seconds !== undefined ? `${client.max_run_seconds}s` : null,
+              client.max_memory_bytes !== null && client.max_memory_bytes !== undefined ? bytesLabel(client.max_memory_bytes) : null,
+              client.max_cpus !== null && client.max_cpus !== undefined ? `${client.max_cpus} CPU` : null,
+              client.max_processes !== null && client.max_processes !== undefined ? `${client.max_processes} PIDs` : null,
             ].filter(Boolean);
             return el("tr", {},
-              el("td", { class: "mono small" }, caller.name),
-              el("td", { class: "mono small" }, (caller.places || []).join(", ") || "—"),
-              el("td", { class: "mono small" }, caller.max_surface || "—"),
-              el("td", { class: "mono small num" }, count(caller.max_concurrent)),
-              el("td", {}, (caller.agent_models || []).length === 0
+              el("td", { class: "mono small" }, client.name),
+              el("td", { class: "mono small" }, (client.places || []).join(", ") || "—"),
+              el("td", { class: "mono small" }, client.max_surface || "—"),
+              el("td", { class: "mono small num" }, count(client.max_concurrent_runs)),
+              el("td", {}, (client.models || []).length === 0
                 ? el("span", { class: "muted small" }, "None")
-                : el("div", { class: "chips" }, caller.agent_models.map((m) => el("span", { class: "chip" }, m)))),
+                : el("div", { class: "chips" }, client.models.map((m) => el("span", { class: "chip" }, m)))),
               el("td", { class: "mono small muted" }, limits.join(" · ") || "—"));
           })))));
 }
@@ -193,7 +193,7 @@ export async function renderMachine(main) {
   main.append(
     summaryGrid(machine),
     driversCard(machine),
-    callersCard(machine),
+    clientsCard(machine),
     roomsCard(machine),
     pluginsCard(machine),
   );

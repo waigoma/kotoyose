@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from harness import auth
 from harness.api_key_store import ApiKeyStore
+from harness.config import Client, HarnessConfig
 from harness.execution_http import authorize_execution, authorize_native_execution
 from harness.execution_resources import ExecutionError, NativeExecutionConfig
 from harness.routes import api_keys
@@ -20,6 +21,10 @@ from harness.routes import api_keys
 def app(monkeypatch):
     monkeypatch.setattr(auth, "API_KEY", "admin-password")
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
+    monkeypatch.setattr(
+        "harness.config._config",
+        HarnessConfig(clients={"a": Client(models=["*"])}),
+    )
     app = FastAPI()
     app.state.api_key_store = ApiKeyStore()
     app.state.execution_service = None
@@ -44,16 +49,14 @@ def app(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_key_lifecycle_show_once_and_admin_auth(app, caplog):
-    config = NativeExecutionConfig.model_construct(
-        callers={"a": SimpleNamespace(token_env=None, agent_models=["*"])}, legacy_bearer=True,
-    )
+    config = NativeExecutionConfig.model_construct(legacy_bearer=True)
     app.state.execution_service = SimpleNamespace(
         config=config, store=SimpleNamespace(runtime_store_id="00000000-0000-0000-0000-000000000001"),
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         missing_caller = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "no-caller"})
         assert missing_caller.status_code == 422
-        response = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "hub", "caller": "a"})
+        response = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "hub", "client": "a"})
         assert response.status_code == 200
         key = response.json()["key"]
         assert key.startswith("ahs_") and len(key) == 47
@@ -90,9 +93,14 @@ async def test_last_used_throttling_and_isolation():
 @pytest.mark.asyncio
 async def test_legacy_switch_and_native_caller_binding(app, monkeypatch):
     monkeypatch.setenv("CALLER_A_TOKEN", "old-caller-token")
-    policy_a = SimpleNamespace(token_env="CALLER_A_TOKEN")
-    policy_b = SimpleNamespace(token_env="CALLER_B_TOKEN")
-    config = NativeExecutionConfig.model_construct(callers={"a": policy_a, "b": policy_b}, legacy_bearer=True)
+    monkeypatch.setattr(
+        "harness.config._config",
+        HarnessConfig(clients={
+            "a": Client(models=["*"], token_env="CALLER_A_TOKEN"),
+            "b": Client(models=["*"], token_env="CALLER_B_TOKEN"),
+        }),
+    )
+    config = NativeExecutionConfig.model_construct(legacy_bearer=True)
     app.state.execution_service = SimpleNamespace(config=config, store=SimpleNamespace(runtime_store_id="00000000-0000-0000-0000-000000000001"))
     store = app.state.api_key_store
     _, key_a = await store.create("key-a", "a")
@@ -113,7 +121,7 @@ async def test_legacy_switch_and_native_caller_binding(app, monkeypatch):
         assert (await client.get("/v1/test", headers=headers("admin-password"))).status_code == 401
         assert (await client.post("/v1/native", headers=headers("old-caller-token"))).status_code == 401
         assert (await client.post("/v1/native", headers=headers(key_a))).status_code == 200
-        bad = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "bad", "caller": "missing"})
+        bad = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "bad", "client": "missing"})
         assert bad.status_code == 422
 
 

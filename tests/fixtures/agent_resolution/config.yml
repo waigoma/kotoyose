@@ -264,3 +264,20 @@ models:
     agent:
       place: isolated
       surface: write
+clients:
+  taskhub:
+    token_env: HARNESS_TOKEN
+    workspace_roots:
+      - /opt/fixture/.task-hub/native-workspaces
+      - /opt/fixture/.task-hub-pm-workspaces
+    models:
+      - "*"
+    places:
+      - isolated
+      - host
+    max_surface: write
+    max_run_seconds: 14340
+    max_memory_bytes: 10737418240
+    max_processes: 1024
+    max_cpus: 6
+    max_concurrent_runs: 16

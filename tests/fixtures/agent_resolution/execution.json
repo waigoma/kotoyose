@@ -1,28 +1,6 @@
 {
   "schema_version": "1",
   "image_id": "sha256:f97cd896d8d896dc21211ad9f6fe62ad21050b3c132b7c3a4bd2a46f02269713",
-  "callers": {
-    "taskhub": {
-      "token_env": "HARNESS_TOKEN",
-      "workspace_roots": [
-        "/opt/fixture/.task-hub/native-workspaces",
-        "/opt/fixture/.task-hub-pm-workspaces"
-      ],
-      "agent_models": [
-        "*"
-      ],
-      "max_seconds": 14340,
-      "max_memory_bytes": 10737418240,
-      "max_pids": 1024,
-      "max_cpus": 6,
-      "max_concurrent": 16,
-      "places": [
-        "isolated",
-        "host"
-      ],
-      "max_surface": "write"
-    }
-  },
   "agent_container": {
     "agent_root": "/opt/agent",
     "home_root": "/opt/fixture/.local/state/ahs/agent-homes"

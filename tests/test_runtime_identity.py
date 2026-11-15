@@ -45,7 +45,15 @@ def test_header_pair_is_required_and_uninitialized_identity_fails_closed():
         require_expected_identity(service, "caller-a", {"x-ahs-runtime-store-id": STORE, "x-ahs-caller-namespace": "caller-a"})
 
 
-async def test_identity_auth_aliases_callers_and_mismatch_before_mutation():
+async def test_identity_auth_aliases_callers_and_mismatch_before_mutation(monkeypatch):
+    from harness.config import Client, HarnessConfig
+
+    monkeypatch.setenv("AHS_RI_CALLER_A_TOKEN", "caller-a-token")
+    monkeypatch.setenv("AHS_RI_CALLER_B_TOKEN", "caller-b-token")
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
+        "caller-a": Client(token_env="AHS_RI_CALLER_A_TOKEN"),
+        "caller-b": Client(token_env="AHS_RI_CALLER_B_TOKEN"),
+    }))
     service = Service()
     app = FastAPI()
     app.state.execution_service = service

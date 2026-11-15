@@ -18,7 +18,7 @@ import pytest
 
 from harness.agent_spec import HOST_CODING
 from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import HarnessConfig
+from harness.config import Client, HarnessConfig, get_client, get_config
 from harness.execution_admission import ExecutionAdmission, validate_print_request
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import AgentExecution
@@ -84,26 +84,29 @@ def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile
 
 
 def _make_native_config(root: Path, fake_agy: Path) -> NativeExecutionConfig:
+    from harness import config as config_module
+
     ws_root = root / "workspaces"
     ws_root.mkdir(parents=True, exist_ok=True)
-    policy = CallerPolicy(
+    current = config_module.get_config()
+    client = Client(
         token_env="CALLER_A_TOKEN",
         workspace_roots=[ws_root],
-        agent_models=["agy-coder"],
+        models=["agy-coder"],
         places=["host"],
         max_surface="write",
-        env_keys=[],
-        provenance=["trusted", "project"],
-        max_seconds=30,
+        allowed_env_vars=[],
+        allowed_provenance=["trusted", "project"],
+        max_run_seconds=30,
         max_memory_bytes=128 * 1024 * 1024,
-        max_pids=32,
+        max_processes=32,
         max_cpus=2,
-        max_concurrent=4,
+        max_concurrent_runs=4,
     )
+    config_module._config = current.model_copy(update={"clients": {**current.clients, "caller-a": client}})
     return NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("0" * 64),
-        callers={"caller-a": policy},
         drivers={"cli.print": DriverInstall(cli_binary=fake_agy)},
         worker_capabilities={
             **default_worker_capabilities(),
@@ -240,8 +243,10 @@ def _setup_admission_Fixture(
         """,
     )
     hcfg = _make_harness_config(login_home=login_home, surface=alias_surface)
-    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
+    monkeypatch.setattr("harness.config._config", hcfg)
     ncfg = _make_native_config(tmp_path, fake_agy)
+    hcfg = get_config()
+    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
     ws_path = tmp_path / "workspaces" / "proj"
     ws_path.mkdir(parents=True, exist_ok=True)
     store = _MemoryStore(ws_path)
@@ -339,7 +344,7 @@ async def test_admission_accepts_no_tools_and_host_coding_and_pins_fields(
     assert resolved.backend == "print_cli"
     assert resolved.login_home == login_home
 
-    policy = ncfg.callers["caller-a"]
+    policy = get_client("caller-a")
     plan_read = await admission.resolve("caller-a", policy, req_read)
     assert plan_read["backend"] == "print_cli"
     assert plan_read["provider"] == "print_cli"
@@ -370,7 +375,7 @@ async def test_admission_accepts_no_tools_and_host_coding_and_pins_fields(
     req_write, admission_w, _, ncfg_w, _, _, _ = _setup_admission_Fixture(
         tmp_path / "w", monkeypatch, tool_refs=(HOST_CODING,)
     )
-    plan_write = await admission_w.resolve("caller-a", ncfg_w.callers["caller-a"], req_write)
+    plan_write = await admission_w.resolve("caller-a", get_client("caller-a"), req_write)
     assert plan_write["surface"] == "write"
 
 
@@ -382,7 +387,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         tmp_path / "ct", monkeypatch, tool_refs=("res:client-tool",), capabilities=("client_tools",)
     )
     with pytest.raises(ExecutionError) as e_ct:
-        await adm_ct.resolve("caller-a", ncfg_ct.callers["caller-a"], req_ct)
+        await adm_ct.resolve("caller-a", get_client("caller-a"), req_ct)
     assert e_ct.value.status == 501
 
     # MCP -> 501
@@ -390,7 +395,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         tmp_path / "mcp", monkeypatch, mcp_refs=("res:mcp",)
     )
     with pytest.raises(ExecutionError) as e_mcp:
-        await adm_mcp.resolve("caller-a", ncfg_mcp.callers["caller-a"], req_mcp)
+        await adm_mcp.resolve("caller-a", get_client("caller-a"), req_mcp)
     assert e_mcp.value.status == 501
 
     # Images -> 501
@@ -400,7 +405,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         extra_inputs=[{"kind": "image", "provenance": "project", "content_ref": "artifact:img1"}],
     )
     with pytest.raises(ExecutionError) as e_img:
-        await adm_img.resolve("caller-a", ncfg_img.callers["caller-a"], req_img)
+        await adm_img.resolve("caller-a", get_client("caller-a"), req_img)
     assert e_img.value.status == 501
 
     # Oversize prompt -> 413 payload_too_large (and hub_error_response returns 413)
@@ -408,7 +413,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         tmp_path / "big", monkeypatch, prompt_text="A" * (125 * 1024)
     )
     with pytest.raises(ExecutionError) as e_big:
-        await adm_big.resolve("caller-a", ncfg_big.callers["caller-a"], req_big)
+        await adm_big.resolve("caller-a", get_client("caller-a"), req_big)
     assert e_big.value.status == 413
     assert e_big.value.code == "payload_too_large"
     resp = hub_error_response(e_big.value)
@@ -420,7 +425,7 @@ async def test_executor_detects_binary_change_with_409_before_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     req, admission, store, ncfg, _, fake_agy, _ = _setup_admission_Fixture(tmp_path, monkeypatch)
-    plan = await admission.resolve("caller-a", ncfg.callers["caller-a"], req)
+    plan = await admission.resolve("caller-a", get_client("caller-a"), req)
     attempt = {
         "id": "att-drift",
         "principal": "caller-a",
@@ -749,7 +754,7 @@ async def test_hub_execution_runner_produces_complete_receipt_for_print_cli(
     req, admission, mem_store, ncfg, _, _, _ = _setup_admission_Fixture(
         tmp_path, monkeypatch, tool_refs=(HOST_CODING,), output_contract="json"
     )
-    plan = await admission.resolve("caller-a", ncfg.callers["caller-a"], req)
+    plan = await admission.resolve("caller-a", get_client("caller-a"), req)
     plan["limits_mode"] = "agent_work_v1"
     plan["hub_result_contract"] = {
         "format": "json",
@@ -795,7 +800,7 @@ async def test_hub_execution_runner_semaphore_leaves_activation_waiting(
     req, admission, mem_store, ncfg, _, _, login_home = _setup_admission_Fixture(
         tmp_path, monkeypatch, tool_refs=(HOST_CODING,), output_contract="json"
     )
-    plan = await admission.resolve("caller-a", ncfg.callers["caller-a"], req)
+    plan = await admission.resolve("caller-a", get_client("caller-a"), req)
     plan["limits_mode"] = "agent_work_v1"
     plan["hub_result_contract"] = {"format": "json", "json_schema": {"type": "object"}}
 
@@ -827,7 +832,7 @@ async def test_admission_rejects_host_coding_when_alias_ceiling_is_below_write(
         tmp_path / "ro", monkeypatch, tool_refs=(HOST_CODING,), alias_surface="read"
     )
     with pytest.raises(ExecutionError) as err:
-        await adm.resolve("caller-a", ncfg.callers["caller-a"], req)
+        await adm.resolve("caller-a", get_client("caller-a"), req)
     assert err.value.status == 403
     assert err.value.code == "permission_denied"
 
@@ -835,7 +840,7 @@ async def test_admission_rejects_host_coding_when_alias_ceiling_is_below_write(
     req_ro, adm_ro, _, ncfg_ro, _, _, _ = _setup_admission_Fixture(
         tmp_path / "ro2", monkeypatch, tool_refs=(), alias_surface="read"
     )
-    plan = await adm_ro.resolve("caller-a", ncfg_ro.callers["caller-a"], req_ro)
+    plan = await adm_ro.resolve("caller-a", get_client("caller-a"), req_ro)
     assert plan["surface"] == "read"
 
 
@@ -883,12 +888,30 @@ def _make_isolated_setup(
             },
         },
     )
-    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
-
     ws_root = tmp_path / "workspaces"
     ws_root.mkdir(parents=True, exist_ok=True)
     ws_path = ws_root / "proj"
     ws_path.mkdir(parents=True, exist_ok=True)
+    hcfg = hcfg.model_copy(update={
+        "clients": {
+            "caller-a": Client(
+                token_env="CALLER_A_TOKEN",
+                workspace_roots=[ws_root],
+                models=["agy-iso", "agy-host"],
+                places=["host", "isolated"],
+                max_surface="write",
+                allowed_env_vars=[],
+                allowed_provenance=["trusted", "project"],
+                max_run_seconds=30,
+                max_memory_bytes=128 * 1024 * 1024,
+                max_processes=32,
+                max_cpus=2,
+                max_concurrent_runs=4,
+            ),
+        },
+    })
+    monkeypatch.setattr("harness.config._config", hcfg)
+    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
 
     image_id = "sha256:" + ("e" * 64)
     ac_cfg = None
@@ -908,24 +931,9 @@ def _make_isolated_setup(
             egress_socket_root="/tmp",
         )
     cells = {"coding": DriverCell(image_id=image_id)} if with_coding_cell else {}
-    policy = CallerPolicy(
-        token_env="CALLER_A_TOKEN",
-        workspace_roots=[ws_root],
-        agent_models=["agy-iso", "agy-host"],
-        places=["host", "isolated"],
-        max_surface="write",
-        env_keys=[],
-        provenance=["trusted", "project"],
-        max_seconds=30,
-        max_memory_bytes=128 * 1024 * 1024,
-        max_pids=32,
-        max_cpus=2,
-        max_concurrent=4,
-    )
     ncfg = NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("0" * 64),
-        callers={"caller-a": policy},
         drivers={"cli.print": DriverInstall(cli_binary=fake_agy, cells=cells)},
         agent_container=ac_cfg,
         worker_capabilities={
@@ -1011,7 +1019,7 @@ async def test_isolated_admission_requires_agent_container_and_coding_image_and_
 ) -> None:
     # 1. With agent_container + coding image configured: isolated succeeds and host still works.
     adm_ok, _, ncfg_ok, image_id, req_iso, req_host = _make_isolated_setup(tmp_path / "ok", monkeypatch)
-    plan_iso = await adm_ok.resolve("caller-a", ncfg_ok.callers["caller-a"], req_iso)
+    plan_iso = await adm_ok.resolve("caller-a", get_client("caller-a"), req_iso)
     assert plan_iso["backend"] == "print_cli"
     assert plan_iso["isolation"] == "sandbox"
     assert plan_iso["execution_environment"] == "isolated"
@@ -1019,7 +1027,7 @@ async def test_isolated_admission_requires_agent_container_and_coding_image_and_
     assert plan_iso["image_id"] == image_id
     assert plan_iso["profile_digest"] == AGY_PROFILE.profile_digest()
 
-    plan_host = await adm_ok.resolve("caller-a", ncfg_ok.callers["caller-a"], req_host)
+    plan_host = await adm_ok.resolve("caller-a", get_client("caller-a"), req_host)
     assert plan_host["backend"] == "print_cli"
     assert plan_host["isolation"] == "native"
     assert plan_host["execution_environment"] == "host"
@@ -1031,7 +1039,7 @@ async def test_isolated_admission_requires_agent_container_and_coding_image_and_
         tmp_path / "no-ac", monkeypatch, with_agent_container=False
     )
     with pytest.raises(ExecutionError) as err_no_ac:
-        await adm_no_ac.resolve("caller-a", ncfg_no_ac.callers["caller-a"], req_iso_2)
+        await adm_no_ac.resolve("caller-a", get_client("caller-a"), req_iso_2)
     assert err_no_ac.value.status == 501
     assert err_no_ac.value.code == "unsupported_capability"
 
@@ -1046,7 +1054,7 @@ async def test_isolated_admission_requires_agent_container_and_coding_image_and_
         tmp_path / "no-img", monkeypatch, with_coding_cell=False
     )
     with pytest.raises(ExecutionError) as err_no_img:
-        await adm_no_img.resolve("caller-a", ncfg_no_img.callers["caller-a"], req_iso_3)
+        await adm_no_img.resolve("caller-a", get_client("caller-a"), req_iso_3)
     assert err_no_img.value.status == 422
     assert err_no_img.value.code == "unsupported_capability"
 
@@ -1056,7 +1064,7 @@ async def test_executor_runs_isolated_print_cli_and_records_container_identity(
 ) -> None:
     _HOME_SEMAPHORES.clear()
     adm, store, ncfg, image_id, req_iso, _ = _make_isolated_setup(tmp_path / "exec", monkeypatch)
-    plan = await adm.resolve("caller-a", ncfg.callers["caller-a"], req_iso)
+    plan = await adm.resolve("caller-a", get_client("caller-a"), req_iso)
 
     executor = AgentExecutor(ncfg, store, worker=SimpleNamespace())
 

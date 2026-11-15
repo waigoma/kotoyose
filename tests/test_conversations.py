@@ -428,11 +428,14 @@ async def test_http_streamed_oversized_body_rejected_before_json_parsing(monkeyp
 
 @pytest.mark.asyncio
 async def test_native_callers_require_explicit_conversation_opt_in_and_existing_model_scope(monkeypatch):
-    class Auth:
-        def authenticate(self, authorization):
-            return ("tonari" if authorization == "Bearer tonari-fixture" else "taskhub",
-                    SimpleNamespace(agent_models=["chat"]))
-    monkeypatch.setattr(app.state, "execution_service", SimpleNamespace(config=Auth()), raising=False)
+    from harness.config import Client, HarnessConfig
+
+    monkeypatch.setenv("AHS_CONV_TONARI_TOKEN", "tonari-fixture")
+    monkeypatch.setenv("AHS_CONV_TASKHUB_TOKEN", "taskhub-fixture")
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
+        "tonari": Client(models=["chat"], token_env="AHS_CONV_TONARI_TOKEN"),
+        "taskhub": Client(models=["chat"], token_env="AHS_CONV_TASKHUB_TOKEN"),
+    }))
     service = Conversations(Limits(), lambda _: Scripted([]), {
         "chat": Model(input_token_budget=1000, max_output_tokens=100),
         "outside": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"tonari"}))

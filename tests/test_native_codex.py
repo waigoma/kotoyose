@@ -538,6 +538,7 @@ def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
 
 
 def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
+    from harness.config import Client
     config = HarnessConfig(
         connections={"reviewed-conn": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"reviewed": AgentRoute(
@@ -550,12 +551,14 @@ def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
                 agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": "read-only"},
             ),
         },
+        clients={"fixture": Client(
+            token_env="FIXTURE_CALLER_TOKEN", workspace_roots=[tmp_path],
+            models=["automatic"], allowed_env_vars=[], allowed_provenance=["project"],
+            max_run_seconds=10, max_memory_bytes=64*1024*1024, max_processes=10,
+            max_cpus=1, max_concurrent_runs=1,
+        )},
     )
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"fixture": {"token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
-                            "agent_models": ["automatic"], "env_keys": [], "provenance": ["project"],
-                            "max_seconds": 10, "max_memory_bytes": 64*1024*1024, "max_pids": 10,
-                            "max_cpus": 1, "max_concurrent": 1}},
         drivers={"codex.app-server": {"cli_binary": "/usr/bin/sh"}})
     resolved = resolve_agent_model("automatic", settings, config=config)
     assert resolved.provider == "codex" and resolved.model == "gpt-6-luna"

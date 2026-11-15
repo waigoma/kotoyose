@@ -4,13 +4,14 @@ from uuid import uuid4
 
 from tests.fixtures.client_tool_transport import app
 from tests.test_execution_agent import _resources
+from tests.fixtures.clients import clients, set_client
 
 
 @app.post('/artifact-fixture')
 async def artifact_fixture():
     """provider を起動せず、保存完了した output と正規 Attempt を作る。"""
     service = app.state.execution_service
-    policy = service.config.callers['caller-a']
+    policy = clients()['caller-a']
     request, _, _ = await _resources(service, policy, app.state.fixture_root / str(uuid4()))
     snapshot = await service.admission.resolve('caller-a', policy, request)
     attempt, _ = await service.store.admit('caller-a', request.model_dump(mode='json'), snapshot, 20)

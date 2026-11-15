@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from tests.fixtures.client_tool_transport import app
 from tests.test_execution_agent import _resources
+from tests.fixtures.clients import clients, set_client
 
 
 @app.post('/checkpoint-fixture')
@@ -13,8 +14,8 @@ async def checkpoint_fixture():
     """provider を起動せず、保存可能な通常ファイルを持つ停止済み Attempt を用意する。"""
     service = app.state.execution_service
     root = app.state.fixture_root / str(uuid4())
-    request, _, _ = await _resources(service, service.config.callers['caller-a'], root, tool_refs=[])
-    snapshot = await service.admission.resolve('caller-a', service.config.callers['caller-a'], request)
+    request, _, _ = await _resources(service, clients()['caller-a'], root, tool_refs=[])
+    snapshot = await service.admission.resolve('caller-a', clients()['caller-a'], request)
     content = b'checkpoint transport\n'
     (Path(snapshot['workspace_path']) / 'report.txt').write_bytes(content)
     attempt, _ = await service.store.admit('caller-a', request.model_dump(mode='json'), snapshot, 20)

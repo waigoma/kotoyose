@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from harness.capabilities import CapabilityManifest, CapabilitySupport
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
 from harness.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST,
 )
@@ -40,6 +40,11 @@ def admitted(tmp_path, monkeypatch):
             effort="max", route="coding",
             agent=AliasAgent(place="isolated", surface="write"),
         )},
+        clients={"fixture": Client(
+            token_env="FIXTURE", workspace_roots=[tmp_path], models=["saved-coding"],
+            places=["isolated"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+            max_processes=32, max_cpus=1, max_concurrent_runs=1,
+        )},
     ))
     runtime = NativeRuntimeProfile(provider="codex", model="gpt-6-luna", cli_binary="/usr/bin/false",
         codex_execution_mode=HOST_MODE, codex_rootfs=root, codex_rootfs_digest=rootfs_digest(root, coding=True),
@@ -54,7 +59,7 @@ def admitted(tmp_path, monkeypatch):
         places=["isolated"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"fixture": policy}, drivers={"codex.app-server": DriverInstall(
+        drivers={"codex.app-server": DriverInstall(
             cli_binary=runtime.cli_binary,
             cells={"coding": DriverCell(rootfs=runtime.codex_rootfs, rootfs_digest=runtime.codex_rootfs_digest)},
         )})

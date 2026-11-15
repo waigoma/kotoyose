@@ -87,13 +87,14 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
-        from .config import get_config
+        from .config import get_clients, get_config
+        cfg = get_config()
         host_access = any(
             "host" in policy.places and any(
                 agent_model_allowed(alias, policy)
-                and agent_execution_mode(alias, config, config=get_config()) == "host"
-                for alias in get_config().models
-            ) for policy in config.callers.values()
+                and agent_execution_mode(alias, config, config=cfg) == "host"
+                for alias in cfg.models
+            ) for policy in get_clients(cfg).values()
         )
         self.manifest = capability_manifest(legacy_profiles=host_access)
         for name in _IMPLEMENTED:
@@ -201,9 +202,10 @@ class ExecutionService:
         self.config.validate_credentials()
         native_profiles = []
         from .provider_jail import build_jail_command
-        from .config import get_config
+        from .config import get_clients, get_config
+        clients = get_clients()
         for alias in get_config().models:
-            if not any(agent_model_allowed(alias, policy) for policy in self.config.callers.values()):
+            if not any(agent_model_allowed(alias, policy) for policy in clients.values()):
                 continue
             try:
                 resolved = resolve_agent_model(alias, self.config, resolve_prompts=False)
@@ -392,10 +394,12 @@ class ExecutionService:
             await asyncio.sleep(interval)
 
     async def _workspace_maintenance(self, interval: int) -> None:
-        """現在の Caller roots と保持設定を各周回で使い、確認不能な削除は台帳に残す。"""
+        """現在の Client roots と保持設定を各周回で使い、確認不能な削除は台帳に残す。"""
+        from .config import get_clients
+
         while True:
             try:
-                collector = WorkspaceCollector(self.store.workspace_retention, self.config.callers)
+                collector = WorkspaceCollector(self.store.workspace_retention, get_clients())
                 batch = self.config.workspace_limits.gc_batch_size
                 await collector.reconcile(limit=batch)
                 await collector.gc(limit=batch)

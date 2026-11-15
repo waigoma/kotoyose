@@ -16,15 +16,16 @@ from harness.native_claude import NativeAgentResult, _validate_job
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.test_execution_store import store  # noqa: F401
 from tests.test_mcp_transport import remote  # noqa: F401
+from tests.fixtures.clients import clients, set_client
 
 
 async def admitted(store, remote, root, *, pin_request=None):
     server, _, state = remote
     config = _config(root)
     config.mcp_servers['fixture'] = server
-    config.callers['caller-a'].mcp_servers.append('fixture')
+    clients()['caller-a'].mcp_servers.append('fixture')
     service = ExecutionService(config, store, _NoopWorker())
-    policy = config.callers['caller-a']
+    policy = clients()['caller-a']
     binding = await service.admission.mcp_resolver.pin(
         policy,
         pin_request or McpPinRequest(
@@ -117,7 +118,7 @@ async def test_revocation_or_changed_surface_cannot_send_tool(store, remote, tmp
     if change == 'metadata':
         state.tool = {**state.tool, 'description': 'Changed'}
     elif change == 'caller':
-        service.config.callers['caller-a'].mcp_servers.clear()
+        clients()['caller-a'].mcp_servers.clear()
     elif change == 'config':
         service.config.mcp_servers['fixture'] = service.config.mcp_servers['fixture'].model_copy(update={'trust_profile_ref': 'operator:changed'})
     elif change == 'cancel':

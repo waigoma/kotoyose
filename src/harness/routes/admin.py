@@ -30,6 +30,7 @@ from ..config import (
     PromptFileDefinition,
     SECRET_SETTING_FIELDS,
     SkillDefinition,
+    get_clients,
     get_config,
     reload_config,
     save_config,
@@ -170,6 +171,7 @@ def _config_to_dict() -> dict[str, Any]:
         "routes": {name: route.model_dump(mode="json") for name, route in cfg.routes.items()},
         "route_sanctions": {name: _route_sanction_dict(cfg, name) for name in cfg.routes},
         "pools": {name: pool.model_dump(mode="json") for name, pool in cfg.pools.items()},
+        "clients": {name: client.model_dump(mode="json") for name, client in cfg.clients.items()},
         "catalog": {"drivers": driver_catalog(), "pool": pool_catalog()},
         "skill_definitions": {
             name: definition.model_dump()
@@ -229,13 +231,13 @@ def _admin_agent(alias, policy, service, config) -> dict | None:
 
 
 @router.get("/models", summary="モデル一覧と Agent 実行 mode")
-async def list_admin_models(request: Request, caller: str | None = None):
+async def list_admin_models(request: Request, client: str | None = None):
     config = get_config()
     service = getattr(request.app.state, "execution_service", None)
-    principal = caller or getattr(request.state, "execution_principal", None)
-    policy = service.config.callers.get(principal) if service is not None and principal is not None else None
-    if caller is not None and service is not None and policy is None:
-        raise HTTPException(status_code=404, detail="Unknown Caller")
+    principal = client or getattr(request.state, "execution_principal", None)
+    policy = get_clients(config).get(principal) if principal is not None else None
+    if client is not None and policy is None:
+        raise HTTPException(status_code=404, detail="Unknown client")
     return {"data": [
         {"id": alias, "agent": _admin_agent(alias, policy, service, config)}
         for alias in config.models
@@ -246,27 +248,28 @@ async def list_admin_models(request: Request, caller: str | None = None):
 async def native_options(request: Request):
     """編集に必要な公開 policy 上限だけを返し、認証情報は投影しない。"""
     service = getattr(request.app.state, "execution_service", None)
-    if service is None:
-        return {"enabled": False, "callers": [], "routes": [], "drivers": [], "agents": []}
     harness = get_config()
+    clients = get_clients(harness)
+    if service is None:
+        return {"enabled": False, "clients": [], "routes": [], "drivers": [], "agents": []}
     config = service.config
     return {
         "enabled": True,
-        "callers": [
+        "clients": [
             {
                 "name": name,
-                "agent_models": list(policy.agent_models),
+                "models": list(policy.models),
                 "places": list(policy.places),
                 "max_surface": policy.max_surface,
                 "allowed_agent_models": [alias for alias in harness.models
                                          if agent_model_allowed(alias, policy)],
                 "workspace_roots": [str(root) for root in policy.workspace_roots],
-                "max_seconds": policy.max_seconds,
+                "max_run_seconds": policy.max_run_seconds,
                 "max_memory_bytes": policy.max_memory_bytes,
-                "max_pids": policy.max_pids,
+                "max_processes": policy.max_processes,
                 "max_cpus": policy.max_cpus,
             }
-            for name, policy in config.callers.items()
+            for name, policy in clients.items()
         ],
         "routes": [
             {"name": name, **route.model_dump(mode="json"), **_route_sanction_dict(harness, name)}

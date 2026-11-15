@@ -32,7 +32,12 @@ async def run_replay(args):
         models={"taskhub-pm": {"route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}})
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024, max_pids=32, max_cpus=1, max_concurrent=1)
-    settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={PRINCIPAL: policy},
+    registry._config = registry._config.model_copy(update={"clients": {PRINCIPAL: registry.Client(
+        token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], models=["taskhub-pm"],
+        allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+        max_processes=32, max_cpus=1, max_concurrent_runs=1,
+    )}})
+    settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
                                      drivers={"claude.agent-sdk": {"cli_binary": "/usr/bin/true"}})
     with tempfile.TemporaryDirectory(prefix="pm-replay-", dir=args.workspace_root) as leaf:
         async with isolated_store(args, allow_disposable_admission=True) as store:

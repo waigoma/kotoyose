@@ -27,13 +27,17 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 Authorization: Bearer <API key>
 ```
 
-キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。すべての API キーには設定済みの Caller を結び付ける必要があり（Caller なしのキー発行は 422、Caller なしの既存キーは認証時に 401 で再発行を促します）、`/v1/chat/completions`・`/v1/models`・`/v1/conversations` を含むモデル入口と native execution のすべてがその Caller の `agent_models`・`places`・`max_surface` の範囲に制限されます。`token_env` を省略した key 専用 Caller は API キー認証でのみ利用でき、`workspace_roots` が空 (`[]`) のチャット専用 Caller は workspace を要する `/v1/executions` や `/v1/workspaces` を呼べません（403）。失効は即時に反映され、失効済みキーは削除できます。
+キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。すべての API キーには `config.yml` の `clients` に設定済みの Client を結び付ける必要があり（Client なしのキー発行は 422、Client なしの既存キーは認証時に 401 で再発行を促します）、`/v1/chat/completions`・`/v1/models`・`/v1/conversations` を含むモデル入口と native execution のすべてがその Client の `models`・`places`・`max_surface` の範囲に制限されます。`token_env`（legacy 移行用）を省略した key 専用 Client は API キー認証でのみ利用でき、`workspace_roots` が空 (`[]`) のチャット専用 Client は workspace を要する `/v1/executions` や `/v1/workspaces` を呼べません（403）。失効は即時に反映され、失効済みキーは削除できます。
+
+### Clients の設定 (`config.yml` / Endpoint 画面)
+
+Client の定義は `config.yml` の `clients:` に置きます（名前は `^[a-z0-9][a-z0-9-]{0,63}$`）。管理画面 Console の **Endpoint** ページ（`/admin/clients` API）から再起動なしで作成・更新・削除できます（有効な API キーが結び付いている間の削除は 409 で拒否されます）。旧 `execution.json` の `callers` は廃止され、残っているファイルは起動時に拒否されます（移行には `uv run python scripts/move_callers_to_clients.py <execution.json> <config.yml> <out-config.yml> <out-execution.json>` を使用してください）。
 
 ### 旧トークンからの移行
 
-1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。各クライアントには `execution.json` に定義した Caller に結び付くキーを作成します。
+1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。各クライアントには `config.yml` の `clients` に定義した Client に結び付くキーを作成します。
 2. Task Hub の PM interaction 復旧は、管理者パスワードによる `/admin/sessions/{conversation_key}` の代わりに、API キーで `GET /v1/sessions/{conversation_key}` を呼びます。レスポンスの形は同じで、同じキー名による interaction のみ返します。旧トークンでは旧トークンの interaction のみ返します。切替前の履歴は新しいキーには見えません。スコープはキー名に基づくため、失効・削除後に同じ名前で発行したキーには、その名前の過去の履歴も見えます。
-3. 管理画面 Endpoint ページの **Legacy bearer token**（`legacy token: N requests since start, aliases: …`）で旧トークンの利用回数・利用 alias・最終利用時刻を確認し、同ページの Callers 一覧で各 Caller の権限上限を把握したうえで、全クライアントを移行した後に機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Caller の `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
+3. 管理画面 Endpoint ページの **Legacy bearer token**（`legacy token: N requests since start, aliases: …`）で旧トークンの利用回数・利用 alias・最終利用時刻を確認し、同ページの Clients 一覧で各 Client の権限上限を把握したうえで、全クライアントを移行した後に機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Client の legacy `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
 
 `legacy_bearer` は既定で `true` です。DB 未設定時のキーはメモリ内に保持され、再起動すると消えます。`HARNESS_TOKEN` 未設定時の認証なしモードは開発専用です。
 
@@ -365,8 +369,8 @@ models:
 chat と Agent の alias は `route` で共通の接続先を参照する。route を持つ alias に provider、model、Claude の endpoint や credential を重ねて書かない。
 Agent Attempt として動かす alias は、さらに `agent`（`place` と `surface`）を宣言する。
 `routes` が driver、model、credential を持ち、機械の `drivers` が CLI と認証ファイルを持つ。Codex の rootfs と egress limits は `cells.standard` と `cells.coding` に分ける。
-Caller は `agent_models`、`places`、`max_surface` で許可する。
-`runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、Caller の `isolation_modes` は読み込めない。
+Client は `models`、`places`、`max_surface` で許可する。
+`runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、`callers`（`execution.json`）は読み込めない。
 Codex の `write` cell を `isolated` で解く alias は、容器を境界にして `execution_environment=isolated` を残す。`codex.sandbox` はそのとき働かない SDK 別名として pin し、`full-access` だけ `danger-full-access` に読み替える。jail（`exec`）は `execution_environment` も `codex_sandbox` も持たない。
 
 ### 10.1 公式の口と risk_acks (段階 1: 判定と印のみ)
@@ -421,12 +425,12 @@ models:
 
 **選択。** pool alias を名指した Agent の受理（Hub の Execution 作成を含む）と chat で、受理時に 1 回だけ候補 1 つに解き、以後は「その候補が名指された」と同じ検査に進む（権限は pool alias の名前に対して見る）。選んだ候補は attempt の snapshot の任意 key `resolved_model` と `requested_model` に pin し、resume は pin された候補だけを使って選び直さない（pin が無い元 attempt の resume は `resume_unsafe` / `runtime_mismatch`）。Hub が predecessor で safe_resume するときも predecessor が選んだ候補を使う。動いている attempt は別の候補へ移さない。`describe` と chat の応答には `resolved_model`（chat は `X-Resolved-Model` header も）が付く。`sanction_enforcement` が断る設定のとき（agent 受理は `agent`/`all`、chat は `all`）、`needs_ack` の route を持つ候補は選ばない。全候補が使えなければ `429 capacity_exhausted`（`reason_code: provider_usage_limit`）を返し、本文に最も早い回復時刻 `recovery_at` を含める。`requires` や sanction で候補が 1 つも残らないときは `422 pool_no_candidate`。
 
-**公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは config で最初の候補）。`sanction` は最も重い候補に従う。Caller の `agent_models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。
+**公開。** `/v1/models` は pool alias を、候補が共有する `agent.place`/`surface` と、`candidates`・`policy` つきで出す。`agent.provider`/`driver` は現在の第一候補のもの（状態を読めない、または使える候補が無いときは config で最初の候補）。`sanction` は最も重い候補に従う。Client の `models` に pool alias の名前が要り、候補の `places`/`max_surface` はどれか 1 つが通ればよい。`GET /v1/pools`（`/v1/models` と同じ認証、読み取りのみ）が pool alias ごとの `policy`・`first_choice`・候補の状態（`alias`/`pool`/`state`/`until`/`last_selected_at`）を返す。
 `runtime-authentication` の解決（`resolve_runtime_authentication`）は、どの候補を使うか決まる前なので pool alias を受け付けない。
 
-### 10.3 管理 UI から設定を編集する (route / alias / pool / 承諾)
+### 10.3 管理 UI から設定を編集する (route / alias / pool / clients / 承諾)
 
-`/admin/ui` から、config.yml を手で書き換えずに route・alias・pool alias・risk 承諾を編集できる。保存は MCP などと同じ経路（複製 → 変更 → `save_config` の全体検証 → config.yml の書き込みと再読込）で、読込時の規則に反する変更は 422 で拒否され、config.yml は変わらない。保存しても無関係な項目（mcps・settings・skill など）は意味を変えない（既定値は書き出される）。機械ごとの設定（`execution.json` の driver・Caller・`sanction_enforcement`）は UI の対象外で、これまでどおりファイルで編集する。
+`/admin/ui` から、config.yml を手で書き換えずに route・alias・pool alias・client・risk 承諾を編集できる。保存は MCP などと同じ経路（複製 → 変更 → `save_config` の全体検証 → config.yml の書き込みと再読込）で、読込時の規則に反する変更は 422 で拒否され、config.yml は変わらない。保存しても無関係な項目（mcps・settings・skill など）は意味を変えない（既定値は書き出される）。機械ごとの設定（`execution.json` の driver・`sanction_enforcement`）は UI の対象外で、これまでどおりファイルで編集する。
 
 | 画面 | API (すべて `/admin` 配下・Basic 認証のみ) | 内容 |
 | --- | --- | --- |
@@ -438,7 +442,7 @@ models:
 | ROUTES | `POST/DELETE /admin/routes/{name}/ack` | `needs_ack` の route に、その時点の digest と理由を持つ承諾を記録する（Acknowledge risk）。`acknowledged_by` は認証した admin の名前、`at` は UTC の現在時刻、`note` は任意。Revoke は承諾を消す。公式の route への承諾と、有効な承諾への二重記録は 409 |
 
 route の判定（`official` / `acknowledged` / `needs_ack` と理由）は ROUTES の画面と `GET /admin/config` の `route_sanctions` に出る。route を書き換えて digest が合わなくなった承諾は `ack_stale: true` で、画面に「古くなっている」と出て再承諾できる（再承諾は古い記録を置き換える）。env 変数名だけの変更は digest を動かさない。
-承諾を書く経路は `/admin` の Basic 認証（`HARNESS_BASIC_USER` と `HARNESS_TOKEN`）だけで、agent や Caller の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。
+承諾を書く経路は `/admin` の Basic 認証（`HARNESS_BASIC_USER` と `HARNESS_TOKEN`）だけで、agent や Client の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。
 
 ## 11. Plugins
 
@@ -477,7 +481,7 @@ acme = "acme_plugin:manifest"
 - 実効の能力は宣言と grant の積。`drivers` / `routers` は allow-list で、書かなければ何も許さない。`places` は driver の place と交わる分だけ残り、空なら driver を登録しない。
 - インストール済みの version か digest が grant と違えば、plugin は読み込まれず `plugin.skipped` の警告が残る。宣言を広げる更新は、owner が digest を書き直すまで効かない。
 - driver id・provider 名・router 名は、builtin や別の plugin が持つものを取れない。衝突した plugin は丸ごと拒否される。
-- plugin driver の alias も、Caller の `places` / `max_surface` と route の sanction に従う。`official: true` を宣言しない driver の route は `needs_ack` (理由 `unofficial_plugin_driver`) になり、`risk_acks` が要る。
+- plugin driver の alias も、Client の `places` / `max_surface` と route の sanction に従う。`official: true` を宣言しない driver の route は `needs_ack` (理由 `unofficial_plugin_driver`) になり、`risk_acks` が要る。
 - 読み込み結果は `GET /v1/capabilities/extensions` (`/v1/models` と同じ認証) が返す。driver / router ごとの plugin 名・version・builtin か、読み込み済み plugin の grant、警告を含む。`GET /v1/capabilities` は従来どおり実行保証の manifest。
 
 sample は `examples/plugins/ahs-router-sample/` (`round_robin` の router と導入手順)。

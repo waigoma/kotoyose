@@ -87,6 +87,7 @@ def admission_fixture(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     info = workspace.stat()
+    from harness.config import Client
     config = HarnessConfig(
         connections={"pm-conn": Connection(
             provider="claude", kind="endpoint", endpoint="http://127.0.0.1:19999/v1", secret="env:NEVER_READ_FIXTURE_TOKEN",
@@ -95,13 +96,17 @@ def admission_fixture(tmp_path, monkeypatch):
             driver="claude.agent-sdk", model="cc/claude-sonnet-5-5", connection="pm-conn",
         )},
         models={"taskhub-pm": {"route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none")}},
+        clients={"caller": Client(
+            token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], models=["taskhub-pm"],
+            allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+            max_processes=32, max_cpus=1, max_concurrent_runs=1,
+        )},
     )
     monkeypatch.setattr("harness.config._config", config)
     policy = CallerPolicy(token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"caller": policy},
         drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/true"))})
     now = datetime.now(timezone.utc)
     resources = {

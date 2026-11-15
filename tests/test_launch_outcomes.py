@@ -12,6 +12,7 @@ from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.fixtures.loop_limits import isolated_limits
 from tests.test_execution_agent import _resources, _service_for_admission
 from tests.test_native_codex import job
+from tests.fixtures.clients import clients, set_client
 
 
 @pytest.mark.parametrize('case', ['cancel_during_broker_start', 'ambiguous_launch'])
@@ -39,7 +40,7 @@ async def test_launch_outcome_reaches_limits_and_stop_evidence(tmp_path, monkeyp
 
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, app):
         service, _ = await _service_for_admission(store, tmp_path)
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
         snapshot = await service.admission.resolve('caller-a', policy, request)
@@ -121,9 +122,9 @@ async def _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state):
     from harness.execution_resources import ExecutionError
 
     runner, _ = await _service_for_admission(store, tmp_path)
-    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'preflight', tool_refs=[])
+    request, _, _ = await _resources(runner, clients()['caller-a'], tmp_path / 'preflight', tool_refs=[])
     request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
-    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    snapshot = await runner.admission.resolve('caller-a', clients()['caller-a'], request)
     attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
     runtime = SimpleNamespace(execute=AsyncMock())
     runner.agent_executor.runtime = runtime
@@ -174,9 +175,9 @@ async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypat
     from unittest.mock import Mock
 
     monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'fixture-token')
-    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'typed', tool_refs=[])
+    request, _, _ = await _resources(runner, clients()['caller-a'], tmp_path / 'typed', tool_refs=[])
     request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
-    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    snapshot = await runner.admission.resolve('caller-a', clients()['caller-a'], request)
     attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
     runner.agent_executor.runtime = NativeClaudeWorker()
     client = Mock()
@@ -206,9 +207,9 @@ async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypat
     runner.agent_executor._validate_start = original_validate
     runtime = SimpleNamespace(execute=AsyncMock(side_effect=ExecutionError('request_conflict', 'fixture runtime failure', 409)))
     runner.agent_executor.runtime = runtime
-    request, _, _ = await _resources(runner, runner.config.callers['caller-a'], tmp_path / 'entered', tool_refs=[])
+    request, _, _ = await _resources(runner, clients()['caller-a'], tmp_path / 'entered', tool_refs=[])
     request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
-    snapshot = await runner.admission.resolve('caller-a', runner.config.callers['caller-a'], request)
+    snapshot = await runner.admission.resolve('caller-a', clients()['caller-a'], request)
     attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
     errors.clear()
     await runner._execute(attempt, asyncio.Event())

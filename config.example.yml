@@ -275,6 +275,32 @@ settings:
   anthropic_base_url: null
 
 # ---------------------------------------------------------------------------
+# clients — API キーに結び付ける Client と権限境界 (ADR-0011)
+# Console の Endpoint 画面 (/admin/clients) からも作成・編集できる。
+# ---------------------------------------------------------------------------
+# clients:
+#   # Task Hub のようなワークスペース実行クライアント
+#   task-hub:
+#     models: [taskhub-coding, taskhub-review]  # 許可する alias (または ["*"])
+#     places: [isolated]                        # host / isolated (UI 表記: Host / Jail)
+#     max_surface: write                        # none / read / exec / write
+#     workspace_roots:
+#       - /var/lib/task-hub/workspaces          # 絶対パス。空なら chat 専用
+#     # token_env: HARNESS_TOKEN                # legacy: legacy_bearer=true の間の移行用のみ
+#     max_run_seconds: 1800
+#     max_memory_bytes: 6442450944
+#     max_processes: 1024
+#     max_cpus: 2
+#     max_concurrent_runs: 4
+#
+#   # ワークスペースを持たないチャット専用クライアント
+#   chat-app:
+#     models: [harness-chat]
+#     places: [isolated]
+#     max_surface: none
+#     workspace_roots: []                       # 空 = chat only
+
+# ---------------------------------------------------------------------------
 # agent_container — ネット隔離 container で Agent CLI を動かす場合の参考形 (未接続)
 # 実際に読まれるのは NativeExecutionConfig (HARNESS_EXECUTION_CONFIG の JSON) で、
 # この YAML には置かない。下は field 名と既定値の対応だけを示す。

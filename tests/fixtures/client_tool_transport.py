@@ -15,6 +15,7 @@ from harness.execution_resources import ClientToolSpec, ExecutionError
 from harness.execution_store import ExecutionStore
 from harness.routes.executions import router
 from tests.test_execution_agent import _resources, _service_for_admission
+from tests.fixtures.clients import clients, set_client
 
 os.environ['AHS_AGENT_CALLER_TOKEN'] = 'client-transport-fixture'
 
@@ -52,7 +53,7 @@ async def fixture():
     """実行記録と未配送 Call を作る。provider は起動しない。"""
     service = app.state.execution_service
     root = app.state.fixture_root
-    policy = service.config.callers['caller-a']
+    policy = clients()['caller-a']
     tool = await service.register_resource('caller-a', policy, ClientToolSpec(
         schema_version='1', kind='client_tool', name='expression', description='Fixture expression.',
         input_schema={'type':'object','additionalProperties':False,'properties':{'value':{'type':'string'}},'required':['value']},

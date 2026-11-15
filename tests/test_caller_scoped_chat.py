@@ -13,8 +13,8 @@ from harness import auth
 from harness.api_key_store import ApiKeyStore
 from harness.app import app
 from harness.config import (
-    AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset,
-    get_config, save_config,
+    AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset,
+    get_clients, get_config, save_config,
 )
 from harness.conversation.contracts import Continue, Limits, Model as ConvModel, Start
 from harness.conversation.ports import Delta, Round, ToolCall
@@ -67,13 +67,13 @@ def _build_config() -> HarnessConfig:
 def _caller_entry(**overrides) -> dict:
     return {
         "workspace_roots": [],
-        "agent_models": [],
+        "models": [],
         "places": ["isolated"],
-        "max_seconds": 60,
+        "max_run_seconds": 60,
         "max_memory_bytes": 1024 * 1024 * 1024,
-        "max_pids": 64,
+        "max_processes": 64,
         "max_cpus": 1,
-        "max_concurrent": 1,
+        "max_concurrent_runs": 1,
         **overrides,
     }
 
@@ -83,7 +83,10 @@ def _setup_environment(tmp_path, monkeypatch, *, callers: dict, legacy_bearer: b
     monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
     monkeypatch.setattr("harness.config._config", HarnessConfig())
-    save_config(_build_config())
+    cfg = _build_config().model_copy(update={
+        "clients": {name: Client.model_validate(entry) for name, entry in callers.items()},
+    })
+    save_config(cfg)
 
     monkeypatch.setattr(auth, "API_KEY", "legacy-admin-secret")
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
@@ -96,7 +99,6 @@ def _setup_environment(tmp_path, monkeypatch, *, callers: dict, legacy_bearer: b
             "claude.agent-sdk": {"cli_binary": "/bin/sh"},
             "cursor.sdk": {},
         },
-        "callers": callers,
     })
     store = ApiKeyStore()
     exec_store = SimpleNamespace(pool=None, model_pools=None)
@@ -130,7 +132,7 @@ def _setup_environment(tmp_path, monkeypatch, *, callers: dict, legacy_bearer: b
 async def test_caller_scoped_chat_and_models_with_api_key(tmp_path, monkeypatch):
     store, _ = _setup_environment(tmp_path, monkeypatch, callers={
         "chat-caller": _caller_entry(
-            agent_models=[
+            models=[
                 "chat-allowed", "agent-iso-read", "agent-iso-write", "agent-host-read",
                 "pool-iso-read", "pool-iso-write", "pool-host-only",
             ],
@@ -155,35 +157,35 @@ async def test_caller_scoped_chat_and_models_with_api_key(tmp_path, monkeypatch)
         assert denied.status_code == 403
         err = denied.json()["error"]
         assert err["type"] == "permission_denied"
-        assert err["message"] == "Model 'chat-other' is outside this API key's caller scope"
+        assert err["message"] == "Model 'chat-other' is outside this API key's client scope"
 
         # Exceeding surface ceiling is 403
         over_surface = await client.post("/v1/chat/completions", headers=headers, json={
             "model": "agent-iso-write", "messages": [{"role": "user", "content": "hi"}],
         })
         assert over_surface.status_code == 403
-        assert over_surface.json()["error"]["message"] == "Model 'agent-iso-write' is outside this API key's caller scope"
+        assert over_surface.json()["error"]["message"] == "Model 'agent-iso-write' is outside this API key's client scope"
 
         # Exceeding surface ceiling on write-only pool is 403
         write_pool = await client.post("/v1/chat/completions", headers=headers, json={
             "model": "pool-iso-write", "messages": [{"role": "user", "content": "hi"}],
         })
         assert write_pool.status_code == 403
-        assert write_pool.json()["error"]["message"] == "Model 'pool-iso-write' is outside this API key's caller scope"
+        assert write_pool.json()["error"]["message"] == "Model 'pool-iso-write' is outside this API key's client scope"
 
         # Exceeding places ceiling on host-only pool is 403
         host_pool = await client.post("/v1/chat/completions", headers=headers, json={
             "model": "pool-host-only", "messages": [{"role": "user", "content": "hi"}],
         })
         assert host_pool.status_code == 403
-        assert host_pool.json()["error"]["message"] == "Model 'pool-host-only' is outside this API key's caller scope"
+        assert host_pool.json()["error"]["message"] == "Model 'pool-host-only' is outside this API key's client scope"
 
         # Disallowed alias on /v1/runtime-authentication/resolve is also 403
         rt_denied = await client.post("/v1/runtime-authentication/resolve", headers=headers, json={
             "schema_version": "1", "model": "chat-other",
         })
         assert rt_denied.status_code == 403
-        assert rt_denied.json()["error"]["message"] == "Model 'chat-other' is outside this API key's caller scope"
+        assert rt_denied.json()["error"]["message"] == "Model 'chat-other' is outside this API key's client scope"
 
         # /v1/models lists only aliases allowed by agent_models + places + max_surface
         models_resp = await client.get("/v1/models", headers=headers)
@@ -195,7 +197,7 @@ async def test_caller_scoped_chat_and_models_with_api_key(tmp_path, monkeypatch)
 @pytest.mark.asyncio
 async def test_pool_resolution_respects_caller_profile_ceiling(tmp_path, monkeypatch):
     store, service = _setup_environment(tmp_path, monkeypatch, callers={
-        "iso-reader": _caller_entry(agent_models=["pool-iso-read"], max_surface="read"),
+        "iso-reader": _caller_entry(models=["pool-iso-read"], max_surface="read"),
     })
     service.store = SimpleNamespace(
         pool=object(),
@@ -226,7 +228,7 @@ async def test_pool_resolution_respects_caller_profile_ceiling(tmp_path, monkeyp
 async def test_caller_scoped_conversations_create_models_and_continue(tmp_path, monkeypatch):
     store, _ = _setup_environment(tmp_path, monkeypatch, callers={
         "conv-caller": _caller_entry(
-            agent_models=["chat-allowed", "agent-iso-read", "agent-host-read"],
+            models=["chat-allowed", "agent-iso-read", "agent-host-read"],
             max_surface="read",
         ),
     })
@@ -258,7 +260,7 @@ async def test_caller_scoped_conversations_create_models_and_continue(tmp_path, 
             messages=[{"role": "user", "content": "hi"}], max_output_tokens=50,
         ).model_dump())
         assert disallowed.status_code == 403
-        assert disallowed.json()["error"]["message"] == "Model 'chat-other' is outside this API key's caller scope"
+        assert disallowed.json()["error"]["message"] == "Model 'chat-other' is outside this API key's client scope"
 
         started = await client.post("/v1/conversations/executions", headers=headers, json=Start(
             schema_version="1", model="chat-allowed", instructions="hi",
@@ -268,9 +270,9 @@ async def test_caller_scoped_conversations_create_models_and_continue(tmp_path, 
         assert started.status_code == 200
         execution_id = started.headers["x-ahs-execution-id"]
 
-        # Simulate caller scope shrinking before tool-results continuation
-        app.state.execution_service.config.callers["conv-caller"] = CallerPolicy.model_validate(
-            _caller_entry(agent_models=[]),
+        # Simulate client scope shrinking before tool-results continuation
+        get_config().clients["conv-caller"] = Client.model_validate(
+            _caller_entry(models=[]),
         )
         cont_denied = await client.post(
             f"/v1/conversations/executions/{execution_id}/tool-results",
@@ -278,18 +280,18 @@ async def test_caller_scoped_conversations_create_models_and_continue(tmp_path, 
             json=Continue(schema_version="1", round=1, results=[{"call_id": "c1", "output": {"ok": True}}]).model_dump(),
         )
         assert cont_denied.status_code == 403
-        assert cont_denied.json()["error"]["message"] == "Model 'chat-allowed' is outside this API key's caller scope"
+        assert cont_denied.json()["error"]["message"] == "Model 'chat-allowed' is outside this API key's client scope"
 
 
 @pytest.mark.asyncio
 async def test_api_key_without_caller_rejected_on_create_and_auth(tmp_path, monkeypatch):
     store, _ = _setup_environment(tmp_path, monkeypatch, callers={
-        "a": _caller_entry(agent_models=["chat-allowed"]),
+        "a": _caller_entry(models=["chat-allowed"]),
     })
     _, unbound_key = await store.create("legacy-unbound", None)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for payload in ({"name": "bad1"}, {"name": "bad2", "caller": None}, {"name": "bad3", "caller": ""}):
+        for payload in ({"name": "bad1"}, {"name": "bad2", "client": None}, {"name": "bad3", "client": ""}):
             resp = await client.post("/admin/api-keys", auth=("admin", "legacy-admin-secret"), json=payload)
             assert resp.status_code == 422
 
@@ -307,14 +309,14 @@ async def test_api_key_without_caller_rejected_on_create_and_auth(tmp_path, monk
 @pytest.mark.asyncio
 async def test_key_only_caller_without_token_env_and_empty_workspace_roots(tmp_path, monkeypatch):
     store, service = _setup_environment(tmp_path, monkeypatch, callers={
-        "key-only-chat": _caller_entry(agent_models=["chat-allowed"]),
-        "key-only-chat-2": _caller_entry(agent_models=["chat-allowed"]),
+        "key-only-chat": _caller_entry(models=["chat-allowed"]),
+        "key-only-chat-2": _caller_entry(models=["chat-allowed"]),
     })
-    # Multiple callers without token_env validate cleanly with legacy_bearer=True and False
+    # Multiple clients without token_env validate cleanly with legacy_bearer=True and False
     service.config.validate_credentials()
     service.config.legacy_bearer = False
     service.config.validate_credentials()
-    policy = service.config.callers["key-only-chat"]
+    policy = get_clients()["key-only-chat"]
     assert policy.token_env is None and policy.workspace_roots == []
 
     # Cannot authenticate via config.authenticate without key binding
@@ -382,7 +384,7 @@ async def test_legacy_bearer_records_alias_usage_and_console_endpoint_metadata(t
     _setup_environment(tmp_path, monkeypatch, callers={
         "alpha": _caller_entry(
             workspace_roots=[str(tmp_path)],
-            agent_models=["chat-allowed", "agent-iso-read"],
+            models=["chat-allowed", "agent-iso-read"],
             max_surface="read",
         ),
     })
@@ -400,17 +402,17 @@ async def test_legacy_bearer_records_alias_usage_and_console_endpoint_metadata(t
         data = listing.json()
         assert data["legacy"]["use_count"] == 3
         assert data["legacy"]["aliases"] == {"chat-allowed": 2, "chat-other": 1}
-        assert data["caller_policies"] == [{
-            "name": "alpha",
-            "aliases": ["chat-allowed", "agent-iso-read"],
-            "places": ["isolated"],
-            "max_surface": "read",
-            "workspace_roots_count": 1,
-        }]
+        assert len(data["client_policies"]) == 1
+        policy_view = data["client_policies"][0]
+        assert policy_view["name"] == "alpha"
+        assert policy_view["models"] == ["chat-allowed", "agent-iso-read"]
+        assert policy_view["places"] == ["isolated"]
+        assert policy_view["max_surface"] == "read"
+        assert policy_view["workspace_roots_count"] == 1
 
     endpoint_js = Path("src/harness/static/console/js/pages/endpoint.js").read_text(encoding="utf-8")
     assert "legacy token:" in endpoint_js
     assert "aliases:" in endpoint_js
-    assert "Caller is required." in endpoint_js
-    assert '"Workspace roots"' in endpoint_js
-    assert "Chat only" not in endpoint_js
+    assert "Client is required." in endpoint_js
+    assert '"Workspace directories"' in endpoint_js
+    assert "empty = chat only" in endpoint_js

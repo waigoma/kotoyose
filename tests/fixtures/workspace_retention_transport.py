@@ -4,13 +4,14 @@ from pathlib import Path
 
 from harness.workspace_gc import WorkspaceCollector
 from tests.fixtures.checkpoint_transport import app
+from tests.fixtures.clients import clients, set_client
 
 
 @app.post('/workspace-gc')
 async def workspace_gc():
     """fixture が管理する登録 path だけを、実際の Collector で削除する。"""
     service = app.state.execution_service
-    collector = WorkspaceCollector(service.store.workspace_retention, service.config.callers)
+    collector = WorkspaceCollector(service.store.workspace_retention, clients())
     return {'deleted': await collector.reconcile() + await collector.gc()}
 
 

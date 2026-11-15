@@ -127,31 +127,33 @@ def _parse_sse(raw: str) -> list[dict]:
 
 @pytest.fixture
 def sse_app(monkeypatch, tmp_path):
+    from harness import config as config_module
+    from harness.config import Client, HarnessConfig
     monkeypatch.setenv("TEST_SSE_TOKEN_A", "token-caller-a")
     monkeypatch.setenv("TEST_SSE_TOKEN_B", "token-caller-b")
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(clients={
+        "caller-a": Client(
+            token_env="TEST_SSE_TOKEN_A",
+            workspace_roots=[tmp_path],
+            max_run_seconds=30,
+            max_memory_bytes=64 * 1024 * 1024,
+            max_processes=16,
+            max_cpus=1,
+            max_concurrent_runs=2,
+        ),
+        "caller-b": Client(
+            token_env="TEST_SSE_TOKEN_B",
+            workspace_roots=[tmp_path],
+            max_run_seconds=30,
+            max_memory_bytes=64 * 1024 * 1024,
+            max_processes=16,
+            max_cpus=1,
+            max_concurrent_runs=2,
+        ),
+    }))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1",
         "image_id": "sha256:" + ("a" * 64),
-        "callers": {
-            "caller-a": {
-                "token_env": "TEST_SSE_TOKEN_A",
-                "workspace_roots": [str(tmp_path)],
-                "max_seconds": 30,
-                "max_memory_bytes": 64 * 1024 * 1024,
-                "max_pids": 16,
-                "max_cpus": 1,
-                "max_concurrent": 2,
-            },
-            "caller-b": {
-                "token_env": "TEST_SSE_TOKEN_B",
-                "workspace_roots": [str(tmp_path)],
-                "max_seconds": 30,
-                "max_memory_bytes": 64 * 1024 * 1024,
-                "max_pids": 16,
-                "max_cpus": 1,
-                "max_concurrent": 2,
-            },
-        },
     })
     store = InMemoryExecutionStore()
     app = FastAPI()

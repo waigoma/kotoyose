@@ -400,9 +400,9 @@ function aliasForm(config, name, preset, refresh, tracker) {
 
 function usedBySection(config, name, nativeOptions) {
   const combos = combosReferencing(config, name);
-  const callers = (nativeOptions && nativeOptions.enabled ? nativeOptions.callers || [] : [])
-    .filter((caller) => (caller.allowed_agent_models || []).includes(name))
-    .map((caller) => caller.name)
+  const clients = (nativeOptions && nativeOptions.enabled ? nativeOptions.clients || [] : [])
+    .filter((client) => (client.allowed_agent_models || []).includes(name))
+    .map((client) => client.name)
     .sort();
 
   const items = [];
@@ -413,14 +413,14 @@ function usedBySection(config, name, nativeOptions) {
         href: `#/combos/${encodeURIComponent(combo)}`,
       }, `combo: ${combo}`))));
   }
-  if (callers.length > 0) {
+  if (clients.length > 0) {
     items.push(el("div", { class: "chips" },
-      callers.map((caller) => el("span", { class: "chip" }, `caller: ${caller}`))));
+      clients.map((client) => el("span", { class: "chip" }, `client: ${client}`))));
   }
   if (items.length === 0) {
     items.push(el("span", { class: "hint" },
       nativeOptions && nativeOptions.enabled
-        ? "Not referenced by any combo or caller policy."
+        ? "Not referenced by any combo or client policy."
         : "Not referenced by any combo."));
   }
   return el("div", { class: "field-stack" },

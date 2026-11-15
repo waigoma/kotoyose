@@ -57,7 +57,7 @@ def service(request: Request) -> Conversations:
         raise ExecutionError("agent_contract_unsupported", "Conversation API is not configured", 501)
     principal = getattr(request.state, "execution_principal", None)
     if principal is not None and principal not in value.caller_ids:
-        raise ExecutionError("permission_denied", "Caller is not enabled for the Conversation API", 403)
+        raise ExecutionError("permission_denied", "Client is not enabled for the Conversation API", 403)
     return value
 
 

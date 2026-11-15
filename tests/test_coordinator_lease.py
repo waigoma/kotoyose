@@ -45,13 +45,20 @@ class LeaseConnection:
 
 def make_service(root):
     """外部 worker と DB のみを差し替えた実 ExecutionService を作る。"""
+    import harness.config as config_module
+    from harness.config import Client
+    current = config_module.get_config()
+    config_module._config = current.model_copy(update={
+        "clients": {
+            "caller": Client(
+                token_env="AHS_LEASE_TEST_TOKEN", workspace_roots=[root],
+                max_run_seconds=30, max_memory_bytes=64 * 1024 * 1024,
+                max_processes=16, max_cpus=1, max_concurrent_runs=1,
+            ),
+        },
+    })
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-        "callers": {"caller": {
-            "token_env": "AHS_LEASE_TEST_TOKEN", "workspace_roots": [str(root)],
-            "max_seconds": 30, "max_memory_bytes": 64 * 1024 * 1024,
-            "max_pids": 16, "max_cpus": 1, "max_concurrent": 1,
-        }},
     })
     lease = LeaseConnection()
     store = SimpleNamespace(

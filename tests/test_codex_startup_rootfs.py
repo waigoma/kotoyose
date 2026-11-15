@@ -55,7 +55,17 @@ def startup(tmp_path, monkeypatch):
                 route=name,
                 agent=AliasAgent(place="isolated", surface=surface),
             )
-        monkeypatch.setattr(config_module, "_config", HarnessConfig(connections=connections, routes=routes, models=models))
+        from harness.config import Client
+        monkeypatch.setattr(config_module, "_config", HarnessConfig(
+            connections=connections, routes=routes, models=models,
+            clients={"caller": Client(
+                token_env="CODEX_STARTUP_TEST_CALLER_TOKEN", workspace_roots=[tmp_path],
+                places=["isolated"], models=names,
+                allowed_provenance=["trusted", "project"], max_run_seconds=30,
+                max_memory_bytes=128 * 1024 * 1024, max_processes=32, max_cpus=1,
+                max_concurrent_runs=1,
+            )},
+        ))
         cells = {}
         for surface in surfaces:
             kind = "coding" if surface == "write" else "standard"
@@ -64,13 +74,6 @@ def startup(tmp_path, monkeypatch):
             "schema_version": "1", "image_id": "sha256:" + "a" * 64,
             "drivers": {"codex.app-server": {
                 "cli_binary": str(binary), "cells": cells,
-            }},
-            "callers": {"caller": {
-                "token_env": "CODEX_STARTUP_TEST_CALLER_TOKEN", "workspace_roots": [str(tmp_path)],
-                "places": ["isolated"], "agent_models": names,
-                "provenance": ["trusted", "project"], "max_seconds": 30,
-                "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32, "max_cpus": 1,
-                "max_concurrent": 1,
             }},
         })
         lease = SimpleNamespace(fetchval=AsyncMock(return_value=True), execute=AsyncMock())
@@ -181,7 +184,7 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
     )(rootfs=standard, rootfs_digest=rootfs_digest(standard, coding=False))
     names = ["codex-exec", "codex-write"]
     connections, routes, models = {}, {}, {}
-    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+    from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
     from harness import config as config_module
 
     auth = tmp_path / "unused-fixture-auth.json"
@@ -194,8 +197,16 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
             route=name,
             agent=AliasAgent(place="isolated", surface=surface),
         )
-    monkeypatch.setattr(config_module, "_config", HarnessConfig(connections=connections, routes=routes, models=models))
-    service.config.callers["caller"].agent_models = names
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(
+        connections=connections, routes=routes, models=models,
+        clients={"caller": Client(
+            token_env="CODEX_STARTUP_TEST_CALLER_TOKEN", workspace_roots=[tmp_path],
+            places=["isolated"], models=names,
+            allowed_provenance=["trusted", "project"], max_run_seconds=30,
+            max_memory_bytes=128 * 1024 * 1024, max_processes=32, max_cpus=1,
+            max_concurrent_runs=1,
+        )},
+    ))
     await _assert_ready(service)
     assert (standard, False) in seen
     assert (coding, True) in seen

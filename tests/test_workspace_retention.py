@@ -18,6 +18,7 @@ from harness.workspace_retention import WorkspaceRetentionChange
 from tests.test_checkpoint_store import source
 from tests.test_execution_agent import _config
 from tests.test_execution_store import store  # noqa: F401
+from tests.fixtures.clients import clients, set_client
 
 
 def policy(ref, **overrides):
@@ -30,7 +31,7 @@ def policy(ref, **overrides):
 
 
 def collector(store, tmp_path):
-    return WorkspaceCollector(store.workspace_retention, _config(tmp_path).callers)
+    return WorkspaceCollector(store.workspace_retention, clients(_config(tmp_path)))
 
 
 @pytest.mark.parametrize('change', [
@@ -188,7 +189,7 @@ async def test_admission_racing_gc_never_starts_writer_on_deleted_generation(sto
 async def test_http_retention_auth_and_roundtrip(store, tmp_path, monkeypatch):
     _, _, capture = await source(store, tmp_path)
     config = _config(tmp_path)
-    monkeypatch.setenv(config.callers['caller-a'].token_env, 'workspace-retention-fixture')
+    monkeypatch.setenv(clients()['caller-a'].token_env, 'workspace-retention-fixture')
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:

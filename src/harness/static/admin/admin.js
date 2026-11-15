@@ -6,7 +6,7 @@
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML;}
 
 let cfg=null,cur=null,deny=[];
-let nativeOptions={enabled:false,callers:[]};
+let nativeOptions={enabled:false,clients:[]};
 let agentModelModes={};
 let agentModeCaller=null;
 let sessionViewState=null;
@@ -144,8 +144,8 @@ async function loadConfig(){
   try{
     const data=await Promise.all([api('/admin/config'),api('/admin/settings'),api('/admin/native/options')]);
     cfg=data[0];cfg.settings=data[1];nativeOptions=data[2];
-    if(!nativeOptions.callers.some(function(c){return c.name===agentModeCaller;}))agentModeCaller=(nativeOptions.callers[0]||{}).name||null;
-    const modes=await api('/admin/models'+(agentModeCaller?'?caller='+encodeURIComponent(agentModeCaller):''));
+    if(!(nativeOptions.clients||[]).some(function(c){return c.name===agentModeCaller;}))agentModeCaller=((nativeOptions.clients||[])[0]||{}).name||null;
+    const modes=await api('/admin/models'+(agentModeCaller?'?client='+encodeURIComponent(agentModeCaller):''));
     agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,agentLabel(item.agent)];}));
     renderSidebar();
     document.getElementById('cfg-file').textContent='config: '+cfg.config_file;
@@ -242,13 +242,13 @@ function renderAgentExecution(){
 function renderSidebar(){
   const list=document.getElementById('models-list');
   while(list.firstChild)list.removeChild(list.firstChild);
-  if(nativeOptions.callers.length){
-    const caller=document.createElement('select');caller.className='agent-caller-select';caller.setAttribute('aria-label','Agent 実行 mode の Caller');
-    nativeOptions.callers.forEach(function(c){const option=document.createElement('option');option.value=c.name;option.textContent=c.name;caller.appendChild(option);});
+  if((nativeOptions.clients||[]).length){
+    const caller=document.createElement('select');caller.className='agent-caller-select';caller.setAttribute('aria-label','Agent 実行 mode の Client');
+    (nativeOptions.clients||[]).forEach(function(c){const option=document.createElement('option');option.value=c.name;option.textContent=c.name;caller.appendChild(option);});
     caller.value=agentModeCaller||'';
     caller.addEventListener('change',async function(){
       try{
-        const modes=await api('/admin/models?caller='+encodeURIComponent(caller.value));
+        const modes=await api('/admin/models?client='+encodeURIComponent(caller.value));
         agentModeCaller=caller.value;
         agentModelModes=Object.fromEntries(modes.data.map(function(item){return [item.id,agentLabel(item.agent)];}));
         renderSidebar();
@@ -608,17 +608,17 @@ function updateNativeHints(){
   if(!nativeOptions.enabled){if(hint)hint.textContent='';return;}
   const warnings=[];
   const names=nativeCallers();
-  const selected=names.map(function(name){return nativeOptions.callers.find(function(c){return c.name===name;});}).filter(Boolean);
-  if(names.length!==selected.length)warnings.push('未登録の Caller が含まれています');
+  const selected=names.map(function(name){return (nativeOptions.clients||[]).find(function(c){return c.name===name;});}).filter(Boolean);
+  if(names.length!==selected.length)warnings.push('未登録の Client が含まれています');
   const value=function(id){return Number((document.getElementById(id)||{}).value);};
   if(selected.length){
-    [['native-hard-seconds','max_seconds',1,'hard_seconds'],['native-memory-mib','max_memory_bytes',NATIVE_MIB,'memory_bytes'],['native-pids','max_pids',1,'pids_limit'],['native-cpus','max_cpus',1,'cpus']].forEach(function(spec){
+    [['native-hard-seconds','max_run_seconds',1,'hard_seconds'],['native-memory-mib','max_memory_bytes',NATIVE_MIB,'memory_bytes'],['native-pids','max_processes',1,'pids_limit'],['native-cpus','max_cpus',1,'cpus']].forEach(function(spec){
       const limit=value(spec[0])*spec[2];
-      if(Number.isFinite(limit)&&selected.every(function(c){return limit>c[spec[1]];}))warnings.push(spec[3]+' が選択 Caller の上限を超えています');
+      if(Number.isFinite(limit)&&selected.every(function(c){return limit>c[spec[1]];}))warnings.push(spec[3]+' が選択 Client の上限を超えています');
     });
     const path=((document.getElementById('native-workspace-path')||{}).value||'').trim().replace(/\/$/,'');
-    if(path&&selected.some(function(c){return !c.workspace_roots.some(function(root){root=root.replace(/\/$/,'');return path===root||path.startsWith(root+'/');});}))warnings.push('workspace_path が一部の Caller の workspace_roots 外です');
-    if(cur&&cur.type==='model'&&selected.every(function(c){return !c.allowed_agent_models.includes(cur.id);}))warnings.push('model が選択 Caller に許可されていません');
+    if(path&&selected.some(function(c){return !c.workspace_roots.some(function(root){root=root.replace(/\/$/,'');return path===root||path.startsWith(root+'/');});}))warnings.push('workspace_path が一部の Client の workspace_roots 外です');
+    if(cur&&cur.type==='model'&&selected.every(function(c){return !c.allowed_agent_models.includes(cur.id);}))warnings.push('model が選択 Client に許可されていません');
   }
   if(hint)hint.textContent=warnings.length?'⚠ '+warnings.join(' / '):'';
 }
@@ -650,12 +650,12 @@ function renderNativeSettings(grid,p){
     input.addEventListener('input',function(){section.dataset.touched='true';updateNativeHints();});input.addEventListener('change',updateNativeHints);
     block.appendChild(input);section.appendChild(block);return {block:block,input:input};
   }
-  const caller=field('CALLERS (カンマ区切り)','native-callers',(native.callers||[]).join(', '));
+  const caller=field('CLIENTS (カンマ区切り)','native-callers',(native.callers||[]).join(', '));
   const callerChoices=document.createElement('datalist');callerChoices.id='native-caller-choices';
-  nativeOptions.callers.forEach(function(c){const option=document.createElement('option');option.value=c.name;callerChoices.appendChild(option);});
+  (nativeOptions.clients||[]).forEach(function(c){const option=document.createElement('option');option.value=c.name;callerChoices.appendChild(option);});
   caller.input.setAttribute('list',callerChoices.id);caller.block.appendChild(callerChoices);
   const callerChips=document.createElement('div');callerChips.className='tp-chips';
-  nativeOptions.callers.forEach(function(c){const chip=document.createElement('button');chip.type='button';chip.className='tp-chip';chip.textContent=c.name;chip.disabled=!nativeOptions.enabled;chip.addEventListener('click',function(){const selected=nativeCallers(),index=selected.indexOf(c.name);if(index>=0)selected.splice(index,1);else selected.push(c.name);caller.input.value=selected.join(', ');section.dataset.touched='true';markDirty();updateNativeHints();});callerChips.appendChild(chip);});
+  (nativeOptions.clients||[]).forEach(function(c){const chip=document.createElement('button');chip.type='button';chip.className='tp-chip';chip.textContent=c.name;chip.disabled=!nativeOptions.enabled;chip.addEventListener('click',function(){const selected=nativeCallers(),index=selected.indexOf(c.name);if(index>=0)selected.splice(index,1);else selected.push(c.name);caller.input.value=selected.join(', ');section.dataset.touched='true';markDirty();updateNativeHints();});callerChips.appendChild(chip);});
   caller.block.appendChild(callerChips);
   const workspace=field('WORKSPACE PATH (絶対パス)','native-workspace-path',native.workspace_path||'',{full:true});
   const browse=document.createElement('button');browse.type='button';browse.className='add-btn';browse.textContent='📂';browse.title='サーバー上の作業ディレクトリを選択';browse.disabled=!nativeOptions.enabled;
@@ -3292,12 +3292,12 @@ async function renderApiKeys(){
     const name=document.createElement('input');name.className='field-input';name.placeholder='Client name';name.required=true;form.appendChild(name);
     const caller=document.createElement('select');caller.className='field-input';
     const none=document.createElement('option');none.value='';none.textContent='Chat only';caller.appendChild(none);
-    data.callers.forEach(function(value){const opt=document.createElement('option');opt.value=value;opt.textContent=value;caller.appendChild(opt);});form.appendChild(caller);
+    (data.clients||[]).forEach(function(value){const opt=document.createElement('option');opt.value=value;opt.textContent=value;caller.appendChild(opt);});form.appendChild(caller);
     const create=document.createElement('button');create.className='btn btn-save';create.textContent='Create';form.appendChild(create);body.appendChild(form);
     form.addEventListener('submit',async function(e){
       e.preventDefault();create.disabled=true;
       try{
-        const result=await api('/admin/api-keys',{method:'POST',body:JSON.stringify({name:name.value,caller:caller.value||null})});
+        const result=await api('/admin/api-keys',{method:'POST',body:JSON.stringify({name:name.value,client:caller.value||null})});
         const dialog=document.createElement('dialog');const text=document.createElement('p');text.textContent='Copy this key now. You will not see it again.';dialog.appendChild(text);
         const secret=document.createElement('input');secret.readOnly=true;secret.value=result.key;secret.className='field-input';dialog.appendChild(secret);
         const copy=document.createElement('button');copy.className='btn btn-save';copy.textContent='Copy';copy.addEventListener('click',async function(){try{await navigator.clipboard.writeText(secret.value);copy.textContent='Copied';}catch(e){secret.select();copy.textContent='Select and copy';}});dialog.appendChild(copy);
@@ -3307,7 +3307,7 @@ async function renderApiKeys(){
     });
     data.keys.forEach(function(key){
       const row=document.createElement('div');row.className='field-inline';
-      const label=document.createElement('span');label.textContent=key.name+' | '+(key.caller||'Chat only')+' | '+key.prefix+'…'+key.last4+' | Created: '+key.created_at+' | Last used: '+(key.last_used_at||'never')+' | '+(key.revoked_at?'Revoked: '+key.revoked_at:'Active');row.appendChild(label);
+      const label=document.createElement('span');label.textContent=key.name+' | '+(key.client||'Unbound')+' | '+key.prefix+'…'+key.last4+' | Created: '+key.created_at+' | Last used: '+(key.last_used_at||'never')+' | '+(key.revoked_at?'Revoked: '+key.revoked_at:'Active');row.appendChild(label);
       const action=document.createElement('button');action.className='btn btn-delete';action.textContent=key.revoked_at?'Delete':'Revoke';
       action.addEventListener('click',async function(){if(!confirm(action.textContent+' '+key.name+'?'))return;try{await api('/admin/api-keys/'+encodeURIComponent(key.name)+(key.revoked_at?'':'/revoke'),{method:key.revoked_at?'DELETE':'POST'});renderApiKeys();}catch(e){showErr(e.message);}});row.appendChild(action);body.appendChild(row);
     });

@@ -5,7 +5,7 @@ from ..compatibility_http import compatibility_adapter
 from ..config import get_config
 from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
-from ..execution_resources import agent_profile_allowed
+from ..execution_resources import agent_model_allowed, agent_profile_allowed
 from ..model_pools import published_pool
 from ..plugins.registry import registry
 
@@ -41,6 +41,11 @@ async def list_models(request: Request):
             if agent_profile_allowed(alias, policy, service.config, config=config)
             and alias not in model_ids
         )
+    elif policy is not None:
+        model_ids = [
+            alias for alias in config.models
+            if agent_model_allowed(alias, policy)
+        ] or (["harness-chat"] if not config.models and agent_model_allowed("harness-chat", policy) else [])
     else:
         model_ids = [alias for alias, preset in config.models.items() if service is None or preset.execution == "legacy"] or (["harness-chat"] if service is None else [])
     data = [

@@ -129,13 +129,12 @@ def collect_config_env_names(
             antigravity = getattr(preset, "antigravity", None)
             if isinstance(antigravity, Mapping):
                 _add(antigravity.get("api_key_env"))
+        clients = getattr(harness_cfg, "clients", None)
+        if isinstance(clients, Mapping):
+            for client in clients.values():
+                _add(getattr(client, "token_env", None))
 
     if execution_cfg is not None:
-        callers = getattr(execution_cfg, "callers", None)
-        if isinstance(callers, Mapping):
-            for policy in callers.values():
-                _add(getattr(policy, "token_env", None))
-
         mcp_servers = getattr(execution_cfg, "mcp_servers", None)
         if isinstance(mcp_servers, Mapping):
             for server in mcp_servers.values():
@@ -174,12 +173,6 @@ def collect_execution_config_file_env_names(config_path: str | None) -> list[str
             stripped = name.strip()
             if stripped:
                 found.add(stripped)
-
-    callers = raw.get("callers")
-    if isinstance(callers, Mapping):
-        for policy in callers.values():
-            if isinstance(policy, Mapping):
-                _add(policy.get("token_env"))
 
     mcp_servers = raw.get("mcp_servers")
     if isinstance(mcp_servers, Mapping):

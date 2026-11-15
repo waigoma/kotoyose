@@ -26,7 +26,7 @@ from harness import db, agent_interactions, activity
 from harness.interactions import list_interactions
 from harness import legacy_agent
 from harness.capabilities import capability_manifest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution, CommandExecution, ExecutionInput, ExecutionRequirements, ResumeRequest
 from harness.execution_resources import (
@@ -54,6 +54,17 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = (sys.executable, "-m", "tests.legacy_provider_runner")
 
 
+def _caller_policy() -> Client:
+    return config_module.get_client("caller")
+
+
+def _update_caller(**updates) -> Client:
+    cfg = config_module.get_config()
+    updated = cfg.clients["caller"].model_copy(update=updates)
+    config_module._config = cfg.model_copy(update={"clients": {**cfg.clients, "caller": updated}})
+    return updated
+
+
 @pytest.fixture
 def legacy_config(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(ROOT) + os.pathsep + str(ROOT / "src"))
@@ -66,17 +77,17 @@ def legacy_config(tmp_path, monkeypatch):
             route="grok",
             agent=AliasAgent(place="host", surface="write"), execution_environment="host",
         )},
+        clients={"caller": Client(
+            token_env="LEGACY_TEST_TOKEN", workspace_roots=[tmp_path],
+            places=["isolated", "host"], models=["grok"],
+            allowed_provenance=["trusted", "project"], max_run_seconds=30,
+            max_memory_bytes=512 * 1024 * 1024, max_processes=64, max_cpus=2, max_concurrent_runs=1,
+        )},
     )
     monkeypatch.setattr(config_module, "_config", cfg)
     return NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
         "drivers": {"cursor.sdk": {}},
-        "callers": {"caller": {
-            "token_env": "LEGACY_TEST_TOKEN", "workspace_roots": [str(tmp_path)],
-            "places": ["isolated", "host"], "agent_models": ["grok"],
-            "provenance": ["trusted", "project"], "max_seconds": 30,
-            "max_memory_bytes": 512 * 1024 * 1024, "max_pids": 64, "max_cpus": 2, "max_concurrent": 1,
-        }},
     })
 
 
@@ -138,7 +149,7 @@ async def test_agent_model_sandbox_alias_pins_runtime_and_resume_change(legacy_c
     service, request = _model_case(legacy_config, tmp_path / "workspace", "claude-agent")
     service.store.resources["grant"].isolation = "sandbox"
     service.store.resources["grant"].agent_models = ["claude-agent"]
-    policy = legacy_config.callers["caller"].model_copy(update={"agent_models": ["claude-agent"]})
+    policy = _caller_policy().model_copy(update={"models": ["claude-agent"]})
     snapshot = await service.admission.resolve("caller", policy, request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["model"], snapshot["isolation"]) == (
         "claude-agent", "native", "claude-sonnet-4-5", "sandbox",
@@ -169,7 +180,7 @@ async def test_agent_model_host_alias_uses_legacy_backend(legacy_config, tmp_pat
     for names in ({"model": None, "runtime_profile": None}, {"model": "grok", "runtime_profile": "coding"}):
         with pytest.raises(ValidationError, match="Exactly one of model or runtime_profile"):
             AgentExecution.model_validate({**request.model_dump(mode="json"), **names})
-    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
+    snapshot = await service.admission.resolve("caller", _caller_policy(), request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["legacy_model"], snapshot["isolation"]) == (
         "grok", "legacy", "grok", "native",
     )
@@ -179,7 +190,7 @@ async def test_agent_model_host_alias_uses_legacy_backend(legacy_config, tmp_pat
 
 async def test_agent_model_isolation_and_allowlist_bounds(legacy_config, tmp_path):
     service, request = _model_case(legacy_config, tmp_path / "workspace", "grok")
-    policy = legacy_config.callers["caller"]
+    policy = _caller_policy()
     explicit = request.model_copy(update={"requirements": ExecutionRequirements(isolation="sandbox")})
     with pytest.raises(ExecutionError, match="requires isolation=native") as mismatch:
         await service.admission.resolve("caller", policy, explicit)
@@ -187,10 +198,10 @@ async def test_agent_model_isolation_and_allowlist_bounds(legacy_config, tmp_pat
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await service.admission.resolve("caller", policy.model_copy(update={"places": ["isolated"]}), request)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
-        await service.admission.resolve("caller", policy.model_copy(update={"agent_models": ["other"]}), request)
+        await service.admission.resolve("caller", policy.model_copy(update={"models": ["other"]}), request)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
-        await service.admission.resolve("caller", policy.model_copy(update={"agent_models": []}), request)
-    unrestricted = policy.model_copy(update={"agent_models": ["*"]})
+        await service.admission.resolve("caller", policy.model_copy(update={"models": []}), request)
+    unrestricted = policy.model_copy(update={"models": ["*"]})
     assert (await service.admission.resolve("caller", unrestricted, request))["backend"] == "legacy"
 
 
@@ -198,8 +209,8 @@ async def test_agent_access_requires_caller_and_grant_authority(legacy_config, t
     service, request = _model_case(legacy_config, tmp_path / "workspace", "grok")
     old_request = request.model_copy(update={"model": None, "runtime_profile": "coding",
                                      "requirements": ExecutionRequirements(isolation="native")})
-    policy = legacy_config.callers["caller"]
-    no_access = policy.model_copy(update={"agent_models": []})
+    policy = _caller_policy()
+    no_access = policy.model_copy(update={"models": []})
     with pytest.raises(ExecutionError, match="outside caller or grant scope") as denied:
         await service.admission.resolve("caller", no_access, request)
     assert denied.value.status == 403
@@ -220,7 +231,7 @@ async def test_agent_access_requires_caller_and_grant_authority(legacy_config, t
 
 async def test_agent_wildcard_still_obeys_isolation_and_grant(legacy_config, tmp_path):
     service, request = _model_case(legacy_config, tmp_path / "workspace", "grok")
-    policy = legacy_config.callers["caller"].model_copy(update={"agent_models": ["*"]})
+    policy = _caller_policy().model_copy(update={"models": ["*"]})
     grant = service.store.resources["grant"]
     grant.agent_models = ["*"]
     assert (await service.admission.resolve("caller", policy, request))["backend"] == "legacy"
@@ -246,18 +257,19 @@ async def test_alias_claude_admission_pins_model_after_alias_edit(legacy_config,
     )
     legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
     config = legacy_config
-    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["review"]})
+    policy = _update_caller(models=["review"])
     service, request = _case(config, tmp_path / "workspace")
     request = request.model_copy(update={"model": "review", "requirements": ExecutionRequirements()})
     service.store.resources["grant"].isolation = "sandbox"
     service.store.resources["grant"].agent_models = ["review"]
-    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    snapshot = await service.admission.resolve("caller", policy, request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
         "review", "native", "claude", "claude-sonnet-4-5",
     )
+    cfg = config_module.get_config()
     cfg.models["review"].model = "claude-opus-4-1"
     cfg.routes["review"] = cfg.routes["review"].model_copy(update={"model": "claude-opus-4-1"})
-    changed = await service.admission.resolve("caller", config.callers["caller"], request)
+    changed = await service.admission.resolve("caller", policy, request)
     assert changed["model"] == "claude-opus-4-1" and changed["model"] != snapshot["model"]
     changed["generation"] = snapshot["generation"] + 1
     resume = ResumeRequest(schema_version="1", execution=request,
@@ -295,7 +307,7 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
     monkeypatch.setenv("PROFILE_ROUTER_TOKEN", "router-secret")
     legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
     config = legacy_config
-    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["review"]})
+    policy = _update_caller(models=["review"])
     resolved = resolve_agent_model("review", config)
     assert (resolved.model, resolved.base_url, resolved.credential_mode, resolved.credential_env,
             resolved.credential_name) == (
@@ -308,9 +320,10 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
     request = request.model_copy(update={"model": "review", "requirements": ExecutionRequirements()})
     service.store.resources["grant"].isolation = "sandbox"
     service.store.resources["grant"].agent_models = ["review"]
-    snapshot = await service.admission.resolve("caller", config.callers["caller"], request)
+    snapshot = await service.admission.resolve("caller", policy, request)
     assert snapshot["base_url"] == "https://router.example/v1"
     assert snapshot["credential_env"] == "PROFILE_ROUTER_TOKEN"
+    cfg = config_module.get_config()
     cfg.connections["router-ep"] = cfg.connections["router-ep"].model_copy(update={"endpoint": "https://other-router.example/v1"})
     service.store.prepare_operation = AsyncMock(return_value="operation")
     service.store.resolve_operation = AsyncMock()
@@ -336,7 +349,7 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
     assert provider_env["ANTHROPIC_AUTH_TOKEN"] == "router-secret"
     assert "router-secret" not in str(service.worker.execute.await_args.args[0].env)
     assert service.worker.execute.await_args.args[0].env == {}
-    changed = await service.admission.resolve("caller", config.callers["caller"], request)
+    changed = await service.admission.resolve("caller", _caller_policy(), request)
     changed["generation"] = snapshot["generation"] + 1
     resume = ResumeRequest(schema_version="1", execution=request,
                            predecessor_snapshot_digest=content_digest(snapshot))
@@ -350,7 +363,7 @@ async def test_router_alias_pins_endpoint_and_scopes_provider_environment(legacy
 
 async def test_alias_legacy_admission_pins_alias_and_model(legacy_config, tmp_path):
     service, request = _case(legacy_config, tmp_path / "workspace")
-    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
+    snapshot = await service.admission.resolve("caller", _caller_policy(), request)
     assert (snapshot["alias"], snapshot["backend"], snapshot["provider"], snapshot["model"]) == (
         "grok", "legacy", "cursor", "grok-test",
     )
@@ -363,8 +376,8 @@ async def test_alias_legacy_admission_pins_alias_and_model(legacy_config, tmp_pa
 
 @pytest.mark.parametrize("case", ["allowed", "sandbox", "policy", "client", "mcp", "image", "resume", "compression", "credential", "worker", "grant", "scope", "command"])
 async def test_legacy_admission_requires_explicit_host_and_rejects_unsupported(legacy_config, tmp_path, case):
-    service, request = _case(legacy_config, tmp_path / "workspace")
-    policy = legacy_config.callers["caller"]
+    service, request = _model_case(legacy_config, tmp_path / "workspace", "grok") if False else _case(legacy_config, tmp_path / "workspace")
+    policy = _caller_policy()
     if case == "sandbox":
         request.requirements.isolation = "sandbox"
     elif case == "policy":
@@ -384,7 +397,7 @@ async def test_legacy_admission_requires_explicit_host_and_rejects_unsupported(l
     elif case == "grant":
         service.store.resources["grant"].isolation = "sandbox"
     elif case == "scope":
-        policy.agent_models = []
+        policy.models = []
     elif case == "command":
         request = CommandExecution(schema_version="1", kind="command", idempotency_key="one", caller_run_ref="run",
                                    workspace_ref="workspace-1", execution_grant_ref="grant", budgets_ref="budget",
@@ -426,9 +439,7 @@ async def test_legacy_capabilities_and_startup_need_no_claude_jail(legacy_config
     await service.start()
     await service.close()
     del config_module.get_config().models["grok"]
-    service.config.callers["caller"] = service.config.callers["caller"].model_copy(
-        update={"places": ["isolated"], "agent_models": []},
-    )
+    _update_caller(places=["isolated"], models=[])
     await service.start()
     await service.close()
 
@@ -440,7 +451,7 @@ async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(
         agent=AliasAgent(place="isolated", surface="none"),
     )
     config = legacy_config
-    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["grok", "broken"]})
+    policy = _update_caller(models=["grok", "broken"])
     store = MagicMock()
     store.initialize = AsyncMock()
     store.active = AsyncMock(return_value=[])
@@ -460,11 +471,11 @@ async def test_startup_skips_broken_alias_profile_and_admission_rejects_only_it(
     request = request.model_copy(update={"model": "broken", "requirements": ExecutionRequirements()})
     admission_service.store.resources["grant"].agent_models = ["grok", "broken"]
     with pytest.raises(ExecutionError, match="deleted-review") as failure:
-        await admission_service.admission.resolve("caller", config.callers["caller"], request)
+        await admission_service.admission.resolve("caller", policy, request)
     assert failure.value.code == "unsupported_capability"
     request = request.model_copy(update={"model": "grok", "requirements": ExecutionRequirements(isolation="native")})
     admission_service.store.resources["grant"].isolation = "native"
-    assert (await admission_service.admission.resolve("caller", config.callers["caller"], request))["backend"] == "legacy"
+    assert (await admission_service.admission.resolve("caller", policy, request))["backend"] == "legacy"
     with pytest.raises(ValidationError):
         AgentRoute.model_validate({"driver": "claude.agent-sdk", "model": 123, "connection": "env-token"})
 
@@ -481,7 +492,7 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     )
     config = legacy_config
     config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=tmp_path / "missing-cli")
-    config.callers["caller"] = config.callers["caller"].model_copy(update={"agent_models": ["grok", "broken"]})
+    policy = _update_caller(models=["grok", "broken"])
     store = MagicMock()
     store.initialize = AsyncMock()
     store.active = AsyncMock(return_value=[])
@@ -504,11 +515,11 @@ async def test_invalid_alias_cli_path_is_isolated_at_startup_and_admission(legac
     broken = request.model_copy(update={"model": "broken", "requirements": ExecutionRequirements()})
     admission_service.store.resources["grant"].agent_models = ["grok", "broken"]
     with pytest.raises(ExecutionError, match="invalid cli_binary") as failure:
-        await admission_service.admission.resolve("caller", config.callers["caller"], broken)
+        await admission_service.admission.resolve("caller", policy, broken)
     assert failure.value.code == "unsupported_capability"
     grok = request.model_copy(update={"model": "grok"})
     admission_service.store.resources["grant"].isolation = "native"
-    assert (await admission_service.admission.resolve("caller", config.callers["caller"], grok))["backend"] == "legacy"
+    assert (await admission_service.admission.resolve("caller", policy, grok))["backend"] == "legacy"
 
 
 @pytest.mark.parametrize("legacy,command,expected", [(False, False, "unsupported"), (True, False, "supported"), (False, True, "supported"), (True, True, "supported")])
@@ -525,8 +536,8 @@ def test_native_capability_preserves_existing_command_and_claude(legacy_config, 
     if not legacy:
         cfg.models["grok"] = cfg.models["grok"].model_copy(update={"agent": None, "route": None, "provider": "cursor", "model": "grok-test"})
     legacy_config.drivers["claude.agent-sdk"] = DriverInstall(cli_binary=Path("/bin/sh"))
+    _update_caller(models=["claude", *(["grok"] if legacy else [])])
     data = legacy_config.model_dump(mode="json")
-    data["callers"]["caller"]["agent_models"] = ["claude", *(["grok"] if legacy else [])]
     data["native_worker"] = "systemd-bwrap-v1" if command else None
     loaded = NativeExecutionConfig.model_validate(data)
     service = ExecutionService(loaded, MagicMock(), _worker(), **({"native_worker": _worker()} if command else {}))
@@ -544,7 +555,7 @@ async def test_legacy_alias_change_fences_admitted_execution(legacy_config, tmp_
         cfg.routes["selected"] = AgentRoute(driver="cursor.sdk", model="grok-test", connection="cursor-api-key")
         cfg.models["grok"] = cfg.models["grok"].model_copy(update={"route": "selected"})
     service, request = _case(legacy_config, tmp_path / "workspace")
-    snapshot = await service.admission.resolve("caller", legacy_config.callers["caller"], request)
+    snapshot = await service.admission.resolve("caller", _caller_policy(), request)
     if change == "model":
         cfg.models["grok"].model = "changed"
         cfg.routes["grok"] = cfg.routes["grok"].model_copy(update={"model": "changed"})
@@ -783,7 +794,7 @@ async def test_legacy_attempt_persists_output_usage_stop_and_workspace(legacy_co
     service.agent_executor.legacy_runtime = LegacyAgentWorker(RUNNER)
     await service.start()
     try:
-        policy = legacy_config.callers["caller"]
+        policy = _caller_policy()
         workspace_ref = await service.register_workspace("caller", policy, WorkspaceRegistration(
             schema_version="1", path=str(workspace), caller_workspace_ref="candidate",
         ))

@@ -32,24 +32,24 @@ class CompatibilityExecution:
         """管理者設定と認証済み Caller の共通範囲を確認する。"""
         profile = self.config.profile(principal, model)
         if not agent_profile_allowed(model, policy, self.service.config):
-            raise ExecutionError("permission_denied", f"Model '{model}' is outside this API key's caller scope", 403)
+            raise ExecutionError("permission_denied", f"Model '{model}' is outside this API key's client scope", 403)
         if profile.runtime_profile is not None:
             # profile 名の目録は無い。許可は alias の agent_models で見る。実行は admission が model を要求する。
             isolation = "sandbox"
         else:
             mode = agent_execution_mode(model, self.service.config)
             if mode is None:
-                raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
+                raise ExecutionError("permission_denied", "Model is outside Client agent models", 403)
             isolation = "sandbox" if mode == "sandbox" else "native"
         if not caller_allows_isolation(policy, isolation) or "trusted" not in policy.provenance:
-            raise ExecutionError("permission_denied", "Caller cannot issue the configured Agent Definition", 403)
+            raise ExecutionError("permission_denied", "Client cannot issue the configured Agent Definition", 403)
         if (
             profile.timeout.hard_seconds > policy.max_seconds
             or profile.memory_bytes > policy.max_memory_bytes
             or profile.pids_limit > policy.max_pids
             or profile.cpus > policy.max_cpus
         ):
-            raise ExecutionError("permission_denied", "Chat defaults exceed Caller limits", 403)
+            raise ExecutionError("permission_denied", "Chat defaults exceed Client limits", 403)
         return profile
 
     def validate_request(self, request: ChatCompletionRequest, profile: CompatibilityProfile) -> None:
@@ -57,7 +57,7 @@ class CompatibilityExecution:
         if not request.messages or not any(message.role == "user" for message in request.messages):
             raise ExecutionError("invalid_request", "Chat requires a user message", 400)
         if request.cwd is not None:
-            raise ExecutionError("unsupported_capability", "Chat workspace is fixed by Caller defaults", 501)
+            raise ExecutionError("unsupported_capability", "Chat workspace is fixed by Client defaults", 501)
         if len(request.messages) > 1024:
             raise ExecutionError("invalid_request", "Too many chat messages", 400)
         if request.metadata and request.metadata.ahs:

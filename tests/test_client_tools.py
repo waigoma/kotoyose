@@ -13,6 +13,7 @@ import pytest_asyncio
 from harness.app import app
 from harness.execution_resources import ClientToolSpec, ExecutionError
 from tests.test_execution_agent import DATABASE_URL, IMAGE_ID, _resources, _service_for_admission, store
+from tests.fixtures.clients import clients, set_client
 
 pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedicated Agent test PG required")
 
@@ -21,7 +22,7 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedica
 async def client_attempt(store, tmp_path, monkeypatch):
     service, _ = await _service_for_admission(store, tmp_path)
     monkeypatch.setenv("AHS_AGENT_CALLER_TOKEN", "client-test-caller")
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     tool = await service.register_resource("caller-a", policy, ClientToolSpec(
         schema_version="1", kind="client_tool", name="expression_set", description="Set expression.",
         input_schema={"type": "object", "additionalProperties": False,
@@ -158,7 +159,7 @@ async def test_tool_schema_and_grant_are_rechecked_before_delivery(client_attemp
 @pytest.mark.asyncio
 async def test_call_normalizes_integral_float_and_rejects_out_of_range_integer(store, tmp_path):
     service, _ = await _service_for_admission(store, tmp_path)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     tool = await service.register_resource("caller-a", policy, ClientToolSpec(
         schema_version="1", kind="client_tool", name="number_set", description="Set number.",
         input_schema={"type": "object", "additionalProperties": False,

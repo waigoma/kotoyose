@@ -75,9 +75,12 @@ export const api = {
   machine: () => request("GET", "/admin/machine"),
   poolState: () => request("GET", "/admin/pools/state"),
   apiKeys: () => request("GET", "/admin/api-keys"),
-  createApiKey: (name, caller) => request("POST", "/admin/api-keys", { name, caller }),
+  createApiKey: (name, client) => request("POST", "/admin/api-keys", { name, client }),
   revokeApiKey: (name) => request("POST", `/admin/api-keys/${enc(name)}/revoke`, {}),
   deleteApiKey: (name) => request("DELETE", `/admin/api-keys/${enc(name)}`),
+  clients: () => request("GET", "/admin/clients"),
+  putClient: (name, body) => request("PUT", `/admin/clients/${enc(name)}`, body),
+  deleteClient: (name) => request("DELETE", `/admin/clients/${enc(name)}`),
   interactions: (limit) => request("GET", `/admin/interactions?limit=${Number(limit)}`),
   interaction: (id) => request("GET", `/admin/interactions/${enc(id)}`),
   interactionEvents: (id, afterSeq = -1) =>

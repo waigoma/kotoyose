@@ -215,7 +215,7 @@ def test_enforcement_default_is_off():
     assert fields["sanction_enforcement"].default == "off"
     with pytest.raises(ValidationError):
         NativeExecutionConfig.model_validate({"schema_version": "1", "image_id": "sha256:" + "a" * 64,
-                                              "callers": {}, "sanction_enforcement": "some"})
+                                              "sanction_enforcement": "some"})
 
 
 def test_warning_is_logged_once_per_route(admitted, monkeypatch):  # noqa: F811
@@ -312,12 +312,11 @@ def test_v1_models_and_admin_publish_sanction(routing):
     cfg.routes["safe-route"] = AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")
     cfg.models["agent-routed"] = ModelPreset(cwd="/tmp", route="claude-route", agent=AliasAgent(place="isolated", surface="write"))
     cfg.models["agent-safe"] = ModelPreset(cwd="/tmp", route="safe-route", agent=AliasAgent(place="isolated", surface="write"))
+    cfg.clients["caller-a"] = cfg.clients["caller-a"].model_copy(update={
+        "models": ["agent-routed", "agent-safe"], "places": ["isolated"]})
     save_config(cfg)
     settings = routing.service.config
     settings.drivers = {"claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh"))}
-    caller = settings.callers["caller-a"]
-    settings.callers["caller-a"] = caller.model_copy(update={
-        "agent_models": ["agent-routed", "agent-safe"], "places": ["isolated"]})
     agents = {i["id"]: i["agent"] for i in routing.client.get("/v1/models").json()["data"]}
     assert agents["agent-routed"]["sanction"] == "needs_ack"
     assert agents["agent-routed"]["sanction_reasons"] == ["unofficial_endpoint"]
@@ -326,5 +325,5 @@ def test_v1_models_and_admin_publish_sanction(routing):
     assert admin["route_sanctions"]["claude-route"]["sanction"] == "needs_ack"
     assert admin["route_sanctions"]["safe-route"]["sanction"] == "official"
     assert "sanction" not in admin["routes"]["claude-route"]
-    listed = {i["id"]: i["agent"] for i in routing.client.get("/admin/models?caller=caller-a").json()["data"]}
+    listed = {i["id"]: i["agent"] for i in routing.client.get("/admin/models?client=caller-a").json()["data"]}
     assert listed["agent-routed"]["sanction"] == "needs_ack"

@@ -7,8 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from harness.app import app
-from harness.config import reload_config
-from harness.execution_resources import CallerPolicy
+from harness.config import Client, get_config, reload_config, save_config
 
 client = TestClient(app)
 
@@ -76,24 +75,26 @@ def test_native_options_disabled(isolated_config, monkeypatch):
     response = client.get("/admin/native/options")
     assert response.status_code == 200
     assert response.json() == {
-        "enabled": False, "callers": [], "routes": [], "drivers": [], "agents": [],
+        "enabled": False, "clients": [], "routes": [], "drivers": [], "agents": [],
     }
 
 
 def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch):
     secret = "never-return-this-token-or-hash"
-    policy = CallerPolicy(
+    cfg = get_config().model_copy(deep=True)
+    cfg.clients["reviewer"] = Client(
         token_env=secret,
-        agent_models=["review"],
+        models=["review"],
         places=["isolated"],
         workspace_roots=[isolated_config.parent / "workspace"],
-        max_seconds=300,
+        max_run_seconds=300,
         max_memory_bytes=512 * 1024 * 1024,
-        max_pids=128,
+        max_processes=128,
         max_cpus=2.0,
-        max_concurrent=1,
+        max_concurrent_runs=1,
     )
-    service = SimpleNamespace(config=SimpleNamespace(callers={"reviewer": policy}, drivers=None))
+    save_config(cfg)
+    service = SimpleNamespace(config=SimpleNamespace(drivers=None))
     monkeypatch.setattr(app.state, "execution_service", service, raising=False)
 
     response = client.get("/admin/native/options")
@@ -101,12 +102,12 @@ def test_native_options_only_exposes_policy_choices(isolated_config, monkeypatch
     assert response.status_code == 200
     assert response.json() == {
         "enabled": True,
-        "callers": [{
-            "name": "reviewer", "agent_models": ["review"], "places": ["isolated"],
+        "clients": [{
+            "name": "reviewer", "models": ["review"], "places": ["isolated"],
             "max_surface": None, "allowed_agent_models": [],
             "workspace_roots": [str(isolated_config.parent / "workspace")],
-            "max_seconds": 300, "max_memory_bytes": 512 * 1024 * 1024,
-            "max_pids": 128, "max_cpus": 2.0,
+            "max_run_seconds": 300, "max_memory_bytes": 512 * 1024 * 1024,
+            "max_processes": 128, "max_cpus": 2.0,
         }],
         "routes": [],
         "drivers": [],

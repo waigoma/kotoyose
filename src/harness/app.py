@@ -30,7 +30,10 @@ from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
-from .routes import admin, admin_secrets, admin_settings, admin_ui, api_keys, chat, conversations, executions, health, models_api, observability, playground
+from .routes import (
+    admin, admin_clients, admin_secrets, admin_settings, admin_ui, api_keys, chat,
+    conversations, executions, health, models_api, observability, playground,
+)
 from .secret_store import SecretKeyError, SecretStore, set_secret_store
 from .session import evict_expired_sessions, session_cache_identities, sessions, session_last_used
 
@@ -170,6 +173,7 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(executions.router)
 app.include_router(admin.router)
+app.include_router(admin_clients.router)
 app.include_router(admin_secrets.router)
 app.include_router(admin_settings.router)
 app.include_router(api_keys.router)

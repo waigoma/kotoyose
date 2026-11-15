@@ -10,6 +10,7 @@ from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import ExecutionInput
 from harness.execution_resources import ExecutionError
 from tests.test_execution_agent_images import _case, _config, _manifest, store  # noqa: F401
+from tests.fixtures.clients import clients, set_client
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL"),
@@ -27,7 +28,7 @@ async def _resolve(store, tmp_path, monkeypatch, *, content, mutate=None):
         ExecutionInput(kind="handoff", provenance="agent_generated", content_ref=ref),
     ]})
     admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
-    return ref, await admission.resolve("caller-a", config.callers["caller-a"], request), request, admission, config
+    return ref, await admission.resolve("caller-a", clients()["caller-a"], request), request, admission, config
 
 
 @pytest.mark.asyncio
@@ -76,5 +77,5 @@ async def test_handoff_ref_outside_grant_is_refused(store, tmp_path, monkeypatch
         ExecutionInput(kind="handoff", provenance="agent_generated", content_ref=outside),
     ]})
     with pytest.raises(ExecutionError) as caught:
-        await admission.resolve("caller-a", config.callers["caller-a"], request)
+        await admission.resolve("caller-a", clients()["caller-a"], request)
     assert caught.value.status == 403

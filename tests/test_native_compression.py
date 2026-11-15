@@ -13,6 +13,7 @@ from harness.native_compression import NativeCompressionObserver, context_usage_
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.test_execution_store import store  # noqa: F401
 from tests.test_native_claude import _Client, _job, _result_message, _successful_tool
+from tests.fixtures.clients import clients, set_client
 
 
 def sample():
@@ -96,7 +97,7 @@ async def test_observation_timeout_is_bounded_and_task_cancellation_propagates(m
 async def test_caller_controlled_profile_is_denied_before_attempt_and_runtime_policy_is_pinned(store, tmp_path):
     config = _config(tmp_path)
     service = ExecutionService(config, store, _NoopWorker())
-    policy = config.callers['caller-a']
+    policy = clients()['caller-a']
     request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
     config.agent_compression_mode = 'caller_controlled'
     with pytest.raises(ExecutionError) as denied:

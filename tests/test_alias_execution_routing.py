@@ -32,27 +32,30 @@ def routing(tmp_path, monkeypatch):
         "instructions": "Use the supplied data within the configured permissions.",
         "callers": ["caller-a"],
     }
-    save_config(HarnessConfig(models={
-        "legacy-chat": {},
-        "native-chat": {"execution": "native", "native": native},
-        "other-native": {"execution": "native", "native": {**native, "callers": ["caller-b"]}},
-        "blocked-runtime": {"execution": "native", "native": {**native, "runtime_profile": "blocked"}},
-        "inactive-native": {"native": native},
-    }))
-    callers = {}
+    clients = {}
     for suffix in ("a", "b"):
         token_env = "AHS_ALIAS_TEST_CALLER_" + suffix.upper()
         monkeypatch.setenv(token_env, "alias-token-" + suffix)
-        callers["caller-" + suffix] = {
+        clients["caller-" + suffix] = {
             "token_env": token_env, "workspace_roots": [str(tmp_path)],
-            "agent_models": ["native-chat" if suffix == "a" else "other-native"],
-            "provenance": ["trusted", "external_untrusted", "agent_generated"],
-            "max_seconds": 600, "max_memory_bytes": 1024 * 1024 * 1024,
-            "max_pids": 256, "max_cpus": 1, "max_concurrent": 2,
+            "models": ["native-chat" if suffix == "a" else "other-native"],
+            "allowed_provenance": ["trusted", "external_untrusted", "agent_generated"],
+            "max_run_seconds": 600, "max_memory_bytes": 1024 * 1024 * 1024,
+            "max_processes": 256, "max_cpus": 1, "max_concurrent_runs": 2,
         }
+    save_config(HarnessConfig(
+        models={
+            "legacy-chat": {},
+            "native-chat": {"execution": "native", "native": native},
+            "other-native": {"execution": "native", "native": {**native, "callers": ["caller-b"]}},
+            "blocked-runtime": {"execution": "native", "native": {**native, "runtime_profile": "blocked"}},
+            "inactive-native": {"native": native},
+        },
+        clients=clients,
+    ))
     service = SimpleNamespace(
         config=NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "1" * 64, "callers": callers,
+            "schema_version": "1", "image_id": "sha256:" + "1" * 64,
         }),
         store=SimpleNamespace(pool=None),
     )
@@ -105,10 +108,12 @@ def body(model="legacy-chat", **updates):
 @pytest.mark.parametrize("model", ["legacy-chat", "unknown-model", "inactive-native"])
 def test_legacy_alias_reaches_provider_with_native_enabled(routing, principal, stream, model):
     h = routing
-    caller = h.service.config.callers["caller-" + principal]
-    h.service.config.callers["caller-" + principal] = caller.model_copy(update={
-        "agent_models": [*caller.agent_models, "legacy-chat", "unknown-model", "inactive-native"],
+    cfg = get_config().model_copy(deep=True)
+    client_cfg = cfg.clients["caller-" + principal]
+    cfg.clients["caller-" + principal] = client_cfg.model_copy(update={
+        "models": [*client_cfg.models, "legacy-chat", "unknown-model", "inactive-native"],
     })
+    save_config(cfg)
     response = h.client.post(
         "/v1/chat/completions", json=body(model, stream=stream),
         headers={"Authorization": "Bearer alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
@@ -191,13 +196,12 @@ def _install_agent_drivers(settings) -> None:
 def test_models_expose_agent_execution_modes(routing):
     cfg = get_config().model_copy(deep=True)
     _declare_agent_aliases(cfg)
-    save_config(cfg)
-    _install_agent_drivers(routing.service.config)
-    caller = routing.service.config.callers["caller-a"]
-    routing.service.config.callers["caller-a"] = caller.model_copy(update={
-        "agent_models": ["agent-sandbox", "agent-host"],
+    cfg.clients["caller-a"] = cfg.clients["caller-a"].model_copy(update={
+        "models": ["agent-sandbox", "agent-host"],
         "places": ["isolated", "host"],
     })
+    save_config(cfg)
+    _install_agent_drivers(routing.service.config)
     response = routing.client.get("/v1/models")
     assert response.status_code == 200
     assert "agent_execution" not in response.json()["data"][0]
@@ -216,24 +220,24 @@ def test_models_expose_agent_execution_modes(routing):
 def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch):
     cfg = get_config().model_copy(deep=True)
     _declare_agent_aliases(cfg)
+    cfg.clients["caller-a"] = cfg.clients["caller-a"].model_copy(update={
+        "models": ["agent-sandbox", "agent-host"],
+    })
+    cfg.clients["caller-b"] = cfg.clients["caller-b"].model_copy(update={"models": []})
     save_config(cfg)
     settings = routing.service.config
     _install_agent_drivers(settings)
-    settings.callers["caller-a"] = settings.callers["caller-a"].model_copy(update={
-        "agent_models": ["agent-sandbox", "agent-host"],
-    })
-    settings.callers["caller-b"] = settings.callers["caller-b"].model_copy(update={"agent_models": []})
     response = routing.client.get("/v1/models")
     agents = {item["id"]: item["agent"] for item in response.json()["data"]}
     assert agents["agent-sandbox"]["place"] == "isolated"
     assert "agent-host" not in agents  # Caller A の places は isolated だけ。
     other = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-b"})
     assert other.json()["data"] == []
-    admin = routing.client.get("/admin/models?caller=caller-a")
+    admin = routing.client.get("/admin/models?client=caller-a")
     assert admin.json()["data"]
     listed = {item["id"]: item["agent"] for item in admin.json()["data"]}
     assert listed["agent-sandbox"]["place"] == "isolated"
-    assert all(item["agent"] is None for item in routing.client.get("/admin/models?caller=caller-b").json()["data"])
+    assert all(item["agent"] is None for item in routing.client.get("/admin/models?client=caller-b").json()["data"])
     monkeypatch.setattr(routing.client.app.state, "execution_service", None)
     disabled = routing.client.get("/v1/models")
     assert disabled.status_code == 200
@@ -250,11 +254,12 @@ def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, mon
         "caller-b": {"migrated": {**profile, "instructions": "Other Caller policy"}},
     }}))
     monkeypatch.setenv("HARNESS_COMPATIBILITY_CONFIG", str(migration))
-    cfg = reload_config()
-    caller = h.service.config.callers["caller-a"]
-    h.service.config.callers["caller-a"] = caller.model_copy(update={
-        "agent_models": [*caller.agent_models, "migrated"],
+    cfg = reload_config().model_copy(deep=True)
+    client_a = cfg.clients["caller-a"]
+    cfg.clients["caller-a"] = client_a.model_copy(update={
+        "models": [*client_a.models, "migrated"],
     })
+    save_config(cfg)
     assert cfg.compatibility_config.profile("caller-b", "migrated").instructions == "Other Caller policy"
     assert {item["id"] for item in h.client.get("/v1/models").json()["data"]} == {
         "native-chat", "migrated",
@@ -313,10 +318,12 @@ def test_admin_rejects_invalid_native_settings_without_saving(routing, invalid, 
 def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
     h = routing
     assert h.client.get("/v1/models").status_code == 200
-    caller = h.service.config.callers["caller-a"]
-    h.service.config.callers["caller-a"] = caller.model_copy(update={
-        "agent_models": [*caller.agent_models, "legacy-chat", "created-native"],
+    cfg = get_config().model_copy(deep=True)
+    client_a = cfg.clients["caller-a"]
+    cfg.clients["caller-a"] = client_a.model_copy(update={
+        "models": [*client_a.models, "legacy-chat", "created-native"],
     })
+    save_config(cfg)
     old_adapter = app.state.compatibility_adapter
     native = {**h.native, "instructions": "Updated instruction"}
     response = h.client.put("/admin/models/legacy-chat", json={"execution": "native", "native": native})
@@ -358,6 +365,7 @@ def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
 def test_native_disabled_preserves_legacy_chat_models_and_unknown_fallback(routing, monkeypatch):
     h = routing
     monkeypatch.setattr(app.state, "execution_service", None)
+    save_config(get_config().model_copy(update={"clients": {}}))
     response = h.client.get("/v1/models")
     assert [item["id"] for item in response.json()["data"]] == list(get_config().models)
     for model in ("legacy-chat", "native-chat", "unknown-model"):

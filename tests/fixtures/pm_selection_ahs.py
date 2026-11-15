@@ -152,7 +152,12 @@ async def run(args):
     policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted", "project", "verified_fact", "agent_generated", "external_untrusted", "mixed"],
         max_seconds=600, max_memory_bytes=1024 * 1024 * 1024, max_pids=256, max_cpus=4, max_concurrent=4)
-    settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={PRINCIPAL: policy},
+    registry._config = registry._config.model_copy(update={"clients": {PRINCIPAL: registry.Client(
+        token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], models=["taskhub-pm"],
+        allowed_provenance=["trusted", "project", "verified_fact", "agent_generated", "external_untrusted", "mixed"],
+        max_run_seconds=600, max_memory_bytes=1024 * 1024 * 1024, max_processes=256, max_cpus=4, max_concurrent_runs=4,
+    )}})
+    settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
                                      drivers={"claude.agent-sdk": {"cli_binary": "/usr/bin/true"}})
     async with isolated_store(args) as store:
         service = ExecutionService(settings, store, ForbiddenWorker())

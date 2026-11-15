@@ -8,9 +8,10 @@ import os
 import re
 import secrets
 import shutil
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, PrivateAttr, TypeAdapter, field_validator, model_serializer, model_validator
@@ -764,8 +765,10 @@ def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = 
     return published_agent_execution(resolved.backend, getattr(resolved, "execution_environment", None))
 
 
-def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant) -> bool:
-    """Caller または Grant の agent_models に alias があるときだけ許す。"""
+def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant | Any) -> bool:
+    """Client または Grant の models / agent_models に alias があるときだけ許す。"""
+    if "models" in getattr(type(authority), "model_fields", {}):
+        return "*" in authority.models or alias in authority.models
     fields_set = getattr(authority, "model_fields_set", None)
     if fields_set is not None and "agent_models" not in fields_set:
         return False
@@ -1022,13 +1025,40 @@ class AgentContainerConfig(ContractModel):
         return value
 
 
+def authenticate_client(
+    authorization: str,
+    key_client: str | None = None,
+    *,
+    legacy_bearer: bool = True,
+    clients: Mapping[str, Any] | None = None,
+) -> tuple[str, Any]:
+    """Return the Client for a verified API key binding or legacy environment token."""
+    from .config import get_clients
+
+    client_map = get_clients() if clients is None else clients
+    scheme, _, token = authorization.partition(" ")
+    if key_client is not None:
+        if scheme.lower() == "bearer" and key_client in client_map:
+            return key_client, client_map[key_client]
+        raise ExecutionError("authentication_failed", "Invalid client credential", 401)
+    matches = []
+    for principal, policy in client_map.items():
+        if not getattr(policy, "token_env", None):
+            continue
+        expected = process_env.get(policy.token_env, "") if legacy_bearer else ""
+        if expected and secrets.compare_digest(token.encode(), expected.encode()):
+            matches.append((principal, policy))
+    if scheme.lower() != "bearer" or len(matches) != 1:
+        raise ExecutionError("authentication_failed", "Invalid client credential", 401)
+    return matches[0]
+
+
 class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
     schema_version: Literal["1"]
     legacy_bearer: bool = True
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    callers: dict[str, CallerPolicy] = Field(min_length=1)
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
     # 外部 plugin の grant。ここに載った plugin だけが起動時に読み込まれる (宣言と grant の積が実効の能力)。
     plugins: dict[str, PluginGrant] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1055,6 +1085,8 @@ class NativeExecutionConfig(ContractModel):
     @classmethod
     def reject_replaced_execution_keys(cls, value):
         """消した実行設定の key は黙って捨てず、置き換えた先の名前で拒む。"""
+        if isinstance(value, dict) and "callers" in value:
+            raise ValueError("callers moved to config.yml clients (ADR-0011)")
         return _reject_replaced_keys(value, {
             "runtime_profiles": "routes and drivers",
             "agent_sandbox_profiles": "alias agent",
@@ -1089,36 +1121,32 @@ class NativeExecutionConfig(ContractModel):
         ))
         return self
 
-    def authenticate(self, authorization: str, key_caller: str | None = None) -> tuple[str, CallerPolicy]:
-        """Return the Caller for a verified key binding or a legacy environment token."""
-        scheme, _, token = authorization.partition(" ")
-        if key_caller is not None:
-            if scheme.lower() == "bearer" and key_caller in self.callers:
-                return key_caller, self.callers[key_caller]
-            raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
-        matches = []
-        for principal, policy in self.callers.items():
-            if not policy.token_env:
-                continue
-            expected = process_env.get(policy.token_env, "") if self.legacy_bearer else ""
-            if expected and secrets.compare_digest(token.encode(), expected.encode()):
-                matches.append((principal, policy))
-        if scheme.lower() != "bearer" or len(matches) != 1:
-            raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
-        return matches[0]
+    def authenticate(
+        self,
+        authorization: str,
+        key_caller: str | None = None,
+        *,
+        clients: Mapping[str, Any] | None = None,
+    ) -> tuple[str, Any]:
+        """Return the Client for a verified key binding or a legacy environment token."""
+        return authenticate_client(
+            authorization, key_caller, legacy_bearer=self.legacy_bearer, clients=clients,
+        )
 
-    def validate_credentials(self) -> None:
+    def validate_credentials(self, *, clients: Mapping[str, Any] | None = None) -> None:
         """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
         if not self.legacy_bearer:
             return
-        token_envs = [policy.token_env for policy in self.callers.values() if policy.token_env is not None]
+        from .config import get_clients, get_config
+
+        client_map = get_clients() if clients is None else clients
+        token_envs = [policy.token_env for policy in client_map.values() if policy.token_env is not None]
         tokens = [process_env.get(env) for env in token_envs]
         if not all(tokens) or len(set(tokens)) != len(tokens):
-            raise ValueError("Native callers require distinct nonempty token environment variables")
-        for policy in self.callers.values():
+            raise ValueError("Native clients require distinct nonempty token environment variables")
+        config = get_config()
+        for policy in client_map.values():
             if "host" in policy.places and self.native_worker is None:
-                from .config import get_config
-                config = get_config()
                 host_alias = any(
                     agent_model_allowed(alias, policy)
                     and agent_execution_mode(alias, self, config=config) == "host"
@@ -1127,9 +1155,9 @@ class NativeExecutionConfig(ContractModel):
                 if native_caller_requires_worker(
                     places=policy.places, native_worker=self.native_worker, publishes_host=host_alias,
                 ):
-                    raise ValueError("Native caller isolation requires an explicitly configured native worker")
+                    raise ValueError("Native client isolation requires an explicitly configured native worker")
             if set(policy.mcp_servers) - self.mcp_servers.keys():
-                raise ValueError("Caller policy references an unknown MCP server")
+                raise ValueError("Client policy references an unknown MCP server")
             for root in policy.workspace_roots:
                 resolved = root.resolve(strict=True)
                 if not resolved.is_dir() or Path(__file__).resolve().is_relative_to(resolved):

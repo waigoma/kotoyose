@@ -25,8 +25,8 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
 async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
     """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
     from harness import config, execution_service, provider_jail
-    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-    from harness.execution_resources import CallerPolicy, DriverInstall
+    from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+    from harness.execution_resources import DriverInstall
 
     harness = HarnessConfig(
         connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
@@ -35,14 +35,14 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
             route="claude",
             agent=AliasAgent(place="isolated", surface="none"),
         )},
-    )
-    policy = CallerPolicy(
-        token_env="SDK_PIN_TOKEN", workspace_roots=[Path("/tmp")], agent_models=["claude"],
-        max_seconds=30, max_memory_bytes=64 * 1024 * 1024, max_pids=8, max_cpus=1, max_concurrent=1,
+        clients={"caller": Client(
+            token_env="SDK_PIN_TOKEN", workspace_roots=[Path("/tmp")], models=["claude"],
+            max_run_seconds=30, max_memory_bytes=64 * 1024 * 1024, max_processes=8, max_cpus=1, max_concurrent_runs=1,
+        )},
     )
     service = ExecutionService.__new__(ExecutionService)
     service.config = SimpleNamespace(
-        validate_credentials=Mock(), callers={"caller": policy},
+        validate_credentials=Mock(),
         drivers={"claude.agent-sdk": DriverInstall(
             cli_binary=Path("/test/claude"),
         )},

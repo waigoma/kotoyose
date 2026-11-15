@@ -64,6 +64,7 @@ def case(tmp_path, images):
         "agent_models": ["profile"],
         "resource_refs": ["budget", "timeout", "definition", *(item.artifact_ref for item in images)],
     })
+    from harness.config import Client
     config_module._config = HarnessConfig(
         connections={"unused-conn": Connection(provider="codex", kind="api_key", secret="env:UNUSED_FIXTURE_KEY")},
         routes={"profile": AgentRoute(
@@ -73,10 +74,13 @@ def case(tmp_path, images):
             route="profile",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
+        clients={"caller-a": Client(
+            token_env="TOKEN", workspace_roots=[tmp_path], models=["profile"],
+        )},
     )
     policy = _policy(tmp_path, agent_models=["profile"])
     settings = NativeExecutionConfig(
-        schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller-a": policy},
+        schema_version="1", image_id="sha256:" + "a" * 64,
         drivers={"codex.app-server": DriverInstall(cli_binary=Path("/usr/bin/sh"))},
     )
     store = ImageStore(resources, {"id": "workspace-id", "path": str(workspace), "generation": 0,

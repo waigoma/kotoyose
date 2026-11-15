@@ -308,6 +308,19 @@ def test_convert_script_derives_connections_rewrites_acks_and_matches_golden(tmp
                 "at": "2026-11-14T00:00:00Z",
             }
         ],
+        "clients": {
+            "caller-a": {
+                "token_env": "FIXTURE_CALLER_TOKEN",
+                "workspace_roots": [str(tmp_path)],
+                "models": [],
+                "places": ["isolated"],
+                "max_run_seconds": 60,
+                "max_memory_bytes": 128 * 1024 * 1024,
+                "max_processes": 32,
+                "max_cpus": 1,
+                "max_concurrent_runs": 1,
+            }
+        },
     }
     old_exe = {
         "schema_version": "1",
@@ -323,19 +336,6 @@ def test_convert_script_derives_connections_rewrites_acks_and_matches_golden(tmp
                     "codex-chatgpt": {"mode": "chatgpt_subscription", "auth_file": "/opt/fixture/.codex/auth.json"},
                 },
             },
-        },
-        "callers": {
-            "caller-a": {
-                "token_env": "FIXTURE_CALLER_TOKEN",
-                "workspace_roots": [str(tmp_path)],
-                "agent_models": [],
-                "places": ["isolated"],
-                "max_seconds": 60,
-                "max_memory_bytes": 128 * 1024 * 1024,
-                "max_pids": 32,
-                "max_cpus": 1,
-                "max_concurrent": 1,
-            }
         },
     }
 

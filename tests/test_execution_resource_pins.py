@@ -134,7 +134,7 @@ def _admission(resources, root: Path, *, grant_refs):
         )},
     )
     settings = NativeExecutionConfig(
-        schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller-a": policy},
+        schema_version="1", image_id="sha256:" + "a" * 64,
         drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/bin/sh"))},
     )
     manifest = capability_manifest()

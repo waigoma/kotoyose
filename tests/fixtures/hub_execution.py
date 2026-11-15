@@ -24,6 +24,7 @@ from harness.routes.hub_executions import HubExecutionRoute, hub_create, router
 from harness.native_claude import NativeAgentResult
 from harness.runtime.resume import ResumeSupport
 from tests.test_execution_agent import _config, _NoopWorker, _resources
+from tests.fixtures.clients import clients, set_client
 
 
 class ScriptedRuntime:
@@ -152,13 +153,13 @@ class HubHarness:
     async def register_work(self, *, client_tool=False, approval=False, **overrides):
         tool = None
         if client_tool:
-            tool = await self.service.register_resource('caller-a', self.service.config.callers['caller-a'], ClientToolSpec(
+            tool = await self.service.register_resource('caller-a', clients()['caller-a'], ClientToolSpec(
                 schema_version='1', kind='client_tool', name='set_value', description='Set a value',
                 input_schema={'type': 'object', 'additionalProperties': False,
                     'properties': {'value': {'type': 'string'}}, 'required': ['value']}, effect='set', timeout_seconds=10))
         if client_tool or approval:
             overrides['tool_refs'] = ([tool] if tool else []) + (['builtin:request-approval@1'] if approval else [])
-        request, workspace, refs = await _resources(self.service, self.service.config.callers['caller-a'],
+        request, workspace, refs = await _resources(self.service, clients()['caller-a'],
             self.root / str(uuid4()), **overrides)
         if client_tool or approval:
             request = request.model_copy(update={'client_key': 'client:fixture', 'approval_bindings': []})
@@ -238,15 +239,15 @@ async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
         store = ExecutionStore(pool)
         await store.initialize()
         config = _config(tmp_path)
-        config.callers['caller-b'] = config.callers['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True)
+        set_client('caller-b', clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True))
         monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'caller-a-test')
         monkeypatch.setenv('AHS_TEST_CALLER_B_TOKEN', 'caller-b-test')
         def authenticate(config, auth):
             principal = auth.removeprefix('Bearer ')
-            if principal not in config.callers:
+            if principal not in clients():
                 from harness.execution_resources import ExecutionError
                 raise ExecutionError('permission_denied', 'Unknown caller', 403)
-            return principal, config.callers[principal]
+            return principal, clients()[principal]
         monkeypatch.setattr(NativeExecutionConfig, 'authenticate', authenticate)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-provider-token')
         service = ExecutionService(config, store, _NoopWorker())

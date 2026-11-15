@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from harness.app import app
 from harness.compatibility_execution import CompatibilityExecution
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
+from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_clients, get_config
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -70,10 +70,10 @@ async def native_chat(tmp_path, monkeypatch):
         workspace.mkdir(parents=True)
         callers["caller-" + suffix] = {
             "token_env": "AHS_COMPAT_CALLER_" + suffix.upper(), "workspace_roots": [str(caller_root)],
-            "agent_models": ["chat-" + suffix], "places": ["isolated"],
-            "provenance": ["trusted", "external_untrusted", "agent_generated", "mixed", "project"],
-            "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024,
-            "max_pids": 32, "max_cpus": 1, "max_concurrent": 2,
+            "models": ["chat-" + suffix], "places": ["isolated"],
+            "allowed_provenance": ["trusted", "external_untrusted", "agent_generated", "mixed", "project"],
+            "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024,
+            "max_processes": 32, "max_cpus": 1, "max_concurrent_runs": 2,
         }
         defaults["caller-" + suffix] = {"chat-" + suffix: {
             "workspace_path": str(workspace),
@@ -88,15 +88,12 @@ async def native_chat(tmp_path, monkeypatch):
             "output_limit_bytes": 8192,
         }}
     config = NativeExecutionConfig.model_validate({
-        "schema_version": "1", "image_id": IMAGE_ID, "callers": callers,
+        "schema_version": "1", "image_id": IMAGE_ID,
         "drivers": {"claude.agent-sdk": {"cli_binary": "/usr/bin/sh"}},
     })
-    service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
-    runtime = ObservedRuntime()
-    service.agent_executor.runtime = runtime
-    await service.start()
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
     alias_config = HarnessConfig(
+        clients=callers,
         connections={"compat-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_COMPAT_PROVIDER")},
         routes={"profile-chat": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="compat-conn",
@@ -111,6 +108,10 @@ async def native_chat(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr("harness.config._config", alias_config)
+    service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
+    runtime = ObservedRuntime()
+    service.agent_executor.runtime = runtime
+    await service.start()
     compatibility_config = alias_config.compatibility_config
     adapter = CompatibilityExecution(service, compatibility_config)
     previous = getattr(app.state, "execution_service", None)
@@ -231,7 +232,7 @@ async def test_yaml_native_alias_needs_no_compatibility_file(native_chat, monkey
 async def test_chat_defaults_dispatch_agent_model_without_profile(native_chat):
     h = native_chat
     h.adapter.config.callers["caller-a"]["chat-a"].runtime_profile = None
-    h.service.config.callers["caller-a"].agent_models = ["chat-a"]
+    get_clients()["caller-a"].models = ["chat-a"]
     get_config().models["chat-a"].model = "claude-sonnet-4-5"
     response = await h.client.post("/v1/chat/completions", json=request_body())
     assert response.status_code == 200, response.text

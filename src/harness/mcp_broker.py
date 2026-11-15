@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from jsonschema import ValidationError
 
 from .client_tool_bridge import ClientToolCallOutcome
+from .config import get_client
 from .execution_resources import ExecutionError, NativeExecutionConfig, canonical_json
 from .mcp_contract import McpBindingResource, PinnedMcpTool, validate_pinned_mcp_arguments
 from .mcp_resources import server_for_pin, verify_mcp_surface
@@ -29,9 +30,9 @@ class ExternalMcpBroker:
             attempt = await self.store.attempt(principal, attempt_id)
             spec = next(item for item in attempt['snapshot']['mcp_tools'] if item['tool_ref'] == tool_ref)
             pin = McpBindingResource.model_validate(spec['binding'])
-            policy = self.config.callers.get(principal)
+            policy = get_client(principal)
             if policy is None:
-                raise ExecutionError('permission_denied', 'MCP Caller was revoked', 403)
+                raise ExecutionError('permission_denied', 'MCP Client was revoked', 403)
             server = server_for_pin(self.config.mcp_servers, policy, pin)
             remaining = (datetime.fromisoformat(attempt['snapshot']['deadline']) - datetime.now(timezone.utc)).total_seconds()
             timeout = min(remaining, spec['tool']['ceiling']['timeout_seconds'])

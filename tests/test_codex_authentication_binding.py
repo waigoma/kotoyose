@@ -10,7 +10,7 @@ import pytest
 
 from harness import config as config_module
 from harness.app import execution_exception_handler
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
 from harness.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
 from harness.execution_resources import (
     CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig,
@@ -32,13 +32,18 @@ def binding_service(tmp_path, monkeypatch):
             route="reviewed",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
+        clients={"binding-caller": Client(
+            token_env="BINDING_CALLER_TOKEN", workspace_roots=[tmp_path],
+            models=["reviewed-alias"], allowed_provenance=["trusted"], max_run_seconds=30,
+            max_memory_bytes=64 * 1024 * 1024, max_processes=16, max_cpus=1, max_concurrent_runs=1,
+        )},
     ))
     policy = CallerPolicy(token_env="BINDING_CALLER_TOKEN", workspace_roots=[tmp_path],
         agent_models=["reviewed-alias"], provenance=["trusted"], max_seconds=30,
         max_memory_bytes=64 * 1024 * 1024, max_pids=16, max_cpus=1, max_concurrent=1)
     service = object.__new__(ExecutionService)
     service.config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-        callers={"binding-caller": policy}, drivers={"codex.app-server": DriverInstall(
+        drivers={"codex.app-server": DriverInstall(
             cli_binary=Path("/unavailable/codex"),
         )})
     service.store = SimpleNamespace(runtime_store_id=None)

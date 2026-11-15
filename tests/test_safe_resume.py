@@ -23,6 +23,7 @@ from harness.runtime.resume import ResumeSupport
 from tests.test_execution_service import DATABASE_URL, IMAGE_ID, native, _execution, _terminal
 from tests.test_execution_agent import _FakeAgentRuntime, store
 from tests.test_client_tools import client_attempt, connect, create, delivery, result
+from tests.fixtures.clients import clients, set_client
 
 
 pytestmark = pytest.mark.skipif(not IMAGE_ID, reason="Native test Docker image required")
@@ -69,8 +70,8 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     client, workspace, service, isolation = native
     body = (await _execution(client, workspace, ["true"], isolation))["execution"]
     principal = "test-caller"
-    policy = service.config.callers[principal].model_copy(update={"agent_models": ["profile-agent"]})
-    service.config.callers[principal] = policy
+    policy = clients()[principal].model_copy(update={"models": ["profile-agent"]})
+    set_client(principal, policy)
     monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
     monkeypatch.setattr("harness.config._config", HarnessConfig(
         connections={"resume-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN")},
@@ -114,7 +115,7 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
 
 async def _resume(service, principal, attempt_id, body):
     try:
-        policy = service.config.callers[principal]
+        policy = clients()[principal]
         new_id = await service.resume(principal, policy, attempt_id, ResumeRequest.model_validate(body))
         description = await service.describe(principal, new_id)
         return httpx.Response(202, json={"schema_version": "1", "attempt_id": new_id,

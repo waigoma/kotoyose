@@ -33,34 +33,28 @@ def test_replaced_execution_keys_fail_at_load(tmp_path):
     }
     with pytest.raises(ValidationError, match="runtime_profiles was replaced by routes and drivers"):
         NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": caller}, "runtime_profiles": {},
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64, "runtime_profiles": {},
         })
     with pytest.raises(ValidationError, match="agent_sandbox_profiles was replaced by alias agent"):
         NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": caller}, "agent_sandbox_profiles": {},
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64, "agent_sandbox_profiles": {},
         })
     with pytest.raises(ValidationError, match="agent_cli_binary was replaced by drivers"):
         NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": caller}, "agent_cli_binary": "/bin/sh",
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64, "agent_cli_binary": "/bin/sh",
         })
     with pytest.raises(ValidationError, match="agent_credential_mode was replaced by connections"):
         NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": caller}, "agent_credential_mode": "runtime_managed",
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64, "agent_credential_mode": "runtime_managed",
+        })
+    with pytest.raises(ValidationError, match="callers moved to config.yml clients"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64, "callers": {"taskhub": caller},
         })
     with pytest.raises(ValidationError, match="isolation_modes was replaced by places"):
-        NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": {**caller, "isolation_modes": ["sandbox"]}},
-        })
+        CallerPolicy.model_validate({**caller, "isolation_modes": ["sandbox"]})
     with pytest.raises(ValidationError, match="runtime_profiles was replaced by agent_models"):
-        NativeExecutionConfig.model_validate({
-            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-            "callers": {"taskhub": {**caller, "runtime_profiles": ["coding"]}},
-        })
+        CallerPolicy.model_validate({**caller, "runtime_profiles": ["coding"]})
 
 
 def test_flat_rootfs_keys_were_replaced_by_cells():

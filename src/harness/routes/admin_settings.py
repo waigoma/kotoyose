@@ -51,7 +51,7 @@ from ..codex_login import (
     get_codex_login_status,
     start_codex_device_login,
 )
-from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_config
+from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_clients, get_config
 from ..connection_state_store import default_connection_state, get_connection_state_store
 from ..connections_probe import (
     _CLI_VERSION_CACHE,  # noqa: F401
@@ -700,17 +700,17 @@ def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> d
     }
 
 
-def _machine_caller_view(name: str, policy: Any) -> dict[str, Any]:
-    """Safe view of CallerPolicy ceilings; never touches token_env or environment values."""
+def _machine_client_view(name: str, policy: Any) -> dict[str, Any]:
+    """Safe view of Client ceilings; never touches token_env or environment values."""
     return {
         "name": name,
         "places": list(getattr(policy, "places", []) or []),
         "max_surface": getattr(policy, "max_surface", None),
-        "agent_models": list(getattr(policy, "agent_models", []) or []),
-        "max_concurrent": getattr(policy, "max_concurrent", None),
-        "max_seconds": getattr(policy, "max_seconds", None),
+        "models": list(getattr(policy, "models", None) or getattr(policy, "agent_models", []) or []),
+        "max_concurrent_runs": getattr(policy, "max_concurrent_runs", getattr(policy, "max_concurrent", None)),
+        "max_run_seconds": getattr(policy, "max_run_seconds", getattr(policy, "max_seconds", None)),
         "max_memory_bytes": getattr(policy, "max_memory_bytes", None),
-        "max_pids": getattr(policy, "max_pids", None),
+        "max_processes": getattr(policy, "max_processes", getattr(policy, "max_pids", None)),
         "max_cpus": getattr(policy, "max_cpus", None),
     }
 
@@ -760,6 +760,10 @@ def _machine_plugins_view(config: Any) -> list[dict[str, Any]]:
 async def get_machine(request: Request):
     """Return a read-only, secret-free summary of NativeExecutionConfig and plugin grants."""
     service = getattr(request.app.state, "execution_service", None)
+    clients_view = [
+        _machine_client_view(name, policy)
+        for name, policy in sorted(get_clients().items())
+    ]
     if service is None:
         return {
             "enabled": False,
@@ -767,7 +771,7 @@ async def get_machine(request: Request):
             "legacy_bearer": True,
             "native_worker": None,
             "drivers": {},
-            "callers": [],
+            "clients": clients_view,
             "agent_container": None,
             "plugins": [],
             "plugin_warnings": list(getattr(registry, "warnings", [])),
@@ -783,10 +787,6 @@ async def get_machine(request: Request):
         name: _machine_driver_view(raw_drivers[name], version_info)
         for name, version_info in zip(driver_names, version_results, strict=True)
     }
-    callers_view = [
-        _machine_caller_view(name, policy)
-        for name, policy in sorted((getattr(config, "callers", None) or {}).items())
-    ]
 
     return {
         "enabled": True,
@@ -794,7 +794,7 @@ async def get_machine(request: Request):
         "legacy_bearer": bool(getattr(config, "legacy_bearer", True)),
         "native_worker": getattr(config, "native_worker", None),
         "drivers": drivers_view,
-        "callers": callers_view,
+        "clients": clients_view,
         "agent_container": _machine_container_view(getattr(config, "agent_container", None)),
         "plugins": _machine_plugins_view(config),
         "plugin_warnings": list(getattr(registry, "warnings", [])),

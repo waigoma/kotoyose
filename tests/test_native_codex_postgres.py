@@ -67,6 +67,13 @@ def _use_api(service):
 async def codex_service(tmp_path, monkeypatch, provider):
     monkeypatch.setenv("FIXTURE_CALLER_TOKEN", "fake-caller")
     monkeypatch.setenv("FIXTURE_CODEX_TOKEN", "fake-provider-secret")
+    policy_cfg = {
+        "token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
+        "models": ["automatic"], "places": ["isolated"],
+        "allowed_env_vars": [], "allowed_provenance": ["trusted", "project", "agent_generated", "external_untrusted", "mixed"],
+        "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 32, "max_cpus": 1,
+        "max_concurrent_runs": 2,
+    }
     monkeypatch.setattr("harness.config._config", HarnessConfig(
         connections={"codex-api": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"automatic": AgentRoute(
@@ -76,16 +83,10 @@ async def codex_service(tmp_path, monkeypatch, provider):
             route="automatic",
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
+        clients={"caller-a": policy_cfg},
     ))
     config = NativeExecutionConfig(
         schema_version="1", image_id=IMAGE_ID,
-        callers={"caller-a": {
-            "token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
-            "agent_models": ["automatic"], "places": ["isolated"],
-            "env_keys": [], "provenance": ["trusted", "project", "agent_generated", "external_untrusted", "mixed"],
-            "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32, "max_cpus": 1,
-            "max_concurrent": 2,
-        }},
         drivers={"codex.app-server": DriverInstall(
             cli_binary=provider.launcher_path,
             cells={"standard": DriverCell(
@@ -98,7 +99,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
     await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
     await service.start()
-    policy = config.callers["caller-a"]
+    policy = get_config().clients["caller-a"]
     request, workspace_ref, refs = await _resources(service, policy, tmp_path / "workspace", input_kind="task_request")
     definition = await service.store.put_resource("caller-a", AgentDefinition(
         schema_version="1", kind="agent_definition", instructions="tool", output_contract="text",

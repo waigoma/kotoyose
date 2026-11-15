@@ -37,6 +37,7 @@ from harness.execution_store import ExecutionStore
 from harness.local_worker import DockerLocalWorker, WorkerResult
 from harness.native_claude import NativeAgentResult
 from harness.runtime.base import RuntimeEvent
+from tests.fixtures.clients import clients, set_client
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL")
@@ -99,19 +100,26 @@ def _ensure_profile_agent() -> None:
 
 
 def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | None = None) -> NativeExecutionConfig:
+    from harness import config as config_module
+    from harness.config import Client
+
     provenance = ["project", "agent_generated", "external_untrusted", "mixed"]
     if trusted:
         provenance.append("trusted")
     aliases = ["profile-agent"] if caller_profiles is None else caller_profiles
     _ensure_profile_agent()
+    current = config_module.get_config()
+    clients = dict(current.clients)
+    clients["caller-a"] = Client(
+        token_env="AHS_AGENT_CALLER_TOKEN", workspace_roots=[root],
+        models=aliases, places=["isolated"],
+        allowed_env_vars=[], allowed_provenance=provenance,
+        max_run_seconds=30, max_memory_bytes=128 * 1024 * 1024,
+        max_processes=32, max_cpus=1, max_concurrent_runs=2,
+    )
+    config_module._config = current.model_copy(update={"clients": clients})
     return NativeExecutionConfig(
         schema_version="1", image_id=IMAGE_ID or "sha256:" + "a" * 64,
-        callers={"caller-a": CallerPolicy(
-            token_env="AHS_AGENT_CALLER_TOKEN", workspace_roots=[root],
-            agent_models=aliases, places=["isolated"],
-            env_keys=[], provenance=provenance, max_seconds=30, max_memory_bytes=128 * 1024 * 1024,
-            max_pids=32, max_cpus=1, max_concurrent=2,
-        )},
         drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/sh"))},
     )
 
@@ -227,7 +235,7 @@ async def _service_for_admission(store: ExecutionStore, root: Path, *, trusted: 
 async def test_caller_cannot_issue_trusted_definition_or_input_without_provenance_authority(store, tmp_path):
     """trusted definition / input は Caller policy の provenance 権限なしに発行できない。"""
     service, _ = await _service_for_admission(store, tmp_path, trusted=False)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     with pytest.raises(ExecutionError, match="agent instructions"):
         await service.register_resource(
             "caller-a", policy,
@@ -244,7 +252,7 @@ async def test_caller_cannot_issue_trusted_definition_or_input_without_provenanc
 async def test_repository_context_pack_registration_requires_project_provenance(store, tmp_path):
     """Pack は repo 由来の project provenance だけを登録対象にする。"""
     service, _ = await _service_for_admission(store, tmp_path)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     content = "repository facts"
     values = {
         "schema_version": "1",
@@ -274,7 +282,7 @@ async def test_agent_profile_must_be_known_and_scoped_before_attempt_or_worker(s
     """未知または Caller / Grant 外の profile は Attempt 作成前に拒否する。"""
     caller_profiles = [] if case == "caller_profile" else None
     service, worker = await _service_for_admission(store, tmp_path, caller_profiles=caller_profiles)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     request, _, refs = await _resources(
         service, policy, tmp_path / "workspace", grant_profiles=[] if case == "grant_profile" else None,
     )
@@ -294,7 +302,7 @@ async def test_agent_profile_must_be_known_and_scoped_before_attempt_or_worker(s
 async def test_input_provenance_and_instruction_trusted_requirement_are_enforced(store, tmp_path, kind, provenance):
     """request provenance と保存済み InputText の一致、および instructions の trusted 条件を検証する。"""
     service, worker = await _service_for_admission(store, tmp_path)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     request, _, refs = await _resources(service, policy, tmp_path / "workspace", input_provenance="project", input_kind=kind)
     request = request.model_copy(update={"inputs": [ExecutionInput(kind=kind, provenance=provenance, content_ref=refs["content"]) ]})
     with pytest.raises(ExecutionError):
@@ -308,7 +316,7 @@ async def test_input_provenance_and_instruction_trusted_requirement_are_enforced
 async def test_agent_skill_mcp_and_unknown_tool_refs_are_rejected_before_dispatch(store, tmp_path, field):
     """未実装 skill / MCP / tool ref は worker に到達させない。"""
     service, worker = await _service_for_admission(store, tmp_path)
-    policy = service.config.callers["caller-a"]
+    policy = clients()["caller-a"]
     request, _, _ = await _resources(service, policy, tmp_path / "workspace")
     request = request.model_copy(update={field: ["unknown-ref"]})
     with pytest.raises(ExecutionError):
@@ -333,8 +341,8 @@ async def test_agent_fake_runtime_executes_real_docker_tool_and_persists_identit
     service.agent_executor.runtime = runtime
     await service.start()
     try:
-        request, workspace_ref, refs = await _resources(service, config.callers["caller-a"], workspace)
-        attempt_id = await service.dispatch("caller-a", config.callers["caller-a"], request)
+        request, workspace_ref, refs = await _resources(service, clients()["caller-a"], workspace)
+        attempt_id = await service.dispatch("caller-a", clients()["caller-a"], request)
         async with asyncio.timeout(35):
             while True:
                 attempt = await store.attempt("caller-a", attempt_id)
@@ -385,8 +393,8 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
     service.agent_executor.runtime = _FakeAgentRuntime(stop_confirmation="unconfirmed")
     await service.start()
     try:
-        request, workspace_ref, _ = await _resources(service, config.callers["caller-a"], workspace, tool_refs=[])
-        attempt_id = await service.dispatch("caller-a", config.callers["caller-a"], request)
+        request, workspace_ref, _ = await _resources(service, clients()["caller-a"], workspace, tool_refs=[])
+        attempt_id = await service.dispatch("caller-a", clients()["caller-a"], request)
         async with asyncio.timeout(10):
             while (await store.attempt("caller-a", attempt_id))["finished_at"] is None:
                 await asyncio.sleep(0.05)

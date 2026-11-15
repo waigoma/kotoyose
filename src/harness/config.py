@@ -913,6 +913,119 @@ class PoolAlias(BaseModel):
         return value
 
 
+CLIENT_NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+_CLIENT_NAME_RE = re.compile(CLIENT_NAME_PATTERN)
+_CLIENT_REF_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+ClientProvenance = Literal["trusted", "verified_fact", "project", "agent_generated", "external_untrusted", "mixed"]
+_DEFAULT_CLIENT_PROVENANCE: tuple[ClientProvenance, ...] = (
+    "project", "agent_generated", "external_untrusted", "mixed",
+)
+
+
+class Client(BaseModel):
+    """Client policy configured under `clients:` in config.yml."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    models: list[str] = Field(default_factory=list)
+    places: list[PlaceName] = Field(default_factory=lambda: ["isolated"])
+    max_surface: SurfaceName | None = Field(default=None, exclude_if=lambda value: value is None)
+    workspace_roots: list[Path] = Field(default_factory=list)
+    token_env: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+    external_mcps: list[str] = Field(default_factory=list, max_length=32, exclude_if=lambda value: not value)
+    allowed_env_vars: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    allowed_provenance: list[ClientProvenance] = Field(default_factory=lambda: list(_DEFAULT_CLIENT_PROVENANCE))
+    max_run_seconds: float = Field(default=300.0, gt=0, allow_inf_nan=False)
+    max_memory_bytes: int = Field(default=512 * 1024 * 1024, ge=16 * 1024 * 1024)
+    max_processes: int = Field(default=128, ge=1)
+    max_cpus: float = Field(default=2.0, gt=0, allow_inf_nan=False)
+    max_concurrent_runs: int = Field(default=4, ge=1)
+
+    @field_validator("models")
+    @classmethod
+    def _validate_models(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            stripped = item.strip()
+            if not stripped:
+                raise ValueError("models entries cannot be blank")
+            if stripped not in cleaned:
+                cleaned.append(stripped)
+        return cleaned
+
+    @field_validator("places")
+    @classmethod
+    def _validate_places(cls, value: list[PlaceName]) -> list[PlaceName]:
+        return list(dict.fromkeys(value))
+
+    @field_validator("workspace_roots")
+    @classmethod
+    def _validate_workspace_roots(cls, value: list[Path]) -> list[Path]:
+        for path in value:
+            if not path.is_absolute():
+                raise ValueError("workspace_roots entries must be absolute paths")
+        return value
+
+    @field_validator("token_env")
+    @classmethod
+    def _validate_token_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip() or any(ch.isspace() for ch in value):
+            raise ValueError("token_env must be a non-empty environment variable name")
+        return value
+
+    @field_validator("external_mcps")
+    @classmethod
+    def _validate_external_mcps(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not (1 <= len(item) <= 128) or not _CLIENT_REF_RE.fullmatch(item):
+                raise ValueError(f"Invalid external MCP reference: {item!r}")
+        return list(dict.fromkeys(value))
+
+    @field_validator("allowed_env_vars")
+    @classmethod
+    def _validate_allowed_env_vars(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not item.strip() or any(ch.isspace() for ch in item):
+                raise ValueError(f"Invalid environment variable name: {item!r}")
+        return list(dict.fromkeys(value))
+
+    @field_validator("allowed_provenance")
+    @classmethod
+    def _validate_allowed_provenance(cls, value: list[ClientProvenance]) -> list[ClientProvenance]:
+        return list(dict.fromkeys(value))
+
+    @property
+    def agent_models(self) -> list[str]:
+        return self.models
+
+    @property
+    def mcp_servers(self) -> list[str]:
+        return self.external_mcps
+
+    @property
+    def env_keys(self) -> list[str]:
+        return self.allowed_env_vars
+
+    @property
+    def provenance(self) -> list[ClientProvenance]:
+        return self.allowed_provenance
+
+    @property
+    def max_seconds(self) -> float:
+        return self.max_run_seconds
+
+    @property
+    def max_pids(self) -> int:
+        return self.max_processes
+
+    @property
+    def max_concurrent(self) -> int:
+        return self.max_concurrent_runs
+
+
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
@@ -926,12 +1039,22 @@ class HarnessConfig(BaseModel):
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # route を公式の口の外で使う承諾。空なら保存しない。
     risk_acks: list[RiskAck] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # API clients and their authorization / execution boundaries. Empty is omitted on save.
+    clients: dict[str, Client] = Field(default_factory=dict, exclude_if=lambda value: not value)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
     agent_definitions: dict[str, AgentPreset] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
     _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
+
+    @field_validator("clients")
+    @classmethod
+    def _validate_client_names(cls, value: dict[str, Client]) -> dict[str, Client]:
+        for name in value:
+            if not _CLIENT_NAME_RE.fullmatch(name):
+                raise ValueError(f"Invalid client name '{name}': must match {CLIENT_NAME_PATTERN}")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -1448,6 +1571,17 @@ _config = _load_yaml_config()
 def get_config() -> HarnessConfig:
     """現在の HarnessConfig を返す。"""
     return _config
+
+
+def get_clients(config: HarnessConfig | None = None) -> dict[str, Client]:
+    """Return the configured Clients mapping from HarnessConfig (single source of truth)."""
+    cfg = get_config() if config is None else config
+    return dict(getattr(cfg, "clients", None) or {})
+
+
+def get_client(name: str, config: HarnessConfig | None = None) -> Client | None:
+    """Return a configured Client by name, or None."""
+    return get_clients(config).get(name)
 
 
 def reload_config() -> HarnessConfig:

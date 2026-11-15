@@ -119,7 +119,7 @@ def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *
             payload["codex_egress_limits"] = profile.codex_egress_limits
         cells[kind] = DriverCell(**payload)
     values = dict(
-        schema_version="1", image_id=IMAGE_ID, callers={"fixture": policy},
+        schema_version="1", image_id=IMAGE_ID,
         drivers={driver: DriverInstall(cli_binary=profile.cli_binary, cells=cells)},
     )
     if container:

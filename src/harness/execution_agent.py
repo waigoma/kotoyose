@@ -173,9 +173,11 @@ class AgentExecutor:
         from .session_store import PostgresSessionStore
         self.session_store = PostgresSessionStore(store.pool, max_session_bytes=32*1024*1024) if config.native_claude_session_store == 'postgres' else None
         if config.native_codex_session_root is not None:
+            from .config import get_clients
+
             root = config.native_codex_session_root.resolve()
             if any(root.is_relative_to(workspace.resolve()) or workspace.resolve().is_relative_to(root)
-                   for caller in config.callers.values() for workspace in caller.workspace_roots):
+                   for client in get_clients().values() for workspace in client.workspace_roots):
                 raise ValueError('Provider session storage and workspace roots must not overlap')
         # coding は per-Run container だけで実行する。container 設定が無ければ coding job は拒否される。
         container_runtime = None

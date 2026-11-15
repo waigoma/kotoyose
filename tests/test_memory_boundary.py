@@ -204,11 +204,12 @@ async def test_memory_injection_is_data_and_is_recorded_in_snapshot_and_event(
     store, tmp_path, monkeypatch,
 ):
     """Memory 本文を system instruction へ昇格せず、pin identity を監査面へ残す。"""
+    from harness.config import get_client
     root = tmp_path / "root"
     root.mkdir()
     config = _config(root)
     service = ExecutionService(config, store, _NoopWorker())
-    policy = config.callers["caller-a"]
+    policy = get_client("caller-a")
     request, _, refs = await _resources(service, policy, root / "workspace", tool_refs=[])
     memory = _memory_snapshot()
     memory_ref = await service.register_resource("caller-a", policy, memory)
@@ -263,8 +264,9 @@ async def test_memory_injection_is_data_and_is_recorded_in_snapshot_and_event(
     assert memory.content in captured.job.prompt
 
 
-def test_memory_bootstrap_capability_reports_tool_enforcement_by_configuration(tmp_path):
+def test_memory_bootstrap_capability_reports_tool_enforcement_by_configuration(tmp_path, monkeypatch):
     """snapshot 対応と external MCP narrowing の有無を capability reason で区別する。"""
+    from harness import config as config_module
     assert capability_manifest().capabilities["memory_bootstrap"].status == "unsupported"
     config = _config(tmp_path)
     without_mcp = ExecutionService(config, SimpleNamespace(
@@ -282,12 +284,20 @@ def test_memory_bootstrap_capability_reports_tool_enforcement_by_configuration(t
         trust_profile_ref="operator:memory-platform",
         tools={"search_memory": {"effect": "read"}},
     )
+    hcfg = config_module.get_config()
+    monkeypatch.setattr(
+        config_module,
+        "_config",
+        hcfg.model_copy(update={
+            "clients": {
+                **hcfg.clients,
+                "caller-a": hcfg.clients["caller-a"].model_copy(update={"external_mcps": ["memory"]}),
+            }
+        }),
+    )
     configured = NativeExecutionConfig.model_validate({
         **config.model_dump(mode="python"),
         "mcp_servers": {"memory": server},
-        "callers": {
-            "caller-a": config.callers["caller-a"].model_copy(update={"mcp_servers": ["memory"]}),
-        },
     })
     with_mcp = ExecutionService(configured, SimpleNamespace(
         artifact_retention=SimpleNamespace(limits=None),

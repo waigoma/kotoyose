@@ -14,13 +14,14 @@ from tests.test_artifact_retention import policy as retention_policy
 from tests.test_checkpoint_store import source, restoration
 from tests.test_execution_agent import _config
 from tests.test_execution_store import store  # noqa: F401
+from tests.fixtures.clients import clients, set_client
 
 
 async def incomplete(store, tmp_path, monkeypatch):
     _, _, capture = await source(store, tmp_path)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
-    policy = _config(tmp_path).callers['caller-a']
+    policy = clients(_config(tmp_path))['caller-a']
     import harness.checkpoint_restore as implementation
     def interrupted(path, *_args):
         (path / 'partial.txt').write_text('incomplete')
@@ -126,7 +127,7 @@ async def test_other_caller_or_checkpoint_is_hidden_and_confirmed_restore_is_not
     _, _, capture = await source(store, tmp_path)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
-    policy = _config(tmp_path).callers['caller-a']
+    policy = clients(_config(tmp_path))['caller-a']
     result = await CheckpointRestorer(store).restore('caller-a', policy, checkpoint['checkpoint_ref'], request)
     recovery = CheckpointRestoreRecovery(store)
     for principal, ref in [('caller-b', checkpoint['checkpoint_ref']), ('caller-a', f'checkpoint:{uuid4()}')]:
@@ -148,7 +149,7 @@ async def test_resume_and_abandon_share_one_fence_and_never_delete_registered_wo
     _, _, capture = await source(store, tmp_path)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
-    policy = _config(tmp_path).callers['caller-a']
+    policy = clients(_config(tmp_path))['caller-a']
     import harness.checkpoint_restore as implementation
     original = implementation.write_checkpoint
     def lost(*args):

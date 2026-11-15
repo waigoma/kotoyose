@@ -20,6 +20,7 @@ from tests.test_checkpoint_archive import capture_request, entry
 from tests.test_execution_agent import _config
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
 from tests.test_artifact_retention import policy as retention_policy
+from tests.fixtures.clients import clients, set_client
 
 
 async def source(store, tmp_path, stop='confirmed'):
@@ -46,7 +47,7 @@ async def test_checkpoint_saved_once_restores_new_workspace_and_preserves_origin
     assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoints') == 1
     assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_artifacts') == 1
     assert (await store.checkpoints.get('caller-a', first['checkpoint_ref']))['retention']['pins'] == ['caller-policy-pending']
-    policy = _config(tmp_path).callers['caller-a']
+    policy = clients(_config(tmp_path))['caller-a']
     request = restoration(tmp_path, first)
     restorer = CheckpointRestorer(store)
     result = await restorer.restore('caller-a', policy, first['checkpoint_ref'], request)
@@ -100,7 +101,7 @@ async def test_storage_failure_cannot_publish_checkpoint_and_local_backend_round
     assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoints') == 0
     monkeypatch.setattr(backend, 'put', original)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
-    result = await CheckpointRestorer(store).restore('caller-a', _config(tmp_path).callers['caller-a'], checkpoint['checkpoint_ref'], restoration(tmp_path, checkpoint))
+    result = await CheckpointRestorer(store).restore('caller-a', clients(_config(tmp_path))['caller-a'], checkpoint['checkpoint_ref'], restoration(tmp_path, checkpoint))
     assert result['workspace_generation'] == 0
 
 
@@ -109,7 +110,7 @@ async def test_existing_path_is_never_overwritten_and_incomplete_restore_is_rese
     _, _, capture = await source(store, tmp_path)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
-    policy = _config(tmp_path).callers['caller-a']
+    policy = clients(_config(tmp_path))['caller-a']
     restorer = CheckpointRestorer(store)
     Path(request.path).mkdir()
     with pytest.raises(ExecutionError):
@@ -167,7 +168,7 @@ async def test_restore_and_gc_race_either_restores_verified_bytes_or_refuses_bef
     await store.checkpoints.release('caller-a', checkpoint['checkpoint_ref'], CheckpointRelease(schema_version='1', request_id=uuid4()))
     request = restoration(tmp_path, checkpoint)
     restored, deleted = await asyncio.gather(
-        CheckpointRestorer(store).restore('caller-a', _config(tmp_path).callers['caller-a'], checkpoint['checkpoint_ref'], request),
+        CheckpointRestorer(store).restore('caller-a', clients(_config(tmp_path))['caller-a'], checkpoint['checkpoint_ref'], request),
         store.artifact_retention.gc(), return_exceptions=True,
     )
     assert deleted in (0, 1)
@@ -183,7 +184,7 @@ async def test_restore_and_gc_race_either_restores_verified_bytes_or_refuses_bef
 async def test_http_auth_capture_replay_after_workspace_loss_and_fresh_restore(tmp_path, store, monkeypatch):
     workspace, _, capture = await source(store, tmp_path)
     config = _config(tmp_path)
-    monkeypatch.setenv(config.callers['caller-a'].token_env, 'checkpoint-test-token')
+    monkeypatch.setenv(clients()['caller-a'].token_env, 'checkpoint-test-token')
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:

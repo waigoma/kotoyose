@@ -1,37 +1,6 @@
 {
   "schema_version": "1",
   "image_id": "sha256:REPLACE_WITH_THE_BUILT_IMAGE_ID_0000000000000000000000000000000",
-  "callers": {
-    "taskhub": {
-      "token_env": "HARNESS_TOKEN",
-      "workspace_roots": [
-        "/absolute/path/to/native-workspaces"
-      ],
-      "agent_models": [
-        "taskhub-coding",
-        "taskhub-review"
-      ],
-      "places": [
-        "isolated"
-      ],
-      "env_keys": [
-        "TMPDIR"
-      ],
-      "provenance": [
-        "project",
-        "agent_generated",
-        "external_untrusted",
-        "mixed",
-        "trusted",
-        "verified_fact"
-      ],
-      "max_seconds": 1800,
-      "max_memory_bytes": 6442450944,
-      "max_pids": 1024,
-      "max_cpus": 2,
-      "max_concurrent": 4
-    }
-  },
   "agent_compression_mode": "runtime_managed",
   "worker_capabilities": {
     "local-docker": {

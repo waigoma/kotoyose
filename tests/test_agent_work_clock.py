@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from harness.agent_work_clock import AgentWorkClock
+from tests.fixtures.clients import clients, set_client
 
 
 class FakeTime:
@@ -26,7 +27,7 @@ async def test_checkpoint_failures_do_not_change_attempt_result(tmp_path, monkey
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
         snapshot = await service.admission.resolve('caller-a', policy, request)
@@ -72,7 +73,7 @@ async def test_overlapping_approval_bridge_waits_exclude_union(tmp_path, monkeyp
 
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, _ = await _service_for_admission(store, tmp_path)
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
         ids = [str(uuid4()), str(uuid4())]
         request = type(request).model_validate({**request.model_dump(mode='json'), 'client_key': 'client:fixture',
@@ -138,7 +139,7 @@ async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_pat
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
         snapshot = await service.admission.resolve('caller-a', policy, request)
@@ -255,7 +256,7 @@ async def test_blocking_approval_keeps_existing_wait_semantics(tmp_path, monkeyp
 
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, _ = await _service_for_admission(store, tmp_path)
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
         approval_id = str(uuid4())
         request = type(request).model_validate({**request.model_dump(mode='json'), 'limits_mode': 'agent_work_v1',
@@ -293,7 +294,7 @@ async def test_cancel_during_approval_releases_clock_and_tracker(tmp_path, monke
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
         approval_id = str(uuid4())
         request = type(request).model_validate({**request.model_dump(mode='json'), 'limits_mode': 'agent_work_v1',
@@ -347,7 +348,7 @@ async def test_runtime_persists_work_and_excludes_approval_and_cleanup(tmp_path,
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        policy = service.config.callers['caller-a']
+        policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace',
             tool_refs=['builtin:sandbox-exec@1', 'builtin:request-approval@1'])
         approval_id = str(uuid4())
@@ -466,9 +467,9 @@ async def test_claude_clock_requires_aggregate_tool_stop_evidence(tmp_path, monk
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        request, _, _ = await _resources(service, service.config.callers['caller-a'], tmp_path / 'workspace')
+        request, _, _ = await _resources(service, clients()['caller-a'], tmp_path / 'workspace')
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
-        snapshot = await service.admission.resolve('caller-a', service.config.callers['caller-a'], request)
+        snapshot = await service.admission.resolve('caller-a', clients()['caller-a'], request)
         attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
         await store.mark_running(attempt['id'])
         entered = asyncio.Event()
@@ -527,9 +528,9 @@ async def test_poll_before_process_notice_preserves_unknown(tmp_path, monkeypatc
     async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
-        request, _, _ = await _resources(service, service.config.callers['caller-a'], tmp_path / 'workspace', tool_refs=[])
+        request, _, _ = await _resources(service, clients()['caller-a'], tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
-        snapshot = await service.admission.resolve('caller-a', service.config.callers['caller-a'], request)
+        snapshot = await service.admission.resolve('caller-a', clients()['caller-a'], request)
         attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
         await store.mark_running(attempt['id'])
         class Runtime:

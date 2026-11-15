@@ -259,11 +259,15 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
                      "worker_capabilities": default_worker_capabilities()["local-docker"].public_snapshot()})
     attempt, _ = await store.admit("caller-a", request, snapshot, 1)
     await store.mark_running(attempt["id"])
+    from harness import config as config_module
+    from harness.config import Client, HarnessConfig
     monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "test-only")
-    policy = CallerPolicy(token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
-                          max_seconds=60, max_memory_bytes=64 * 1024 * 1024,
-                          max_pids=16, max_cpus=1, max_concurrent=1)
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller-a": policy})
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(clients={"caller-a": Client(
+        token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
+        max_run_seconds=60, max_memory_bytes=64 * 1024 * 1024,
+        max_processes=16, max_cpus=1, max_concurrent_runs=1,
+    )}))
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
     worker = Worker()
     first = ExecutionService(config, store, worker)
     second = ExecutionService(config, store, worker)
@@ -295,17 +299,22 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
 @pytest.mark.parametrize("loss", ["released_lock", "terminated_session"])
 async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeypatch, loss):
     """F1/F3: 自分の test session だけを対象に、再入取得せず喪失を検出する。"""
-    from harness.config import HarnessConfig
-    from harness.execution_resources import CallerPolicy, NativeExecutionConfig
+    from harness import config as config_module
+    from harness.config import Client, HarnessConfig
+    from harness.execution_resources import NativeExecutionConfig
     from harness.execution_service import ExecutionService
     from unittest.mock import AsyncMock
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={}))
     monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "fixture-only")
-    policy = CallerPolicy(token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
-                          max_seconds=60, max_memory_bytes=64 * 1024 * 1024,
-                          max_pids=16, max_cpus=1, max_concurrent=1)
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64, callers={"caller": policy})
+    monkeypatch.setattr(config_module, "_config", HarnessConfig(
+        models={},
+        clients={"caller": Client(
+            token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
+            max_run_seconds=60, max_memory_bytes=64 * 1024 * 1024,
+            max_processes=16, max_cpus=1, max_concurrent_runs=1,
+        )},
+    ))
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
     service = ExecutionService(config, store, type("Worker", (), {"probe": AsyncMock(return_value=True)})())
     exited = asyncio.Event()
     if hasattr(service, "_coordinator"):

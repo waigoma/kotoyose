@@ -381,11 +381,10 @@ def _publish_setup(routing, view=True):
     cfg.routes.update(base.routes)
     cfg.models.update(base.models)
     cfg.pools.update(base.pools)
+    cfg.clients["caller-a"] = cfg.clients["caller-a"].model_copy(update={
+        "models": ["coding", "m-a"], "places": ["isolated"]})
     save_config(cfg)
     _install_agent_drivers(routing.service.config)
-    caller = routing.service.config.callers["caller-a"]
-    routing.service.config.callers["caller-a"] = caller.model_copy(update={
-        "agent_models": ["coding", "m-a"], "places": ["isolated"]})
     routing.service.store = SimpleNamespace(pool=object(), model_pools=FakeView(cfg) if view else None)
 
 

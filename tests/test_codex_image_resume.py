@@ -20,6 +20,7 @@ from tests.test_native_codex_postgres import (  # noqa: F401
 )
 from tests.test_native_codex import provider  # noqa: F401
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
+from tests.fixtures.clients import clients, set_client
 
 
 pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID or not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"),
@@ -54,7 +55,7 @@ async def image_request(service, request, workspace, *, authentication="api"):
         path, _ = subscription_auth(workspace.parent)
         _use_subscription(service, path)
     if authentication == "subscription":
-        binding = service.resolve_runtime_authentication(service.config.callers["caller-a"],
+        binding = service.resolve_runtime_authentication(clients()["caller-a"],
             RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
         request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
             "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})

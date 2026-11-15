@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from harness.app import app
-from harness.config import reload_config
+from harness.config import Client, get_config, reload_config, save_config
 from harness.execution_resources import (
     AgentContainerConfig,
     CallerPolicy,
@@ -300,7 +300,7 @@ def test_machine_endpoint_returns_empty_without_execution_service():
     body = res.json()
     assert body["enabled"] is False
     assert body["drivers"] == {}
-    assert body["callers"] == []
+    assert body["clients"] == []
     assert body["plugins"] == []
     assert body["legacy_bearer"] is True
     assert body["sanction_enforcement"] == "off"
@@ -318,26 +318,27 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
     fake_cli.write_text("#!/bin/sh\necho 'fake-cli 1.2.3'\n", encoding="utf-8")
     fake_cli.chmod(0o755)
 
+    cfg = get_config().model_copy(deep=True)
+    cfg.clients["hub"] = Client(
+        token_env="FAKE_CALLER_TOKEN_ENV",
+        workspace_roots=[tmp_path],
+        places=["isolated"],
+        max_surface="write",
+        models=["chat-a"],
+        max_run_seconds=60.0,
+        max_memory_bytes=64 * 1024 * 1024,
+        max_processes=32,
+        max_cpus=1.0,
+        max_concurrent_runs=3,
+    )
+    save_config(cfg)
+
     exec_config = NativeExecutionConfig.model_construct(
         schema_version="1",
         legacy_bearer=False,
         image_id="sha256:" + "0" * 64,
         sanction_enforcement="agent",
         native_worker="systemd-bwrap-v1",
-        callers={
-            "hub": CallerPolicy(
-                token_env="FAKE_CALLER_TOKEN_ENV",
-                workspace_roots=[tmp_path],
-                places=["isolated"],
-                max_surface="write",
-                agent_models=["chat-a"],
-                max_seconds=60.0,
-                max_memory_bytes=64 * 1024 * 1024,
-                max_pids=32,
-                max_cpus=1.0,
-                max_concurrent=3,
-            ),
-        },
         drivers={
             "claude.agent-sdk": DriverInstall(cli_binary=fake_cli),
             "codex.app-server": DriverInstall(
@@ -395,16 +396,16 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
     assert "credentials" not in body["drivers"]["claude.agent-sdk"]
     assert "credentials" not in body["drivers"]["codex.app-server"]
     assert body["drivers"]["codex.app-server"]["cells"]["coding"]["rootfs_digest_prefix"] == "a" * 12
-    assert body["callers"] == [
+    assert body["clients"] == [
         {
             "name": "hub",
             "places": ["isolated"],
             "max_surface": "write",
-            "agent_models": ["chat-a"],
-            "max_concurrent": 3,
-            "max_seconds": 60.0,
+            "models": ["chat-a"],
+            "max_concurrent_runs": 3,
+            "max_run_seconds": 60.0,
             "max_memory_bytes": 64 * 1024 * 1024,
-            "max_pids": 32,
+            "max_processes": 32,
             "max_cpus": 1.0,
         },
     ]
@@ -752,6 +753,13 @@ class FakeNode {{
   setAttribute(k, v) {{
     this.attributes[k] = String(v);
     if (k === 'value') this._value = String(v);
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'checked') this.checked = true;
+  }}
+  removeAttribute(k) {{
+    delete this.attributes[k];
+    if (k === 'disabled') this.disabled = false;
+    if (k === 'checked') this.checked = false;
   }}
   getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
   addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
@@ -2306,3 +2314,329 @@ assert.equal(refreshCount, 2);
     script_path.write_text(script, encoding="utf-8")
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_console_endpoint_client_strings():
+    """Endpoint/machine/aliases console pages use user-facing Client wording instead of Caller."""
+    from pathlib import Path
+
+    console_js = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages"
+    endpoint_js = (console_js / "endpoint.js").read_text(encoding="utf-8")
+    machine_js = (console_js / "machine.js").read_text(encoding="utf-8")
+    aliases_js = (console_js / "aliases.js").read_text(encoding="utf-8")
+
+    for src_name, text in (("endpoint.js", endpoint_js), ("machine.js", machine_js), ("aliases.js", aliases_js)):
+        assert "caller" not in text.lower(), f"unexpected 'caller' wording in {src_name}"
+
+    for expected in (
+        "Clients",
+        "New client",
+        "Client",
+        "All models",
+        "every configured alias, including ones added later",
+        "Host",
+        "Jail",
+        "Max permission",
+        "Run commands",
+        "Workspace directories",
+        "empty = chat only",
+        "Legacy token env (transition only)",
+        "Bound API keys",
+    ):
+        assert expected in endpoint_js
+
+
+def test_console_endpoint_clients_peek_dom_in_node(tmp_path):
+    """endpoint.js: Clients card, API key Client select, and side peek fields/labels/PUT."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.style = {{}};
+    this.className = '';
+    this.hidden = false;
+    this.open = false;
+    this.disabled = false;
+    this.checked = false;
+    this.type = '';
+    this.required = false;
+    this._text = '';
+    this._value = '';
+    this.classList = {{
+      contains: (v) => this.className.split(/\\s+/).includes(v),
+      add: (...vs) => {{ this.className = [...new Set(this.className.split(/\\s+/).filter(Boolean).concat(vs))].join(' '); }},
+      remove: (...vs) => {{ this.className = this.className.split(/\\s+/).filter((v) => !vs.includes(v)).join(' '); }},
+      toggle: (v, force) => {{
+        const has = this.classList.contains(v);
+        const on = force === undefined ? !has : Boolean(force);
+        if (on) this.classList.add(v);
+        else this.classList.remove(v);
+        return on;
+      }},
+    }};
+  }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ''); }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    this.children = this.children.filter((c) => c !== child);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'value') this._value = String(v);
+    if (k === 'disabled') this.disabled = true;
+    if (k === 'checked') this.checked = true;
+  }}
+  removeAttribute(k) {{
+    delete this.attributes[k];
+    if (k === 'disabled') this.disabled = false;
+    if (k === 'checked') this.checked = false;
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll() {{ return []; }}
+}}
+
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: () => null,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+const mainEl = new FakeNode('main');
+doc.body.append(mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{ matchMedia: () => ({{ matches: true }}), confirm: () => true }};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/endpoint', origin: 'http://localhost' }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const putRequests = [];
+const apiResponses = {{
+  '/admin/api-keys': {{
+    legacy_bearer: true,
+    legacy: {{ use_count: 1, aliases: {{ sonnet: 1 }}, last_used_at: null }},
+    keys: [{{ name: 'k-prod', client: 'taskhub', prefix: 'ahs_', last4: '9999', created_at: null, last_used_at: null, revoked_at: null }}],
+  }},
+  '/admin/clients': {{
+    clients: [{{
+      name: 'taskhub',
+      models: ['sonnet'],
+      places: ['isolated'],
+      max_surface: 'exec',
+      workspace_roots: ['/srv/work'],
+      token_env: 'LEGACY_TASKHUB',
+      active_keys: ['k-prod'],
+      keys: [{{ name: 'k-prod', prefix: 'ahs_', last4: '9999', revoked_at: null }}],
+    }}],
+  }},
+}};
+
+globalThis.fetch = async (url, init = {{}}) => {{
+  const path = new URL(String(url), 'http://localhost').pathname;
+  const method = (init && init.method) || 'GET';
+  if (method === 'PUT') {{
+    putRequests.push({{ path, body: JSON.parse(init.body || '{{}}') }});
+    return {{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => 'application/json' }},
+      text: async () => JSON.stringify({{ status: 'ok', created: true }}),
+    }};
+  }}
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(apiResponses[path] || {{}}),
+  }};
+}};
+
+const {{ renderEndpoint }} = await import({repr((console_dir / "js/pages/endpoint.js").as_uri())});
+
+const findAll = (root, pred, acc = []) => {{
+  if (pred(root)) acc.push(root);
+  for (const c of root.children || []) findAll(c, pred, acc);
+  return acc;
+}};
+const findByAttr = (root, attr, val) => findAll(root, (n) => n.getAttribute && n.getAttribute(attr) === val)[0] || null;
+
+const config = {{
+  models: {{
+    sonnet: {{}},
+    'claude-haiku': {{}},
+  }},
+}};
+
+// 1. Overview: Client select on API keys form + Clients card
+await renderEndpoint(mainEl, {{ config, rest: [], refresh: async () => {{}} }});
+const clientSelect = findByAttr(mainEl, 'aria-label', 'Client');
+assert.ok(clientSelect, 'API key Client select exists');
+assert.deepEqual(clientSelect.children.map((o) => o.value), ['taskhub']);
+assert.ok(!mainEl.textContent.toLowerCase().includes('caller'));
+const clientsCard = findByAttr(mainEl, 'aria-label', 'Clients');
+assert.ok(clientsCard, 'Clients card exists');
+assert.ok(clientsCard.textContent.includes('New client'));
+assert.ok(clientsCard.textContent.includes('taskhub'));
+assert.ok(clientsCard.textContent.includes('Jail'));
+assert.ok(clientsCard.textContent.includes('Run commands'));
+
+// 2. Edit peek for existing client 'taskhub'
+mainEl.replaceChildren();
+await renderEndpoint(mainEl, {{ config, rest: ['clients', 'taskhub'], refresh: async () => {{}} }});
+const editPeek = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
+assert.ok(editPeek, 'edit peek opened');
+
+const nameInput = findByAttr(editPeek, 'aria-label', 'Client name');
+assert.equal(nameInput.value, 'taskhub');
+assert.equal(nameInput.disabled, true);
+
+const allModelsBox = findByAttr(editPeek, 'aria-label', 'All models');
+const sonnetBox = findByAttr(editPeek, 'aria-label', 'Model sonnet');
+const haikuBox = findByAttr(editPeek, 'aria-label', 'Model claude-haiku');
+assert.equal(allModelsBox.checked, false);
+assert.equal(sonnetBox.checked, true);
+assert.equal(haikuBox.checked, false);
+assert.equal(sonnetBox.disabled, false);
+
+allModelsBox.checked = true;
+allModelsBox.dispatch('change');
+assert.equal(sonnetBox.disabled, true);
+assert.equal(haikuBox.disabled, true);
+
+const hostBox = findByAttr(editPeek, 'aria-label', 'Host');
+const jailBox = findByAttr(editPeek, 'aria-label', 'Jail');
+assert.equal(hostBox.checked, false);
+assert.equal(jailBox.checked, true);
+
+const surfaceSelect = findByAttr(editPeek, 'aria-label', 'Max permission');
+assert.equal(surfaceSelect.value, 'exec');
+assert.deepEqual(
+  surfaceSelect.children.map((o) => o.textContent),
+  ['Unrestricted (alias default)', 'None', 'Read', 'Run commands', 'Write'],
+);
+
+const wsInput = findByAttr(editPeek, 'aria-label', 'Workspace directory');
+assert.equal(wsInput.value, '/srv/work');
+assert.ok(editPeek.textContent.includes('empty = chat only'));
+
+const detailsEl = findAll(editPeek, (n) => n.tagName === 'DETAILS')[0];
+assert.ok(detailsEl, 'legacy disclosure details present');
+assert.equal(detailsEl.open, false);
+assert.ok(detailsEl.textContent.includes('Legacy token env (transition only)'));
+const tokenEnvInput = findByAttr(editPeek, 'aria-label', 'Legacy token env');
+assert.equal(tokenEnvInput.value, 'LEGACY_TASKHUB');
+
+assert.ok(editPeek.textContent.includes('Bound API keys'));
+assert.ok(editPeek.textContent.includes('k-prod'));
+
+const deleteBtn = findAll(editPeek, (n) => n.tagName === 'BUTTON' && n.textContent === 'Delete client')[0];
+assert.ok(deleteBtn, 'Delete client button present');
+assert.equal(deleteBtn.disabled, true);
+assert.ok(editPeek.textContent.includes('Delete disabled: bound to active API key (k-prod)'));
+
+// 3. New client peek creates via PUT /admin/clients/<name>
+mainEl.replaceChildren();
+await renderEndpoint(mainEl, {{ config, rest: ['clients', '__new__'], refresh: async () => {{}} }});
+const peeks = doc.body.children.filter((n) => n.classList && n.classList.contains('peek-root'));
+const newPeek = peeks[peeks.length - 1];
+assert.ok(newPeek, 'new client peek opened');
+
+const newName = findByAttr(newPeek, 'aria-label', 'Client name');
+assert.equal(newName.disabled, false);
+newName.value = 'new-chat';
+const newAllModels = findByAttr(newPeek, 'aria-label', 'All models');
+newAllModels.checked = true;
+newAllModels.dispatch('change');
+const newHost = findByAttr(newPeek, 'aria-label', 'Host');
+const newJail = findByAttr(newPeek, 'aria-label', 'Jail');
+newHost.checked = true;
+newJail.checked = false;
+const newSurface = findByAttr(newPeek, 'aria-label', 'Max permission');
+newSurface.value = 'read';
+
+const form = findAll(newPeek, (n) => n.tagName === 'FORM')[0];
+form.dispatch('submit');
+await new Promise((r) => setTimeout(r, 0));
+
+assert.equal(putRequests.length, 1);
+assert.equal(putRequests[0].path, '/admin/clients/new-chat');
+assert.deepEqual(putRequests[0].body, {{
+  models: ['*'],
+  places: ['host'],
+  max_surface: 'read',
+  workspace_roots: [],
+  token_env: null,
+}});
+"""
+    script_path = tmp_path / "verify_endpoint_clients_ui.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr
+

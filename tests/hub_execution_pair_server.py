@@ -58,6 +58,7 @@ from harness.native_claude import NativeAgentResult
 from harness.routes.executions import router as public_router
 from tests.fixtures.hub_execution import HubHarness, ScriptedRuntime
 from tests.test_execution_agent import _config
+from tests.fixtures.clients import clients, set_client
 
 DATABASE_NAME = re.compile(r'^ahs_execution_test_[a-z0-9_]{1,40}$')
 LOOPBACK = {'127.0.0.1', 'localhost', '::1'}
@@ -154,9 +155,9 @@ def patch_for_test_service() -> None:
 
     def authenticate(config, auth):
         principal = auth.removeprefix('Bearer ')
-        if principal not in config.callers:
+        if principal not in clients():
             raise ExecutionError('permission_denied', 'Unknown caller', 403)
-        return principal, config.callers[principal]
+        return principal, clients()[principal]
 
     NativeExecutionConfig.authenticate = authenticate
     execution_service_module.version = lambda _: NATIVE_CLAUDE_SDK_VERSION
@@ -200,7 +201,7 @@ async def start_service(config, store, runtime) -> ExecutionService:
 async def register_command_work(pair: Pair) -> dict:
     """Resources for one command Run, the way a Hub verification command registers them (camelCase, ready for ExecutionRequest)."""
     service = pair.harness.service
-    policy = service.config.callers['caller-a']
+    policy = clients()['caller-a']
     workspace = pair.harness.root / str(uuid4())
     workspace.mkdir(parents=True)
     workspace_ref = await service.register_workspace('caller-a', policy, WorkspaceRegistration(schema_version='1', path=str(workspace), caller_workspace_ref=str(uuid4())))
@@ -337,7 +338,7 @@ async def serve(args: argparse.Namespace) -> None:
             store = ExecutionStore(pool)
             await store.initialize()
             config = _config(root)
-            config.callers['caller-b'] = config.callers['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True)
+            set_client('caller-b', clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True))
             runtime = PairRuntime()
             service = await start_service(config, store, runtime)
             app.state.execution_service = service

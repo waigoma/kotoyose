@@ -19,6 +19,7 @@ from harness import execution_agent, process_env
 from harness.artifact_storage_config import LocalArtifactStorageConfig, S3ArtifactStorageConfig
 from harness.config import (
     AgentRoute,
+    Client,
     Connection,
     HarnessConfig,
     ModelPreset,
@@ -170,22 +171,22 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
                 antigravity={"api_key_env": "INNOCENT_AGY_VAR"},
             ),
         },
+        clients={
+            "c": Client(
+                token_env="INNOCENT_CALLER_VAR",
+                workspace_roots=[tmp_path],
+                places=["host"],
+                max_run_seconds=60,
+                max_memory_bytes=256 * 1024 * 1024,
+                max_processes=32,
+                max_cpus=1.0,
+                max_concurrent_runs=1,
+            ),
+        },
     )
     exec_cfg = NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("a" * 64),
-        callers={
-            "c": CallerPolicy(
-                token_env="INNOCENT_CALLER_VAR",
-                workspace_roots=[tmp_path],
-                places=["host"],
-                max_seconds=60,
-                max_memory_bytes=256 * 1024 * 1024,
-                max_pids=32,
-                max_cpus=1.0,
-                max_concurrent=1,
-            )
-        },
         mcp_servers={
             "mcp1": ExternalMcpServerConfig(
                 endpoint="https://example.invalid/mcp",
@@ -231,11 +232,14 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
 
 
 async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
+    cfg_path = tmp_path / "config.yml"
+    cfg_path.write_text("clients:\n  bot:\n    token_env: INNOCENT_EXEC_CALLER\n", encoding="utf-8")
+    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    config_module.reload_config()
     exec_cfg_path = tmp_path / "exec.json"
     exec_cfg_path.write_text(
         json.dumps(
             {
-                "callers": {"bot": {"token_env": "INNOCENT_EXEC_CALLER"}},
                 "mcp_servers": {"m": {"credential_env": "INNOCENT_EXEC_MCP"}},
             }
         ),
@@ -533,23 +537,24 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
             "r-claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="c-oauth"),
         },
         models={"chat": ModelPreset(route="r-claude")},
+        clients={
+            "caller1": Client(
+                token_env="INNOCENT_CALLER_VAR",
+                workspace_roots=[tmp_path],
+                places=["isolated"],
+                max_run_seconds=60,
+                max_memory_bytes=256 * 1024 * 1024,
+                max_processes=32,
+                max_cpus=1.0,
+                max_concurrent_runs=1,
+            ),
+        },
     )
+    monkeypatch.setattr(config_module, "_config", cfg)
     exec_cfg = NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("b" * 64),
         legacy_bearer=True,
-        callers={
-            "caller1": CallerPolicy(
-                token_env="INNOCENT_CALLER_VAR",
-                workspace_roots=[tmp_path],
-                places=["isolated"],
-                max_seconds=60,
-                max_memory_bytes=256 * 1024 * 1024,
-                max_pids=32,
-                max_cpus=1.0,
-                max_concurrent=1,
-            )
-        },
         mcp_servers={
             "srv1": ExternalMcpServerConfig(
                 endpoint="https://mcp.example.invalid/mcp",

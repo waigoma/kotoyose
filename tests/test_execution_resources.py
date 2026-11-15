@@ -12,6 +12,7 @@ from harness.capabilities import CapabilitySupport, capability_manifest
 from harness.execution_admission import ExecutionAdmission, validate_image_artifact, workspace_path
 from harness.execution_artifacts import ArtifactCaptureSpec, ArtifactSpecEntry
 from harness.execution_contract import CommandExecution
+from harness.config import Client, HarnessConfig
 from harness.execution_resources import (
     ArgumentList,
     CallerPolicy,
@@ -234,11 +235,11 @@ def test_timeout_and_grant_intervals_require_ordered_aware_timestamps():
 
 
 def test_native_credentials_are_nonempty_and_unique(monkeypatch):
-    """Caller token が空または重複なら principal を一意に決められない。"""
-    policy_a = _policy(Path("/tmp"), token_env="AHS_TOKEN_A")
-    policy_b = _policy(Path("/tmp"), token_env="AHS_TOKEN_B")
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-                                   callers={"a": policy_a, "b": policy_b})
+    """Client token が空または重複なら principal を一意に決められない。"""
+    client_a = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_A")
+    client_b = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_B")
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={"a": client_a, "b": client_b}))
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
     monkeypatch.setenv("AHS_TOKEN_A", "same")
     monkeypatch.setenv("AHS_TOKEN_B", "same")
     with pytest.raises(ValueError):
@@ -248,11 +249,20 @@ def test_native_credentials_are_nonempty_and_unique(monkeypatch):
         config.validate_credentials()
 
 
+def test_native_execution_config_rejects_callers_key():
+    with pytest.raises(ValueError, match="callers moved to config.yml clients \\(ADR-0011\\)"):
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1",
+            "image_id": "sha256:" + "a" * 64,
+            "callers": {"a": {}},
+        })
+
+
 def test_native_authentication_does_not_accept_body_principal_or_wrong_token(monkeypatch):
     """認証 principal は環境 token からのみ確定し、自己申告を参照しない。"""
-    policy = _policy(Path("/tmp"), token_env="AHS_TOKEN_SINGLE")
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "b" * 64,
-                                   callers={"caller-a": policy})
+    client_a = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_SINGLE")
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={"caller-a": client_a}))
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "b" * 64)
     monkeypatch.setenv("AHS_TOKEN_SINGLE", "secret")
     assert config.authenticate("Bearer secret")[0] == "caller-a"
     with pytest.raises(ExecutionError):
@@ -418,10 +428,13 @@ async def test_admission_pins_artifact_spec_only_when_grant_contains_ref(tmp_pat
 
 
 def test_native_caller_permission_requires_explicit_worker_configuration(tmp_path, monkeypatch):
-    """未設定の native Worker を Caller 設定だけで有効化しない。"""
+    """未設定の native Worker を Client 設定だけで有効化しない。"""
     monkeypatch.setenv("AHS_TEST_TOKEN", "test-only")
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
-                                   callers={"caller": _policy(tmp_path, places=["host"])})
+    monkeypatch.setattr(
+        "harness.config._config",
+        HarnessConfig(clients={"caller": Client(workspace_roots=[tmp_path], places=["host"], token_env="AHS_TEST_TOKEN")}),
+    )
+    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
     with pytest.raises(ValueError, match="explicitly configured"):
         config.validate_credentials()
     config.native_worker = "systemd-bwrap-v1"
@@ -506,12 +519,11 @@ def test_unverified_local_worker_capability_and_registry_key_are_rejected(tmp_pa
         )
     with pytest.raises(ValueError, match="Unknown Worker ID"):
         WorkerCapabilityConfig(worker_id="remote-1", os="linux", isolation_modes=["sandbox"])
-    policy = _policy(tmp_path)
     worker = WorkerCapabilityConfig(worker_id="local-docker", os="linux", isolation_modes=["sandbox"])
     with pytest.raises(ValueError, match="registry key"):
         NativeExecutionConfig(
             schema_version="1", image_id="sha256:" + "a" * 64,
-            callers={"caller": policy}, worker_capabilities={"wrong-key": worker},
+            worker_capabilities={"wrong-key": worker},
         )
 
 
