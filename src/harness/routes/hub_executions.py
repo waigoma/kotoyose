@@ -103,6 +103,11 @@ async def hub_client_reconcile(key: str, call_id: str, request: Request):
 async def hub_create(request: Request) -> JSONResponse:
     try:
         raw = read_hub_json(await request.body())
+        if getattr(request.state, "legacy_bearer_used", False):
+            store = getattr(request.app.state, "api_key_store", None)
+            model = ((raw.get("execution") or {}).get("work") or {}).get("model") if isinstance(raw, dict) else None
+            if store is not None and isinstance(model, str):
+                store.record_legacy_alias(model)
         result = await execution_service(request).hub.create(
             request.state.execution_principal, request.state.execution_policy, raw, request.state.api_key_name)
         return JSONResponse(status_code=202, content=result)

@@ -105,6 +105,10 @@ def body(model="legacy-chat", **updates):
 @pytest.mark.parametrize("model", ["legacy-chat", "unknown-model", "inactive-native"])
 def test_legacy_alias_reaches_provider_with_native_enabled(routing, principal, stream, model):
     h = routing
+    caller = h.service.config.callers["caller-" + principal]
+    h.service.config.callers["caller-" + principal] = caller.model_copy(update={
+        "agent_models": [*caller.agent_models, "legacy-chat", "unknown-model", "inactive-native"],
+    })
     response = h.client.post(
         "/v1/chat/completions", json=body(model, stream=stream),
         headers={"Authorization": "Bearer alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
@@ -156,8 +160,7 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
     response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": name, "object": "model", "owned_by": "local", "agent": None}
-        for name in ("legacy-chat", "inactive-native", native_alias)
+        {"id": native_alias, "object": "model", "owned_by": "local", "agent": None}
     ]
 
 
@@ -207,7 +210,7 @@ def test_models_expose_agent_execution_modes(routing):
         "place": "host", "surface": "write", "provider": "cursor",
         "driver": "cursor.sdk", "enforced": False,
     }
-    assert agents["inactive-native"] is None
+    assert "inactive-native" not in agents
 
 
 def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch):
@@ -223,9 +226,9 @@ def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch
     response = routing.client.get("/v1/models")
     agents = {item["id"]: item["agent"] for item in response.json()["data"]}
     assert agents["agent-sandbox"]["place"] == "isolated"
-    assert agents["agent-host"] is None  # Caller A の places は isolated だけ。
+    assert "agent-host" not in agents  # Caller A の places は isolated だけ。
     other = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-b"})
-    assert all(item["agent"] is None for item in other.json()["data"])
+    assert other.json()["data"] == []
     admin = routing.client.get("/admin/models?caller=caller-a")
     assert admin.json()["data"]
     listed = {item["id"]: item["agent"] for item in admin.json()["data"]}
@@ -254,7 +257,7 @@ def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, mon
     })
     assert cfg.compatibility_config.profile("caller-b", "migrated").instructions == "Other Caller policy"
     assert {item["id"] for item in h.client.get("/v1/models").json()["data"]} == {
-        "legacy-chat", "inactive-native", "native-chat", "migrated",
+        "native-chat", "migrated",
     }
     assert h.client.post("/v1/chat/completions", json=body("migrated")).status_code == 200
     assert h.dispatched[-1][3] == "migrated"

@@ -44,8 +44,16 @@ def app(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_key_lifecycle_show_once_and_admin_auth(app, caplog):
+    config = NativeExecutionConfig.model_construct(
+        callers={"a": SimpleNamespace(token_env=None, agent_models=["*"])}, legacy_bearer=True,
+    )
+    app.state.execution_service = SimpleNamespace(
+        config=config, store=SimpleNamespace(runtime_store_id="00000000-0000-0000-0000-000000000001"),
+    )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "hub"})
+        missing_caller = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "no-caller"})
+        assert missing_caller.status_code == 422
+        response = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "hub", "caller": "a"})
         assert response.status_code == 200
         key = response.json()["key"]
         assert key.startswith("ahs_") and len(key) == 47
@@ -95,7 +103,9 @@ async def test_legacy_switch_and_native_caller_binding(app, monkeypatch):
         assert (await client.post("/v1/native", headers=headers(key_a))).json()["principal"] == "a"
         assert (await client.post("/v1/native", headers={**headers(key_a), "X-AHS-Caller-Namespace": "b", "X-AHS-Runtime-Store-Id": "00000000-0000-0000-0000-000000000001"})).status_code != 200
         assert (await client.post("/v1/native", headers=headers(chat_key))).status_code == 401
-        assert (await client.get("/v1/test", headers=headers(chat_key))).status_code == 200
+        unbound = await client.get("/v1/test", headers=headers(chat_key))
+        assert unbound.status_code == 401
+        assert "re-issue" in unbound.text.lower()
         assert (await client.post("/v1/native", headers=headers("old-caller-token"))).status_code == 200
         assert (await client.get("/v1/test", headers=headers("admin-password"))).status_code == 200
         assert (await store.legacy_usage())["use_count"] == 2
@@ -115,8 +125,8 @@ async def test_sessions_pass_authenticated_scope(app, monkeypatch):
         return [{"owner": name}]
     monkeypatch.setattr(api_keys, "get_scoped_session_turns", scoped)
     store = app.state.api_key_store
-    _, first = await store.create("first")
-    _, second = await store.create("second")
+    _, first = await store.create("first", "a")
+    _, second = await store.create("second", "a")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         for key, owner in [(first, "first"), (second, "second"), ("admin-password", None)]:
             response = await client.get("/v1/sessions/project/test?provider=claude", headers={"Authorization": "Bearer " + key})
@@ -138,7 +148,7 @@ async def test_scoped_session_query_filters_before_return(monkeypatch):
 @pytest.mark.asyncio
 async def test_revoked_key_in_development_mode(app, monkeypatch):
     monkeypatch.setattr(auth, "API_KEY", None)
-    _, key = await app.state.api_key_store.create("development")
+    _, key = await app.state.api_key_store.create("development", "a")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         headers = {"Authorization": "Bearer " + key}
         assert (await client.get("/v1/test", headers=headers)).status_code == 200
@@ -175,7 +185,7 @@ async def test_postgres_store_uses_only_digest_and_throttles_updates():
 async def test_chat_records_authenticated_key_name(app, monkeypatch):
     from harness.routes import chat
     app.include_router(chat.router)
-    _, key = await app.state.api_key_store.create("chat-client")
+    _, key = await app.state.api_key_store.create("chat-client", "a")
     received = AsyncMock(return_value=42)
     monkeypatch.setattr(chat, "record_received", received)
     monkeypatch.setattr(chat, "record_completed", AsyncMock())
@@ -192,7 +202,7 @@ async def test_chat_records_authenticated_key_name(app, monkeypatch):
 @pytest.mark.asyncio
 async def test_legacy_request_after_key_request_records_no_key_name(app, monkeypatch):
     monkeypatch.setattr(auth, "API_KEY", "admin-password")
-    _, key = await app.state.api_key_store.create("scoped")
+    _, key = await app.state.api_key_store.create("scoped", "a")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/v1/test", headers={"Authorization": "Bearer " + key})
         assert response.json()["name"] == "scoped"

@@ -38,6 +38,8 @@ async def _predecessor_candidate(execution, principal: str, create) -> str | Non
 
 async def pin_work(execution, principal: str, policy, create, api_key_name: str | None = None) -> dict:
     body, work = create.execution, create.execution.work
+    if not getattr(policy, "workspace_roots", None):
+        raise HubExecutionError('permission_denied', 'Caller has no workspace roots configured', 403)
     if set(work.requirements.capabilities) - set(get_args(CapabilityName)):
         raise HubExecutionError('unsupported_capability', 'Unknown capability', 501)
     grant = await execution.store.resource(principal, work.scope_grant_ref)

@@ -27,13 +27,13 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 Authorization: Bearer <API key>
 ```
 
-キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。任意の Caller を選んだキーは、その Caller の権限上限の範囲で native execution を利用できます。Caller を指定しないキーはチャット専用です。失効は即時に反映され、失効済みキーは削除できます。
+キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。すべての API キーには設定済みの Caller を結び付ける必要があり（Caller なしのキー発行は 422、Caller なしの既存キーは認証時に 401 で再発行を促します）、`/v1/chat/completions`・`/v1/models`・`/v1/conversations` を含むモデル入口と native execution のすべてがその Caller の `agent_models`・`places`・`max_surface` の範囲に制限されます。`token_env` を省略した key 専用 Caller は API キー認証でのみ利用でき、`workspace_roots` が空 (`[]`) のチャット専用 Caller は workspace を要する `/v1/executions` や `/v1/workspaces` を呼べません（403）。失効は即時に反映され、失効済みキーは削除できます。
 
 ### 旧トークンからの移行
 
-1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。Task Hub には `execution.json` に定義した Caller に結び付くキーを作成します。
+1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。各クライアントには `execution.json` に定義した Caller に結び付くキーを作成します。
 2. Task Hub の PM interaction 復旧は、管理者パスワードによる `/admin/sessions/{conversation_key}` の代わりに、API キーで `GET /v1/sessions/{conversation_key}` を呼びます。レスポンスの形は同じで、同じキー名による interaction のみ返します。旧トークンでは旧トークンの interaction のみ返します。切替前の履歴は新しいキーには見えません。スコープはキー名に基づくため、失効・削除後に同じ名前で発行したキーには、その名前の過去の履歴も見えます。
-3. 管理画面の **Legacy bearer** の利用回数と最終利用時刻を確認し、全クライアントを移行した後、機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Caller の `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
+3. 管理画面 Endpoint ページの **Legacy bearer token**（`legacy token: N requests since start, aliases: …`）で旧トークンの利用回数・利用 alias・最終利用時刻を確認し、同ページの Callers 一覧で各 Caller の権限上限を把握したうえで、全クライアントを移行した後に機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Caller の `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
 
 `legacy_bearer` は既定で `true` です。DB 未設定時のキーはメモリ内に保持され、再起動すると消えます。`HARNESS_TOKEN` 未設定時の認証なしモードは開発専用です。
 

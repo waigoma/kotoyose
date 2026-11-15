@@ -398,7 +398,7 @@ def test_models_publish_pool_alias(routing):
     assert pool["agent"] == {"place": "isolated", "surface": "write", "provider": "claude",
                              "driver": "claude.agent-sdk", "enforced": True}
     assert "candidates" not in items["m-a"]
-    assert items["m-b"]["agent"] is None  # listed as a plain legacy alias, not permitted as an agent
+    assert "m-b" not in items  # unlisted candidate alias is filtered by caller scope
 
 
 def test_models_pool_without_state_uses_first_configured_candidate_and_worst_sanction(routing):

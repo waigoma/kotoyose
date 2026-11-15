@@ -11,7 +11,7 @@ from .compatibility_store import CompatibilityRequestStore
 from .execution_contract import AgentExecution, ExecutionInput, ExecutionRequirements
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    InputText, WorkspaceRegistration, agent_execution_mode, agent_model_allowed, caller_allows_isolation,
+    InputText, WorkspaceRegistration, agent_execution_mode, agent_profile_allowed, caller_allows_isolation,
     canonical_json, content_digest,
 )
 from .execution_service import ExecutionService
@@ -31,8 +31,8 @@ class CompatibilityExecution:
     def profile(self, principal: str, policy: CallerPolicy, model: str) -> CompatibilityProfile:
         """管理者設定と認証済み Caller の共通範囲を確認する。"""
         profile = self.config.profile(principal, model)
-        if not agent_model_allowed(model, policy):
-            raise ExecutionError("permission_denied", "Model is outside Caller agent models", 403)
+        if not agent_profile_allowed(model, policy, self.service.config):
+            raise ExecutionError("permission_denied", f"Model '{model}' is outside this API key's caller scope", 403)
         if profile.runtime_profile is not None:
             # profile 名の目録は無い。許可は alias の agent_models で見る。実行は admission が model を要求する。
             isolation = "sandbox"
