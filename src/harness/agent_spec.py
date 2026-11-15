@@ -208,6 +208,23 @@ _CLAUDE_SURFACES = (
         accepted_tools="exactly host-coding", rejection=_CLAUDE_TOOLS,
     ),
 )
+_PRINT_CLI_SURFACES = (
+    _closed("none"),
+    _closed("read"),
+    _closed("exec"),
+    SurfaceCell(
+        "write",
+        True,
+        tool_refs=frozenset({HOST_CODING}),
+        tool_match="subset",
+        admission_requires=frozenset({"agent_container"}),
+        requires=frozenset({"agent_container", "egress"}),
+        credential_modes=frozenset({"cli_login_home"}),
+        accepted_tools="none or host-coding",
+        rejection="Print CLI runtime accepts only no tools or builtin:host-coding@1",
+    ),
+)
+
 _CODEX_SURFACES = (
     # 道具なしの review は exec の部分集合のまま。none には分けない。
     _closed("none"),
@@ -293,8 +310,8 @@ DRIVERS: tuple[DriverManifest, ...] = (
     ),
     DriverManifest(
         driver="cli.print", provider="print_cli", official_interfaces=("print-cli",),
-        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
+        places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
+        surfaces=_PRINT_CLI_SURFACES, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
         unmapped_backend="print_cli", legacy_allowed=False, allows_execution_native=False,
         allows_legacy_output_schema=False, surface_selector="none",
     ),
@@ -641,19 +658,21 @@ def legacy_alias_error(provider: str, environment: str | None) -> str | None:
     return None
 
 
-def place_for_backend(backend: str) -> str:
-    """native は isolated、legacy は host。jail と部屋は外へ出さない。"""
+def place_for_backend(backend: str, execution_environment: str | None = None) -> str:
+    """native と isolated print_cli は isolated、legacy と host print_cli は host。"""
+    if backend == "print_cli" and execution_environment == "isolated":
+        return "isolated"
     return "isolated" if backend == "native" else "host"
 
 
-def published_agent_execution(backend: str) -> str:
+def published_agent_execution(backend: str, execution_environment: str | None = None) -> str:
     """/v1/models の agent_execution。isolated は sandbox、host は host。"""
-    return "sandbox" if place_for_backend(backend) == "isolated" else "host"
+    return "sandbox" if place_for_backend(backend, execution_environment) == "isolated" else "host"
 
 
-def admission_isolation(backend: str) -> str:
+def admission_isolation(backend: str, execution_environment: str | None = None) -> str:
     """受付が要求へ書く isolation。host の wire 名は native。"""
-    return "sandbox" if place_for_backend(backend) == "isolated" else "native"
+    return "sandbox" if place_for_backend(backend, execution_environment) == "isolated" else "native"
 
 
 def native_caller_requires_worker(*, places, native_worker, publishes_host: bool) -> bool:
@@ -738,10 +757,14 @@ def accepted_runs(resolved, *, agent_container: bool) -> list[dict[str, str]]:
     if resolved.backend == "legacy":
         return [{"accepted_tools": _host_accepted_tools(), "place": "host"}]
     if resolved.backend == "print_cli":
+        place = "isolated" if getattr(resolved, "execution_environment", "host") == "isolated" else "host"
+        if place == "isolated" and not agent_container:
+            return []
+        accepted_place = "room" if place == "isolated" else "host"
         ceiling = getattr(resolved, "_agent_surface", None)
         if ceiling == "none":
-            return [{"accepted_tools": "none", "place": "host"}]
-        return [{"accepted_tools": _HOST_PRINT_CLI.accepted_tools, "place": "host"}]
+            return [{"accepted_tools": "none", "place": accepted_place}]
+        return [{"accepted_tools": _HOST_PRINT_CLI.accepted_tools, "place": accepted_place}]
     try:
         manifest = _behavior(resolved.provider)
     except KeyError as exc:

@@ -444,8 +444,13 @@ def pinned_codex_egress_limits(snapshot: dict) -> CodexEgressLimits | None:
 class DriverCell(ContractModel):
     """rootfs の種類 1 つ分の材料。種類の名前は agent_spec の rootfs_digest。"""
 
-    rootfs: Path
-    rootfs_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    rootfs: Path | None = None
+    rootfs_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    image_id: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     codex_egress_limits: CodexEgressLimits | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("codex_egress_limits", mode="before")
@@ -454,6 +459,14 @@ class DriverCell(ContractModel):
         if value is None:
             raise ValueError("Omit Codex egress limits for the legacy contract; null is invalid")
         return value
+
+    @model_validator(mode="after")
+    def cell_materials_valid(self) -> "DriverCell":
+        if (self.rootfs is None) != (self.rootfs_digest is None):
+            raise ValueError("rootfs and rootfs_digest must be provided together")
+        if self.rootfs is None and self.image_id is None:
+            raise ValueError("DriverCell requires either rootfs/rootfs_digest or image_id")
+        return self
 
 
 class DriverInstall(ContractModel):
@@ -483,6 +496,8 @@ class DriverInstall(ContractModel):
                 raise ValueError(f"unknown rootfs cell: {kind}")
             if kind != "coding" and cell.codex_egress_limits is not None:
                 raise ValueError("codex_egress_limits belong on the coding cell")
+            if kind != "coding" and cell.image_id is not None:
+                raise ValueError("image_id belongs on the coding cell")
         return self
 
 
@@ -617,7 +632,7 @@ class LegacyRuntimeProfile(ContractModel):
 
 
 class PrintCliRuntimeProfile(ContractModel):
-    """Official `-p` CLI host execution profile resolved from a `cli.print` route."""
+    """Official `-p` CLI execution profile resolved from a `cli.print` route."""
 
     _agent_surface: str | None = PrivateAttr(default=None)
     backend: Literal["print_cli"] = "print_cli"
@@ -627,6 +642,12 @@ class PrintCliRuntimeProfile(ContractModel):
     cli_binary: Path
     connection_id: str = Field(min_length=1)
     login_home: Path
+    execution_environment: Literal["host", "isolated"] = "host"
+    image_id: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
 
 
 class AliasRuntimeProfile(ContractModel):
@@ -739,7 +760,7 @@ def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = 
         resolved = resolve_agent_model(alias, settings, config=config, resolve_prompts=False)
     except (OSError, ValueError):
         return None
-    return published_agent_execution(resolved.backend)
+    return published_agent_execution(resolved.backend, getattr(resolved, "execution_environment", None))
 
 
 def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant) -> bool:
