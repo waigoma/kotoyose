@@ -690,3 +690,37 @@ async def test_ask_consumes_terminal_before_reusing_persistent_process(monkeypat
     assert (await session.ask("two")).text == "two"
     assert not session.invalidated
     await session.disconnect()
+
+
+def test_build_antigravity_session_uses_connection_login_home_and_minimal_env(tmp_path, monkeypatch):
+    """chat の agy も AHS の環境変数を引き継がず、route の connection の login home を HOME にする。"""
+    from harness.config import HarnessConfig, ModelPreset
+
+    login_home = tmp_path / "agy-home"
+    login_home.mkdir()
+    monkeypatch.setenv("AHS_SENTINEL_SECRET", "must-not-leak")
+    cfg = HarnessConfig(
+        connections={"agy-home": {"provider": "antigravity", "kind": "subscription", "config_dir": str(login_home)}},
+        routes={"agy-route": {"driver": "antigravity.agy", "model": "gemini-3.8-flash", "connection": "agy-home"}},
+        models={"agy-chat": {"route": "agy-route", "cwd": str(tmp_path)}},
+    )
+    monkeypatch.setattr("harness.config._config", cfg)
+    preset = cfg.preset_for("agy-chat")
+    assert preset.route == "agy-route"
+
+    session = build_antigravity_session(preset, None, None)
+    assert session.env is not None
+    assert session.env["HOME"] == str(login_home)
+    assert "AHS_SENTINEL_SECRET" not in session.env
+    assert set(session.env) <= {"PATH", "LANG", "TERM", "HOME"}
+
+    # 専用の home が無い connection でも、この機械の HOME と allowlist だけ。
+    other = tmp_path / "other"
+    other.mkdir()
+    plain = ModelPreset(provider="antigravity", model="gemini-3.8-flash", cwd=str(other))
+    session_plain = build_antigravity_session(plain, None, None)
+    assert "AHS_SENTINEL_SECRET" not in session_plain.env
+    assert set(session_plain.env) <= {"PATH", "LANG", "TERM", "HOME"}
+    for item in (session, session_plain):
+        if item.overlay is not None:
+            item.overlay.cleanup()

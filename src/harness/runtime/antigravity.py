@@ -60,6 +60,8 @@ class AntigravityRuntimeSession:
     provider: str = "antigravity"
     system_preamble: str | None = None
     overlay: AntigravityWorkspaceOverlay | None = None
+    # 子の env。AHS の環境 (secret を含む) を引き継がず、allowlist と login home だけ渡す。
+    env: dict[str, str] | None = None
 
     _process: asyncio.subprocess.Process | None = field(default=None, init=False, repr=False)
     _stderr_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
@@ -179,6 +181,7 @@ class AntigravityRuntimeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
+            env=self.env,
             limit=_STREAM_READER_LIMIT_BYTES,
         )
         assert proc.stdout is not None
@@ -254,6 +257,7 @@ class AntigravityRuntimeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
+            env=self.env,
             limit=_STREAM_READER_LIMIT_BYTES,
         )
         assert proc.stderr is not None
@@ -565,7 +569,25 @@ def build_antigravity_session(
         session_id=session_id or None,
         system_preamble=translated.instructions,
         overlay=overlay,
+        env=_cli_env_for(preset),
     )
+
+
+def _cli_env_for(preset) -> dict[str, str]:
+    """agy に渡す env。route の connection に専用の login home があればそれを HOME に、
+    無ければこの機械の HOME を使う。どちらも AHS の環境変数は引き継がない。"""
+    from ..config import get_config
+    from ..print_cli_profiles import AGY_PROFILE, build_print_cli_env
+
+    login_home: str | None = None
+    route_name = getattr(preset, "route", None)
+    if route_name:
+        cfg = get_config()
+        route = cfg.routes.get(route_name)
+        conn = cfg.connections.get(route.connection) if route is not None else None
+        if conn is not None and conn.config_dir is not None:
+            login_home = os.path.expanduser(str(conn.config_dir))
+    return build_print_cli_env(AGY_PROFILE, login_home or os.path.expanduser("~"))
 
 
 async def _verify_cli_version(command: list[str]) -> None:
