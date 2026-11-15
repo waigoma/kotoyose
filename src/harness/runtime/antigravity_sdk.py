@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import process_env
 from ..logging_setup import log
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import TranslatedRuntimeConfig, translate_runtime_config
@@ -333,7 +334,7 @@ def _build_sdk_config_kwargs(
                 kwargs[key] = value
     api_key_env = config.get("api_key_env")
     if isinstance(api_key_env, str) and api_key_env:
-        api_key = os.environ.get(api_key_env)
+        api_key = process_env.get(api_key_env)
         if not api_key:
             raise RuntimeError(f"Antigravity SDK api_key_env '{api_key_env}' が設定されていません")
         kwargs["api_key"] = api_key

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, PrivateAttr, TypeAdapter, field_validator, model_serializer, model_validator
 import structlog
 
+from . import process_env
 from .agent_spec import (
     coding_profile_allowed, driver_manifest, egress_limits_allowed,
     unmapped_backend, published_agent_execution, native_caller_requires_worker,
@@ -1093,7 +1094,7 @@ class NativeExecutionConfig(ContractModel):
             raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
         matches = []
         for principal, policy in self.callers.items():
-            expected = os.environ.get(policy.token_env, "") if self.legacy_bearer else ""
+            expected = process_env.get(policy.token_env, "") if self.legacy_bearer else ""
             if expected and secrets.compare_digest(token.encode(), expected.encode()):
                 matches.append((principal, policy))
         if scheme.lower() != "bearer" or len(matches) != 1:
@@ -1102,7 +1103,7 @@ class NativeExecutionConfig(ContractModel):
 
     def validate_credentials(self) -> None:
         """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
-        tokens = [os.environ.get(policy.token_env) for policy in self.callers.values()]
+        tokens = [process_env.get(policy.token_env) for policy in self.callers.values()]
         if self.legacy_bearer and (not all(tokens) or len(set(tokens)) != len(tokens)):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
@@ -1125,5 +1126,5 @@ class NativeExecutionConfig(ContractModel):
                 if not resolved.is_dir() or Path(__file__).resolve().is_relative_to(resolved):
                     raise ValueError("Workspace root must exclude the controller installation")
         for server in self.mcp_servers.values():
-            if server.credential_env and not os.environ.get(server.credential_env):
+            if server.credential_env and not process_env.get(server.credential_env):
                 raise ValueError("MCP server requires its configured credential environment variable")

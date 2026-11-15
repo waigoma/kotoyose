@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from .. import process_env
+
 MIN_ANTIGRAVITY_CLI_VERSION = (1, 1, 24)
 _VERSION_PROBE_TIMEOUT_SECONDS = 5.0
 _PROCESS_REAP_TIMEOUT_SECONDS = 1.0
@@ -64,6 +66,7 @@ async def probe_antigravity_cli(
             *resolved_command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=process_env.build_minimal_env(),
         )
     except OSError:
         return _diagnostic(executable, None, "spawn_failed")

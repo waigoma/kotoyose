@@ -15,9 +15,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import auth, db
+from . import auth, db, process_env
 from .api_key_store import ApiKeyStore
-from .config import SESSION_TTL_SECONDS
+from .config import SESSION_TTL_SECONDS, get_config
 from .claude_login import shutdown_claude_login_sessions
 from .cli_login import shutdown_cli_login_sessions
 from .codex_login import shutdown_login_sessions
@@ -50,15 +50,19 @@ async def _ttl_loop() -> None:
 async def lifespan(app: FastAPI):
     """アプリの起動/終了フック。"""
     configure_logging()
+    scrub_extra = process_env.collect_config_env_names(get_config()) + process_env.collect_execution_config_file_env_names(
+        os.environ.get("HARNESS_EXECUTION_CONFIG")
+    )
+    process_env.scrub(scrub_extra)
     await init_db()
     try:
         app.state.api_key_store = ApiKeyStore(db._pool)
         if auth.API_KEY is None:
-            creds_dir = (os.environ.get("CREDENTIALS_DIRECTORY") or "").strip()
+            creds_dir = (process_env.get("CREDENTIALS_DIRECTORY") or "").strip()
             cred_path = Path(creds_dir) / "ahs-master" if creds_dir else None
             has_explicit_key = bool(
                 (cred_path is not None and (cred_path.exists() or cred_path.is_symlink()))
-                or (os.environ.get("AHS_MASTER_KEY_FILE") or "").strip()
+                or (process_env.get("AHS_MASTER_KEY_FILE") or "").strip()
             )
             reason = (
                 "admin basic auth is disabled (HARNESS_TOKEN unset); "

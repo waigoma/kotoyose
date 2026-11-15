@@ -19,6 +19,7 @@ from typing import Literal
 
 import structlog
 
+from . import process_env
 from .local_worker import _IMAGE_ID_RE
 
 CONTAINER_PREFIX = "ahs-agent-"
@@ -282,8 +283,10 @@ class AgentContainer:
         args = self._exec_argv(name, argv, env=env, secrets=secret_env, stdin=stdin, workdir=workdir)
         child_env: dict[str, str] | None = None
         if secret_env:
-            child_env = dict(os.environ)
-            child_env.update(secret_env)
+            child_env = process_env.build_minimal_env(
+                extra_keys=("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"),
+                overrides=secret_env,
+            )
         stream_options = {} if limit is None else {"limit": limit}
         try:
             return await asyncio.create_subprocess_exec(

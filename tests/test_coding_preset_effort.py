@@ -299,7 +299,8 @@ async def test_pinned_job_and_workspace_tools_only_use_shorter_deadline(tmp_path
     config.models["coding"].effort = "low"
     config.models["coding"].codex = {"timeout": 99999}
     # Avoid reading any process environment or real credential source.
-    monkeypatch.setattr(execution_agent, "os", SimpleNamespace(environ={"FIXTURE_ONLY": "fixture-only"}))
+    # credential は process_env 経由で読む (env の scrub、ADR-0010 段 1)。実際の秘密には触れない。
+    monkeypatch.setattr(execution_agent.process_env, "get", lambda name, default=None: {"FIXTURE_ONLY": "fixture-only"}.get(name, default))
     store = SimpleNamespace(prepare_operation=AsyncMock(return_value="operation"), resolve_operation=AsyncMock(),
         append_event=AsyncMock(), client_tools=SimpleNamespace())
     command_worker = SimpleNamespace(execute=AsyncMock(return_value=WorkerResult("succeeded", 0, b"", b"", "confirmed", "done")))

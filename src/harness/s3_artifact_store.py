@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 from typing import Protocol
 
+from . import process_env
 from .artifact_blob_store import ArtifactBlob, ArtifactMissingError, ArtifactStorageError
 from .artifact_storage_config import S3ArtifactStorageConfig
 
@@ -37,8 +37,8 @@ class S3ArtifactStore:
         import boto3
         from botocore.config import Config
 
-        access = os.environ.get(config.access_key_env)
-        secret = os.environ.get(config.secret_key_env)
+        access = process_env.get(config.access_key_env)
+        secret = process_env.get(config.secret_key_env)
         if not access or not secret:
             raise ValueError("S3 artifact storage requires explicit credential environment variables")
         # default credential chain や user config による接続先・認証の暗黙変更を防ぐ。

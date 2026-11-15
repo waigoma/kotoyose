@@ -130,7 +130,8 @@ async def test_real_resolver_admission_render_job_and_codex_rpc_contract(tmp_pat
     h.config.models[ALIAS].effort = "low"
     h.config.models[ALIAS].codex = {"timeout": 99999}
     monkeypatch.setattr(config_module, "resolve_prompt_texts", Mock(side_effect=AssertionError("No prompt reread")))
-    monkeypatch.setattr(execution_agent, "os", SimpleNamespace(environ={"FIXTURE_ONLY": "fixture-only"}))
+    # credential は process_env 経由で読む (env の scrub、ADR-0010 段 1)。実際の秘密には触れない。
+    monkeypatch.setattr(execution_agent.process_env, "get", lambda name, default=None: {"FIXTURE_ONLY": "fixture-only"}.get(name, default))
     rpc, captured = FakeRPC(), []
 
     async def runtime_execute(job, cancel, execute_tool, **kwargs):

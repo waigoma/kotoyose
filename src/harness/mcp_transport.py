@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import timedelta
-import os
 from typing import AsyncIterator, Protocol
 
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from . import process_env
 from .mcp_contract import ExternalMcpServerConfig
 
 
@@ -132,7 +132,7 @@ class StreamableMcpTransport:
         headers = {'Accept-Encoding': 'identity'}
         token = None
         if config.credential_env:
-            token = os.environ.get(config.credential_env)
+            token = process_env.get(config.credential_env)
             if not token:
                 raise McpTransportError('MCP credential is unavailable')
             headers['Authorization'] = f'Bearer {token}'

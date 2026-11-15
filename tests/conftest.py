@@ -22,3 +22,23 @@ def _structlog_without_logger_cache(monkeypatch):
         structlog.configure(cache_logger_on_first_use=False)
 
     monkeypatch.setattr(app_module, "configure_logging", configure_without_cache)
+
+
+@pytest.fixture(autouse=True)
+def _reset_process_env():
+    """試験の中の scrub が os.environ から退避した値を、試験の前の状態に戻す。
+
+    試験の前から在った値 (試験 DB の URL など) だけを戻す。試験が monkeypatch で一時的に
+    入れた値まで戻すと、後続の試験へ漏れる (CLAUDE_CODE_OAUTH_TOKEN などで順番依存に落ちた)。
+    """
+    import os
+
+    from harness import process_env
+
+    process_env._reset_for_tests(restore_environ=False)
+    before = dict(os.environ)
+    yield
+    for key in list(process_env._SCRUBBED):
+        if key in before:
+            os.environ[key] = before[key]
+    process_env._reset_for_tests(restore_environ=False)

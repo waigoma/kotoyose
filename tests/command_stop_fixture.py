@@ -97,7 +97,8 @@ def _agent(tmp_path, monkeypatch, worker, *, database_error=False):
         "budget": {"output_limit_bytes": 1024, "memory_bytes": 1024 * 1024, "pids_limit": 8, "cpus": 1},
         "definition": {"output_contract": "text", "max_turns": 1}, "tool_refs": ["builtin:sandbox-exec@1"],
     }
-    monkeypatch.setattr(execution_agent, "os", SimpleNamespace(environ={"FIXTURE_TOKEN": "fake"}))
+    # credential は process_env 経由で読む (env の scrub、ADR-0010 段 1)。実際の秘密には触れない。
+    monkeypatch.setattr(execution_agent.process_env, "get", lambda name, default=None: {"FIXTURE_TOKEN": "fake"}.get(name, default))
     states = {"provider-operation": "sent", "command-operation": "sent"}
 
     async def resolve(operation, confirmation):

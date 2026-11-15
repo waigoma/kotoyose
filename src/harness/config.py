@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 import structlog
 import yaml
 
+from . import process_env
 from .agent_spec import (
     DriverName, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
     host_sandbox_default, native_execution_error, output_schema_error,
@@ -47,8 +48,8 @@ log = structlog.get_logger()
 # 環境変数名を SPEC.md に合わせて HARNESS_TOKEN にする。
 # 後方互換として API_KEY も受け付ける。
 API_KEY: str | None = (
-    os.environ.get("HARNESS_TOKEN")
-    or os.environ.get("API_KEY")
+    process_env.get("HARNESS_TOKEN")
+    or process_env.get("API_KEY")
     or None
 )
 
@@ -60,11 +61,11 @@ def _build_database_url() -> str | None:
     """個別の POSTGRES_* 変数から asyncpg 用 DSN を組み立てる。
     いずれかが未設定なら None を返す (インメモリモード)。
     """
-    host = os.environ.get("POSTGRES_URL")
-    port = os.environ.get("POSTGRES_PORT", "5432")
-    user = os.environ.get("POSTGRES_USER")
-    password = os.environ.get("POSTGRES_PASSWORD")
-    db = os.environ.get("POSTGRES_DB")
+    host = process_env.get("POSTGRES_URL")
+    port = process_env.get("POSTGRES_PORT", "5432")
+    user = process_env.get("POSTGRES_USER")
+    password = process_env.get("POSTGRES_PASSWORD")
+    db = process_env.get("POSTGRES_DB")
 
     if not all([host, user, password, db]):
         return None
@@ -976,7 +977,7 @@ class HarnessConfig(BaseModel):
             if resolved_secrets is not None and secret_name in resolved_secrets:
                 return resolved_secrets[secret_name]
             return resolve_secret_sync(secret_name)
-        return value if value else os.environ.get(env_var) or None
+        return value if value else process_env.get(env_var) or None
 
     def _secret_users_map(self, *, include_claude_subscription: bool = True) -> dict[str, list[str]]:
         """Map each referenced secret name to the config entries referencing it."""
@@ -1617,7 +1618,7 @@ def resolve_claude_subscription_token_sync(
             )
         return None
     if conn.env_name:
-        token = os.environ.get(conn.env_name, "").strip()
+        token = process_env.get(conn.env_name, "").strip()
         if not token:
             raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
         return token
@@ -1661,7 +1662,7 @@ async def resolve_claude_subscription_token_async(
             )
         return None
     if conn.env_name:
-        token = os.environ.get(conn.env_name, "").strip()
+        token = process_env.get(conn.env_name, "").strip()
         if not token:
             raise ClaudeSubscriptionAuthError(_missing_claude_subscription_message(conn_id, conn))
         return token
@@ -1834,7 +1835,7 @@ async def resolve_preset_secrets_with_versions_async(
         return {}, {}
     pair = _find_claude_subscription_connection(cfg, preset)
     claude_sub_secret = pair[1].secret_name if pair is not None else None
-    env_oauth_override = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+    env_oauth_override = bool(process_env.get("CLAUDE_CODE_OAUTH_TOKEN"))
     target = store or get_secret_store()
     values: dict[str, str] = {}
     versions: dict[str, int] = {}

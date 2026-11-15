@@ -26,6 +26,7 @@ from cursor_sdk import (
 )
 from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
+from . import process_env
 from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .connections_probe import codex_home_and_auth_path
 from .print_cli_profiles import build_print_cli_env, get_print_cli_profile
@@ -123,12 +124,13 @@ async def _run_command(*command: str, env: dict[str, str] | None = None) -> tupl
         TimeoutError: 規定時間内に CLI が終了しない場合。
         OSError: subprocess を開始できない場合。
     """
+    effective_env = env if env is not None else process_env.build_minimal_env()
     process = await asyncio.create_subprocess_exec(
         *command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=READ_CHUNK_BYTES,
-        env=env,
+        env=effective_env,
     )
     assert process.stdout is not None
     assert process.stderr is not None
@@ -290,7 +292,8 @@ async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
     """
     def _request() -> bytes:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=DISCOVERY_TIMEOUT_SECONDS) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=DISCOVERY_TIMEOUT_SECONDS) as resp:
             return resp.read(CAPTURE_LIMIT_BYTES)
 
     return await asyncio.to_thread(_request)
@@ -427,7 +430,7 @@ async def _discover_claude_models(
         discovery レスポンス。空リストを返すことはない。
     """
     if endpoint_api_key_env:
-        token = os.environ.get(endpoint_api_key_env)
+        token = process_env.get(endpoint_api_key_env)
         if token is None:
             return _bundled_fallback(
                 "claude",
@@ -545,7 +548,7 @@ def _read_codex_fallback(preset: ModelPreset | None) -> tuple[list[str], str | N
     ):
         return [], None, False
     home = Path(
-        (preset.codex_home if preset else None) or os.environ.get("CODEX_HOME") or "~/.codex"
+        (preset.codex_home if preset else None) or process_env.get("CODEX_HOME") or "~/.codex"
     ).expanduser()
     # Startup also loads workspace/ancestor config. On failure we cannot ask the
     # SDK for the effective provider, so reject ambiguous fallback conservatively.
@@ -751,7 +754,7 @@ def _is_cacheable_connection_result(result: dict[str, Any]) -> bool:
 async def _resolve_connection_secret(conn: Connection) -> tuple[str | None, str | None]:
     """Resolve a Connection's `secret` (`env:` or secret store) without logging its value."""
     if conn.env_name:
-        raw = os.environ.get(conn.env_name)
+        raw = process_env.get(conn.env_name)
         if raw is None:
             return None, f"認証用の環境変数 {conn.env_name} が未定義のため"
         token = raw.strip()
@@ -976,9 +979,9 @@ async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, A
                 "authentication_missing",
             )
     elif conn is not None and conn.env_name:
-        api_key = os.environ.get(conn.env_name) or None
+        api_key = process_env.get(conn.env_name) or None
     else:
-        api_key = os.environ.get("CURSOR_API_KEY") or None
+        api_key = process_env.get("CURSOR_API_KEY") or None
     if not api_key:
         log.warning("admin.model_discovery.cursor.failed", error_code="authentication_missing")
         return _response(
@@ -1309,7 +1312,7 @@ async def discover_models(
                 raise ValueError("Codex discovery requires a codex preset")
             return await _discover_codex_models(preset)
         if endpoint_base_url:
-            token = os.environ.get(endpoint_api_key_env) if endpoint_api_key_env else None
+            token = process_env.get(endpoint_api_key_env) if endpoint_api_key_env else None
             if endpoint_api_key_env and token is None:
                 return _bundled_fallback(
                     "codex",

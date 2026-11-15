@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from . import process_env
+
 PROBE_TIMEOUT_SECONDS = 15
 MAX_CONFIG_BYTES = 65536
 MAX_METADATA_BYTES = 1048576
@@ -122,6 +124,7 @@ async def run_mcp_probe(server: dict, *, disconnected=None, timeout_seconds: flo
                 sys.executable, '-m', 'harness.mcp_probe_worker', stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True, limit=MAX_METADATA_BYTES,
+                env=process_env.build_minimal_env(include_python=True),
             )
             process.stdin.write((json.dumps(server) + '\n').encode())
             await process.stdin.drain()
