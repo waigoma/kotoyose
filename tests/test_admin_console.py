@@ -2000,3 +2000,309 @@ def test_dashboard_quota_respects_show_quota(tmp_path):
     out = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout.strip().splitlines()[-1]) == {"shown": ["a"], "hidden": 1}
+
+
+def test_console_providers_api_key_and_endpoint_states_and_check_now_in_node(tmp_path):
+    """providers.js: api_key / endpoint cards and peek show key ok / key rejected / unreachable / not checked, last_error, and Check now."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    version = _version()
+    providers_asset = client.get(f"/admin/ui/console/{version}/js/pages/providers.js", auth=AUTH)
+    assert providers_asset.status_code == 200
+    for expected_str in ("key ok", "key rejected", "unreachable", "not checked", "Check now"):
+        assert expected_str in providers_asset.text
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+
+    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeClassList {{
+  constructor(node) {{ this.node = node; this.set = new Set(); }}
+  sync() {{ this.node.attributes.class = [...this.set].join(' '); }}
+  add(...names) {{ for (const n of names) if (n) this.set.add(n); this.sync(); }}
+  remove(...names) {{ for (const n of names) this.set.delete(n); this.sync(); }}
+  toggle(name, force) {{
+    const on = force === undefined ? !this.set.has(name) : Boolean(force);
+    if (on) this.set.add(name); else this.set.delete(name);
+    this.sync();
+    return on;
+  }}
+  contains(name) {{ return this.set.has(name); }}
+}}
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = {{}};
+    this.attributes = {{}};
+    this.classList = new FakeClassList(this);
+    this._text = '';
+    this._value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.required = false;
+  }}
+  get value() {{ return this._value; }}
+  set value(v) {{ this._value = String(v ?? ''); }}
+  get isConnected() {{
+    let cur = this;
+    while (cur) {{
+      if (cur === doc.body) return true;
+      cur = cur.parentNode;
+    }}
+    return false;
+  }}
+  set className(v) {{
+    this.classList.set = new Set(String(v || '').split(/\\s+/).filter(Boolean));
+    this.classList.sync();
+  }}
+  get className() {{ return this.attributes.class || ''; }}
+  append(...items) {{
+    for (const item of items) {{
+      if (item === null || item === undefined || item === false) continue;
+      if (Array.isArray(item)) {{ this.append(...item); continue; }}
+      if (typeof item === 'string' || typeof item === 'number') {{
+        const tn = new FakeNode('#text');
+        tn._text = String(item);
+        tn.parentNode = this;
+        this.children.push(tn);
+      }} else {{
+        if (item.parentNode) item.parentNode.removeChild(item);
+        item.parentNode = this;
+        this.children.push(item);
+      }}
+    }}
+  }}
+  removeChild(child) {{
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentNode = null;
+  }}
+  remove() {{
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }}
+  replaceChildren(...items) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this.append(...items);
+  }}
+  set textContent(v) {{
+    for (const c of this.children) c.parentNode = null;
+    this.children = [];
+    this._text = String(v ?? '');
+  }}
+  get textContent() {{
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }}
+  setAttribute(k, v) {{
+    this.attributes[k] = String(v);
+    if (k === 'open') this.open = true;
+    if (k === 'hidden') this.hidden = true;
+    if (k === 'checked') this.checked = true;
+    if (k === 'value') this._value = String(v ?? '');
+  }}
+  getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; }}
+  addEventListener(name, fn) {{ (this.listeners[name] ||= []).push(fn); }}
+  removeEventListener(name, fn) {{
+    if (!this.listeners[name]) return;
+    this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
+  }}
+  dispatch(name, ev = {{}}) {{
+    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    for (const fn of [...(this.listeners[name] || [])]) fn(event);
+  }}
+  closest(sel) {{
+    const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+    let cur = this;
+    while (cur) {{
+      if (tags.includes(cur.tagName)) return cur;
+      cur = cur.parentNode;
+    }}
+    return null;
+  }}
+  focus() {{ doc.activeElement = this; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (n) => {{
+      for (const c of n.children) {{
+        if (sel === 'a[href]' && c.tagName === 'A' && c.getAttribute('href') !== null) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const storageMap = new Map();
+const appEl = new FakeNode('div');
+const mainEl = new FakeNode('main');
+mainEl.setAttribute('id', 'main');
+const doc = {{
+  body: new FakeNode('body'),
+  documentElement: new FakeNode('html'),
+  activeElement: null,
+  createElement: (tag) => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
+  getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+doc.body.append(appEl, mainEl);
+
+globalThis.document = doc;
+globalThis.window = {{
+  matchMedia: () => ({{ matches: true }}),
+  confirm: () => true,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+  localStorage: {{
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => {{ storageMap.set(k, String(v)); }},
+  }},
+}};
+globalThis.Node = FakeNode;
+globalThis.location = {{ hash: '#/providers', origin: 'http://localhost', pathname: '/admin/ui', search: '' }};
+globalThis.history = {{ replaceState: () => {{}} }};
+globalThis.requestAnimationFrame = (cb) => cb();
+
+const checkedNow = '2026-11-15T12:00:00Z';
+const config = {{ catalog: {{ drivers: {{}} }}, connections: {{}}, routes: {{}}, route_sanctions: {{}} }};
+const apiResponses = {{
+  '/admin/config': config,
+  '/admin/session': {{ user: 'admin' }},
+  '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/secrets': {{ secrets: [] }},
+  '/admin/connections': {{
+    connections: [
+      {{
+        id: 'claude-key-ok',
+        provider: 'claude',
+        kind: 'api_key',
+        secret: 'claude-sec',
+        routes: [],
+        state: {{ auth: 'ok', plan: '12 models', checked_at: checkedNow, last_error: null, quota: [] }},
+      }},
+      {{
+        id: 'openai-key-bad',
+        provider: 'openai',
+        kind: 'api_key',
+        secret: 'openai-sec',
+        routes: [],
+        state: {{ auth: 'logged_out', plan: null, checked_at: checkedNow, last_error: 'API key rejected (HTTP 401)', quota: [] }},
+      }},
+      {{
+        id: 'gw-unreachable',
+        provider: 'codex',
+        kind: 'endpoint',
+        endpoint: 'https://gw.example/v1',
+        secret: 'gw-sec',
+        routes: [],
+        state: {{ auth: 'unknown', plan: null, checked_at: checkedNow, last_error: 'endpoint unreachable', quota: [] }},
+      }},
+      {{
+        id: 'cursor-unchecked',
+        provider: 'cursor',
+        kind: 'api_key',
+        secret: 'cursor-sec',
+        routes: [],
+        state: {{ auth: 'unknown', plan: null, checked_at: null, last_error: null, quota: [] }},
+      }},
+    ],
+  }},
+}};
+
+const probePosts = [];
+globalThis.fetch = async (url, init = {{}}) => {{
+  const path = new URL(String(url), 'http://localhost').pathname;
+  const method = (init && init.method) || 'GET';
+  if (method === 'POST') {{
+    probePosts.push(path);
+    return {{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => 'application/json' }},
+      text: async () => JSON.stringify({{ status: 'ok', state: {{ auth: 'ok' }} }}),
+    }};
+  }}
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    text: async () => JSON.stringify(apiResponses[path] || {{}}),
+  }};
+}};
+
+const {{ connectionAuthBadge, renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+
+const findAll = (root, pred, acc = []) => {{
+  if (pred(root)) acc.push(root);
+  for (const c of root.children || []) findAll(c, pred, acc);
+  return acc;
+}};
+const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('conn-card'))
+  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
+
+assert.equal(connectionAuthBadge({{ kind: 'api_key', state: {{ auth: 'ok' }} }}).label, 'key ok');
+assert.equal(connectionAuthBadge({{ kind: 'endpoint', state: {{ auth: 'logged_out' }} }}).label, 'key rejected');
+assert.equal(connectionAuthBadge({{ kind: 'endpoint', state: {{ auth: 'unknown', checked_at: checkedNow }} }}).label, 'unreachable');
+assert.equal(connectionAuthBadge({{ kind: 'api_key', state: {{ auth: 'unknown', checked_at: null, last_error: null }} }}).label, 'not checked');
+
+let refreshCount = 0;
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{ refreshCount += 1; }} }});
+
+const okCard = cardById(mainEl, 'claude-key-ok');
+assert.equal(findAll(okCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'key ok');
+assert.ok(okCard.textContent.includes('12 models'));
+assert.ok(!okCard.textContent.includes('Quota not available'));
+
+const badCard = cardById(mainEl, 'openai-key-bad');
+assert.equal(findAll(badCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'key rejected');
+assert.ok(badCard.textContent.includes('API key rejected (HTTP 401)'));
+assert.ok(!badCard.textContent.includes('Not logged in'));
+
+const unreachCard = cardById(mainEl, 'gw-unreachable');
+assert.equal(findAll(unreachCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'unreachable');
+assert.ok(unreachCard.textContent.includes('endpoint unreachable'));
+
+const uncheckedCard = cardById(mainEl, 'cursor-unchecked');
+assert.equal(findAll(uncheckedCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'not checked');
+
+// Check now icon button on api_key card triggers probe POST
+const cardCheckBtn = findAll(uncheckedCard, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Check now')[0];
+assert.ok(cardCheckBtn, 'Check now button present on api_key card');
+cardCheckBtn.dispatch('click');
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(probePosts, ['/admin/connections/cursor-unchecked/probe']);
+assert.equal(refreshCount, 1);
+
+// Peek view for endpoint shows chip, last_error, and Check now button
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: ['connection', 'gw-unreachable'], query: new URLSearchParams(''), refresh: async () => {{ refreshCount += 1; }} }});
+const peekRoot = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
+assert.ok(peekRoot);
+assert.ok(peekRoot.textContent.includes('unreachable'));
+assert.ok(peekRoot.textContent.includes('endpoint unreachable'));
+const peekCheckBtn = findAll(peekRoot, (n) => n.tagName === 'BUTTON' && n.textContent === 'Check now')[0];
+assert.ok(peekCheckBtn, 'Check now button present in endpoint peek');
+peekCheckBtn.dispatch('click');
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(probePosts, ['/admin/connections/cursor-unchecked/probe', '/admin/connections/gw-unreachable/probe']);
+assert.equal(refreshCount, 2);
+"""
+    script_path = tmp_path / "verify_api_key_probe_ui.mjs"
+    script_path.write_text(script, encoding="utf-8")
+    res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 0, res.stdout + res.stderr
