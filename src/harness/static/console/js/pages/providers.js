@@ -388,9 +388,28 @@ export function renderCompactQuota(quota, { kind = "via", sourceId, via = null }
   return wrap;
 }
 
+function isKeyOrEndpointConnection(conn) {
+  return Boolean(conn && (conn.kind === "api_key" || conn.kind === "endpoint"));
+}
+
 export function connectionAuthBadge(conn, setSecretNames) {
   const state = (conn && conn.state) || {};
   const auth = state.auth || "unknown";
+  if (isKeyOrEndpointConnection(conn)) {
+    if (auth === "ok") {
+      return { tone: "positive", label: "key ok" };
+    }
+    if (auth === "logged_out" || auth === "expired" || auth === "login_required") {
+      return { tone: "negative", label: "key rejected" };
+    }
+    if (auth === "unknown") {
+      if (state.checked_at || state.last_error) {
+        return { tone: "warning", label: "unreachable" };
+      }
+      return { tone: "", label: "not checked" };
+    }
+    return { tone: authTone(auth), label: authLabel(state) };
+  }
   const isClaudeSecret = isClaudeSubscription(conn.provider, conn.kind) && !conn.config_dir;
   if (isClaudeSecret && auth === "unknown") {
     const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
@@ -432,6 +451,8 @@ export function connectionAttention(conn, setSecretNames = new Set()) {
     flag("negative", badge.label === "ok" ? "expired" : badge.label);
   } else if (badge.label === "token missing") {
     flag("warning", "token missing");
+  } else if (badge.label === "unreachable") {
+    flag("warning", "unreachable");
   } else if (auth === "expiring") {
     flag("warning", "expiring");
   }
@@ -524,7 +545,9 @@ function cardStateAndExpires(conn, setSecretNames) {
     if (state.expires_at && label.startsWith("expires in ")) {
       expiresMeta = label;
     }
-    chipLabel = auth === "expiring" ? "expiring" : "ok";
+    if (!isKeyOrEndpointConnection(conn)) {
+      chipLabel = auth === "expiring" ? "expiring" : "ok";
+    }
   }
 
   return {
@@ -674,6 +697,7 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
     || chipLabel === "token missing"
   );
 
+  const isKeyOrEndpoint = isKeyOrEndpointConnection(conn);
   let bodyContent = null;
   if (showQuota && compactEl) {
     bodyContent = el("div", { class: "conn-card-quota" }, compactEl);
@@ -681,7 +705,7 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
     bodyContent = el("div", { class: "conn-card-quota" },
       el("div", { class: "conn-card-caption hint mono" }, `${quota.length} ${quota.length === 1 ? "quota" : "quotas"}`),
       bars);
-  } else if (isUnauthed) {
+  } else if (isUnauthed && !isKeyOrEndpoint) {
     const loginInlineBtn = (authSpec && authSpec.kind !== "refresh")
       ? el("button", {
           class: "btn btn-sm",
@@ -697,7 +721,7 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
     bodyContent = el("div", { class: "conn-card-empty" },
       el("span", { class: "small muted" }, "Not logged in"),
       loginInlineBtn);
-  } else if (showQuota) {
+  } else if (showQuota && !isKeyOrEndpoint) {
     bodyContent = el("p", { class: "small muted conn-card-empty-text" }, "Quota not available for this login");
   }
 

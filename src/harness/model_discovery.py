@@ -17,7 +17,13 @@ from typing import Any
 
 import structlog
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
-from cursor_sdk import AsyncClient, AsyncCursor
+from cursor_sdk import (
+    AsyncClient,
+    AsyncCursor,
+    AuthenticationError as CursorAuthenticationError,
+    PermissionDeniedError as CursorPermissionDeniedError,
+    RateLimitError as CursorRateLimitError,
+)
 from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 
 from .config import Connection, ModelPreset, _build_auth_env, get_config
@@ -917,6 +923,43 @@ async def _discover_claude_subscription_models(conn: Connection) -> dict[str, An
     return result
 
 
+_CURSOR_AUTH_ERROR_MARKERS = (
+    "unauthorized",
+    "unauthenticated",
+    "authentication_failed",
+    "authentication failed",
+    "invalid api key",
+    "invalid_api_key",
+    "api key rejected",
+    "permission denied",
+    "forbidden",
+    "401",
+    "403",
+)
+
+
+def _is_cursor_auth_error(exc: BaseException) -> bool:
+    """Return True if a Cursor SDK exception represents an API key / auth rejection."""
+    if isinstance(exc, (CursorAuthenticationError, CursorPermissionDeniedError)):
+        return True
+    for attr in ("status_code", "http_status_code", "code"):
+        val = getattr(exc, attr, None)
+        if val in (401, 403, "401", "403", "authentication_failed", "unauthorized", "unauthenticated", "invalid_api_key"):
+            return True
+    message = str(exc).lower()
+    return any(marker in message for marker in _CURSOR_AUTH_ERROR_MARKERS)
+
+
+def _is_cursor_rate_limit_error(exc: BaseException) -> bool:
+    """Return True if a Cursor SDK exception represents rate limiting (HTTP 429)."""
+    if isinstance(exc, CursorRateLimitError):
+        return True
+    for attr in ("status_code", "http_status_code", "code"):
+        if getattr(exc, attr, None) in (429, "429", "rate_limited"):
+            return True
+    return "rate limit" in str(exc).lower() or "429" in str(exc)
+
+
 async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, Any]:
     """Cursor SDK bridge 経由で利用可能な model ID を取得する。"""
     source = "cursor-sdk"
@@ -956,7 +999,21 @@ async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, A
             "モデル一覧の取得が timeout しました。Model ID を手入力してください。",
             "timeout",
         )
-    except Exception:
+    except Exception as exc:
+        if _is_cursor_auth_error(exc):
+            log.warning("admin.model_discovery.cursor.failed", error_code="authentication_failed")
+            return _response(
+                "cursor", [], source,
+                "Cursor API key の認証に失敗しました。Model ID を手入力してください。",
+                "authentication_failed",
+            )
+        if _is_cursor_rate_limit_error(exc):
+            log.warning("admin.model_discovery.cursor.failed", error_code="rate_limited")
+            return _response(
+                "cursor", [], source,
+                "Cursor API がレート制限中です。Model ID を手入力してください。",
+                "rate_limited",
+            )
         log.warning("admin.model_discovery.cursor.failed", error_code="spawn_failed")
         return _response(
             "cursor", [], source,

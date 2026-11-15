@@ -15,14 +15,17 @@ import shlex
 import shutil
 import tempfile
 from typing import Any
+import urllib.parse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 import structlog
 
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
 from .print_cli_profiles import build_print_cli_env, get_print_cli_profile
+from .secret_store import SecretStoreError, resolve_secret_async
 from .connection_state_store import (
     ConnectionStateStore,
     _dt_or_none,
@@ -37,9 +40,14 @@ EXPIRING_THRESHOLD_SECONDS = 48 * 3600
 REFRESH_THRESHOLD_SECONDS = 3 * 24 * 3600
 REFRESH_COOLDOWN_SECONDS = 12 * 3600
 DEFAULT_PROBE_TIMEOUT_SECONDS = 20.0
+API_KEY_PROBE_TIMEOUT_SECONDS = 10.0
 CLAUDE_USAGE_PROBE_TIMEOUT_SECONDS = 60.0
 ANTIGRAVITY_USAGE_PROBE_TIMEOUT_SECONDS = 60.0
 DEFAULT_PROBE_INTERVAL_SECONDS = 30 * 60
+ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models?limit=1"
+ANTHROPIC_API_VERSION = "2023-06-01"
+OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
+_OPENAI_API_KEY_PROVIDERS = frozenset({"codex", "openai"})
 
 _CLI_VERSION_TIMEOUT_SECONDS = 1.5
 _CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
@@ -1193,6 +1201,368 @@ async def probe_antigravity_connection(
     )
 
 
+def _sanitize_probe_error(text: str | None, *secrets: str | None) -> str | None:
+    """Scrub any resolved secret values from `text` and cap to `_ERROR_TEXT_MAX_LEN` chars."""
+    if text is None:
+        return None
+    cleaned = text
+    for secret in secrets:
+        if secret:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    return _cap_error(cleaned)
+
+
+def _format_model_count_plan(count: int | None) -> str | None:
+    """Format observed model count (e.g. '12 models') for `state['plan']` when known."""
+    if count is None or count < 0:
+        return None
+    return f"{count} {'model' if count == 1 else 'models'}"
+
+
+def _require_https_url(url: str) -> str:
+    """Ensure fixed vendor probe URLs always use HTTPS."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("Vendor probe URL must use HTTPS")
+    return url
+
+
+async def _resolve_connection_secret_for_probe(conn: Connection) -> tuple[str | None, str | None]:
+    """Resolve `conn.secret` (`env:` or secret store) without logging or exposing the value.
+
+    Returns `(token, missing_error)`. When `conn.secret` is unset, returns `(None, None)`.
+    """
+    if not conn.secret:
+        return None, None
+    if conn.env_name:
+        raw = os.environ.get(conn.env_name)
+        token = raw.strip() if isinstance(raw, str) else ""
+        if not token:
+            return None, f"secret '{conn.env_name}' is not set"
+        return token, None
+    secret_name = conn.secret_name or conn.secret
+    try:
+        raw = await resolve_secret_async(secret_name)
+    except (SecretStoreError, ValueError):
+        return None, f"secret '{secret_name}' is not set"
+    token = raw.strip() if isinstance(raw, str) else ""
+    if not token:
+        return None, f"secret '{secret_name}' is not set"
+    return token, None
+
+
+def _count_models_from_response(response: httpx.Response) -> int | None:
+    """Extract unique model count from an OpenAI/Anthropic `/models` JSON response, or None."""
+    from .model_discovery import _model_ids_from_values
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if isinstance(payload, Mapping):
+        if isinstance(payload.get("models"), list):
+            raw_list = payload["models"]
+        elif isinstance(payload.get("data"), list):
+            raw_list = payload["data"]
+        else:
+            return None
+    elif isinstance(payload, list):
+        raw_list = payload
+    else:
+        return None
+    return len(_model_ids_from_values(list(raw_list)))
+
+
+def _classify_http_probe_response(response: httpx.Response) -> tuple[str, str | None, str | None]:
+    """Map an HTTP `/models` response to `(auth, plan, last_error)`."""
+    status = response.status_code
+    if status == 200:
+        return "ok", _format_model_count_plan(_count_models_from_response(response)), None
+    if status in (401, 403):
+        return "logged_out", None, f"API key rejected (HTTP {status})"
+    if status == 429:
+        return "ok", None, "rate limited"
+    if 300 <= status < 400:
+        return "unknown", None, f"redirect not followed (HTTP {status})"
+    return "unknown", None, f"HTTP {status}"
+
+
+async def _probe_http_get(
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    timeout_seconds: float,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> httpx.Response:
+    """Perform a bounded read-only HTTP GET without following redirects."""
+    client_kwargs: dict[str, Any] = {
+        "follow_redirects": False,
+        "timeout": httpx.Timeout(timeout_seconds),
+        "trust_env": False,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        return await client.get(url, headers=dict(headers))
+
+
+async def _record_key_probe_state(
+    store: ConnectionStateStore,
+    conn_id: str,
+    *,
+    auth: str,
+    plan: str | None,
+    checked_at: datetime,
+    last_error: str | None,
+    secret_value: str | None = None,
+) -> dict[str, Any]:
+    """Persist `api_key` / `endpoint` probe state with empty quota and scrubbed, capped error."""
+    return await store.upsert(
+        conn_id,
+        auth=auth,
+        expires_at=None,
+        plan=plan,
+        quota=[],
+        quota_source=None,
+        checked_at=checked_at,
+        last_error=_sanitize_probe_error(last_error, secret_value),
+    )
+
+
+async def _probe_cursor_api_key_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    store: ConnectionStateStore,
+    timeout_seconds: float,
+    now: datetime,
+    secret_value: str,
+) -> dict[str, Any]:
+    """Probe a Cursor `api_key` connection via the existing Cursor SDK model listing."""
+    from . import model_discovery
+
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            result = await model_discovery._discover_cursor_models(conn)
+    except TimeoutError:
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth="unknown",
+            plan=None,
+            checked_at=now,
+            last_error=f"probe timed out after {timeout_seconds:g}s",
+            secret_value=secret_value,
+        )
+    except Exception as exc:
+        auth = "logged_out" if model_discovery._is_cursor_auth_error(exc) else "unknown"
+        err = "API key rejected" if auth == "logged_out" else f"Cursor SDK probe failed ({type(exc).__name__})"
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth=auth,
+            plan=None,
+            checked_at=now,
+            last_error=err,
+            secret_value=secret_value,
+        )
+
+    error_code = result.get("error_code")
+    if error_code in (None, "empty_result"):
+        models = result.get("models") or []
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth="ok",
+            plan=_format_model_count_plan(len(models)),
+            checked_at=now,
+            last_error=None,
+            secret_value=secret_value,
+        )
+    if error_code in ("authentication_failed", "authentication_missing"):
+        secret_label = conn.secret_name or conn.env_name or "cursor"
+        err = f"secret '{secret_label}' is not set" if error_code == "authentication_missing" else "API key rejected"
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth="logged_out",
+            plan=None,
+            checked_at=now,
+            last_error=err,
+            secret_value=secret_value,
+        )
+    if error_code == "rate_limited":
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth="ok",
+            plan=None,
+            checked_at=now,
+            last_error="rate limited",
+            secret_value=secret_value,
+        )
+    if error_code == "timeout":
+        return await _record_key_probe_state(
+            store,
+            conn_id,
+            auth="unknown",
+            plan=None,
+            checked_at=now,
+            last_error=f"probe timed out after {timeout_seconds:g}s",
+            secret_value=secret_value,
+        )
+    return await _record_key_probe_state(
+        store,
+        conn_id,
+        auth="unknown",
+        plan=None,
+        checked_at=now,
+        last_error="Cursor SDK probe failed",
+        secret_value=secret_value,
+    )
+
+
+async def probe_api_key_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = API_KEY_PROBE_TIMEOUT_SECONDS,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Probe an `api_key` connection using read-only model listing endpoints or Cursor SDK."""
+    target_store = store or get_connection_state_store()
+    ref_now = now or datetime.now(timezone.utc)
+    token, missing_err = await _resolve_connection_secret_for_probe(conn)
+    if missing_err is not None or not token:
+        return await _record_key_probe_state(
+            target_store,
+            conn_id,
+            auth="logged_out",
+            plan=None,
+            checked_at=ref_now,
+            last_error=missing_err or "secret is not set",
+        )
+
+    provider = conn.provider.lower()
+    if provider == "cursor":
+        return await _probe_cursor_api_key_connection(
+            conn_id,
+            conn,
+            store=target_store,
+            timeout_seconds=timeout_seconds,
+            now=ref_now,
+            secret_value=token,
+        )
+
+    if provider in _CLAUDE_SUBSCRIPTION_PROVIDERS:
+        url = _require_https_url(ANTHROPIC_MODELS_URL)
+        headers = {
+            "x-api-key": token,
+            "anthropic-version": ANTHROPIC_API_VERSION,
+        }
+    elif provider in _OPENAI_API_KEY_PROVIDERS:
+        url = _require_https_url(OPENAI_MODELS_URL)
+        headers = {"Authorization": f"Bearer {token}"}
+    else:
+        existing = await target_store.get(conn_id)
+        return existing if existing is not None else default_connection_state(conn_id)
+
+    try:
+        response = await _probe_http_get(
+            url,
+            headers=headers,
+            timeout_seconds=timeout_seconds,
+            transport=transport,
+        )
+    except (httpx.TimeoutException, TimeoutError):
+        auth, plan, last_error = "unknown", None, f"probe timed out after {timeout_seconds:g}s"
+    except (httpx.RequestError, OSError) as exc:
+        auth, plan, last_error = "unknown", None, f"network error ({type(exc).__name__})"
+    else:
+        auth, plan, last_error = _classify_http_probe_response(response)
+
+    return await _record_key_probe_state(
+        target_store,
+        conn_id,
+        auth=auth,
+        plan=plan,
+        checked_at=ref_now,
+        last_error=last_error,
+        secret_value=token,
+    )
+
+
+async def probe_endpoint_connection(
+    conn_id: str,
+    conn: Connection,
+    *,
+    store: ConnectionStateStore | None = None,
+    timeout_seconds: float = API_KEY_PROBE_TIMEOUT_SECONDS,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Probe an `endpoint` connection via read-only `GET {endpoint}/models`."""
+    from .model_discovery import _models_url_candidates
+
+    target_store = store or get_connection_state_store()
+    ref_now = now or datetime.now(timezone.utc)
+    if not conn.endpoint:
+        return await _record_key_probe_state(
+            target_store,
+            conn_id,
+            auth="unknown",
+            plan=None,
+            checked_at=ref_now,
+            last_error="endpoint unreachable",
+        )
+
+    token, missing_err = await _resolve_connection_secret_for_probe(conn)
+    if missing_err is not None:
+        return await _record_key_probe_state(
+            target_store,
+            conn_id,
+            auth="logged_out",
+            plan=None,
+            checked_at=ref_now,
+            last_error=missing_err,
+        )
+
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    candidates = _models_url_candidates(conn.endpoint)
+    auth = "unknown"
+    plan: str | None = None
+    last_error: str | None = "endpoint unreachable"
+
+    for idx, url in enumerate(candidates):
+        try:
+            response = await _probe_http_get(
+                url,
+                headers=headers,
+                timeout_seconds=timeout_seconds,
+                transport=transport,
+            )
+        except (httpx.TimeoutException, TimeoutError, httpx.RequestError, OSError):
+            auth, plan, last_error = "unknown", None, "endpoint unreachable"
+            break
+
+        if response.status_code == 404 and idx + 1 < len(candidates):
+            continue
+        auth, plan, last_error = _classify_http_probe_response(response)
+        break
+
+    return await _record_key_probe_state(
+        target_store,
+        conn_id,
+        auth=auth,
+        plan=plan,
+        checked_at=ref_now,
+        last_error=last_error,
+        secret_value=token,
+    )
+
+
 async def probe_connection(
     conn_id: str,
     *,
@@ -1202,12 +1572,29 @@ async def probe_connection(
     timeout_seconds: float | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Probe one connection safely; supports Codex RPC, Claude `config_dir` `/usage`, and Antigravity `agy` `/usage`."""
+    """Probe one connection safely; supports subscription CLIs, API keys, and endpoints."""
     active_cfg = cfg or get_config()
     conn = active_cfg.connections.get(conn_id)
     if conn is None:
         raise KeyError(conn_id)
     target_store = store or get_connection_state_store()
+
+    if conn.kind == "api_key":
+        return await probe_api_key_connection(
+            conn_id,
+            conn,
+            store=target_store,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else API_KEY_PROBE_TIMEOUT_SECONDS,
+        )
+
+    if conn.kind == "endpoint":
+        return await probe_endpoint_connection(
+            conn_id,
+            conn,
+            store=target_store,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else API_KEY_PROBE_TIMEOUT_SECONDS,
+        )
+
     cli_binary = resolve_connection_cli_binary(active_cfg, conn_id, conn, execution_service)
 
     if conn.kind == "subscription" and conn.provider == "codex":
@@ -1263,12 +1650,12 @@ async def probe_all_connections(
     store: ConnectionStateStore | None = None,
     timeout_seconds: float | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Run probes sequentially across configured subscription connections without raising."""
+    """Run probes sequentially across configured connections without raising."""
     active_cfg = cfg or get_config()
     target_store = store or get_connection_state_store()
     results: dict[str, dict[str, Any]] = {}
     for conn_id, conn in sorted(active_cfg.connections.items()):
-        if conn.kind != "subscription":
+        if conn.kind not in {"subscription", "api_key", "endpoint"}:
             continue
         try:
             results[conn_id] = await probe_connection(
