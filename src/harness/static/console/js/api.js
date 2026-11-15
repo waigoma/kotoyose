@@ -119,6 +119,11 @@ export const api = {
   submitClaudeSetupTokenCode: (id, sessionId, code) =>
     request("POST", `/admin/connections/${enc(id)}/claude-setup-token/${enc(sessionId)}/code`, { code }),
   cancelClaudeSetupToken: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/claude-setup-token/${enc(sessionId)}`),
+  startCliLogin: (id) => request("POST", `/admin/connections/${enc(id)}/cli-login`, {}),
+  pollCliLogin: (id, sessionId) => request("GET", `/admin/connections/${enc(id)}/cli-login/${enc(sessionId)}`),
+  submitCliLoginCode: (id, sessionId, code) =>
+    request("POST", `/admin/connections/${enc(id)}/cli-login/${enc(sessionId)}/code`, { code }),
+  cancelCliLogin: (id, sessionId) => request("DELETE", `/admin/connections/${enc(id)}/cli-login/${enc(sessionId)}`),
   createRoute: (name, body) => request("POST", `/admin/routes/${enc(name)}`, body),
   updateRoute: (name, body) => request("PUT", `/admin/routes/${enc(name)}`, body),
   deleteRoute: (name) => request("DELETE", `/admin/routes/${enc(name)}`),

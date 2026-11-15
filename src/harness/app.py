@@ -19,6 +19,7 @@ from . import auth, db
 from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS
 from .claude_login import shutdown_claude_login_sessions
+from .cli_login import shutdown_cli_login_sessions
 from .codex_login import shutdown_login_sessions
 from .connection_state_store import ConnectionStateStore, set_connection_state_store
 from .connections_probe import connection_probe_loop
@@ -107,6 +108,7 @@ async def lifespan(app: FastAPI):
             pass
         await shutdown_login_sessions()
         await shutdown_claude_login_sessions()
+        await shutdown_cli_login_sessions()
         set_connection_state_store(None)
         if app.state.conversations is not None:
             await app.state.conversations.close()

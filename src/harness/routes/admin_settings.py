@@ -32,6 +32,18 @@ from ..claude_login import (
     submit_claude_login_code,
     validate_claude_code,
 )
+from ..cli_login import (
+    CliLoginConflictError,
+    CliLoginInvalidCodeError,
+    CliLoginNotSupportedError,
+    CliLoginSessionNotFoundError,
+    CliLoginStartupError,
+    cancel_cli_login_session,
+    get_cli_login_status,
+    start_cli_login_session,
+    submit_cli_login_code,
+    validate_login_code,
+)
 from ..codex_login import (
     LoginConflictError,
     LoginNotSupportedError,
@@ -78,6 +90,17 @@ class ClaudeCodeRequest(BaseModel):
     @classmethod
     def _check_code(cls, value: str) -> str:
         return validate_claude_code(value)
+
+
+class CliCodeRequest(BaseModel):
+    """Pasted authorization code for interactive print-CLI login (never logged)."""
+
+    code: str = Field(repr=False)
+
+    @field_validator("code")
+    @classmethod
+    def _check_code(cls, value: str) -> str:
+        return validate_login_code(value)
 
 
 def _connection_routes(cfg, conn_id: str) -> list[str]:
@@ -381,6 +404,79 @@ async def poll_claude_connection_setup_token(conn_id: str, session_id: str):
 @router.delete("/connections/{conn_id}/claude-setup-token/{session_id}", summary="Claude CLI setup-token をキャンセルする")
 async def delete_claude_connection_setup_token(conn_id: str, session_id: str):
     return await _cancel_claude_flow(conn_id, session_id, kind="setup_token")
+
+
+@router.post("/connections/{conn_id}/cli-login", summary="Print-CLI login (config_dir) を開始する")
+async def start_print_cli_connection_login(conn_id: str, request: Request):
+    cfg = get_config()
+    execution_service = getattr(request.app.state, "execution_service", None)
+    try:
+        return await start_cli_login_session(
+            conn_id,
+            cfg=cfg,
+            execution_service=execution_service,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    except CliLoginNotSupportedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except CliLoginConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except CliLoginStartupError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/connections/{conn_id}/cli-login/{session_id}/code", summary="Print-CLI login に code を送信する")
+async def submit_print_cli_connection_login_code(
+    conn_id: str,
+    session_id: str,
+    body: CliCodeRequest,
+    request: Request,
+):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    store = _resolve_state_store(request)
+    execution_service = getattr(request.app.state, "execution_service", None)
+    try:
+        return await submit_cli_login_code(
+            conn_id,
+            session_id,
+            body.code,
+            cfg=cfg,
+            execution_service=execution_service,
+            state_store=store,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+    except CliLoginNotSupportedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except CliLoginInvalidCodeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except CliLoginConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/connections/{conn_id}/cli-login/{session_id}", summary="Print-CLI login 状態を確認する")
+async def poll_print_cli_connection_login(conn_id: str, session_id: str):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        return await get_cli_login_status(conn_id, session_id)
+    except CliLoginSessionNotFoundError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
+
+
+@router.delete("/connections/{conn_id}/cli-login/{session_id}", summary="Print-CLI login をキャンセルする")
+async def delete_print_cli_connection_login(conn_id: str, session_id: str):
+    cfg = get_config()
+    if conn_id not in cfg.connections:
+        raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
+    try:
+        return await cancel_cli_login_session(conn_id, session_id)
+    except CliLoginSessionNotFoundError:
+        raise HTTPException(status_code=404, detail=f"login session '{session_id}' not found")
 
 
 @router.post("/connections/{conn_id}", summary="connection 追加")

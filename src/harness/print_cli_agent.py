@@ -21,7 +21,7 @@ from .execution_resources import ExecutionError
 from .legacy_agent import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import create_print_cli_parser, parse_agy_error, read_stderr_tail
-from .print_cli_profiles import PrintCliProfile, get_print_cli_profile
+from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
 
 log = structlog.get_logger()
@@ -77,17 +77,6 @@ def has_print_cli_home_capacity(profile_id: str, login_home: Path | str) -> bool
     """Return False when `login_home` already runs its maximum concurrent print CLIs."""
     profile = get_print_cli_profile(profile_id)
     return _HOME_SEMAPHORES.has_capacity(profile.id, login_home, profile.max_concurrent_per_home)
-
-
-def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str) -> dict[str, str]:
-    """Build a strictly allowlisted child environment with only the profile login home added."""
-    env: dict[str, str] = {}
-    for key in profile.env_allowlist:
-        value = os.environ.get(key)
-        if value is not None:
-            env[key] = value
-    env[profile.login_home_env] = str(login_home)
-    return env
 
 
 def sanitize_stderr_tail(stderr: str, *, max_chars: int = 512) -> str:

@@ -22,7 +22,7 @@ import structlog
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
-from .print_cli_profiles import get_print_cli_profile
+from .print_cli_profiles import build_print_cli_env, get_print_cli_profile
 from .connection_state_store import (
     ConnectionStateStore,
     _dt_or_none,
@@ -1108,9 +1108,22 @@ async def probe_antigravity_connection(
             last_error=_cap_error("Antigravity CLI binary not found"),
         )
 
-    probe_env = {k: os.environ[k] for k in _AGY_USAGE_ENV_KEYS if k in os.environ}
+    if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
+        # Do not let the CLI auto-create an unlogged-in home (login flow creates it 0700).
+        return await target_store.upsert(
+            conn_id,
+            auth="logged_out",
+            quota=[],
+            quota_source="agy_cli_usage",
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=None,
+        )
+
     if conn.config_dir is not None:
-        probe_env[profile.login_home_env] = str(conn.config_dir)
+        probe_env = build_print_cli_env(profile, conn.config_dir)
+    else:
+        probe_env = {k: os.environ[k] for k in _AGY_USAGE_ENV_KEYS if k in os.environ}
     parsed: dict[str, Any]
     with tempfile.TemporaryDirectory(prefix="ahs-agy-usage-") as tmpdir:
         try:

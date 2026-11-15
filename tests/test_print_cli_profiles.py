@@ -9,7 +9,13 @@ import json
 import pytest
 
 from harness.print_cli_events import create_print_cli_parser
-from harness.print_cli_profiles import AGY_PROFILE, get_print_cli_profile, list_print_cli_profiles
+from harness.print_cli_profiles import (
+    AGY_PROFILE,
+    PrintCliLoginSpec,
+    get_print_cli_profile,
+    get_print_cli_profile_for_provider,
+    list_print_cli_profiles,
+)
 from harness.provider_usage_limits import classify_print_cli_usage_limit, normalize_provider_usage_limit
 
 
@@ -29,6 +35,14 @@ def test_agy_profile_fields_and_registry() -> None:
     assert profile.max_concurrent_per_home == 2
     assert profile.quota_command == ("-p", "/usage", "--output-format", "json")
     assert profile.models_command == ("models",)
+    assert isinstance(profile.login, PrintCliLoginSpec)
+    assert profile.login.command == ("-p", "/usage", "--output-format", "json")
+    assert profile.login.cli_timeout_seconds == 60
+    assert profile.login.success_exit_code == 0
+    assert profile.login.success_json_field == "status"
+    assert profile.login.success_json_value == "SUCCESS"
+    assert get_print_cli_profile_for_provider("antigravity") is AGY_PROFILE
+    assert get_print_cli_profile_for_provider("unknown-provider") is None
     with pytest.raises(TypeError):
         profile.surfaces["read"] = None  # type: ignore[index]
 
@@ -103,6 +117,8 @@ def test_profile_digest_is_stable_and_reflects_field_changes() -> None:
     assert digest_a == digest_b
     modified = replace(AGY_PROFILE, max_prompt_bytes=64 * 1024)
     assert modified.profile_digest() != digest_a
+    modified_login = replace(AGY_PROFILE, login=replace(AGY_PROFILE.login, cli_timeout_seconds=30))
+    assert modified_login.profile_digest() != digest_a
 
 
 def test_parser_normal_stream_with_tools_and_usage() -> None:
