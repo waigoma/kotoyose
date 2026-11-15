@@ -15,9 +15,9 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import start_event_writer, stream_activity
-from ..execution_http import authorize_execution
+from ..execution_http import authorize_execution, enforce_model_scope
 from ..compatibility_http import native_chat_response, uses_native_execution
-from ..execution_resources import ExecutionError
+from ..execution_resources import ExecutionError, _profile_within
 from ..capabilities import unsupported_capabilities
 from ..chat_completion import (
     record_turn_failure,
@@ -178,6 +178,7 @@ async def chat_completions(
     response: Response,
     x_conversation_key: str | None = Header(default=None),
 ):
+    enforce_model_scope(request, req.model)
     resolved = None
     if req.model in (getattr(get_config(), "pools", None) or {}):
         req, resolved = await _resolve_pool_model(request, req)
@@ -197,8 +198,14 @@ async def _resolve_pool_model(request: Request, req: ChatCompletionRequest):
     if getattr(store, "pool", None) is None or getattr(store, "model_pools", None) is None:
         raise ExecutionError("unsupported_capability", "Pool aliases require the native execution store", 501)
     service = request.app.state.execution_service
+    cfg = get_config()
     refuse = getattr(service.config, "sanction_enforcement", "off") == "all"
-    ordered = await store.model_pools.select(get_config(), req.model, refuse_needs_ack=refuse)
+    ordered = await store.model_pools.select(cfg, req.model, refuse_needs_ack=refuse)
+    policy = getattr(getattr(request, "state", None), "execution_policy", None)
+    if policy is not None:
+        ordered = [candidate for candidate in ordered if _profile_within(candidate, policy, service.config, cfg)]
+        if not ordered:
+            raise ExecutionError("permission_denied", f"Model '{req.model}' is outside this API key's caller scope", 403)
     return req.model_copy(update={"model": ordered[0]}), ordered[0]
 
 

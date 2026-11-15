@@ -35,6 +35,7 @@ class ApiKeyStore:
         self._next_id = 1
         self._legacy_count = 0
         self._legacy_last_used_at = None
+        self._legacy_aliases: dict[str, int] = {}
 
     async def initialize(self):
         if self.pool is not None:
@@ -125,5 +126,16 @@ class ApiKeyStore:
         self._legacy_count += 1
         self._legacy_last_used_at = datetime.now(timezone.utc)
 
+    def record_legacy_alias(self, alias: str | None) -> None:
+        """旧 token が使った model alias を memory だけで数える。"""
+        if not alias:
+            return
+        self._legacy_aliases[alias] = self._legacy_aliases.get(alias, 0) + 1
+
     async def legacy_usage(self):
-        return {"use_count": self._legacy_count, "last_used_at": self._legacy_last_used_at, "since": "restart"}
+        return {
+            "use_count": self._legacy_count,
+            "last_used_at": self._legacy_last_used_at,
+            "since": "restart",
+            "aliases": dict(sorted(self._legacy_aliases.items())),
+        }

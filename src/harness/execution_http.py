@@ -4,7 +4,8 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import auth
-from .execution_resources import ExecutionError
+from .config import get_config
+from .execution_resources import ExecutionError, agent_profile_allowed
 from .runtime_identity import require_expected_identity
 
 _bearer = HTTPBearer(auto_error=False)
@@ -23,6 +24,7 @@ async def authorize_api_key(
     request.state.api_key_caller = None
     request.state.execution_principal = None
     request.state.execution_policy = None
+    request.state.legacy_bearer_used = False
     token = credentials.credentials if credentials is not None else None
     if not token or not token.startswith("ahs_"):
         return
@@ -32,15 +34,19 @@ async def authorize_api_key(
     if key is None:
         return
     auth.require_api_key(credentials, verified_key=key)
+    if not key["caller"]:
+        raise HTTPException(
+            status_code=401,
+            detail="API key has no caller bound; re-issue this key with a caller",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     request.state.api_key_name = key["name"]
     request.state.api_key_caller = key["caller"]
-    if key["caller"] is not None and service is not None:
+    if service is not None:
         principal, policy = service.config.authenticate(request.headers.get("authorization", ""), key["caller"])
         require_expected_identity(service, principal, request.headers)
         request.state.execution_principal = principal
         request.state.execution_policy = policy
-    elif request.headers.get("x-ahs-runtime-store-id") is not None or request.headers.get("x-ahs-caller-namespace") is not None:
-        raise ExecutionError("authentication_failed", "Caller credential required", 401)
 
 
 def authorize_execution(
@@ -78,6 +84,23 @@ def authorize_execution(
             raise ExecutionError("unsupported_capability", "Native runtime identity is unavailable", 501)
     if store is not None and token is not None:
         store.record_legacy()
+        request.state.legacy_bearer_used = True
+
+
+def enforce_model_scope(request: Request, alias: str) -> None:
+    """Record legacy alias usage and enforce caller model/profile scope when set."""
+    state = getattr(request, "state", None)
+    if getattr(state, "legacy_bearer_used", False):
+        store = getattr(request.app.state, "api_key_store", None)
+        if store is not None:
+            store.record_legacy_alias(alias)
+    policy = getattr(state, "execution_policy", None)
+    if policy is None:
+        return
+    service = getattr(request.app.state, "execution_service", None)
+    settings = getattr(service, "config", None)
+    if not agent_profile_allowed(alias, policy, settings, config=get_config()):
+        raise ExecutionError("permission_denied", f"Model '{alias}' is outside this API key's caller scope", 403)
 
 
 def authorize_native_execution(request: Request, _: None = Depends(authorize_execution)) -> None:

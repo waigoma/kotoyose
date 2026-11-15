@@ -23,7 +23,7 @@ function showCreatedKeyDialog(result, onClose) {
         el("dt", {}, "Name"),
         el("dd", { class: "mono" }, result.name || "—"),
         el("dt", {}, "Caller"),
-        el("dd", { class: "mono" }, result.caller || "Chat only")),
+        el("dd", { class: "mono" }, result.caller || "—")),
       secretInput,
       el("div", { class: "modal-actions" }, copyBtn, closeBtn)));
 
@@ -129,10 +129,11 @@ function keysCard(data, reload) {
     placeholder: "client-name",
     "aria-label": "Key name",
   });
-  const callerSelect = el("select", { class: "input", "aria-label": "Caller" },
-    el("option", { value: "" }, "Chat only"),
-    ...callers.map((name) => el("option", { value: name }, name)));
-  const createBtn = el("button", { class: "btn btn-primary", type: "submit" }, "Create key");
+  const callerSelect = el("select", { class: "input", required: true, "aria-label": "Caller" },
+    ...(callers.length === 0
+      ? [el("option", { value: "" }, "No callers configured")]
+      : callers.map((name) => el("option", { value: name }, name))));
+  const createBtn = el("button", { class: "btn btn-primary", type: "submit", disabled: callers.length === 0 }, "Create key");
 
   const form = el("form", { class: "form" },
     el("div", { class: "inline-form" },
@@ -153,9 +154,13 @@ function keysCard(data, reload) {
       createError.textContent = "Key name is required.";
       return;
     }
+    if (!callerSelect.value) {
+      createError.textContent = "Caller is required.";
+      return;
+    }
     createBtn.disabled = true;
     try {
-      const result = await api.createApiKey(keyName, callerSelect.value || null);
+      const result = await api.createApiKey(keyName, callerSelect.value);
       nameInput.value = "";
       showCreatedKeyDialog(result, reload);
     } catch (failure) {
@@ -181,7 +186,7 @@ function keysCard(data, reload) {
           const isRevoked = Boolean(row.revoked_at);
           return el("tr", {},
             el("td", { class: "mono small" }, row.name),
-            el("td", { class: "mono small" }, row.caller || "Chat only"),
+            el("td", { class: "mono small" }, row.caller || "Unbound (re-issue)"),
             el("td", { class: "mono small" }, `${row.prefix}…${row.last4}`),
             el("td", { class: "mono small" }, timeLabel(row.created_at)),
             el("td", { class: "mono small" }, row.last_used_at ? timeLabel(row.last_used_at) : "Never"),
@@ -202,9 +207,40 @@ function keysCard(data, reload) {
       table));
 }
 
+function callersCard(data) {
+  const policies = data.caller_policies || [];
+  const body = policies.length === 0
+    ? el("p", { class: "muted" }, "No callers configured.")
+    : el("div", { class: "table-scroll" },
+      el("table", { class: "table" },
+        el("thead", {}, el("tr", {},
+          el("th", {}, "Name"),
+          el("th", {}, "Aliases"),
+          el("th", {}, "Places"),
+          el("th", {}, "Max surface"),
+          el("th", { class: "num" }, "Workspace roots"))),
+        el("tbody", {}, policies.map((policy) => el("tr", {},
+          el("td", { class: "mono small" }, policy.name),
+          el("td", { class: "mono small" }, (policy.aliases || []).join(", ") || "none"),
+          el("td", { class: "mono small" }, (policy.places || []).join(", ") || "none"),
+          el("td", { class: "mono small" }, policy.max_surface || "—"),
+          el("td", { class: "mono small num" }, count(policy.workspace_roots_count ?? 0)))))));
+
+  return el("section", { class: "card", "aria-label": "Callers" },
+    el("div", { class: "card-head" },
+      el("h2", { class: "card-title" }, "Callers"),
+      el("span", { class: "mono small muted" }, String(policies.length))),
+    el("div", { class: "card-body" }, body));
+}
+
 function legacyCard(data) {
   const legacy = data.legacy || {};
   const enabled = Boolean(data.legacy_bearer);
+  const aliases = legacy.aliases || {};
+  const aliasEntries = Object.entries(aliases);
+  const aliasText = aliasEntries.length === 0
+    ? "none"
+    : aliasEntries.map(([alias, used]) => `${alias} (${used})`).join(", ");
   return el("section", { class: "card", "aria-label": "Legacy token usage" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "Legacy bearer token"),
@@ -212,11 +248,15 @@ function legacyCard(data) {
         dot(enabled ? "warning" : "positive"),
         enabled ? "Enabled" : "Disabled")),
     el("div", { class: "card-body stack" },
+      el("p", { class: "mono small" },
+        `legacy token: ${legacy.use_count ?? 0} requests since start, aliases: ${aliasText}`),
       el("dl", { class: "kv" },
         el("dt", {}, "Legacy bearer"),
         el("dd", {}, enabled ? "On" : "Off"),
         el("dt", {}, "Uses since restart"),
         el("dd", { class: "mono" }, count(legacy.use_count ?? 0)),
+        el("dt", {}, "Aliases used"),
+        el("dd", { class: "mono" }, aliasText),
         el("dt", {}, "Last used"),
         el("dd", { class: "mono" }, legacy.last_used_at ? timeLabel(legacy.last_used_at) : "Never")),
       el("p", { class: "hint" },
@@ -229,7 +269,7 @@ export async function renderEndpoint(main, { refresh }) {
       el("div", {},
         el("h1", { class: "page-title" }, "Endpoint"),
         el("p", { class: "page-sub" },
-          "AHS inbound API base URL, scoped client API keys, and legacy token usage."))));
+          "AHS inbound API base URL, scoped client API keys, caller policies, and legacy token usage."))));
 
   let data;
   try {
@@ -245,6 +285,7 @@ export async function renderEndpoint(main, { refresh }) {
   main.append(
     baseUrlCard(),
     keysCard(data, refresh),
+    callersCard(data),
     legacyCard(data),
   );
 }

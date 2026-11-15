@@ -33,7 +33,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
-    agent_model_allowed, resolve_agent_model, agent_execution_mode,
+    agent_model_allowed, agent_profile_allowed, resolve_agent_model, agent_execution_mode,
     codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
@@ -525,8 +525,8 @@ class ExecutionService:
         """Caller 許可内の登録 profile の hash だけを返し、推論も認証更新も行わない。"""
         if request.model is None:
             raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
-        if not agent_model_allowed(request.model, policy):
-            raise ExecutionError("permission_denied", "Runtime is outside caller scope", 403)
+        if not agent_profile_allowed(request.model, policy, self.config):
+            raise ExecutionError("permission_denied", f"Model '{request.model}' is outside this API key's caller scope", 403)
         try:
             profile = resolve_agent_model(request.model, self.config, resolve_prompts=False)
         except (KeyError, OSError, ValueError):

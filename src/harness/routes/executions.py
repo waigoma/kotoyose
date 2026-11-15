@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from ..execution_http import authorize_native_execution as authorize, execution_service
+from ..execution_http import authorize_native_execution as authorize, enforce_model_scope, execution_service
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope, RuntimeAuthenticationResolution
 from ..execution_response import unsupported_response
@@ -100,6 +100,8 @@ router.add_api_route("/v1/executions", create_execution, methods=["POST"], statu
 @router.post("/v1/runtime-authentication/resolve")
 async def resolve_runtime_authentication(body: RuntimeAuthenticationResolution, request: Request) -> JSONResponse:
     """登録済み runtime の認証 hash だけを、process/外部通信なしで読み取る。"""
+    if body.model is not None:
+        enforce_model_scope(request, body.model)
     result = execution_service(request).resolve_runtime_authentication(request.state.execution_policy, body)
     return JSONResponse(content=result, headers={"Cache-Control": "private, no-store"})
 

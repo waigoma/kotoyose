@@ -8,10 +8,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 
+from ..config import get_config
 from ..conversation.contracts import Continue, Limits, Start
 from ..conversation.service import Conversations
-from ..execution_http import authorize_native_execution
-from ..execution_resources import ExecutionError
+from ..execution_http import authorize_native_execution, enforce_model_scope
+from ..execution_resources import ExecutionError, agent_profile_allowed
 
 class BoundedBodyRoute(APIRoute):
     """Pydantic の JSON 展開より前に、会話 / tool 結果の入力 byte 上限を適用する。"""
@@ -68,9 +69,7 @@ def owner(request: Request) -> str:
 
 def check_model(request: Request, model: str) -> None:
     """Native Caller の model 許可を拡大しない。"""
-    policy = getattr(request.state, "execution_policy", None)
-    if policy is not None and model not in policy.agent_models and "*" not in policy.agent_models:
-        raise ExecutionError("permission_denied", "Conversation model is outside Caller scope", 403)
+    enforce_model_scope(request, model)
 
 
 def stream(value: Conversations, execution):
@@ -89,11 +88,14 @@ async def models(request: Request):
     """configured input/output 予算と完全な契約 version を返す。検証フラグの代用にしない。"""
     value = service(request)
     policy = getattr(request.state, "execution_policy", None)
+    exec_service = getattr(request.app.state, "execution_service", None)
+    settings = getattr(exec_service, "config", None)
+    cfg = get_config()
     return {"schema_version": "1", "contract": "explicit-history-v1", "models": [
         {"id": alias, "input_token_budget": config.input_token_budget,
          "max_output_tokens": config.max_output_tokens, "estimator": "utf8_bytes"}
         for alias, config in value.model_config.items()
-        if policy is None or alias in policy.agent_models or "*" in policy.agent_models]}
+        if policy is None or agent_profile_allowed(alias, policy, settings, config=cfg)]}
 
 
 @router.post("/executions")

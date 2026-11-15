@@ -97,6 +97,8 @@ class _PinnedResolution:
 
 def workspace_path(policy: CallerPolicy, value: str) -> Path:
     """許可 root 自体や symlink を workspace として公開しない。"""
+    if not policy.workspace_roots:
+        raise ExecutionError("permission_denied", "Caller has no workspace roots configured", 403)
     original = Path(value)
     try:
         path = original.resolve(strict=True)
@@ -134,6 +136,8 @@ class ExecutionAdmission:
         pool alias は、ここで候補 1 つに解いてから通常の alias と同じ検査に入る。
         pinned_model は resume 元が選んだ候補で、渡されたら選び直さない。
         """
+        if getattr(request, "workspace_ref", None) is not None and not policy.workspace_roots:
+            raise ExecutionError("permission_denied", "Caller has no workspace roots configured", 403)
         if isinstance(request, AgentExecution) and request.model in self._pool_aliases():
             return await self._resolve_pool(principal, policy, request, pinned_model)
         request, profile = self._effective_request(request)

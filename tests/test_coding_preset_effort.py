@@ -166,7 +166,8 @@ async def test_unsupported_alias_fails_before_workspace_or_provider_access(tmp_p
     from unittest.mock import patch
     with patch.object(config_module, "get_config", return_value=config):
         with pytest.raises(ExecutionError, match="unsupported_codex_reasoning_effort"):
-            await admission.resolve("caller", SimpleNamespace(), request)
+            # chat 専用 caller の門 (workspace_roots が空なら 403) を越えるため root を 1 つ持たせる。
+            await admission.resolve("caller", SimpleNamespace(workspace_roots=[tmp_path]), request)
     store.workspace.assert_not_awaited()
 
 

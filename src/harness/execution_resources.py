@@ -374,8 +374,8 @@ def _reject_replaced_keys(value, replacements: dict[str, str]):
 class CallerPolicy(ContractModel):
     """HTTP body から変更できない認証主体の権限上限。"""
 
-    token_env: str
-    workspace_roots: list[Path] = Field(min_length=1)
+    token_env: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    workspace_roots: list[Path] = Field(default_factory=list)
     agent_models: list[str] = Field(default_factory=list)
     mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
     # sandbox の既定天井。host を許す Caller は places に host を書く。
@@ -766,7 +766,8 @@ def agent_execution_mode(alias: str, settings: "NativeExecutionConfig | None" = 
 
 def agent_model_allowed(alias: str, authority: CallerPolicy | ExecutionGrant) -> bool:
     """Caller または Grant の agent_models に alias があるときだけ許す。"""
-    if "agent_models" not in authority.model_fields_set:
+    fields_set = getattr(authority, "model_fields_set", None)
+    if fields_set is not None and "agent_models" not in fields_set:
         return False
     return "*" in authority.agent_models or alias in authority.agent_models
 
@@ -776,10 +777,10 @@ def agent_profile_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
     """alias を agent_models と、Caller なら places と max_surface で許す。"""
     if not agent_model_allowed(alias, authority):
         return False
-    pool = getattr(config, "pools", None) or {}
     if config is None:
         from .config import get_config
-        pool = getattr(get_config(), "pools", None) or {}
+        config = get_config()
+    pool = getattr(config, "pools", None) or {}
     if alias in pool:
         # pool alias は候補が共有する place と surface で見る。どれか 1 つでも解ければ許す。
         return any(_profile_within(candidate, authority, settings, config) for candidate in pool[alias].candidates)
@@ -788,6 +789,9 @@ def agent_profile_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
 
 def _profile_within(alias: str, authority: CallerPolicy | ExecutionGrant,
                     settings: "NativeExecutionConfig | None", config) -> bool:
+    preset = (getattr(config, "models", None) or {}).get(alias)
+    if preset is None or getattr(preset, "agent", None) is None:
+        return True
     places = getattr(authority, "places", None)
     if places is not None:
         mode = agent_execution_mode(alias, settings, config=config)
@@ -1094,6 +1098,8 @@ class NativeExecutionConfig(ContractModel):
             raise ExecutionError("authentication_failed", "Invalid caller credential", 401)
         matches = []
         for principal, policy in self.callers.items():
+            if not policy.token_env:
+                continue
             expected = process_env.get(policy.token_env, "") if self.legacy_bearer else ""
             if expected and secrets.compare_digest(token.encode(), expected.encode()):
                 matches.append((principal, policy))
@@ -1103,8 +1109,11 @@ class NativeExecutionConfig(ContractModel):
 
     def validate_credentials(self) -> None:
         """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
-        tokens = [process_env.get(policy.token_env) for policy in self.callers.values()]
-        if self.legacy_bearer and (not all(tokens) or len(set(tokens)) != len(tokens)):
+        if not self.legacy_bearer:
+            return
+        token_envs = [policy.token_env for policy in self.callers.values() if policy.token_env is not None]
+        tokens = [process_env.get(env) for env in token_envs]
+        if not all(tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("Native callers require distinct nonempty token environment variables")
         for policy in self.callers.values():
             if "host" in policy.places and self.native_worker is None:
