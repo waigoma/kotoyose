@@ -270,3 +270,22 @@ def test_profile_driven_quota_classification_excludes_auth_failures() -> None:
         now,
     )
     assert auth_err is None
+
+
+def test_agy_egress_allowlist_and_profile_digest_sensitivity() -> None:
+    assert AGY_PROFILE.egress_hosts == (
+        "daily-cloudcode-pa.googleapis.com",
+        "aicode.googleapis.com",
+        "www.googleapis.com",
+        "play.googleapis.com",
+        "lh3.googleusercontent.com",
+        "oauth2.googleapis.com",  # agy 自身の token refresh (jail の実地確認で判明)
+    )
+    assert AGY_PROFILE.egress_ports == (443,)
+
+    baseline = AGY_PROFILE.profile_digest()
+    changed_hosts = replace(AGY_PROFILE, egress_hosts=(*AGY_PROFILE.egress_hosts, "example.com"))
+    changed_ports = replace(AGY_PROFILE, egress_ports=(443, 8443))
+    assert changed_hosts.profile_digest() != baseline
+    assert changed_ports.profile_digest() != baseline
+

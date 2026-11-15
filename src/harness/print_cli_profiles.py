@@ -124,6 +124,8 @@ class PrintCliProfile:
     add_dir_flag: str | None = "--add-dir"
     env_allowlist: tuple[str, ...] = ("PATH", "LANG", "TERM")
     login: PrintCliLoginSpec | None = None
+    egress_hosts: tuple[str, ...] = ()
+    egress_ports: tuple[int, ...] = (443,)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "surfaces", MappingProxyType(dict(self.surfaces)))
@@ -220,6 +222,8 @@ class PrintCliProfile:
             "add_dir_flag": self.add_dir_flag,
             "env_allowlist": list(self.env_allowlist),
             "login": self.login.to_canonical_dict() if self.login is not None else None,
+            "egress_hosts": list(self.egress_hosts),
+            "egress_ports": list(self.egress_ports),
         }
 
     def profile_digest(self) -> str:
@@ -332,6 +336,16 @@ AGY_PROFILE = PrintCliProfile(
         success_json_field="status",
         success_json_value="SUCCESS",
     ),
+    egress_hosts=(
+        "daily-cloudcode-pa.googleapis.com",
+        "aicode.googleapis.com",
+        "www.googleapis.com",
+        "play.googleapis.com",
+        "lh3.googleusercontent.com",
+        # agy 自身が自分の login token を更新する先 (期限前の refresh)。塞ぐと host と挙動が変わる。
+        "oauth2.googleapis.com",
+    ),
+    egress_ports=(443,),
 )
 
 

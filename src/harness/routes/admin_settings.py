@@ -685,8 +685,9 @@ def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> d
         egress = getattr(cell, "codex_egress_limits", None)
         digest = getattr(cell, "rootfs_digest", "") or ""
         cells[cell_name] = {
-            "rootfs": str(cell.rootfs),
+            "rootfs": str(cell.rootfs) if cell.rootfs is not None else None,
             "rootfs_digest_prefix": digest[:12],
+            "image_id": getattr(cell, "image_id", None),
             "codex_egress_limits": egress.model_dump(mode="json") if egress is not None else None,
         }
 

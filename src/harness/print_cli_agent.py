@@ -12,7 +12,10 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .print_cli_events import PrintCliOutcome
 
 import structlog
 
@@ -139,17 +142,112 @@ class PrintCliJob:
     add_dirs: tuple[Path | str, ...] = ()
     validate_start: Callable[[], Awaitable[None]] | None = None
     work_remaining: Callable[[], float] | None = None
+    execution_environment: str = "host"
+    image_id: str | None = None
+    workspace_device: int | None = None
+    workspace_inode: int | None = None
+    generation: int = 0
+    attempt_id: str = "print-cli"
+
+
+def classify_print_cli_outcome(
+    job: PrintCliJob,
+    profile: PrintCliProfile,
+    outcome: PrintCliOutcome,
+    stderr_tail: str,
+    returncode: int,
+    *,
+    overflowed: bool = False,
+) -> tuple[str, str, bytes, int, Any]:
+    """Classify print-CLI stdout/stderr/exit outcome uniformly for host and container runs."""
+    encoded = outcome.content.encode("utf-8")
+    if len(encoded) > job.output_limit_bytes:
+        content = encoded[: job.output_limit_bytes]
+        output_bytes = len(content)
+        overflowed = True
+    else:
+        content = encoded
+        output_bytes = len(encoded)
+
+    sanitized_tail = sanitize_stderr_tail(stderr_tail)
+    agy_diag = parse_agy_error(stderr_tail)
+    evidence: dict[str, Any] = {
+        **outcome.diagnostics,
+        **agy_diag,
+        "profile": profile.id,
+        "stderr_tail": sanitized_tail,
+        "error_lines": outcome.raw_error_texts,
+    }
+    detected_limit = classify_print_cli_usage_limit(
+        profile,
+        evidence,
+        datetime.now(timezone.utc),
+    )
+    if detected_limit is not None:
+        return "failed", "provider_usage_limit", content, output_bytes, detected_limit
+
+    mapped_exit = profile.classify_exit_code(returncode)
+    if mapped_exit == "timeout":
+        return "timeout", "timeout", content, output_bytes, None
+    if overflowed:
+        return "failed", "output_limit_exceeded", content, output_bytes, None
+    if not outcome.saw_result:
+        return "failed", "missing_completion", content, output_bytes, None
+    if outcome.result_status is not None and outcome.result_status != "SUCCESS":
+        return "failed", "provider_error", content, output_bytes, None
+    if returncode != 0:
+        return "failed", "provider_error", content, output_bytes, None
+
+    if job.output_contract == "json":
+        extracted = _extract_json_object(content)
+        if extracted is None:
+            return "failed", "invalid_json_output", content, output_bytes, None
+        if len(extracted) > job.output_limit_bytes:
+            trimmed = extracted[: job.output_limit_bytes]
+            return "failed", "output_limit_exceeded", trimmed, len(trimmed), None
+        return "succeeded", "completed", extracted, len(extracted), None
+
+    return "succeeded", "completed", content, output_bytes, None
+
+
+async def read_print_cli_stdout_events(
+    stdout: asyncio.StreamReader,
+    profile: PrintCliProfile,
+    job: PrintCliJob,
+    *,
+    on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
+) -> tuple[PrintCliOutcome, bool]:
+    """Read newline-delimited stream events from stdout until EOF or line-limit overrun."""
+    parser = create_print_cli_parser(profile.parser)
+    streamed_bytes = 0
+    while True:
+        try:
+            raw_line = await stdout.readline()
+        except ValueError:
+            return parser.finalize(), True
+        if not raw_line:
+            return parser.finalize(), False
+        line = raw_line.decode("utf-8", errors="replace")
+        for event in parser.feed_line(line):
+            if streamed_bytes < job.output_limit_bytes:
+                payload = asdict(event)
+                streamed_bytes += len(json.dumps(payload, default=str).encode("utf-8"))
+                if streamed_bytes <= job.output_limit_bytes:
+                    await on_event("provider_progress", payload)
 
 
 class PrintCliWorker:
     """Run an official `-p` CLI in an isolated env and dedicated process group."""
+
+    def __init__(self, *, container_runtime: tuple[Any, Any, str | None] | None = None) -> None:
+        self.container_runtime = container_runtime
 
     async def execute(
         self,
         job: PrintCliJob,
         cancel: asyncio.Event,
         *,
-        on_process_started: Callable[[int], Awaitable[None]],
+        on_process_started: Callable[..., Awaitable[None]],
         on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
         on_runtime_stopped: Callable[[], None] | None = None,
     ) -> NativeAgentResult:
@@ -164,6 +262,30 @@ class PrintCliWorker:
 
         await sem.acquire()
         sem_acquired = True
+        if job.execution_environment == "isolated":
+            try:
+                if self.container_runtime is None:
+                    raise AgentStartRejected(
+                        "unsupported_capability",
+                        "Agent container runtime is not configured for isolated print CLI",
+                        501,
+                    )
+                container, container_settings, fallback_image_id = self.container_runtime
+                from .container_print import execute_container_print
+
+                return await execute_container_print(
+                    job,
+                    cancel,
+                    on_process_started=on_process_started,
+                    on_event=on_event,
+                    on_runtime_stopped=on_runtime_stopped,
+                    container=container,
+                    settings=container_settings,
+                    image_id=job.image_id or fallback_image_id,
+                )
+            finally:
+                sem.release()
+
         process: asyncio.subprocess.Process | None = None
         spawn: asyncio.Task[asyncio.subprocess.Process] | None = None
         tasks: list[asyncio.Task[Any]] = []
@@ -266,90 +388,32 @@ class PrintCliWorker:
                         "provider_started",
                         {"backend": "print_cli", "profile": profile.id, "pid": process.pid},
                     )
-                    parser = create_print_cli_parser(profile.parser)
-                    streamed_bytes = 0
-                    overflowed = False
-
-                    while True:
-                        try:
-                            raw_line = await process.stdout.readline()
-                        except ValueError:
-                            outcome = parser.finalize()
-                            usage = dict(outcome.usage)
-                            turns = outcome.turns
-                            encoded = outcome.content.encode("utf-8")[: job.output_limit_bytes]
-                            content = encoded
-                            output_bytes = len(encoded)
-                            return "failed", "output_limit_exceeded"
-                        if not raw_line:
-                            break
-                        line = raw_line.decode("utf-8", errors="replace")
-                        events = parser.feed_line(line)
-                        for event in events:
-                            if streamed_bytes < job.output_limit_bytes:
-                                payload = asdict(event)
-                                streamed_bytes += len(json.dumps(payload, default=str).encode("utf-8"))
-                                if streamed_bytes <= job.output_limit_bytes:
-                                    await on_event("provider_progress", payload)
+                    outcome, line_overflow = await read_print_cli_stdout_events(
+                        process.stdout,
+                        profile,
+                        job,
+                        on_event=on_event,
+                    )
+                    if line_overflow:
+                        usage = dict(outcome.usage)
+                        turns = outcome.turns
+                        encoded = outcome.content.encode("utf-8")[: job.output_limit_bytes]
+                        content = encoded
+                        output_bytes = len(encoded)
+                        return "failed", "output_limit_exceeded"
 
                     returncode = await process.wait()
                     stderr_tail = await stderr_task
-                    outcome = parser.finalize()
                     usage = dict(outcome.usage)
                     turns = outcome.turns
-
-                    raw_text = outcome.content
-                    encoded = raw_text.encode("utf-8")
-                    if len(encoded) > job.output_limit_bytes:
-                        content = encoded[: job.output_limit_bytes]
-                        output_bytes = len(content)
-                        overflowed = True
-                    else:
-                        content = encoded
-                        output_bytes = len(encoded)
-
-                    sanitized_tail = sanitize_stderr_tail(stderr_tail)
-                    agy_diag = parse_agy_error(stderr_tail)
-                    evidence: dict[str, Any] = {
-                        **outcome.diagnostics,
-                        **agy_diag,
-                        "profile": profile.id,
-                        "stderr_tail": sanitized_tail,
-                        "error_lines": outcome.raw_error_texts,
-                    }
-                    detected_limit = classify_print_cli_usage_limit(
+                    status_out, reason_out, content, output_bytes, provider_limit = classify_print_cli_outcome(
+                        job,
                         profile,
-                        evidence,
-                        datetime.now(timezone.utc),
+                        outcome,
+                        stderr_tail,
+                        returncode,
                     )
-                    if detected_limit is not None:
-                        provider_limit = detected_limit
-                        return "failed", "provider_usage_limit"
-
-                    mapped_exit = profile.classify_exit_code(returncode)
-                    if mapped_exit == "timeout":
-                        return "timeout", "timeout"
-                    if overflowed:
-                        return "failed", "output_limit_exceeded"
-                    if not outcome.saw_result:
-                        return "failed", "missing_completion"
-                    if outcome.result_status is not None and outcome.result_status != "SUCCESS":
-                        return "failed", "provider_error"
-                    if returncode != 0:
-                        return "failed", "provider_error"
-
-                    if job.output_contract == "json":
-                        extracted = _extract_json_object(content)
-                        if extracted is None:
-                            return "failed", "invalid_json_output"
-                        if len(extracted) > job.output_limit_bytes:
-                            content = extracted[: job.output_limit_bytes]
-                            output_bytes = len(content)
-                            return "failed", "output_limit_exceeded"
-                        content = extracted
-                        output_bytes = len(content)
-
-                    return "succeeded", "completed"
+                    return status_out, reason_out
 
                 response_task = asyncio.create_task(run_stream())
                 cancelled_task = asyncio.create_task(cancel.wait())

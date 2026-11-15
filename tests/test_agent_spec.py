@@ -27,7 +27,11 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert admitted["gemini.cli"] == ()
     assert admitted["antigravity.agy"] == ()
     assert admitted["antigravity.sdk"] == ()
-    assert admitted["cli.print"] == ()
+    assert admitted["cli.print"] == ("write",)
+    cli_print = next(row for row in DRIVERS if row.driver == "cli.print")
+    cli_print_write = next(cell for cell in cli_print.surfaces if cell.surface == "write")
+    assert cli_print_write.requires == frozenset({"agent_container", "egress"})
+    assert cli_print_write.admission_requires == frozenset({"agent_container"})
     assert runtime_for("none") == runtime_for("exec") == "jail"
     assert runtime_for("read") == runtime_for("write") == "room"
     codex = next(row for row in DRIVERS if row.driver == "codex.app-server")
@@ -45,7 +49,7 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
 
 @pytest.mark.parametrize("provider,isolated", [
     ("claude", True), ("codex", True), ("cursor", False), ("gemini", False), ("antigravity", False),
-    ("print_cli", False),
+    ("print_cli", True),
 ])
 def test_isolation_follows_places(provider, isolated):
     assert may_be_isolated(provider) is isolated
@@ -88,9 +92,16 @@ def test_accepted_runs_match_the_golden_vocabulary():
     assert accepted_runs(SimpleNamespace(backend="print_cli", _agent_surface="none"), agent_container=False) == [
         {"accepted_tools": "none", "place": "host"},
     ]
+    assert accepted_runs(
+        SimpleNamespace(backend="print_cli", execution_environment="isolated"), agent_container=False,
+    ) == []
+    assert accepted_runs(
+        SimpleNamespace(backend="print_cli", execution_environment="isolated"), agent_container=True,
+    ) == [{"accepted_tools": "none or host-coding", "place": "room"}]
     assert published_agent_execution("native") == "sandbox"
     assert published_agent_execution("legacy") == "host"
     assert published_agent_execution("print_cli") == "host"
+    assert published_agent_execution("print_cli", "isolated") == "sandbox"
 
 
 def test_tool_rejection_text_is_unchanged():

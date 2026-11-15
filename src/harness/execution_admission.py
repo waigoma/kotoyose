@@ -47,12 +47,21 @@ ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
 
 
-def validate_print_request(request: ExecutionRequest, profile: PrintCliRuntimeProfile) -> None:
+def validate_print_request(
+    request: ExecutionRequest,
+    profile: PrintCliRuntimeProfile,
+    *,
+    agent_container: bool = False,
+) -> None:
     """Reject unsupported print-CLI request features before workspace/execution setup."""
     if not isinstance(request, AgentExecution):
         raise ExecutionError("unsupported_capability", "Print CLI runtime supports Agent executions only", 501)
-    if request.requirements.isolation == "sandbox":
-        raise ExecutionError("unsupported_capability", "Print CLI runtime supports host placement only", 501)
+    if request.requirements.isolation == "sandbox" and not agent_container:
+        raise ExecutionError(
+            "unsupported_capability",
+            "Print CLI isolated execution requires agent_container configuration",
+            501,
+        )
     if "client_tools" in request.requirements.capabilities:
         raise ExecutionError("unsupported_capability", "Print CLI runtime does not support client tools", 501)
     if request.mcp_refs:
@@ -190,7 +199,11 @@ class ExecutionAdmission:
         if legacy:
             validate_legacy_request(request)
         elif print_cli:
-            validate_print_request(request, profile)
+            validate_print_request(
+                request,
+                profile,
+                agent_container=getattr(self.settings, "agent_container", None) is not None,
+            )
         required = ["native_execution", *request.requirements.capabilities]
         if not ((legacy or print_cli) and isinstance(request, AgentExecution) and request.model is not None):
             required.insert(1, request.requirements.isolation)
@@ -227,7 +240,7 @@ class ExecutionAdmission:
             worker = self._select_worker(
                 request.requirements.worker_requirements, grant.isolation,
                 caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
-                legacy_agent=(legacy or print_cli),
+                legacy_agent=(legacy or (print_cli and grant.isolation == "native")),
             )
         remote_binding = None
         if worker.workspace_locality == "remote":
@@ -268,7 +281,11 @@ class ExecutionAdmission:
             "schema_version": "1",
             "worker_id": worker.worker_id,
             "worker_capabilities": worker.public_snapshot(),
-            "image_id": self.image_id if grant.isolation == "sandbox" and not host_coding else None,
+            "image_id": (
+                profile.image_id
+                if (print_cli and grant.isolation == "sandbox")
+                else (self.image_id if grant.isolation == "sandbox" and not host_coding else None)
+            ),
             "isolation": grant.isolation, "network": grant.network, "credential_mode": "isolated",
             "workspace_id": workspace["id"], "workspace_ref": request.workspace_ref,
             "caller_workspace_ref": workspace.get("caller_ref", ""), "generation": workspace["generation"],
@@ -312,7 +329,7 @@ class ExecutionAdmission:
             profile = resolve_agent_model(request.model, self.settings, resolve_prompts=resolve_prompts)
         except (OSError, ValueError) as exc:
             raise ExecutionError("unsupported_capability", f"Agent model '{request.model}' is unavailable: {exc}", 422) from exc
-        isolation = admission_isolation(profile.backend)
+        isolation = admission_isolation(profile.backend, getattr(profile, "execution_environment", None))
         if "isolation" in request.requirements.model_fields_set and request.requirements.isolation != isolation:
             raise ExecutionError("invalid_request", f"Model '{request.model}' requires isolation={isolation}", 422)
         requirements = request.requirements.model_copy(update={"isolation": isolation})
@@ -538,7 +555,11 @@ class ExecutionAdmission:
         if profile.backend == "legacy":
             validate_legacy_request(request)
         elif profile.backend == "print_cli":
-            validate_print_request(request, profile)
+            validate_print_request(
+                request,
+                profile,
+                agent_container=getattr(self.settings, "agent_container", None) is not None,
+            )
         elif profile.compression_mode != 'runtime_managed':
             raise ExecutionError('unsupported_capability', 'This runtime cannot guarantee caller-controlled compression', 501)
         host_coding = requests_room(
@@ -772,6 +793,7 @@ class ExecutionAdmission:
                 "connection_id": profile.connection_id,
                 "login_home": str(profile.login_home),
                 "surface": surface,
+                "execution_environment": profile.execution_environment,
             }
         else:
             binary = profile.cli_binary.resolve(strict=True)

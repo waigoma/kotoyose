@@ -19,14 +19,16 @@ import pytest
 from harness.agent_spec import HOST_CODING
 from harness.capabilities import CapabilitySupport, capability_manifest
 from harness.config import HarnessConfig
-from harness.execution_admission import ExecutionAdmission
+from harness.execution_admission import ExecutionAdmission, validate_print_request
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
+    AgentContainerConfig,
     AgentDefinition,
     ArtifactStorageConfig,
     CallerPolicy,
     ClientToolSpec,
+    DriverCell,
     DriverInstall,
     ExecutionBudget,
     ExecutionError,
@@ -835,3 +837,271 @@ async def test_admission_rejects_host_coding_when_alias_ceiling_is_below_write(
     )
     plan = await adm_ro.resolve("caller-a", ncfg_ro.callers["caller-a"], req_ro)
     assert plan["surface"] == "read"
+
+
+def _make_isolated_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    with_agent_container: bool = True,
+    with_coding_cell: bool = True,
+):
+    login_home = tmp_path / "agy-login-home"
+    login_home.mkdir(parents=True, exist_ok=True)
+    fake_agy = _write_fake_agy(
+        tmp_path / "bin" / "agy",
+        """
+        import json
+        print(json.dumps({"event": "init", "conversation_id": "conv-iso", "init": {"model": "gemini-4-hydrogen-high"}}))
+        print(json.dumps({"event": "result", "result": {"conversation_id": "conv-iso", "status": "SUCCESS", "response": "ok", "num_turns": 1, "usage": {"input_tokens": 10, "output_tokens": 5}}}))
+        """,
+    )
+    hcfg = HarnessConfig(
+        connections={
+            "agy-home-1": {
+                "provider": "antigravity",
+                "kind": "subscription",
+                "config_dir": str(login_home),
+            }
+        },
+        routes={
+            "agy-print": {
+                "driver": "cli.print",
+                "model": "gemini-4-hydrogen-high",
+                "connection": "agy-home-1",
+                "profile": "agy",
+            }
+        },
+        models={
+            "agy-iso": {
+                "route": "agy-print",
+                "agent": {"place": "isolated", "surface": "write"},
+            },
+            "agy-host": {
+                "route": "agy-print",
+                "agent": {"place": "host", "surface": "write"},
+            },
+        },
+    )
+    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
+
+    ws_root = tmp_path / "workspaces"
+    ws_root.mkdir(parents=True, exist_ok=True)
+    ws_path = ws_root / "proj"
+    ws_path.mkdir(parents=True, exist_ok=True)
+
+    image_id = "sha256:" + ("e" * 64)
+    ac_cfg = None
+    if with_agent_container:
+        agent_root = tmp_path / "agent-root"
+        home_root = tmp_path / "home-root"
+        agent_root.mkdir(parents=True, exist_ok=True)
+        home_root.mkdir(parents=True, exist_ok=True)
+        ac_cfg = AgentContainerConfig(
+            agent_root=str(agent_root),
+            home_root=str(home_root),
+            workspace_memory_bytes=256 * 1024 * 1024,
+            cpus=2.0,
+            pids_limit=64,
+            min_free_disk_bytes=0,
+            max_containers=4,
+            egress_socket_root="/tmp",
+        )
+    cells = {"coding": DriverCell(image_id=image_id)} if with_coding_cell else {}
+    policy = CallerPolicy(
+        token_env="CALLER_A_TOKEN",
+        workspace_roots=[ws_root],
+        agent_models=["agy-iso", "agy-host"],
+        places=["host", "isolated"],
+        max_surface="write",
+        env_keys=[],
+        provenance=["trusted", "project"],
+        max_seconds=30,
+        max_memory_bytes=128 * 1024 * 1024,
+        max_pids=32,
+        max_cpus=2,
+        max_concurrent=4,
+    )
+    ncfg = NativeExecutionConfig(
+        schema_version="1",
+        image_id="sha256:" + ("0" * 64),
+        callers={"caller-a": policy},
+        drivers={"cli.print": DriverInstall(cli_binary=fake_agy, cells=cells)},
+        agent_container=ac_cfg,
+        worker_capabilities={
+            **default_worker_capabilities(),
+            "local-legacy-agent": WorkerCapabilityConfig(
+                worker_id="local-legacy-agent",
+                os="linux",
+                isolation_modes=["native"],
+                native=True,
+            ),
+        },
+    )
+    store = _MemoryStore(ws_path)
+    now = datetime.now(timezone.utc)
+    store.put("res:timeout", TimeoutPolicy(schema_version="1", kind="timeout_policy", soft_seconds=2, hard_seconds=10, grace_seconds=1))
+    store.put("res:budget", ExecutionBudget(
+        schema_version="1", kind="budget", reservation_ref="r1", mode="observed",
+        deadline=now + timedelta(minutes=2), memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=2, output_limit_bytes=32768,
+    ))
+    store.put("res:def", AgentDefinition(
+        schema_version="1", kind="agent_definition", instructions="Follow rules.",
+        output_contract="text", max_turns=2, timeout_policy_ref="res:timeout",
+    ))
+    store.put("res:in", InputText(schema_version="1", kind="text", text="Inspect repo.", provenance="trusted"))
+    store.put("res:grant-iso", ExecutionGrant(
+        schema_version="1", kind="grant", grant_id="g-iso", version=1,
+        caller_run_ref="run-1", workspace_ref="ws:1", isolation="sandbox", network="none",
+        command_spec_refs=[], agent_models=["agy-iso"],
+        resource_refs=["res:def", "res:in", "res:budget", "res:timeout", HOST_CODING],
+        policy_ref="pol-1", not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=2),
+        max_seconds=30, delegation="none",
+    ))
+    store.put("res:grant-host", ExecutionGrant(
+        schema_version="1", kind="grant", grant_id="g-host", version=1,
+        caller_run_ref="run-2", workspace_ref="ws:1", isolation="native", network="none",
+        command_spec_refs=[], agent_models=["agy-host"],
+        resource_refs=["res:def", "res:in", "res:budget", "res:timeout", HOST_CODING],
+        policy_ref="pol-1", not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=2),
+        max_seconds=30, delegation="none",
+    ))
+    manifest = capability_manifest(legacy_profiles=True)
+    manifest.capabilities["native_execution"] = CapabilitySupport(status="supported", reason="enabled")
+    admission = ExecutionAdmission(
+        store=store,
+        manifest=manifest,
+        image_id=ncfg.image_id,
+        worker_capabilities=ncfg.worker_capabilities,
+        settings=ncfg,
+    )
+    req_iso = AgentExecution.model_validate({
+        "schema_version": "1",
+        "kind": "agent",
+        "idempotency_key": f"k-{uuid4().hex}",
+        "caller_run_ref": "run-1",
+        "workspace_ref": "ws:1",
+        "execution_grant_ref": "res:grant-iso",
+        "budgets_ref": "res:budget",
+        "agent_definition_ref": "res:def",
+        "model": "agy-iso",
+        "inputs": [{"kind": "task_request", "provenance": "trusted", "content_ref": "res:in"}],
+        "tool_refs": [HOST_CODING],
+        "requirements": {"isolation": "sandbox", "capabilities": []},
+    })
+    req_host = AgentExecution.model_validate({
+        "schema_version": "1",
+        "kind": "agent",
+        "idempotency_key": f"k-{uuid4().hex}",
+        "caller_run_ref": "run-2",
+        "workspace_ref": "ws:1",
+        "execution_grant_ref": "res:grant-host",
+        "budgets_ref": "res:budget",
+        "agent_definition_ref": "res:def",
+        "model": "agy-host",
+        "inputs": [{"kind": "task_request", "provenance": "trusted", "content_ref": "res:in"}],
+        "tool_refs": [HOST_CODING],
+        "requirements": {"isolation": "native", "capabilities": []},
+    })
+    return admission, store, ncfg, image_id, req_iso, req_host
+
+
+async def test_isolated_admission_requires_agent_container_and_coding_image_and_keeps_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. With agent_container + coding image configured: isolated succeeds and host still works.
+    adm_ok, _, ncfg_ok, image_id, req_iso, req_host = _make_isolated_setup(tmp_path / "ok", monkeypatch)
+    plan_iso = await adm_ok.resolve("caller-a", ncfg_ok.callers["caller-a"], req_iso)
+    assert plan_iso["backend"] == "print_cli"
+    assert plan_iso["isolation"] == "sandbox"
+    assert plan_iso["execution_environment"] == "isolated"
+    assert plan_iso["worker_id"] == "local-docker"
+    assert plan_iso["image_id"] == image_id
+    assert plan_iso["profile_digest"] == AGY_PROFILE.profile_digest()
+
+    plan_host = await adm_ok.resolve("caller-a", ncfg_ok.callers["caller-a"], req_host)
+    assert plan_host["backend"] == "print_cli"
+    assert plan_host["isolation"] == "native"
+    assert plan_host["execution_environment"] == "host"
+    assert plan_host["worker_id"] == "local-legacy-agent"
+    assert plan_host["image_id"] is None
+
+    # 2. Without agent_container configured: isolated rejected cleanly.
+    adm_no_ac, _, ncfg_no_ac, _, req_iso_2, _ = _make_isolated_setup(
+        tmp_path / "no-ac", monkeypatch, with_agent_container=False
+    )
+    with pytest.raises(ExecutionError) as err_no_ac:
+        await adm_no_ac.resolve("caller-a", ncfg_no_ac.callers["caller-a"], req_iso_2)
+    assert err_no_ac.value.status == 501
+    assert err_no_ac.value.code == "unsupported_capability"
+
+    profile = resolve_agent_model("agy-iso", ncfg_ok)
+    with pytest.raises(ExecutionError) as err_validate:
+        validate_print_request(req_iso, profile, agent_container=False)
+    assert err_validate.value.status == 501
+    validate_print_request(req_iso, profile, agent_container=True)
+
+    # 3. Without drivers["cli.print"].cells["coding"].image_id: isolated fails alias resolution.
+    adm_no_img, _, ncfg_no_img, _, req_iso_3, _ = _make_isolated_setup(
+        tmp_path / "no-img", monkeypatch, with_coding_cell=False
+    )
+    with pytest.raises(ExecutionError) as err_no_img:
+        await adm_no_img.resolve("caller-a", ncfg_no_img.callers["caller-a"], req_iso_3)
+    assert err_no_img.value.status == 422
+    assert err_no_img.value.code == "unsupported_capability"
+
+
+async def test_executor_runs_isolated_print_cli_and_records_container_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _HOME_SEMAPHORES.clear()
+    adm, store, ncfg, image_id, req_iso, _ = _make_isolated_setup(tmp_path / "exec", monkeypatch)
+    plan = await adm.resolve("caller-a", ncfg.callers["caller-a"], req_iso)
+
+    executor = AgentExecutor(ncfg, store, worker=SimpleNamespace())
+
+    class _FakeExecContainer:
+        instance = "test-inst"
+
+        async def create(self, spec) -> str:
+            return f"cid-{spec.job_id}"
+
+        async def exec(self, job_id: str, argv: list[str], *, env: dict[str, str], limit: int):
+            return await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                (
+                    "import json; "
+                    'print(json.dumps({"event": "init", "conversation_id": "c1", "init": {"model": "m"}})); '
+                    'print(json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "done"}}))'
+                ),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=limit,
+            )
+
+        async def remove(self, job_id: str, grace_seconds: int = 0) -> str:
+            return "confirmed"
+
+    executor.print_cli_runtime.container_runtime = (_FakeExecContainer(), ncfg.agent_container, image_id)
+    attempt = {
+        "id": "att-exec-iso-1",
+        "principal": "caller-a",
+        "status": "running",
+        "request": req_iso.model_dump(mode="json"),
+        "snapshot": plan,
+    }
+    store.attempts[attempt["id"]] = attempt
+    result = await executor._execute_print_cli(
+        attempt,
+        asyncio.Event(),
+        runtime_entry=SimpleNamespace(entered=False),
+    )
+    assert result.status == "succeeded"
+    assert result.content == b"done"
+    ops = store.operations_by_attempt[attempt["id"]]
+    assert len(ops) == 1
+    assert ops[0]["state"] == "confirmed"
+    assert ops[0]["result"]["agent_container"]["instance"] == "test-inst"
+    assert ops[0]["result"]["agent_container"]["id"].startswith("cid-")
+

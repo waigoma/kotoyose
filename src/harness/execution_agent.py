@@ -185,7 +185,7 @@ class AgentExecutor:
         self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root,
                                                container_runtime=container_runtime)
         self.legacy_runtime = LegacyAgentWorker()
-        self.print_cli_runtime = PrintCliWorker()
+        self.print_cli_runtime = PrintCliWorker(container_runtime=container_runtime)
         self.mcp_broker = ExternalMcpBroker(config, store)
 
     def _require_pinned_route(self, snapshot: dict) -> None:
@@ -601,8 +601,8 @@ class AgentExecutor:
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             if snapshot.get('hub_activation'):
                 await self.store.authorize_provider_request(attempt['id'], attempt['principal'])
-            current_attempt = await self.store.attempt(attempt["principal"], attempt["id"])
-            if current_attempt["status"] != "running":
+            current = await self.store.attempt(attempt["principal"], attempt["id"])
+            if current["status"] != "running":
                 raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
 
         async def on_event(kind, payload):
@@ -646,14 +646,18 @@ class AgentExecutor:
             resolved = resolve_agent_model(snapshot["alias"], self.config, resolve_prompts=False)
         except (OSError, ValueError) as exc:
             raise ExecutionError("request_conflict", "Print CLI route configuration changed after admission", 409) from exc
+        is_isolated = snapshot.get("execution_environment") == "isolated"
         if (
             getattr(resolved, "backend", None) != "print_cli"
             or resolved.profile != cli_profile.id
             or resolved.model != snapshot.get("model")
             or resolved.connection_id != snapshot.get("connection_id")
             or str(resolved.login_home) != snapshot.get("login_home")
+            or getattr(resolved, "execution_environment", "host") != snapshot.get("execution_environment", "host")
         ):
             raise ExecutionError("request_conflict", "Print CLI route binding changed after admission", 409)
+        if is_isolated and getattr(resolved, "image_id", None) != snapshot.get("image_id"):
+            raise ExecutionError("request_conflict", "Print CLI container image changed after admission", 409)
 
         try:
             binary = Path(snapshot["cli_binary"]).resolve(strict=True)
@@ -678,10 +682,17 @@ class AgentExecutor:
                 return self.hub_leases.remaining_seconds(self._hub_key(snapshot), tracker.clock.sample().active_ms)
             return min(self._remaining(snapshot), timeout["hard_seconds"] - tracker.clock.sample().active_ms / 1000)
 
-        async def on_process_started(pid):
+        async def on_process_started(pid: int, *, container_identity: dict | None = None):
             if tracker is not None:
                 await tracker.start()
-            await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
+            identity = asdict(capture_process_identity(pid))
+            if is_isolated:
+                if container_identity is None:
+                    raise ExecutionError("request_conflict", "Isolated print CLI container identity is unavailable", 409)
+                identity["agent_container"] = container_identity
+            elif container_identity is not None:
+                raise ExecutionError("request_conflict", "Unexpected container identity for host print CLI", 409)
+            await self.store.record_process(operation_id, identity)
             await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
             if snapshot.get("hub_activation"):
                 await self.store.authorize_provider_request(attempt["id"], attempt["principal"])
@@ -718,6 +729,12 @@ class AgentExecutor:
             output_schema=output_schema if isinstance(output_schema, dict) else None,
             validate_start=validate_start if tracker is not None else None,
             work_remaining=remaining_seconds if tracker is not None else None,
+            execution_environment=snapshot.get("execution_environment", "host"),
+            image_id=snapshot.get("image_id"),
+            workspace_device=snapshot.get("workspace_device"),
+            workspace_inode=snapshot.get("workspace_inode"),
+            generation=snapshot.get("generation", 0),
+            attempt_id=attempt["id"],
         )
         try:
             runtime_entry.entered = True

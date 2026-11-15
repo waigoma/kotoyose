@@ -118,6 +118,8 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
         materials = install.cells.get(kind)
         if materials is None:
             raise ValueError(f"driver {route.driver} has no {kind} cell")
+        if materials.rootfs is None or materials.rootfs_digest is None:
+            raise ValueError(f"driver {route.driver} {kind} cell requires rootfs and rootfs_digest")
         fields["codex_rootfs"] = materials.rootfs
         fields["codex_rootfs_digest"] = materials.rootfs_digest
         if materials.codex_egress_limits is not None:
@@ -141,7 +143,15 @@ def _resolve_codex(alias, preset, settings, config, route, install, *, resolve_p
     )
 
 
-def _resolve_print_cli(preset, settings, config, route):
+def _resolve_print_cli(
+    preset,
+    settings,
+    config,
+    route,
+    *,
+    execution_environment: str = "host",
+    image_id: str | None = None,
+):
     from .execution_resources import DriverInstall, PrintCliRuntimeProfile
 
     if not route.profile:
@@ -176,6 +186,8 @@ def _resolve_print_cli(preset, settings, config, route):
         cli_binary=cli_binary,
         connection_id=route.connection,
         login_home=conn.config_dir,
+        execution_environment=execution_environment,
+        image_id=image_id,
     )
 
 
@@ -213,6 +225,18 @@ def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_pref
         resolved = _resolve_codex(
             alias, preset, settings, config, route, install,
             resolve_preferences=resolve_preferences, resolve_prompts=resolve_prompts,
+        )
+    elif manifest.unmapped_backend == "print_cli":
+        coding_cell = install.cells.get("coding")
+        if coding_cell is None or coding_cell.image_id is None:
+            raise ValueError(f"driver {route.driver} requires cells.coding.image_id for isolated execution")
+        resolved = _resolve_print_cli(
+            preset,
+            settings,
+            config,
+            route,
+            execution_environment="isolated",
+            image_id=coding_cell.image_id,
         )
     else:
         raise ValueError(f"{route.driver} cannot run isolated")
