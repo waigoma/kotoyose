@@ -11,10 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-from dataclasses import asdict
-import math
 from pathlib import Path
-import shutil
 import tempfile
 from typing import Any
 
@@ -23,8 +20,25 @@ import structlog
 from .agent_container import AgentContainerSpec
 from .agent_deadlines import AgentStartRejected
 from .codex_coding_policy import protected_workspace_entries, validate_workspace
-from .container_codex import _remove_container, _reap_late_process, container_job_id_for
 from .execution_resources import ExecutionError
+from .jail_place import (
+    CONTAINER_HOME,
+    CONTAINER_RELAY,
+    CONTAINER_SOCKET,
+    PROXY_URL,
+    RELAY_PATH,
+    WALL_MARGIN_SECONDS,
+    JailPlace,
+    bounded_limit,
+    build_connect_proxy_env,
+    build_relay_exec_argv,
+    container_identity,
+    container_job_id_for,
+    create_egress_socket_dir,
+    protected_ro_dirs,
+    reap_late_process,
+    remove_container_confirmed,
+)
 from .legacy_agent import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult
 from .print_cli_agent import (
@@ -33,34 +47,23 @@ from .print_cli_agent import (
     compose_print_cli_prompt,
     read_print_cli_stdout_events,
 )
-from .print_cli_egress import MAX_SOCKET_PATH_BYTES, PrintCliEgress
+from .print_cli_egress import PrintCliEgress
 from .print_cli_events import read_stderr_tail
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 
 log = structlog.get_logger()
 
-_CONTAINER_HOME = "/home/agent"
-_CONTAINER_RELAY = "/opt/agent/egress_relay.py"
-_CONTAINER_SOCKET = "/run/egress/egress.sock"
-_RELAY_PATH = Path(__file__).with_name("egress_relay.py")
-_PROXY_URL = "http://127.0.0.1:18080"
-_WALL_MARGIN_SECONDS = 60
+_CONTAINER_HOME = CONTAINER_HOME
+_CONTAINER_RELAY = CONTAINER_RELAY
+_CONTAINER_SOCKET = CONTAINER_SOCKET
+_RELAY_PATH = RELAY_PATH
+_PROXY_URL = PROXY_URL
+_WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
 _STREAM_READER_MIN_LIMIT = 65536
-
-
-def _socket_dir(root: str | Path) -> Path:
-    """Create a short 0700 directory so `<dir>/egress.sock` stays under 100 bytes."""
-    candidate: Path | None = None
-    try:
-        candidate = Path(tempfile.mkdtemp(prefix="ahs-pe-", dir=str(root)))
-        if len(str(candidate / "egress.sock").encode("utf-8")) <= MAX_SOCKET_PATH_BYTES:
-            return candidate
-        shutil.rmtree(candidate, ignore_errors=True)
-        candidate = None
-    except OSError:
-        if candidate is not None:
-            shutil.rmtree(candidate, ignore_errors=True)
-    return Path(tempfile.mkdtemp(prefix="ahs-pe-", dir="/tmp"))
+_socket_dir = create_egress_socket_dir
+_bounded_limit = bounded_limit
+_remove_container = remove_container_confirmed
+_reap_late_process = reap_late_process
 
 
 def _validate_login_home(login_home: Path | str) -> Path:
@@ -68,12 +71,6 @@ def _validate_login_home(login_home: Path | str) -> Path:
     if path.is_symlink() or not path.exists() or not path.is_dir():
         raise ValueError("Print CLI login_home must be an existing non-symlink directory")
     return path
-
-
-def _bounded_limit(job_val: int | float, cfg_val: int | float) -> Any:
-    if job_val > 0:
-        return min(job_val, cfg_val)
-    return cfg_val
 
 
 def build_print_cli_container_plan(
@@ -126,42 +123,28 @@ def build_print_cli_container_plan(
         add_dirs=job.add_dirs,
     )
 
-    exec_env = {
-        **build_print_cli_env(profile, _CONTAINER_HOME),
-        "HTTPS_PROXY": _PROXY_URL,
-        "HTTP_PROXY": _PROXY_URL,
-        "NO_PROXY": "",
-    }
+    exec_env = build_connect_proxy_env(build_print_cli_env(profile, _CONTAINER_HOME))
     # AgentContainer always binds HOME=/home/agent at create time and rejects
     # passing HOME in spec.env; exec_env carries the full child environment.
     spec_env = {k: v for k, v in exec_env.items() if k != "HOME"}
 
-    ro_dirs = {f"/workspace/{entry['name']}": job.workspace / entry["name"] for entry in protected}
-    wall_seconds = max(1, math.ceil(job.timeout_seconds + job.grace_seconds + _WALL_MARGIN_SECONDS))
-    spec = AgentContainerSpec(
+    ro_dirs = protected_ro_dirs(protected, job.workspace)
+    spec = JailPlace(None, settings, image_id).build_spec(
         job_id=job_id,
-        image_id=image_id,
         workspace=job.workspace,
         home=login_home,
-        agent_root=None,
         egress_dir=egress_dir,
-        wall_seconds=wall_seconds,
-        memory_bytes=int(_bounded_limit(job.memory_bytes, settings.workspace_memory_bytes)),
-        cpus=float(_bounded_limit(job.cpus, settings.cpus)),
-        pids_limit=int(_bounded_limit(job.pids_limit, settings.pids_limit)),
+        timeout_seconds=job.timeout_seconds,
+        grace_seconds=job.grace_seconds,
         env=spec_env,
         ro_files=ro_files,
         ro_dirs=ro_dirs,
         workspace_readonly=False,
+        memory_bytes=job.memory_bytes,
+        cpus=job.cpus,
+        pids_limit=job.pids_limit,
     )
-    argv = [
-        "python3",
-        _CONTAINER_RELAY,
-        _CONTAINER_SOCKET,
-        "--",
-        container_cli,
-        *cli_args,
-    ]
+    argv = build_relay_exec_argv(container_cli, cli_args)
     return spec, argv, exec_env, cli_args
 
 
@@ -219,7 +202,9 @@ async def execute_container_print(
     settings_dir = Path(tempfile.mkdtemp(prefix="ahs-print-cfg-"))
     socket_dir = _socket_dir(settings.egress_socket_root)
     job_id = container_job_id_for(job.attempt_id, job.generation)
+    place = JailPlace(container, settings, image_id)
     egress: PrintCliEgress | None = None
+    egress_closed = False
     process: asyncio.subprocess.Process | None = None
     launch_task: asyncio.Task[asyncio.subprocess.Process] | None = None
     stderr_task: asyncio.Task[str] | None = None
@@ -260,7 +245,7 @@ async def execute_container_print(
         stream_limit = max(_STREAM_READER_MIN_LIMIT, job.output_limit_bytes * 6 + 65536)
         launch_attempted = True
         async with asyncio.timeout_at(deadline):
-            container_id = await container.create(spec)
+            container_id = await place.start_container(spec)
             launch_task = asyncio.create_task(
                 container.exec(job_id, argv, env=exec_env, limit=stream_limit)
             )
@@ -274,11 +259,7 @@ async def execute_container_print(
             nonlocal content, output_bytes, turns, usage, provider_limit
             await on_process_started(
                 process.pid,
-                container_identity={
-                    "name": f"ahs-agent-{job_id}",
-                    "id": container_id,
-                    "instance": container.instance,
-                },
+                container_identity=container_identity(container, job_id, container_id),
             )
             if cancel.is_set():
                 raise asyncio.CancelledError
@@ -370,7 +351,7 @@ async def execute_container_print(
             launch_task.add_done_callback(_reap_late_process)
         remove_task: asyncio.Task[str] | None = None
         if launch_attempted:
-            remove_task = asyncio.create_task(_remove_container(container, job_id, 0))
+            remove_task = asyncio.create_task(place.remove_container(job_id, 0))
         for task in tasks:
             task.cancel()
         if stderr_task is not None and not stderr_task.done():
@@ -378,6 +359,7 @@ async def execute_container_print(
         if egress is not None:
             with contextlib.suppress(Exception):
                 await egress.close()
+            egress_closed = True
         if remove_task is not None:
             container_confirmation = await remove_task
         if process is not None:
@@ -392,8 +374,13 @@ async def execute_container_print(
         if stderr_task is not None:
             await asyncio.gather(stderr_task, return_exceptions=True)
         # Never remove job.login_home (spec.home): it is the connection's persistent home.
-        shutil.rmtree(settings_dir, ignore_errors=True)
-        shutil.rmtree(socket_dir, ignore_errors=True)
+        JailPlace.cleanup_run_dirs(
+            container_confirmation=container_confirmation,
+            egress_closed=(egress is None or egress_closed),
+            temp_home=None,
+            socket_dir=socket_dir,
+            extra_dirs=(settings_dir,),
+        )
         if stop == "confirmed" and on_runtime_stopped is not None:
             try:
                 on_runtime_stopped()

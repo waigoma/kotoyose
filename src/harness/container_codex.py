@@ -11,17 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import math
 import secrets
-import shutil
 import tempfile
 from dataclasses import replace
 from pathlib import Path
 
 from . import native_codex as _native
-from .agent_container import JOB_ID_RE, AgentContainerSpec
 from .agent_spec import admitted_execution_cell, runtime_for
 from .codex_coding_policy import (
     protected_workspace_entries, resolve_codex_sandbox, validate_coding_policy, validate_workspace,
@@ -30,29 +27,34 @@ from .codex_images import image_data_uris
 from .codex_model_policy import model_catalog, validate_reasoning_effort
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .execution_resources import CodexEgressLimits
+from .jail_place import (
+    CONTAINER_HOME,
+    CONTAINER_RELAY,
+    CONTAINER_SOCKET,
+    RELAY_PATH,
+    WALL_MARGIN_SECONDS,
+    JailPlace,
+    build_relay_exec_argv,
+    container_identity,
+    container_job_id_for,
+    protected_ro_dirs,
+    reap_late_process,
+    remove_container_confirmed,
+)
 from .native_claude import NativeAgentJob, NativeAgentResult
 
-_CONTAINER_HOME = "/home/agent"
+_CONTAINER_HOME = CONTAINER_HOME
 _CONTAINER_CODEX_HOME = "/home/agent/.codex"
 _CONTAINER_SESSIONS = "/home/agent/.codex/sessions"
 _CONTAINER_CODEX = "/opt/agent/bin/codex"
-_CONTAINER_RELAY = "/opt/agent/egress_relay.py"
-_CONTAINER_SOCKET = "/run/egress/egress.sock"
+_CONTAINER_RELAY = CONTAINER_RELAY
+_CONTAINER_SOCKET = CONTAINER_SOCKET
 _CONTAINER_CATALOG = "/run/egress/models.json"
 # container 作成から終了までの余白。CLI の停止と container の回収に使う。
-_WALL_MARGIN_SECONDS = 60
-_RELAY_PATH = Path(__file__).with_name("egress_relay.py")
-
-
-def container_job_id_for(attempt_id: str, generation: int) -> str:
-    """attempt と世代から container 名に使える job ID を作る。既定の形に合わなければ hash を使う。
-
-    復旧の掃除が「生きている attempt の container」を判定できるよう、job ID の計算はここ一箇所に置く。
-    """
-    candidate = f"{attempt_id}-g{generation}"
-    if JOB_ID_RE.fullmatch(candidate) is not None:
-        return candidate
-    return "job-" + hashlib.sha256(candidate.encode()).hexdigest()[:40]
+_WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
+_RELAY_PATH = RELAY_PATH
+_remove_container = remove_container_confirmed
+_reap_late_process = reap_late_process
 
 
 def _container_job_id(job: NativeAgentJob) -> str:
@@ -98,24 +100,6 @@ def _validate_job(worker, job: NativeAgentJob, settings) -> list[dict]:
     return protected
 
 
-async def _remove_container(container, job_id: str, grace_seconds: int) -> str:
-    """coding は期限・cancel 後に provider の動作を続けさせないため、常に grace 0 (docker stop --time 0)。"""
-    try:
-        return await container.remove(job_id, grace_seconds)
-    except Exception:
-        return "unconfirmed"
-
-
-def _reap_late_process(task: asyncio.Task) -> None:
-    """cancel 後に遅れて返った exec の client を殺す。container は別途 remove される。"""
-    if task.cancelled() or task.exception() is not None:
-        return
-    late = task.result()
-    if late.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            late.kill()
-
-
 async def execute_container_coding(
     worker,
     job: NativeAgentJob,
@@ -153,6 +137,7 @@ async def execute_container_coding(
     tool_idle = job.tool_stop_idle or asyncio.Event()
     tool_idle.set()
     job_id = _container_job_id(job)
+    place = JailPlace(container, settings, image_id)
     loop = asyncio.get_running_loop()
 
     async def tracked_tool(argv, cwd):
@@ -212,29 +197,32 @@ async def execute_container_coding(
             session_dir = worker.sessions.directory(job.session_scope)
             (home / ".codex" / "sessions").mkdir()
             rw_dirs[_CONTAINER_SESSIONS] = session_dir
-        ro_dirs = {f"/workspace/{entry['name']}": job.workspace / entry["name"] for entry in protected}
+        ro_dirs = protected_ro_dirs(protected, job.workspace)
         cell = admitted_execution_cell("codex", job.codex_execution_mode)
-        spec = AgentContainerSpec(
+        spec = place.build_spec(
             job_id=job_id,
-            image_id=image_id,
             workspace=job.workspace,
             home=home,
-            agent_root=None,
             egress_dir=Path(egress.directory.name),
-            wall_seconds=max(1, math.ceil(job.timeout_seconds + job.grace_seconds + _WALL_MARGIN_SECONDS)),
-            memory_bytes=settings.workspace_memory_bytes,
-            cpus=settings.cpus,
-            pids_limit=settings.pids_limit,
+            timeout_seconds=job.timeout_seconds,
+            grace_seconds=job.grace_seconds,
             env={"CODEX_HOME": _CONTAINER_CODEX_HOME},
             ro_files={_CONTAINER_CODEX: Path(job.cli_binary).resolve(strict=True), _CONTAINER_RELAY: _RELAY_PATH},
             rw_dirs=rw_dirs,
             ro_dirs=ro_dirs,
             workspace_readonly=bool(cell and cell.workspace_readonly),
         )
-        argv = ["python3", _CONTAINER_RELAY, _CONTAINER_SOCKET, "--",
-                _CONTAINER_CODEX, "app-server", "--listen", "stdio://",
-                "--config", f'model_catalog_json="{_CONTAINER_CATALOG}"',
-                *_native._bool_config_args(config)]
+        argv = build_relay_exec_argv(
+            _CONTAINER_CODEX,
+            [
+                "app-server",
+                "--listen",
+                "stdio://",
+                "--config",
+                f'model_catalog_json="{_CONTAINER_CATALOG}"',
+                *_native._bool_config_args(config),
+            ],
+        )
         stream_limit = job.output_limit_bytes + _native._PROTOCOL_OVERHEAD + sum(len(uri.encode("ascii")) for uri in image_uris)
         # container の外で cell の sandbox pin を適用する。image に bubblewrap が無いため SDK 内の sandbox は使わない。
         # read と write で pin が違うので、ここで write の digest に揃え直さない。
@@ -250,7 +238,7 @@ async def execute_container_coding(
             raise TimeoutError
         launch_attempted = True
         async with asyncio.timeout_at(deadline):
-            container_id = await container.create(spec)
+            container_id = await place.start_container(spec)
             launch_task = asyncio.create_task(container.exec(
                 job_id, argv, env={"CODEX_HOME": _CONTAINER_CODEX_HOME},
                 secret_env={CAPABILITY_ENV: credential}, limit=stream_limit,
@@ -261,9 +249,7 @@ async def execute_container_coding(
         if loop.time() >= deadline:
             raise TimeoutError
         async with asyncio.timeout_at(deadline) as runtime_timeout:
-            await on_process_started(process.pid, container_identity={
-                "name": f"ahs-agent-{job_id}", "id": container_id, "instance": container.instance,
-            })
+            await on_process_started(process.pid, container_identity=container_identity(container, job_id, container_id))
             if job.work_remaining is not None:
                 deadline = loop.time() + job.work_remaining()
                 runtime_timeout.reschedule(deadline)
@@ -302,7 +288,7 @@ async def execute_container_coding(
             launch_task.cancel()
             launch_task.add_done_callback(_reap_late_process)
         if launch_attempted:
-            remove_task = asyncio.create_task(_remove_container(container, job_id, 0))
+            remove_task = asyncio.create_task(place.remove_container(job_id, 0))
         tasks = [task for task in (operation, cancellation, stderr, broker_failure) if task is not None]
         for task in tasks:
             task.cancel()
@@ -349,8 +335,11 @@ async def execute_container_coding(
             with contextlib.suppress(Exception):
                 job.on_runtime_stopped()
         # 停止を確認できなかった container は書き込みを続けうるため、home も残して回収に任せる。
-        if home is not None and container_confirmation == "confirmed":
-            shutil.rmtree(home, ignore_errors=True)
+        JailPlace.cleanup_run_dirs(
+            container_confirmation=container_confirmation,
+            egress_closed=egress_closed,
+            temp_home=home,
+        )
     return await worker._finish(
         job, cancel, status=status, reason=reason, content=content, messages=messages,
         confirmation=confirmation, usage=usage, egress=egress, rpc=rpc, diagnostic=diagnostic,

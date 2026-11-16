@@ -19,12 +19,10 @@ import json
 import math
 import secrets
 import shlex
-import shutil
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
 
 import structlog
@@ -42,10 +40,24 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from .agent_container import AgentContainerSpec, container_name
+from .agent_container import container_name
 from .agent_deadlines import AgentStartRejected
 from .codex_coding_policy import HOST_TOOL_REF, validate_mode, validate_workspace
-from .container_codex import _container_job_id
+from .jail_place import (
+    CONTAINER_HOME,
+    CONTAINER_RELAY,
+    CONTAINER_SOCKET,
+    CONTAINER_WORKSPACE,
+    PROXY_URL,
+    RELAY_PATH,
+    WALL_MARGIN_SECONDS,
+    JailPlace,
+    build_connect_proxy_env,
+    container_identity,
+    container_job_id_for,
+    create_egress_socket_dir,
+    remove_container_confirmed,
+)
 from .native_claude import (
     _CREDENTIAL_KEYS,
     _SDK_PROTOCOL_OVERHEAD,
@@ -76,16 +88,16 @@ from .runtime.claude_observations import OBSERVATION_MESSAGES, claude_observatio
 
 log = structlog.get_logger()
 
-_CONTAINER_HOME = "/home/agent"
+_CONTAINER_HOME = CONTAINER_HOME
 _CONTAINER_CONFIG_DIR = "/home/agent/.claude"
-_CONTAINER_WORKSPACE = "/workspace"
+_CONTAINER_WORKSPACE = CONTAINER_WORKSPACE
 _CONTAINER_CLI = "/opt/agent/bin/claude"
-_CONTAINER_RELAY = "/opt/agent/egress_relay.py"
-_CONTAINER_SOCKET = "/run/egress/egress.sock"
-_RELAY_PATH = Path(__file__).with_name("egress_relay.py")
+_CONTAINER_RELAY = CONTAINER_RELAY
+_CONTAINER_SOCKET = CONTAINER_SOCKET
+_RELAY_PATH = RELAY_PATH
 _LAUNCHER_PATH = Path(__file__).with_name("agent_container_launcher.py")
 _API_HOST = "api.anthropic.com"
-_PROXY_URL = f"http://{RELAY_HOST}"
+_PROXY_URL = PROXY_URL
 _CLAUDE_CONNECT_HOSTS: tuple[str, ...] = (
     "api.anthropic.com",
     "claude.ai",
@@ -100,7 +112,7 @@ _MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _IDLE_TIMEOUT_SECONDS = 300.0
 # container 作成から終了までの余白。CLI の停止と container の回収に使う。
-_WALL_MARGIN_SECONDS = 60
+_WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
 # built-in の Web 系 tool は coding では使わない。それ以外の built-in は CLI の既定どおり有効にする。
 _DISALLOWED_TOOLS = ("WebFetch", "WebSearch")
 # container の CLI が見る環境変数。HOME は AgentContainer が固定し、launcher が同じ値を渡す。
@@ -114,6 +126,12 @@ _CONTAINER_ENV = {
     **_BASE_CONTAINER_ENV,
     "ANTHROPIC_BASE_URL": f"http://{RELAY_HOST}",
 }
+_socket_dir = create_egress_socket_dir
+_remove_container = remove_container_confirmed
+
+
+def _container_job_id(job: NativeAgentJob) -> str:
+    return container_job_id_for(job.attempt_id, job.generation)
 
 
 def _uses_connect_egress(job: NativeAgentJob) -> bool:
@@ -124,21 +142,8 @@ def _uses_connect_egress(job: NativeAgentJob) -> bool:
 def _container_env(*, connect_egress: bool = False) -> dict[str, str]:
     """Return non-secret container env vars for either CONNECT proxy or HTTP-terminating relay."""
     if connect_egress:
-        return {
-            **_BASE_CONTAINER_ENV,
-            "HTTPS_PROXY": _PROXY_URL,
-            "HTTP_PROXY": _PROXY_URL,
-            "NO_PROXY": "",
-        }
+        return build_connect_proxy_env(_BASE_CONTAINER_ENV)
     return dict(_CONTAINER_ENV)
-
-
-def _socket_dir(root: str) -> Path:
-    """broker socket の置き場。UNIX socket の path 上限に収めるため短い名前の 0700 directory を作る。"""
-    try:
-        return Path(tempfile.mkdtemp(prefix="ahs-eg-", dir=root))
-    except OSError:
-        return Path(tempfile.mkdtemp(prefix="ahs-eg-", dir="/tmp"))
 
 
 def _upstream(base_url: str | None) -> EgressUpstream:
@@ -301,14 +306,6 @@ def _options(job: NativeAgentJob, wrapper: Path, host_cwd: Path, env: dict[str, 
     )
 
 
-async def _remove_container(container, job_id: str, grace_seconds: int) -> str:
-    """coding は期限・cancel 後に provider の動作を続けさせないため、常に grace 0 (docker stop --time 0)。"""
-    try:
-        return await container.remove(job_id, grace_seconds)
-    except Exception:
-        return "unconfirmed"
-
-
 def _interrupt_if_due(invocation: _Invocation) -> None:
     """cancel と deadline を owner task の中断へ変換する。"""
     if invocation.cancel.is_set():
@@ -342,6 +339,7 @@ async def execute_container_claude(
 
     loop = asyncio.get_running_loop()
     job_id = _container_job_id(job)
+    place = JailPlace(container, settings, image_id)
     invocation = _Invocation(
         deadline=loop.time() + job.timeout_seconds,
         cancel=cancel,
@@ -403,18 +401,13 @@ async def execute_container_claude(
         launch_dir = Path(tempfile.mkdtemp(prefix="ahs-native-claude-"))
         wrapper = _write_launcher(launch_dir)
 
-        wall = max(1, math.ceil(job.timeout_seconds + job.grace_seconds + _WALL_MARGIN_SECONDS))
-        spec = AgentContainerSpec(
+        spec = place.build_spec(
             job_id=job_id,
-            image_id=image_id,
             workspace=job.workspace,
             home=home,
-            agent_root=None,
             egress_dir=socket_dir,
-            wall_seconds=wall,
-            memory_bytes=settings.workspace_memory_bytes,
-            cpus=settings.cpus,
-            pids_limit=settings.pids_limit,
+            timeout_seconds=job.timeout_seconds,
+            grace_seconds=job.grace_seconds,
             env=_container_env(connect_egress=connect_egress),
             ro_files={_CONTAINER_CLI: cli, _CONTAINER_RELAY: _RELAY_PATH},
         )
@@ -434,7 +427,7 @@ async def execute_container_claude(
         # container の CLI はそれを見られない。保持しない session は ref にならず、Hub は再開を
         # durable_state (新しい Run) へ倒す。
         launch_attempted = True
-        container_id = await container.create(spec)
+        container_id = await place.start_container(spec)
         client = ClaudeSDKClient(options=options)
         await client.connect()
         process = _capture_process(client)
@@ -445,9 +438,7 @@ async def execute_container_claude(
             raise _ProcessIdentityError
         _interrupt_if_due(invocation)
         try:
-            await on_process_started(pid, container_identity={
-                "name": container_name(job_id), "id": container_id, "instance": container.instance,
-            })
+            await on_process_started(pid, container_identity=container_identity(container, job_id, container_id))
         except AgentStartRejected:
             raise
         except Exception:
@@ -586,7 +577,7 @@ async def execute_container_claude(
             await watchdog
         # container の remove は協調的な後始末を待たずに始める。provider の効果は container 内にある。
         if launch_attempted:
-            remove_task = asyncio.create_task(_remove_container(container, job_id, 0))
+            remove_task = asyncio.create_task(place.remove_container(job_id, 0))
         if client is not None:
             process_exited = await worker._shutdown(client, process, invocation, job.grace_seconds)
         if egress is not None:
@@ -598,8 +589,6 @@ async def execute_container_claude(
             egress_closed = True
         if remove_task is not None:
             container_confirmation = await remove_task
-        if launch_dir is not None:
-            shutil.rmtree(launch_dir, ignore_errors=True)
         confirmation = "confirmed" if (
             container_confirmation == "confirmed" and egress_confirmation == "confirmed" and process_exited
         ) else "unconfirmed"
@@ -607,10 +596,13 @@ async def execute_container_claude(
             with contextlib.suppress(Exception):
                 job.on_runtime_stopped()
         # 停止を確認できなかった container は書き込みを続けうるため、home も残して回収に任せる。
-        if home is not None and container_confirmation == "confirmed":
-            shutil.rmtree(home, ignore_errors=True)
-        if socket_dir is not None and container_confirmation == "confirmed" and egress_closed:
-            shutil.rmtree(socket_dir, ignore_errors=True)
+        JailPlace.cleanup_run_dirs(
+            container_confirmation=container_confirmation,
+            egress_closed=egress_closed,
+            temp_home=home,
+            socket_dir=socket_dir,
+            extra_dirs=([launch_dir] if launch_dir is not None else ()),
+        )
 
     if cancel.is_set() and status == "succeeded":
         status, reason = "cancelled", "cancelled"
