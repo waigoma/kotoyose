@@ -28,7 +28,6 @@ from harness.execution_resources import (
     AgentDefinition, DriverInstall, ExecutionError, NativeExecutionConfig,
 )
 from harness.input_artifacts import InputArtifactLimits
-from harness.legacy_runtime import validate_legacy_request
 from harness.models import ChatCompletionRequest
 from harness.native_codex import NativeCodexWorker, _CONFIG, _Protocol
 from harness.runtime.base import RuntimeImageInput, RuntimeTextInput
@@ -187,13 +186,6 @@ async def test_invalid_images_fail_admission_renderer_and_adapter(tmp_path, chan
         images = (replace(images[0], content=png(2)),)
     with pytest.raises(ValueError, match="invalid_job"):
         image_data_uris(images)
-
-
-def test_unsupported_legacy_image_inputs_fail_closed(tmp_path):
-    _, _, request, _ = case(tmp_path, (image(png(1)),) * 8)
-    request = request.model_copy(update={"requirements": request.requirements.model_copy(update={"isolation": "native"})})
-    with pytest.raises(ExecutionError, match="does not support image inputs"):
-        validate_legacy_request(request)
 
 
 @pytest.mark.parametrize("count", [8, 10, 11])

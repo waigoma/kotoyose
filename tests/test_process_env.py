@@ -29,7 +29,6 @@ from harness.config import (
 )
 from harness.connections_probe import _resolve_connection_secret_for_probe
 from harness.execution_resources import CallerPolicy, NativeExecutionConfig
-from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker
 from harness.mcp_contract import ExternalMcpServerConfig, McpToolCeiling
 from harness.model_discovery import _resolve_connection_secret
 from harness.runtime.antigravity import AntigravityRuntimeSession, _cli_env_for
@@ -641,58 +640,3 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
     assert captured_boto["service"] == "s3"
     assert captured_boto["kwargs"]["aws_access_key_id"] == "s3-access-id"
     assert captured_boto["kwargs"]["aws_secret_access_key"] == "s3-secret-key"
-
-
-async def test_legacy_agent_child_receives_no_unrelated_secrets(monkeypatch, tmp_path):
-    dump_path = tmp_path / "legacy_env.json"
-    fake_runner = _write_env_dump_cli(
-        tmp_path / "fake-legacy-runner",
-        dump_path,
-        body="print(json.dumps({'type':'done','status':'succeeded','result':'ok','usage':{'source':'unknown'}}))",
-    )
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-legacy-secret")
-    monkeypatch.setenv("INNOCENT_OTHER_VAR", "other-secret")
-    monkeypatch.setenv("MY_CLAUDE_CUSTOM_TOKEN", "job-claude-token")
-
-    cfg = HarnessConfig(
-        connections={"other": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_OTHER_VAR")},
-        models={
-            "m-claude": ModelPreset(
-                provider="claude",
-                model="claude-sonnet-4-5",
-                anthropic_auth_token_env="MY_CLAUDE_CUSTOM_TOKEN",
-            ),
-        },
-    )
-    process_env.scrub(process_env.collect_config_env_names(cfg))
-
-    worker = LegacyAgentWorker(runner_command=(str(fake_runner),))
-    job = LegacyAgentJob(
-        workspace=tmp_path,
-        config=cfg.model_dump(mode="json"),
-        legacy_model="m-claude",
-        instructions="sys",
-        prompt="hi",
-        output_contract="text",
-        max_turns=1,
-        timeout_seconds=10.0,
-        grace_seconds=1.0,
-        output_limit_bytes=4096,
-        memory_bytes=256 * 1024 * 1024,
-        pids_limit=16,
-        cpus=1.0,
-    )
-    cancel = __import__("asyncio").Event()
-    await worker.execute(
-        job,
-        cancel,
-        on_process_started=AsyncMock(),
-        on_event=AsyncMock(),
-    )
-
-    child_env = json.loads(dump_path.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in child_env
-    assert "INNOCENT_OTHER_VAR" not in child_env
-    assert child_env.get("MY_CLAUDE_CUSTOM_TOKEN") == "job-claude-token"
-    assert child_env.get("HARNESS_CONFIG") == "/dev/null"
-    assert child_env.get("PYTHON_DOTENV_DISABLED") == "1"

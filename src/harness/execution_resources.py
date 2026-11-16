@@ -672,14 +672,33 @@ RuntimeProfile = Annotated[
 ]
 
 
+def _validate_legacy_alias(alias: str, config=None):
+    """Validate legacy alias suitability without importing the deleted legacy runtime module."""
+    from .agent_spec import legacy_alias_error
+    from .config import get_config
+    from .plugins.registry import registry
+
+    config = config if config is not None else get_config()
+    if alias not in config.models:
+        raise ValueError(f"Unknown legacy models alias: {alias}")
+    preset = config.preset_for(alias)
+    message = legacy_alias_error(preset.provider, preset.execution_environment)
+    if message:
+        raise ValueError(message)
+    if not registry.has_runtime_provider(preset.provider):
+        raise ValueError(f"No legacy runtime adapter for provider: {preset.provider}")
+    if preset.execution != "legacy":
+        raise ValueError("Legacy runtime profiles require a legacy execution alias")
+    return config, preset
+
+
 def resolve_runtime_profile(
     profile: NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile, *, config=None,
 ) -> NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile:
     """alias の provider を確認し、admission で使う backend と model を確定する。"""
     if isinstance(profile, (LegacyRuntimeProfile, PrintCliRuntimeProfile)):
         if isinstance(profile, LegacyRuntimeProfile):
-            from .legacy_runtime import resolve_legacy_model
-            resolve_legacy_model(profile.legacy_model, config)
+            _validate_legacy_alias(profile.legacy_model, config)
         return profile
     if isinstance(profile, NativeRuntimeProfile):
         return profile
@@ -698,8 +717,7 @@ def resolve_runtime_profile(
             )
     backend = unmapped_backend(preset.provider)
     if backend == "legacy":
-        from .legacy_runtime import resolve_legacy_model
-        resolve_legacy_model(profile.alias, config)
+        _validate_legacy_alias(profile.alias, config)
         return LegacyRuntimeProfile(backend="legacy", legacy_model=profile.alias)
     if backend == "print_cli":
         raise ValueError(f"cli.print alias '{profile.alias}' supports host placement only")

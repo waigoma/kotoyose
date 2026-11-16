@@ -12,7 +12,6 @@ from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, Mo
 from harness.execution_resources import (
     DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
 )
-from harness.legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 
 
 def preset(**changes):
@@ -175,32 +174,13 @@ def test_host_environment_stays_on_the_legacy_chat_path():
     config = HarnessConfig(models={"coding": preset(execution_environment="host")})
     with pytest.raises(ValueError, match="no agent binding"):
         resolve_agent_model("coding", agent_settings(), config=config)
-    assert resolve_legacy_model("coding", config)[1].codex["sandbox"] == "workspace-write"
+    assert config.preset_for("coding").codex["sandbox"] == "workspace-write"
 
 
 @pytest.mark.parametrize("provider", ["cursor", "gemini", "antigravity"])
 def test_other_explicit_host_providers_use_existing_legacy_adapter(provider):
     config = HarnessConfig(models={"coding": ModelPreset(provider=provider, execution_environment="host", cwd="/fixture")})
-    assert resolve_legacy_model("coding", config)[1].provider == provider
-
-
-def test_legacy_snapshot_pins_explicit_host_and_effective_default(monkeypatch):
-    import harness.legacy_runtime as legacy
-    config = HarnessConfig(models={"coding": preset(execution_environment="host")})
-    monkeypatch.setattr(legacy, "get_config", lambda: config)
-    monkeypatch.setattr(legacy, "version", lambda package: "fixture-sdk")
-    snapshot = legacy_runtime_snapshot("coding")
-    assert snapshot["execution_environment"] == "host" and snapshot["isolation"] == "native"
-    assert snapshot["runtime_config_digest"] == content_digest({
-        "preset": config.models["coding"].model_dump(mode="json"), "runtime_model": None,
-        "effective_codex_sandbox": "workspace-write",
-    })
-    config.models["coding"] = preset()
-    historical = legacy_runtime_snapshot("coding")
-    assert "execution_environment" not in historical
-    assert historical["runtime_config_digest"] == content_digest({
-        "preset": config.models["coding"].model_dump(mode="json"), "runtime_model": None,
-    })
+    assert config.preset_for("coding").provider == provider
 
 
 async def test_session_isolated_rejects_before_cache_database_auth_or_provider(monkeypatch):

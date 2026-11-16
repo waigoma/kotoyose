@@ -37,7 +37,6 @@ from .remote_worker_contract import read_workspace_challenge
 from .mcp_contract import ExternalMcpServerConfig, McpBindingResource
 from .mcp_resources import McpResourceResolver
 from .compression_contract import CompressionPolicy
-from .legacy_runtime import legacy_runtime_snapshot, validate_legacy_request
 from .execution_billing import require_runtime_selection
 from .preset_prompts import stored_preset_prompts
 from .print_cli_agent import compose_print_cli_prompt
@@ -201,7 +200,7 @@ class ExecutionAdmission:
         print_cli = profile is not None and profile.backend == "print_cli"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
         if legacy:
-            validate_legacy_request(request)
+            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
         elif print_cli:
             validate_print_request(
                 request,
@@ -557,7 +556,7 @@ class ExecutionAdmission:
         if not self._model_allowed(authority_model, policy) or not self._model_allowed(authority_model, grant):
             raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
         if profile.backend == "legacy":
-            validate_legacy_request(request)
+            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
         elif profile.backend == "print_cli":
             validate_print_request(
                 request,
@@ -740,10 +739,7 @@ class ExecutionAdmission:
                 "dependency_closure": list(resolved.closure),
             })
         if profile.backend == "legacy":
-            try:
-                runtime = legacy_runtime_snapshot(profile.legacy_model)
-            except ValueError as exc:
-                raise ExecutionError("unsupported_capability", str(exc), 501) from exc
+            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
         elif profile.backend == "print_cli":
             cli_profile = get_print_cli_profile(profile.profile)
             rendered_instructions = definition.instructions

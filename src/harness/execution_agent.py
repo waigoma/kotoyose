@@ -26,8 +26,6 @@ from .native_codex import NativeCodexWorker
 from .process_identity import capture_process_identity
 from .mcp_broker import ExternalMcpBroker
 from .runtime.resume import ResumeAdapter
-from .legacy_agent import LegacyAgentJob, LegacyAgentWorker
-from .legacy_runtime import legacy_runtime_snapshot, resolve_legacy_model
 from .print_cli_agent import PrintCliJob, PrintCliWorker
 from .print_cli_profiles import get_print_cli_profile
 from .agent_interactions import AgentInteraction
@@ -187,7 +185,6 @@ class AgentExecutor:
         self.runtime = NativeClaudeWorker(session_store=self.session_store, container_runtime=container_runtime)
         self.codex_runtime = NativeCodexWorker(session_root=config.native_codex_session_root,
                                                container_runtime=container_runtime)
-        self.legacy_runtime = LegacyAgentWorker()
         self.print_cli_runtime = PrintCliWorker(container_runtime=container_runtime)
         self.mcp_broker = ExternalMcpBroker(config, store)
 
@@ -265,8 +262,7 @@ class AgentExecutor:
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc
         if snapshot.get("backend") == "legacy":
-            return await self._execute_legacy(attempt, cancel, interaction=interaction, tracker=tracker,
-                                              runtime_entry=runtime_entry)
+            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
         if snapshot.get("backend") == "print_cli":
             return await self._execute_print_cli(attempt, cancel, interaction=interaction, tracker=tracker,
                                                  runtime_entry=runtime_entry)
@@ -567,67 +563,6 @@ class AgentExecutor:
         await self.store.resolve_operation(operation_id, result.stop_confirmation)
         if result.codex_egress_metrics is not None:
             await self.store.append_event(attempt["id"], "codex_egress_metrics", result.codex_egress_metrics)
-        return result
-
-    async def _execute_legacy(self, attempt: dict, cancel: asyncio.Event, *,
-                              interaction: AgentInteraction | None = None, tracker=None, runtime_entry: RuntimeEntry):
-        """admission の alias pin を再照合し、共通 Attempt journal へ host 実行を接続する。"""
-        snapshot = attempt["snapshot"]
-        if "alias" not in snapshot:
-            raise ExecutionError("request_conflict", "Runtime profile changed after admission", 409)
-        self._require_pinned_route(snapshot)
-        try:
-            current = legacy_runtime_snapshot(snapshot["legacy_model"])
-            config, _ = resolve_legacy_model(snapshot["legacy_model"])
-        except ValueError as exc:
-            raise ExecutionError("request_conflict", "Legacy alias changed after admission", 409) from exc
-        if any(current[key] != snapshot.get(key) for key in current):
-            raise ExecutionError("request_conflict", "Legacy runtime configuration changed after admission", 409)
-        instructions, prompt, _ = await self._render_inputs(attempt)
-        timeout, budget = snapshot["timeout"], snapshot["budget"]
-        if tracker is not None:
-            self._validate_snapshot_start(snapshot)
-        operation_id = await self.store.prepare_operation(attempt["id"], "provider_process")
-
-        async def validate_start():
-            await self._validate_start(attempt, cancel)
-
-        def remaining_seconds():
-            if snapshot.get('hub_activation'):
-                return self.hub_leases.remaining_seconds(self._hub_key(snapshot), tracker.clock.sample().active_ms)
-            return min(self._remaining(snapshot), timeout["hard_seconds"] - tracker.clock.sample().active_ms / 1000)
-
-        async def on_process_started(pid):
-            if tracker is not None:
-                await tracker.start()
-            await self.store.record_process(operation_id, asdict(capture_process_identity(pid)))
-            await self.store.resource(attempt["principal"], attempt["request"]["execution_grant_ref"])
-            if snapshot.get('hub_activation'):
-                await self.store.authorize_provider_request(attempt['id'], attempt['principal'])
-            current = await self.store.attempt(attempt["principal"], attempt["id"])
-            if current["status"] != "running":
-                raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
-
-        async def on_event(kind, payload):
-            if interaction is not None:
-                interaction.legacy_progress(kind, payload)
-            await self.store.append_event(attempt["id"], kind, payload)
-
-        job = LegacyAgentJob(
-            workspace=Path(snapshot["workspace_path"]), config=config.model_dump(mode="json"),
-            legacy_model=snapshot["legacy_model"], instructions=instructions, prompt=prompt,
-            output_contract=snapshot["definition"]["output_contract"], max_turns=snapshot["definition"]["max_turns"],
-            timeout_seconds=(timeout["hard_seconds"] if tracker is not None
-                             else max(0, min(self._remaining(snapshot), timeout["hard_seconds"]))),
-            grace_seconds=timeout["grace_seconds"], output_limit_bytes=budget["output_limit_bytes"],
-            memory_bytes=budget["memory_bytes"], pids_limit=budget["pids_limit"], cpus=budget["cpus"],
-            validate_start=validate_start if tracker is not None else None,
-            work_remaining=remaining_seconds if tracker is not None else None,
-        )
-        runtime_entry.entered = True
-        result = await self.legacy_runtime.execute(job, cancel, on_process_started=on_process_started, on_event=on_event,
-            on_runtime_stopped=tracker.clock.stop if tracker else None)
-        await self.store.resolve_operation(operation_id, result.stop_confirmation)
         return result
 
     async def _execute_print_cli(self, attempt: dict, cancel: asyncio.Event, *,

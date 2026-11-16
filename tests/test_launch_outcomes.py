@@ -225,32 +225,3 @@ async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypat
     observed = response['execution_time']
     assert (observed['state'], observed['active_ms'], observed['started_at'], observed['finished_at']) == (
         'unknown', 0, None, None)
-
-
-async def test_legacy_failed_launch_is_unconfirmed_and_unknown(tmp_path, monkeypatch):
-    from harness.legacy_agent import LegacyAgentJob, LegacyAgentWorker
-    from harness.agent_deadlines import AgentStartRejected
-    import sys
-
-    async def uncertain_spawn(*args, **kwargs):
-        raise OSError('fixture launch failure')
-    monkeypatch.setattr('harness.legacy_agent.asyncio.create_subprocess_exec', uncertain_spawn)
-    job = LegacyAgentJob(workspace=tmp_path, config={}, legacy_model='fixture', instructions='', prompt='',
-        output_contract='text', max_turns=1, timeout_seconds=1, grace_seconds=0.1, output_limit_bytes=1024,
-        memory_bytes=1024 * 1024, pids_limit=8, cpus=1)
-    result = await LegacyAgentWorker().execute(job, asyncio.Event(), on_process_started=AsyncMock(), on_event=AsyncMock())
-    assert (result.launch_outcome, result.stop_confirmation) == ('unknown', 'unconfirmed')
-    monkeypatch.undo()
-    from dataclasses import replace
-    worker = LegacyAgentWorker((sys.executable, '-c', 'import time; time.sleep(1)'))
-    result = await worker.execute(replace(job, memory_bytes=512 * 1024 * 1024, pids_limit=64),
-        asyncio.Event(), on_process_started=AsyncMock(
-        side_effect=AgentStartRejected('grant_expired_before_start', 'fixture')), on_event=AsyncMock())
-    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'provider_error', 'started')
-    worker = LegacyAgentWorker((sys.executable, '-c',
-        "import sys,json; sys.stdin.readline(); print(json.dumps({'type':'result','text':'','usage':{}}), flush=True)"))
-    def late_stop():
-        raise AgentStartRejected('grant_expired_before_start', 'fixture')
-    result = await worker.execute(replace(job, memory_bytes=512 * 1024 * 1024, pids_limit=64),
-        asyncio.Event(), on_process_started=AsyncMock(), on_event=AsyncMock(), on_runtime_stopped=late_stop)
-    assert (result.status, result.reason, result.launch_outcome) == ('failed', 'provider_error', 'started')

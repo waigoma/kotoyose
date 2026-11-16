@@ -251,41 +251,15 @@ def host_request(admitted, *, preserve_billing=False):
     return admitted.request.model_copy(update=changes)
 
 
-async def test_host_switch_still_requires_caller_and_grant_host_authority(admitted):
+async def test_host_switch_still_requires_caller_authority_and_rejects_removed_legacy_backend(admitted):
     request = host_request(admitted)
     with pytest.raises(ExecutionError, match="outside caller or grant scope"):
         await admitted.admission.resolve("fixture", admitted.policy, request)
     admitted.policy = admitted.policy.model_copy(update={"places": ["isolated", "host"]})
-    with pytest.raises(ExecutionError, match="(Grant scope does not match|No configured Worker satisfies sandbox)"):
-        await admitted.admission.resolve("fixture", admitted.policy, request)
-
-
-async def test_explicit_request_isolation_cannot_be_silently_elevated(admitted):
-    from harness.execution_contract import ExecutionRequirements
-    request = host_request(admitted).model_copy(update={"requirements": ExecutionRequirements(isolation="sandbox")})
-    with pytest.raises(ExecutionError, match="requires isolation=native"):
-        await admitted.admission.resolve("fixture", admitted.policy, request)
-
-
-async def test_host_switch_does_not_discard_subscription_binding_requirements(admitted):
-    request = host_request(admitted, preserve_billing=True)
-    admitted.policy = admitted.policy.model_copy(update={"places": ["host"]})
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"isolation": "native"})
-    with pytest.raises(ExecutionError, match="(billing|authentication|subscription)"):
+    with pytest.raises(ExecutionError, match="Legacy host agent execution was removed") as exc_info:
         await admitted.admission.resolve("fixture", admitted.policy, request)
-
-
-async def test_host_receipt_retains_honest_legacy_guarantees(admitted):
-    request = host_request(admitted)
-    admitted.policy = admitted.policy.model_copy(update={"places": ["host"]})
-    admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"isolation": "native"})
-    plan = await admitted.admission.resolve("fixture", admitted.policy, request)
-    assert plan["execution_environment"] == "host" and plan["backend"] == "legacy"
-    assert plan["isolation"] == "native" and plan["image_id"] is None
-    assert plan["credential_mode"] == "shared_host" and plan["credential_isolation"] is False
-    assert plan["network"] == "unrestricted" and plan["network_policy_enforced"] is False
-    assert plan["resource_limits"] == "observed_process_group" and plan["safe_resume"] is False
-    assert "codex_sandbox_policy" not in plan and "codex_protected_workspace" not in plan
+    assert exc_info.value.status == 501
 
 
 async def test_actual_resume_keeps_environment_and_external_policy_immutable(admitted):

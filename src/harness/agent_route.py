@@ -210,10 +210,9 @@ def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_pref
                 preset.agent.surface,
             )
         # host は機械の driver を使わない (今までどおり legacy の model 解決だけ)。
-        from .execution_resources import LegacyRuntimeProfile
-        from .legacy_runtime import resolve_legacy_model
+        from .execution_resources import LegacyRuntimeProfile, _validate_legacy_alias
 
-        resolve_legacy_model(alias, config)
+        _validate_legacy_alias(alias, config)
         return _bind_surface(LegacyRuntimeProfile(backend="legacy", legacy_model=alias), preset.agent.surface)
     install = _install_for(settings, route)
     cell = next((item for item in manifest.surfaces if item.surface == preset.agent.surface), None)

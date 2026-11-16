@@ -16,7 +16,6 @@ from harness.agent_sanction import route_sanction, sanction_reasons
 from harness.agent_spec import DRIVERS, driver_manifest, driver_name_for_provider
 from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import NativeExecutionConfig
-from harness.legacy_runtime import resolve_legacy_model
 from harness.plugins import (
     BUILTIN_PLUGIN, DriverCapabilities, DriverDecl, GrantScope, PluginGrant, PluginManifest, RouterDecl, manifest_digest,
     registry,
@@ -248,7 +247,7 @@ def test_plugin_host_driver_runs_through_its_session(installed):
     installed.append(manifest)
     registry.load_plugins({"acme": grant_for(manifest)})
     config = _config()
-    _, preset = resolve_legacy_model("m", config)
+    preset = config.preset_for("m")
     assert preset.provider == "fakeprov" and preset.model == "fake-1"
     session = registry.runtime_provider(preset.provider).builder(preset, "/tmp", "sess-1", None)
     assert isinstance(session, FakeSession) and session.session_id == "sess-1"
