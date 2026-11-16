@@ -1545,8 +1545,10 @@ def _find_claude_subscription_connection(
 
 
 def _load_yaml_config() -> HarnessConfig:
-    """HARNESS_CONFIG 環境変数 (デフォルト: config.yml) からロード。"""
-    path = os.environ.get("HARNESS_CONFIG", "config.yml")
+    """HARNESS_CONFIG 環境変数 (デフォルト: ./config.yml または XDG config) からロード。"""
+    from .config_paths import resolve_config_file_path
+
+    path = resolve_config_file_path()
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or {}
@@ -1604,7 +1606,9 @@ def save_config(cfg: HarnessConfig) -> None:
     store = get_secret_store()
     if store.is_configured and store._pool is None:
         validated.validate_secret_references(store=store)
-    path = os.environ.get("HARNESS_CONFIG", "config.yml")
+    from .config_paths import resolve_config_file_path
+
+    path = resolve_config_file_path()
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(validated.model_dump(mode="json"), f, allow_unicode=True, default_flow_style=False)
     _config = validated

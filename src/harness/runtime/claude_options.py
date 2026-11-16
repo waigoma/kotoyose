@@ -109,6 +109,7 @@ def build_claude_options(
     plugins, skills, mcp_servers = config.resolve_resources(preset)
     # Local import は config 初期化時の循環を避けつつ、互換 facade の正本を共有する。
     from ..config import _inject_mcp_request_headers, resolve_mcp_secrets, resolve_prompt_texts
+    from ..host_place import HostPlace
 
     resolved_mcp_servers = _inject_mcp_request_headers(
         resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
@@ -119,7 +120,7 @@ def build_claude_options(
         if preset.tools is None
         else preset.tools
     )
-    return ClaudeAgentOptions(
+    options = ClaudeAgentOptions(
         tools=effective_tools,
         setting_sources=effective_sources,
         model=preset.model,
@@ -144,4 +145,8 @@ def build_claude_options(
             {"type": "json_schema", "schema": preset.output_schema}
             if preset.output_schema is not None else None
         ),
+    )
+    return HostPlace.constrain_claude_options(
+        options,
+        allow_host_tools=preset.tools != [],
     )

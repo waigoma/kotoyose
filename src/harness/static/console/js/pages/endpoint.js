@@ -369,7 +369,7 @@ function clientForm(config, existing, refresh, tracker) {
     type: "text",
     required: true,
     pattern: "^[a-z0-9][a-z0-9-]{0,63}$",
-    placeholder: "task-hub",
+    placeholder: "my-client",
     value: start.name || "",
     disabled: !isNew,
     "aria-label": "Client name",

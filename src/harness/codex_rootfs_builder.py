@@ -19,18 +19,12 @@ import subprocess
 import tempfile
 
 from .codex_rootfs import rootfs_digest, validate_rootfs
+from .config_paths import default_data_dir
 
 
 def default_rootfs_parent(environ: Mapping[str, str] | None = None) -> Path:
     """Return `${XDG_DATA_HOME:-~/.local/share}/agent-harness/rootfs`."""
-    env = os.environ if environ is None else environ
-    xdg = (env.get("XDG_DATA_HOME") or "").strip()
-    if xdg:
-        base = Path(xdg)
-    else:
-        home = (env.get("HOME") or "").strip()
-        base = (Path(home) if home else Path.home()) / ".local" / "share"
-    return base / "agent-harness" / "rootfs"
+    return default_data_dir(environ) / "rootfs"
 
 
 DEFAULT_PARENT = default_rootfs_parent()

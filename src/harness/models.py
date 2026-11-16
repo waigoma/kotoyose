@@ -159,12 +159,12 @@ class ChatCompletionRequest(BaseModel):
                 "stream": True,
             },
             {
-                "model": "taskhub-coding",
+                "model": "coding-default",
                 "messages": [
                     {"role": "user", "content": "src/main.py にバグがある。修正してください。"}
                 ],
                 "stream": False,
-                "cwd": "/home/user/harness-workspace/worktrees/task-42-run-1",
+                "cwd": "/workspace/worktrees/task-42-run-1",
             },
         ]
     })
