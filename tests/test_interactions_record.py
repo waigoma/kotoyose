@@ -1,12 +1,22 @@
 """chat.py 経由で interaction が記録されることの統合テスト。"""
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from claude_agent_sdk import (
+    AssistantMessage,
+    ResultMessage,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 from httpx import AsyncClient, ASGITransport
 
+from harness import activity
 from harness.runtime.base import RuntimeEvent
+from harness.runtime.claude import ClaudeRuntimeSession
 
 
 @pytest.mark.asyncio
@@ -455,3 +465,76 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
 
     assert "[Error: stream interrupted]" in body, f"sentinel が届いていない: {body[-300:]}"
     assert "data: [DONE]" in body, f"[DONE] が届いていない: {body[-300:]}"
+
+
+@pytest.mark.asyncio
+async def test_chat_sync_records_runtime_tool_events():
+    """非ストリーミング /v1/chat/completions でも RuntimeEvent が interaction_events に記録される。"""
+    from harness.app import app
+
+    async def fake_receive():
+        yield AssistantMessage(
+            content=[
+                TextBlock(text="確認します"),
+                ToolUseBlock(id="tool-sync-1", name="Bash", input={"command": "ls -la"}),
+            ],
+            model="sonnet",
+            session_id="sess_sync_events",
+        )
+        yield UserMessage(
+            content=[
+                ToolResultBlock(
+                    tool_use_id="tool-sync-1",
+                    content="file1.txt",
+                    is_error=False,
+                )
+            ]
+        )
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="sess_sync_events",
+            usage={"input_tokens": 9, "output_tokens": 4},
+        )
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
+
+    recorded_events = []
+
+    async def fake_record_event(interaction_id, seq, kind, tool_name, summary, payload):
+        recorded_events.append((interaction_id, seq, kind, tool_name, summary, payload))
+
+    with (
+        patch("harness.auth.API_KEY", None),
+        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(runtime, False))),
+        patch("harness.routes.chat.record_received", new=AsyncMock(return_value=55)),
+        patch("harness.routes.chat.record_completed", new=AsyncMock()),
+        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("harness.activity.record_event", new=fake_record_event),
+    ):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "harness-chat",
+                    "messages": [{"role": "user", "content": "確認して"}],
+                    "stream": False,
+                },
+                headers={"X-Conversation-Key": "channel:sync-events"},
+            )
+        if activity._event_writer_tasks:
+            await asyncio.gather(*list(activity._event_writer_tasks), return_exceptions=True)
+
+    assert resp.status_code == 200
+    assert resp.json()["choices"][0]["message"]["content"] == "確認します"
+    assert [row[0] for row in recorded_events] == [55, 55, 55, 55]
+    assert [row[1] for row in recorded_events] == [0, 1, 2, 3]
+    assert [row[2] for row in recorded_events] == ["turn", "text", "tool_use", "tool_result"]
+    assert recorded_events[2][3] == "Bash"
+    assert recorded_events[3][3] == "Bash"

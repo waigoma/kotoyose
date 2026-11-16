@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..activity import emit_runtime_event
 from ..logging_setup import log
 from ..print_cli_events import (
     CANONICAL_STATUSES as _CANONICAL_STATUSES,
@@ -107,7 +108,9 @@ class AntigravityRuntimeSession:
         """Return the terminal result and preserve all normalized metadata."""
         final_result: RuntimeResult | None = None
         async for item in self.stream(prompt):
-            if isinstance(item, RuntimeResult):
+            if isinstance(item, RuntimeEvent):
+                emit_runtime_event(item)
+            elif isinstance(item, RuntimeResult):
                 final_result = item
         if final_result is not None:
             return final_result

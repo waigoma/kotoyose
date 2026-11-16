@@ -17,6 +17,7 @@ from cursor_sdk import (
 )
 
 from .. import process_env
+from ..activity import emit_runtime_event
 from ..config import get_config
 from ..logging_setup import log
 from ..secret_store import SecretStoreError, resolve_secret_async
@@ -223,7 +224,9 @@ class CursorRuntimeSession:
         """stream の最終結果を非ストリーミング呼び出しへ集約する。"""
         result: RuntimeResult | None = None
         async for item in self.stream(prompt):
-            if isinstance(item, RuntimeResult):
+            if isinstance(item, RuntimeEvent):
+                emit_runtime_event(item)
+            elif isinstance(item, RuntimeResult):
                 result = item
         assert result is not None
         return result

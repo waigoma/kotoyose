@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import process_env
+from ..activity import emit_runtime_event
 from ..logging_setup import log
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTurnError, prompt_text
 from .translation import apply_common_timeout, translate_runtime_config
@@ -46,7 +47,9 @@ class GeminiRuntimeSession:
         """Return only the authoritative terminal result, never activity text."""
         final_result: RuntimeResult | None = None
         async for item in self.stream(prompt):
-            if isinstance(item, RuntimeResult):
+            if isinstance(item, RuntimeEvent):
+                emit_runtime_event(item)
+            elif isinstance(item, RuntimeResult):
                 final_result = item
         if final_result is not None:
             return final_result

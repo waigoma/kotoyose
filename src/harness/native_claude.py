@@ -800,6 +800,15 @@ def _emit_sdk_tool_result(job: NativeAgentJob, block: ToolResultBlock,
         payload={"tool_use_id": _truncate(block.tool_use_id),
                  "is_error": bool(block.is_error), "output": _truncate(redacted)},
     ))
+    if job.activity_event is not None:
+        try:
+            job.activity_event(RuntimeEvent(
+                kind="tool_result",
+                tool_name=tool_name,
+                summary="failed" if block.is_error else "completed",
+            ))
+        except Exception as exc:
+            log.warning("native.activity_callback_failed", error_type=type(exc).__name__)
 
 
 def _build_options(

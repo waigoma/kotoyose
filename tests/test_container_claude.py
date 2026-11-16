@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolResultBlock
 from claude_agent_sdk import __version__ as _SDK_VERSION
 
 from harness import agent_container_launcher as launcher
@@ -707,3 +707,38 @@ def test_pinned_claude_coding_snapshot_is_accepted_without_codex_policy_pins():
                 "worker_id": PROVIDER_WORKER_ID, "tool_refs": [HOST_TOOL_REF], "image_id": None,
                 "worker_capabilities": CodexProviderExecutor.public_snapshot()}
     assert ExecutionService._worker_for(SimpleNamespace(), snapshot) is None
+
+
+def test_emit_sdk_tool_result_forwards_to_activity_event(env):
+    """_emit_sdk_tool_result は progress_event と activity_event の両方に tool_result を送る。"""
+    from harness.native_claude import _ALLOWED_TOOL, _emit_sdk_tool_result
+
+    progress = []
+    activity = []
+    job = _job(env, progress_event=progress.append, activity_event=activity.append)
+
+    _emit_sdk_tool_result(
+        job,
+        ToolResultBlock(tool_use_id="tool-ok", content=f"token={API_KEY}", is_error=False),
+        {"tool-ok": "Bash"},
+    )
+    _emit_sdk_tool_result(
+        job,
+        ToolResultBlock(tool_use_id="tool-err", content="permission denied", is_error=True),
+        {"tool-err": "Read"},
+    )
+    # _ALLOWED_TOOL は sandbox callback 側で記録するため重複送出しない。
+    _emit_sdk_tool_result(
+        job,
+        ToolResultBlock(tool_use_id="tool-sandbox", content="ok", is_error=False),
+        {"tool-sandbox": _ALLOWED_TOOL},
+    )
+
+    assert [(ev.kind, ev.tool_name, ev.summary) for ev in activity] == [
+        ("tool_result", "Bash", "completed"),
+        ("tool_result", "Read", "failed"),
+    ]
+    assert len(progress) == 2
+    assert progress[0].tool_name == "Bash"
+    assert API_KEY not in repr(progress)
+    assert API_KEY not in repr(activity)

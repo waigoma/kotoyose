@@ -20,6 +20,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
 )
+from ..activity import emit_runtime_event
 from ..connections_probe import record_claude_rate_limit, record_connection_auth_failure
 from ..logging_setup import log
 from .claude_observations import OBSERVATION_MESSAGES, TASK_MESSAGES, claude_observation
@@ -65,6 +66,7 @@ class ClaudeRuntimeSession:
                 structured_output = item.structured_output
                 continue
             if isinstance(item, RuntimeEvent):
+                emit_runtime_event(item)
                 continue
             chunks.append(item)
         return RuntimeResult(

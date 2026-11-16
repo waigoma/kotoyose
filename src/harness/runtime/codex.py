@@ -52,6 +52,7 @@ from openai_codex.models import (
     UnknownNotification,
 )
 
+from ..activity import emit_runtime_event
 from ..logging_setup import log
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
@@ -275,7 +276,9 @@ class CodexRuntimeSession:
         """stream() の最終結果を非ストリーミング呼び出しへ集約する (cursor.py の ask と同型)。"""
         result: RuntimeResult | None = None
         async for item in self.stream(prompt):
-            if isinstance(item, RuntimeResult):
+            if isinstance(item, RuntimeEvent):
+                emit_runtime_event(item)
+            elif isinstance(item, RuntimeResult):
                 result = item
         assert result is not None
         return result

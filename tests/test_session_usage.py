@@ -13,6 +13,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from harness.activity import bind_event_queue
 from harness.runtime.base import RuntimeEvent, RuntimeSession, RuntimeTurnError
 from harness.runtime.claude import ClaudeRuntimeSession
 from harness.session import ask_claude, stream_claude
@@ -250,3 +251,49 @@ async def test_runtime_event_summaries_are_single_line_and_truncated():
     assert len(event.summary) <= 500
     assert "\n" not in event.summary
     assert len(event.payload["input"]) <= 500
+
+
+@pytest.mark.asyncio
+async def test_ask_claude_emits_runtime_events_to_bound_queue():
+    """bind_event_queue 下の ask_claude は RuntimeEvent を欠落させず queue へ送る。"""
+    async def fake_receive():
+        yield AssistantMessage(
+            content=[
+                TextBlock(text="調査中"),
+                ToolUseBlock(id="tool-ask-1", name="Read", input={"file_path": "/tmp/a.txt"}),
+            ],
+            model="sonnet",
+            session_id="sess_ask_events",
+        )
+        yield UserMessage(
+            content=[
+                ToolResultBlock(
+                    tool_use_id="tool-ask-1",
+                    content="contents",
+                    is_error=False,
+                )
+            ]
+        )
+        yield _result({"input_tokens": 8, "output_tokens": 5}, session_id="sess_ask_events")
+
+    fake_client = MagicMock()
+    fake_client.query = AsyncMock()
+    fake_client.receive_response = fake_receive
+    runtime = ClaudeRuntimeSession(client=fake_client)
+
+    queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
+    with bind_event_queue(queue):
+        text, usage, session_id = await ask_claude(runtime, "read it")
+
+    events: list[RuntimeEvent] = []
+    while not queue.empty():
+        item = queue.get_nowait()
+        if item is not None:
+            events.append(item)
+
+    assert text == "調査中"
+    assert usage == {"input_tokens": 8, "output_tokens": 5}
+    assert session_id == "sess_ask_events"
+    assert [event.kind for event in events] == ["turn", "text", "tool_use", "tool_result"]
+    assert events[2].tool_name == "Read"
+    assert events[3].tool_name == "Read"

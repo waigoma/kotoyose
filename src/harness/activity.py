@@ -3,16 +3,42 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .interactions import get_interaction, list_interaction_events, record_event
-from .runtime.base import RuntimeEvent
+
+if TYPE_CHECKING:
+    from .runtime.base import RuntimeEvent
 
 
 _EVENT_LIMIT = 5000
 _event_writer_tasks: set[asyncio.Task] = set()
+_active_event_queue: contextvars.ContextVar[asyncio.Queue[RuntimeEvent | None] | None] = (
+    contextvars.ContextVar("harness_active_event_queue", default=None)
+)
+
+
+@contextlib.contextmanager
+def bind_event_queue(
+    queue: asyncio.Queue[RuntimeEvent | None] | None,
+):
+    """同期 turn の実行中に RuntimeEvent の送出先 queue を束縛する。"""
+    token = _active_event_queue.set(queue)
+    try:
+        yield queue
+    finally:
+        _active_event_queue.reset(token)
+
+
+def emit_runtime_event(event: RuntimeEvent) -> None:
+    """現在束縛されている event writer queue があれば RuntimeEvent を投入する。"""
+    queue = _active_event_queue.get()
+    if queue is not None:
+        queue.put_nowait(event)
 
 
 def start_event_writer(

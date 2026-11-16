@@ -14,7 +14,7 @@ import structlog
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ..activity import start_event_writer, stream_activity
+from ..activity import bind_event_queue, start_event_writer, stream_activity
 from ..execution_http import authorize_execution, enforce_model_scope
 from ..compatibility_http import native_chat_response, uses_native_execution
 from ..execution_resources import ExecutionError, _profile_within
@@ -440,9 +440,11 @@ async def _chat_completions(req, request, response, x_conversation_key):
         )
 
     # ── 同期レスポンス ──────────────────────────────────────────
+    event_queue = start_event_writer(interaction_id)
     runtime_session_id: str | None = None
     try:
-        answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
+        with bind_event_queue(event_queue):
+            answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
     except Exception as e:
         log.error("sdk.error", error=str(e))
         if is_auth_failure_error(e):
@@ -464,6 +466,8 @@ async def _chat_completions(req, request, response, x_conversation_key):
             ).model_dump(),
             headers={SESSION_EVENT_HEADER: session_event},
         )
+    finally:
+        event_queue.put_nowait(None)
 
     completion = await finalize_chat_turn(
         turn_context,
