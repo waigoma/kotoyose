@@ -176,6 +176,13 @@ def _validate_connection_secret_ref(value: str | None) -> str | None:
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
 
 
+def _validate_no_whitespace(value: str, *, label: str) -> str:
+    """Reject empty or whitespace-containing identifier strings cleanly."""
+    if not value.strip() or any(ch.isspace() for ch in value):
+        raise ValueError(f"{label} は空白を含められません")
+    return value
+
+
 class Connection(BaseModel):
     """1 つのアカウント login または接続先 endpoint。秘密の値そのものは持たない。"""
 
@@ -189,6 +196,7 @@ class Connection(BaseModel):
     endpoint: str | None = Field(default=None, exclude_if=lambda value: value is None)
     secret: str | None = Field(default=None, exclude_if=lambda value: value is None)
     show_quota: bool = Field(default=True, exclude_if=lambda value: value is True)
+    on: str = Field(default="local", min_length=1, exclude_if=lambda value: value == "local")
 
     @property
     def env_name(self) -> str | None:
@@ -205,9 +213,12 @@ class Connection(BaseModel):
     @field_validator("provider")
     @classmethod
     def _validate_provider(cls, value: str) -> str:
-        if not value.strip() or any(ch.isspace() for ch in value):
-            raise ValueError("provider は空白を含められません")
-        return value
+        return _validate_no_whitespace(value, label="provider")
+
+    @field_validator("on")
+    @classmethod
+    def _validate_on(cls, value: str) -> str:
+        return _validate_no_whitespace(value, label="on")
 
     @field_validator("endpoint")
     @classmethod
@@ -363,6 +374,37 @@ class AgentPreset(BaseModel):
     model: Literal["haiku", "sonnet", "opus", "inherit"] = "inherit"
 
 
+AllowCapability = Literal["web", "browser", "desktop"]
+AllowWorkspace = Literal["none", "read", "write"]
+
+
+class AliasAllow(BaseModel):
+    """alias が許す作業場・追加能力・egress・owner 全権の上限。"""
+
+    model_config = ConfigDict(extra="forbid")
+    workspace: AllowWorkspace = Field(default="none", exclude_if=lambda value: value == "none")
+    capabilities: list[AllowCapability] = Field(default_factory=list, exclude_if=lambda value: not value)
+    egress: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    full: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @field_validator("capabilities")
+    @classmethod
+    def _validate_capabilities(cls, value: list[AllowCapability]) -> list[AllowCapability]:
+        return list(dict.fromkeys(value))
+
+    @field_validator("egress")
+    @classmethod
+    def _validate_egress(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            stripped = item.strip()
+            if not stripped or stripped != item or any(ch.isspace() for ch in item):
+                raise ValueError("allow.egress entries must be non-empty host/pattern strings without whitespace")
+            if stripped not in cleaned:
+                cleaned.append(stripped)
+        return cleaned
+
+
 class ModelPreset(BaseModel):
     execution: Literal["legacy", "native"] = "legacy"
     # Separate from the historical backend selector. An absent choice preserves
@@ -372,6 +414,9 @@ class ModelPreset(BaseModel):
     # route だけなら chat。agent には route が要る。agent が無い alias は agent として動かさない。
     route: str | None = Field(default=None, exclude_if=lambda value: value is None)
     agent: AliasAgent | None = Field(default=None, exclude_if=lambda value: value is None)
+    on: str = Field(default="local", min_length=1, exclude_if=lambda value: value == "local")
+    place: Literal["host", "jail"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    allow: AliasAllow | None = Field(default=None, exclude_if=lambda value: value is None)
     # legacy でも検証・保存し、Native への切替時に設定値を復元できるようにする。
     native: NativeAliasSettings | None = None
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
@@ -570,6 +615,21 @@ class ModelPreset(BaseModel):
                     if key in value:
                         raise ValueError(f"{key} comes from route")
         return value
+
+    @field_validator("on")
+    @classmethod
+    def _validate_on(cls, value: str) -> str:
+        return _validate_no_whitespace(value, label="on")
+
+    @model_validator(mode="after")
+    def _validate_execution_axes(self) -> "ModelPreset":
+        """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
+        if self.place == "host" and self.allow is not None and not self.allow.full:
+            if self.allow.workspace != "none":
+                raise ValueError("place='host' cannot set allow.workspace other than 'none' unless allow.full=True")
+            if self.allow.egress:
+                raise ValueError("place='host' cannot set allow.egress unless allow.full=True")
+        return self
 
     @model_validator(mode="after")
     def _validate_execution_environment(self) -> "ModelPreset":
@@ -930,6 +990,7 @@ class Client(BaseModel):
     models: list[str] = Field(default_factory=list)
     places: list[PlaceName] = Field(default_factory=lambda: ["isolated"])
     max_surface: SurfaceName | None = Field(default=None, exclude_if=lambda value: value is None)
+    allow_full: bool = Field(default=False, exclude_if=lambda value: not value)
     workspace_roots: list[Path] = Field(default_factory=list)
     token_env: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
 
@@ -953,6 +1014,13 @@ class Client(BaseModel):
             if stripped not in cleaned:
                 cleaned.append(stripped)
         return cleaned
+
+    @field_validator("places", mode="before")
+    @classmethod
+    def _normalize_jail_place(cls, value: object) -> object:
+        if isinstance(value, (list, tuple)):
+            return ["isolated" if item == "jail" else item for item in value]
+        return value
 
     @field_validator("places")
     @classmethod
@@ -1272,6 +1340,7 @@ class HarnessConfig(BaseModel):
                     preset.execution == "native"
                     or preset.execution_environment == "isolated"
                     or (preset.agent is not None and preset.agent.place == "isolated")
+                    or preset.place == "jail"
                 ):
                     raise ValueError(
                         f"{preset_name}: config_dir connection '{sub_pair[0]}' supports host placement only; "

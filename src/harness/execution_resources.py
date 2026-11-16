@@ -383,6 +383,7 @@ class CallerPolicy(ContractModel):
     places: list[Literal["host", "isolated"]] = Field(default_factory=lambda: ["isolated"])
     max_surface: Literal["none", "read", "exec", "write"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    allow_full: bool = Field(default=False, exclude_if=lambda value: not value)
     env_keys: list[str] = Field(default_factory=list)
     provenance: list[Provenance] = Field(
         default_factory=lambda: ["project", "agent_generated", "external_untrusted", "mixed"],
@@ -412,6 +413,8 @@ class CallerPolicy(ContractModel):
             data.pop("places", None)
         if "max_surface" not in self.model_fields_set:
             data.pop("max_surface", None)
+        if not self.allow_full:
+            data.pop("allow_full", None)
         return data
 
 
@@ -793,7 +796,12 @@ def agent_profile_allowed(alias: str, authority: CallerPolicy | ExecutionGrant,
 def _profile_within(alias: str, authority: CallerPolicy | ExecutionGrant,
                     settings: "NativeExecutionConfig | None", config) -> bool:
     preset = (getattr(config, "models", None) or {}).get(alias)
-    if preset is None or getattr(preset, "agent", None) is None:
+    if preset is None:
+        return True
+    allow = getattr(preset, "allow", None)
+    if allow is not None and getattr(allow, "full", False) and not getattr(authority, "allow_full", False):
+        return False
+    if getattr(preset, "agent", None) is None:
         return True
     places = getattr(authority, "places", None)
     if places is not None:
