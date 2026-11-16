@@ -67,6 +67,7 @@ from .native_claude import (
     _unknown_usage,
 )
 from .native_compression import NativeCompressionObserver
+from .print_cli_egress import PrintCliEgress
 from .provider_egress import RELAY_HOST, EgressRoute, EgressSpec, EgressUpstream, ProviderEgress
 from .provider_usage_limits import normalize_provider_usage_limit
 from .runtime.base import RuntimeEvent
@@ -84,6 +85,14 @@ _CONTAINER_SOCKET = "/run/egress/egress.sock"
 _RELAY_PATH = Path(__file__).with_name("egress_relay.py")
 _LAUNCHER_PATH = Path(__file__).with_name("agent_container_launcher.py")
 _API_HOST = "api.anthropic.com"
+_PROXY_URL = f"http://{RELAY_HOST}"
+_CLAUDE_CONNECT_HOSTS: tuple[str, ...] = (
+    "api.anthropic.com",
+    "claude.ai",
+    "console.anthropic.com",
+    "platform.claude.com",
+)
+_CLAUDE_CONNECT_PORTS: tuple[int, ...] = (443,)
 _ROUTES = (EgressRoute("POST", "/v1/messages"), EgressRoute("POST", "/v1/messages/count_tokens"))
 # CLI が送る header のうち provider の要件に必要なものだけを通す。framing と認証は broker が決める。
 _PASS_HEADERS = frozenset({"accept", "anthropic-beta", "anthropic-version", "content-type", "user-agent"})
@@ -95,13 +104,33 @@ _WALL_MARGIN_SECONDS = 60
 # built-in の Web 系 tool は coding では使わない。それ以外の built-in は CLI の既定どおり有効にする。
 _DISALLOWED_TOOLS = ("WebFetch", "WebSearch")
 # container の CLI が見る環境変数。HOME は AgentContainer が固定し、launcher が同じ値を渡す。
-_CONTAINER_ENV = {
+_BASE_CONTAINER_ENV = {
     "CLAUDE_CONFIG_DIR": _CONTAINER_CONFIG_DIR,
-    "ANTHROPIC_BASE_URL": f"http://{RELAY_HOST}",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "DISABLE_AUTOUPDATER": "1",
     "DISABLE_TELEMETRY": "1",
 }
+_CONTAINER_ENV = {
+    **_BASE_CONTAINER_ENV,
+    "ANTHROPIC_BASE_URL": f"http://{RELAY_HOST}",
+}
+
+
+def _uses_connect_egress(job: NativeAgentJob) -> bool:
+    """Return True when a subscription Claude job uses direct CONNECT pass-through."""
+    return job.base_url is None and job.credential_name == "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _container_env(*, connect_egress: bool = False) -> dict[str, str]:
+    """Return non-secret container env vars for either CONNECT proxy or HTTP-terminating relay."""
+    if connect_egress:
+        return {
+            **_BASE_CONTAINER_ENV,
+            "HTTPS_PROXY": _PROXY_URL,
+            "HTTP_PROXY": _PROXY_URL,
+            "NO_PROXY": "",
+        }
+    return dict(_CONTAINER_ENV)
 
 
 def _socket_dir(root: str) -> Path:
@@ -211,8 +240,15 @@ def _write_launcher(directory: Path) -> Path:
     return wrapper
 
 
-def _launcher_env(job_id: str, capability: str, docker_binary: str, credential_name: str) -> dict[str, str]:
-    """SDK が launcher へ渡す環境。capability は launcher の環境と docker client の -e にだけ現れる。"""
+def _launcher_env(
+    job_id: str,
+    secret_value: str,
+    docker_binary: str,
+    credential_name: str,
+    *,
+    connect_egress: bool = False,
+) -> dict[str, str]:
+    """SDK が launcher へ渡す環境。secret_value は launcher の環境と docker client の -e にだけ現れる。"""
     # SDK は通常これらを CLI の process 環境へ入れる。launcher は名前で指定された変数しか container へ渡さないため、
     # 同じ値を明示する。欠けると CLI が session 状態の frame を出さず、SDK が idle を待つことがある。
     plain = {
@@ -220,13 +256,13 @@ def _launcher_env(job_id: str, capability: str, docker_binary: str, credential_n
         "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
         "CLAUDE_AGENT_SDK_VERSION": _SDK_VERSION,
         "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1",
-        **_CONTAINER_ENV,
+        **_container_env(connect_egress=connect_egress),
     }
     secret_name = _cli_credential(credential_name)[0]
     return {
-        # SDK は host の環境も継ぐため、認証用の三つの変数を空にしてから CLI が読む一つだけに capability を入れる。
+        # SDK は host の環境も継ぐため、認証用の三つの変数を空にしてから CLI が読む一つだけに値を入れる。
         **{name: "" for name in _AUTH_KINDS},
-        secret_name: capability,
+        secret_name: secret_value,
         "AHS_AGENT_CONTAINER": container_name(job_id),
         "AHS_AGENT_BINARY": _CONTAINER_CLI,
         "AHS_AGENT_SECRET_ENV": secret_name,
@@ -345,9 +381,21 @@ async def execute_container_claude(
     egress_closed = False
     confirmation = "unconfirmed"
     try:
-        capability = secrets.token_urlsafe(32)
+        connect_egress = _uses_connect_egress(job)
         socket_dir = _socket_dir(settings.egress_socket_root)
-        egress = ProviderEgress(_egress_spec(job, upstream, capability), socket_dir / "egress.sock")
+        if connect_egress:
+            egress = PrintCliEgress(
+                socket_dir / "egress.sock",
+                allowed_hosts=_CLAUDE_CONNECT_HOSTS,
+                allowed_ports=_CLAUDE_CONNECT_PORTS,
+                run_id=job.attempt_id,
+                idle_timeout_seconds=_IDLE_TIMEOUT_SECONDS,
+            )
+            secret_value = job.credential_value
+        else:
+            capability = secrets.token_urlsafe(32)
+            egress = ProviderEgress(_egress_spec(job, upstream, capability), socket_dir / "egress.sock")
+            secret_value = capability
         await egress.start()
 
         home = Path(tempfile.mkdtemp(prefix="ahs-agent-home-", dir=settings.home_root))
@@ -367,14 +415,20 @@ async def execute_container_claude(
             memory_bytes=settings.workspace_memory_bytes,
             cpus=settings.cpus,
             pids_limit=settings.pids_limit,
-            env=dict(_CONTAINER_ENV),
+            env=_container_env(connect_egress=connect_egress),
             ro_files={_CONTAINER_CLI: cli, _CONTAINER_RELAY: _RELAY_PATH},
         )
         if job.validate_start is not None:
             await job.validate_start()
         _interrupt_if_due(invocation)
 
-        env = _launcher_env(job_id, capability, getattr(container, "docker_binary", "docker"), job.credential_name)
+        env = _launcher_env(
+            job_id,
+            secret_value,
+            getattr(container, "docker_binary", "docker"),
+            job.credential_name,
+            connect_egress=connect_egress,
+        )
         options = _options(job, wrapper, launch_dir, env)
         # session store は接続しない。SDK の resume は host の一時 config dir へ transcript を展開するが、
         # container の CLI はそれを見られない。保持しない session は ref にならず、Hub は再開を

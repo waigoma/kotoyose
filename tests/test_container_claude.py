@@ -125,6 +125,39 @@ class FakeEgress:
         self.closed = True
 
 
+class FakeConnectEgress:
+    """CONNECT pass-through broker の代わり。許可先と close の失敗を記録・再現する。"""
+
+    instances: list["FakeConnectEgress"] = []
+    close_fails = False
+
+    def __init__(
+        self,
+        socket_path,
+        *,
+        allowed_hosts,
+        allowed_ports=(443,),
+        run_id,
+        idle_timeout_seconds=300.0,
+    ) -> None:
+        self.socket_path = Path(socket_path)
+        self.allowed_hosts = frozenset(allowed_hosts)
+        self.allowed_ports = frozenset(allowed_ports)
+        self.run_id = run_id
+        self.idle_timeout_seconds = idle_timeout_seconds
+        self.closed = False
+        FakeConnectEgress.instances.append(self)
+
+    async def start(self) -> Path:
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        return self.socket_path
+
+    async def close(self) -> None:
+        if FakeConnectEgress.close_fails:
+            raise OSError("close failed")
+        self.closed = True
+
+
 def _result_message(*, error: bool = False, subtype: str = "success") -> ResultMessage:
     return ResultMessage(subtype=subtype, duration_ms=1, duration_api_ms=1, is_error=error, num_turns=1,
                          session_id="session", total_cost_usd=0.25, usage={"input_tokens": 3, "output_tokens": 4})
@@ -139,6 +172,8 @@ def _reset_fakes():
     FakeSdkClient.wrapper_text = ""
     FakeEgress.instances.clear()
     FakeEgress.close_fails = False
+    FakeConnectEgress.instances.clear()
+    FakeConnectEgress.close_fails = False
     yield
 
 
@@ -153,6 +188,7 @@ def env(tmp_path, monkeypatch):
     sockets = tmp_path / "sockets"
     sockets.mkdir()
     monkeypatch.setattr(cc, "ProviderEgress", FakeEgress)
+    monkeypatch.setattr(cc, "PrintCliEgress", FakeConnectEgress)
     monkeypatch.setattr(cc, "_socket_dir", lambda root: Path(tempfile.mkdtemp(prefix="eg-", dir=sockets)))
     monkeypatch.setattr("harness.container_claude.ClaudeSDKClient", FakeSdkClient)
     container = FakeContainer()
@@ -518,13 +554,13 @@ async def test_usage_limit_reports_resume_unavailable_in_the_standard_vocabulary
 
 
 @pytest.mark.parametrize("name, cli_env, header, injected", [
-    ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "authorization", "authorization"),
     ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "authorization", "authorization"),
     ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY", "x-api-key", "x-api-key"),
 ])
 async def test_cli_env_and_broker_header_follow_the_real_credential_kind(env, name, cli_env, header, injected):
     result = await _run(_worker(env), _job(env, credential_name=name))
     assert result.status == "succeeded"
+    assert FakeConnectEgress.instances == []
     options = _options()
     capability = options.env[cli_env]
     assert capability and capability != API_KEY
@@ -540,6 +576,60 @@ async def test_cli_env_and_broker_header_follow_the_real_credential_kind(env, na
     assert {"anthropic-beta", "anthropic-version"} <= spec.pass_headers
     argv = launcher.build_exec_argv(options.env, ["-p"])
     assert argv[argv.index(cli_env) - 1] == "-e" and capability not in "\0".join(argv)
+
+
+async def test_subscription_oauth_uses_connect_passthrough_egress(env):
+    result = await _run(_worker(env), _job(env, credential_name="CLAUDE_CODE_OAUTH_TOKEN"))
+    assert (result.status, result.reason, result.stop_confirmation) == ("succeeded", "completed", "confirmed")
+    assert FakeEgress.instances == []
+    assert len(FakeConnectEgress.instances) == 1
+    egress = FakeConnectEgress.instances[0]
+    assert egress.closed is True
+    assert egress.allowed_hosts == frozenset(cc._CLAUDE_CONNECT_HOSTS)
+    assert egress.allowed_ports == frozenset({443})
+    assert egress.run_id == "attempt-1"
+
+    container_spec = env.container.created[0]
+    assert "ANTHROPIC_BASE_URL" not in container_spec.env
+    assert container_spec.env["HTTPS_PROXY"] == "http://127.0.0.1:18080"
+    assert container_spec.env["HTTP_PROXY"] == "http://127.0.0.1:18080"
+    assert container_spec.env["NO_PROXY"] == ""
+    assert API_KEY not in json.dumps(container_spec.env) and API_KEY not in repr(container_spec)
+
+    options = _options()
+    assert options.env["CLAUDE_CODE_OAUTH_TOKEN"] == API_KEY
+    assert options.env["AHS_AGENT_SECRET_ENV"] == "CLAUDE_CODE_OAUTH_TOKEN"
+    assert all(options.env[other] == "" for other in cc._AUTH_KINDS if other != "CLAUDE_CODE_OAUTH_TOKEN")
+    plain = json.loads(options.env["AHS_AGENT_ENV"])
+    assert "ANTHROPIC_BASE_URL" not in plain
+    assert plain["HTTPS_PROXY"] == "http://127.0.0.1:18080"
+    assert plain["HTTP_PROXY"] == "http://127.0.0.1:18080"
+    assert plain["NO_PROXY"] == ""
+    assert API_KEY not in options.env["AHS_AGENT_ENV"]
+    assert API_KEY not in FakeSdkClient.wrapper_text
+
+    argv = launcher.build_exec_argv(options.env, ["-p"])
+    assert argv[argv.index("CLAUDE_CODE_OAUTH_TOKEN") - 1] == "-e"
+    assert API_KEY not in "\0".join(argv)
+
+
+async def test_subscription_oauth_with_custom_base_url_keeps_provider_egress(env):
+    job = _job(env, credential_name="CLAUDE_CODE_OAUTH_TOKEN", base_url="http://10.9.8.7:20128/v1-router")
+    result = await _run(_worker(env), job)
+    assert result.status == "succeeded"
+    assert FakeConnectEgress.instances == []
+    assert len(FakeEgress.instances) == 1
+    spec = FakeEgress.instances[0].spec
+    assert spec.capability_header == "authorization"
+    assert dict(spec.inject_headers) == {"authorization": f"Bearer {API_KEY}"}
+    assert "ANTHROPIC_BASE_URL" in env.container.created[0].env
+    assert _options().env["CLAUDE_CODE_OAUTH_TOKEN"] != API_KEY
+
+
+async def test_connect_egress_close_failure_marks_worker_lost(env):
+    FakeConnectEgress.close_fails = True
+    result = await _run(_worker(env), _job(env, credential_name="CLAUDE_CODE_OAUTH_TOKEN"))
+    assert (result.status, result.reason, result.stop_confirmation) == ("worker_lost", "worker_lost", "unconfirmed")
 
 
 async def test_worker_without_container_runtime_fails_closed_without_launch(tmp_path, monkeypatch):

@@ -484,3 +484,15 @@ def test_pth_named_directory_is_not_traversed(inputs):
     (hook / "external.py").symlink_to("/must-not-follow/external.py")
     _, files = builder.collect(inputs)
     assert not any("startup.pth" in target for target in files)
+
+
+def test_default_rootfs_parent_uses_xdg_or_home_without_personal_paths():
+    from_xdg = builder.default_rootfs_parent({"XDG_DATA_HOME": "/var/lib/ahs", "HOME": "/home/user"})
+    assert from_xdg == Path("/var/lib/ahs/agent-harness/rootfs")
+
+    from_home = builder.default_rootfs_parent({"HOME": "/tmp/example"})
+    assert from_home == Path("/tmp/example/.local/share/agent-harness/rootfs")
+    assert "user" not in str(from_home)
+    assert ".task-hub" not in str(from_home)
+    assert builder.DEFAULT_PARENT == builder.default_rootfs_parent()
+    assert ".task-hub" not in str(builder.DEFAULT_PARENT)

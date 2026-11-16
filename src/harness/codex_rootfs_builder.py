@@ -5,6 +5,7 @@ Only the separately pinned OS readelf inspection tool is executed.
 """
 
 import argparse
+from collections.abc import Mapping
 import ctypes
 import errno
 import hashlib
@@ -20,7 +21,19 @@ import tempfile
 from .codex_rootfs import rootfs_digest, validate_rootfs
 
 
-DEFAULT_PARENT = Path("/home/user/.task-hub/ahs/rootfs")
+def default_rootfs_parent(environ: Mapping[str, str] | None = None) -> Path:
+    """Return `${XDG_DATA_HOME:-~/.local/share}/agent-harness/rootfs`."""
+    env = os.environ if environ is None else environ
+    xdg = (env.get("XDG_DATA_HOME") or "").strip()
+    if xdg:
+        base = Path(xdg)
+    else:
+        home = (env.get("HOME") or "").strip()
+        base = (Path(home) if home else Path.home()) / ".local" / "share"
+    return base / "agent-harness" / "rootfs"
+
+
+DEFAULT_PARENT = default_rootfs_parent()
 PUBLIC_CA = Path("/etc/ssl/certs/ca-certificates.crt")
 MAX_FILES = 9000
 MAX_FILE_BYTES = 256 * 1024 * 1024
