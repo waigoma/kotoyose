@@ -9,7 +9,6 @@ import pytest
 
 from harness import codex_process_stop, codex_stop_recovery, native_codex
 from harness.agent_deadlines import coding_deadlines
-from harness.codex_provider_scope import CodexProviderScope
 from harness.codex_stop_evidence import (
     STAGES, StopComponents, make_stop_evidence, stop_evidence_context, validate_stop_evidence,
 )
@@ -122,55 +121,6 @@ async def test_pinned_init_survives_concurrent_tree_disappearance(saved, monkeyp
     assert stop.await_args_list[1].args == (root, 0)
     # この component だけでは scope の停止を確定しない。
     assert await codex_process_stop.stop_codex_process(root, 0) == "unconfirmed"
-
-
-async def test_scope_requires_retained_kernel_positive_and_defers_close(tmp_path, monkeypatch):
-    scope = CodexProviderScope(job(tmp_path))
-    scope.cgroup, scope.events_fd = "/owned/scope", 77
-    scope.events_watch = asyncio.create_task(asyncio.sleep(60))
-    scope.worker._finish_cgroup_watch = AsyncMock(return_value="unconfirmed")
-    scope.worker._stop_unit_with_events = AsyncMock(return_value="unconfirmed")
-    close = Mock()
-    monkeypatch.setattr("harness.codex_provider_scope.os.close", close)
-    assert await scope.stop_retaining_evidence(0) == "unconfirmed"
-    close.assert_not_called()
-    scope.worker._finish_cgroup_watch.return_value = "confirmed"
-    assert await scope.stop_retaining_evidence(0) == "confirmed"
-    close.assert_not_called()
-    await scope.aclose()
-    await scope.aclose()
-    close.assert_called_once_with(77)
-    assert scope.events_watch is None and scope.events_fd is None
-
-
-async def test_scope_keeps_the_positive_stop_observation_before_cgroup_disappears(tmp_path):
-    scope = CodexProviderScope(job(tmp_path))
-    scope.cgroup, scope.events_fd = "/owned/scope", 77
-    scope.worker._finish_cgroup_watch = AsyncMock(return_value="unconfirmed")
-    scope.worker._stop_unit_with_events = AsyncMock(return_value="confirmed")
-    assert await scope.stop_retaining_evidence(0) == "confirmed"
-    scope.worker._finish_cgroup_watch.assert_awaited_once()
-
-
-async def test_recovered_scope_keeps_its_positive_stop_before_cgroup_disappears(tmp_path, monkeypatch):
-    import os
-    from harness import codex_provider_scope, native_worker
-    events = tmp_path / "cgroup.events"
-    events.write_text("populated 0\n")
-    info = events.stat()
-    finish = AsyncMock(return_value="unconfirmed")
-    worker = SimpleNamespace(
-        _unit=lambda *_: "ahs-native-attempt-provider-0.scope",
-        _capture_cgroup=AsyncMock(return_value="/owned/scope"),
-        _open_cgroup_events=lambda _: os.open(events, os.O_RDONLY),
-        _create_cgroup_watch=AsyncMock(return_value=None),
-        _stop_unit_with_events=AsyncMock(return_value="confirmed"), _finish_cgroup_watch=finish)
-    monkeypatch.setattr(codex_provider_scope, "NativeLocalWorker", lambda: worker)
-    monkeypatch.setattr(native_worker, "_safe_cgroup_path", lambda _: tmp_path)
-    assert await codex_provider_scope.stop_recovered_provider_scope("attempt", 0, {
-        "unit": "ahs-native-attempt-provider-0.scope", "control_group": "/owned/scope",
-        "device": info.st_dev, "inode": info.st_ino}) == "confirmed"
-    finish.assert_not_awaited()
 
 
 @pytest.mark.parametrize("remaining,hard,soft", [(1810, 1800, 1440), (110, 100, 80), (10000, 3600, 2880)])

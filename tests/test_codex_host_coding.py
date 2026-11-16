@@ -13,7 +13,6 @@ import pytest
 from harness import native_codex
 from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, LEGACY_MODE, TOOL_POLICY_DIGEST, validate_mode, validate_workspace
 from harness.codex_model_policy import model_catalog
-from harness.codex_provider_scope import CodexProviderScope
 from harness.codex_rootfs import rootfs_digest, validate_rootfs
 from harness.execution_resources import NativeRuntimeProfile
 from harness.native_claude import NativeAgentJob
@@ -119,21 +118,6 @@ def test_only_one_workspace_is_mounted_and_no_auth_or_home(tmp_path, monkeypatch
     legacy = build_jail_command(Path("/usr/bin/false"), [], provider="codex", rootfs=root,
                                 egress_socket=sock, model_catalog=catalog)
     assert "--bind" not in legacy and "/workspace" not in legacy
-
-
-def test_scope_limits_apply_to_one_provider_not_individual_tools(tmp_path, monkeypatch):
-    scope = CodexProviderScope(job(tmp_path))
-    monkeypatch.setattr(scope.worker, "_available", lambda: True)
-    command = scope.command(["/reviewed/launcher", "app-server"])
-    assert "--property=MemoryMax=134217728" in command
-    assert "--property=MemorySwapMax=0" in command
-    assert "--property=TasksMax=32" in command
-    assert "--property=CPUQuota=50%" in command
-    assert "--unit=ahs-native-attempt-1-provider-7" in command
-    assert "docker" not in command and command[-2:] == ["/reviewed/launcher", "app-server"]
-    monkeypatch.setattr(scope.worker, "_available", lambda: False)
-    with pytest.raises(ValueError, match="provider_scope_unavailable"):
-        scope.command(["/reviewed/launcher"])
 
 
 def test_catalog_and_environment_have_only_reviewed_builtin_authority():

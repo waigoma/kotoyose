@@ -692,10 +692,8 @@ def test_launcher_constant_matches_the_relay_target_used_by_this_module():
 def test_container_coding_admission_does_not_require_systemd_or_bubblewrap(monkeypatch):
     from harness import codex_provider_scope as scope
 
-    monkeypatch.setattr(scope.NativeLocalWorker, "_available", lambda self: False)
     requirements = SimpleNamespace(os=None, applications=[], gpu="none", workspace_locality="any", native="optional")
-    with pytest.raises(Exception, match="bubblewrap"):
-        scope.admit_provider_executor(requirements)
+    assert scope.admit_provider_executor(requirements).worker_id == scope.PROVIDER_WORKER_ID
     assert scope.admit_provider_executor(requirements, require_host_scope=False).worker_id == scope.PROVIDER_WORKER_ID
 
 

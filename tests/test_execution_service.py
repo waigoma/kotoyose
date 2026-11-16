@@ -27,12 +27,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest_asyncio.fixture(params=["sandbox", "native"])
+@pytest_asyncio.fixture(params=["sandbox"])
 async def native(tmp_path: Path, monkeypatch, request):
     """専用 DB だけを初期化し、公開サービスや provider を呼ばない。"""
     isolation = request.param
-    if isolation == "native" and os.environ.get("HARNESS_NATIVE_WORKER_TESTS") != "1":
-        pytest.skip("Native systemd conformance requires explicit opt-in")
     assert DATABASE_URL is not None, "Dedicated test database connection is required"
     monkeypatch.setenv("AHS_CONFORMANCE_TOKEN", "native-conformance-only")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=6, command_timeout=10)
@@ -43,7 +41,6 @@ async def native(tmp_path: Path, monkeypatch, request):
     workspace.mkdir()
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID,
-        "native_worker": "systemd-bwrap-v1" if isolation == "native" else None,
         "callers": {"test-caller": {
             "token_env": "AHS_CONFORMANCE_TOKEN", "workspace_roots": [str(tmp_path)],
             "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32,

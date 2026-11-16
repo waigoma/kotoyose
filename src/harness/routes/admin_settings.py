@@ -792,7 +792,7 @@ async def get_machine(request: Request):
         "enabled": True,
         "sanction_enforcement": getattr(config, "sanction_enforcement", "off"),
         "legacy_bearer": bool(getattr(config, "legacy_bearer", True)),
-        "native_worker": getattr(config, "native_worker", None),
+        "native_worker": None,
         "drivers": drivers_view,
         "clients": clients_view,
         "agent_container": _machine_container_view(getattr(config, "agent_container", None)),

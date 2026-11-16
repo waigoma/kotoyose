@@ -28,6 +28,7 @@ from harness.execution_resources import (
     WorkingDirectory,
     RemoteWorkerConnection,
     SharedWorkspaceBinding,
+    default_worker_capabilities,
 )
 from harness.remote_worker_contract import RemoteWorkerRef
 
@@ -397,10 +398,8 @@ async def test_native_isolation_requires_caller_permission_and_is_pinned(tmp_pat
     request = _request(requirements={"isolation": "native"})
     with pytest.raises(ExecutionError, match="Isolation mode"):
         await admission.resolve("caller-a", _policy(tmp_path), request)
-    snapshot = await admission.resolve("caller-a", _policy(tmp_path, places=["host"]), request)
-    assert snapshot["worker_id"] == "local-systemd-bwrap-v1"
-    assert snapshot["isolation"] == "native"
-    assert snapshot["image_id"] is None
+    with pytest.raises(ExecutionError, match="No configured Worker satisfies native"):
+        await admission.resolve("caller-a", _policy(tmp_path, places=["host"]), request)
 
 
 @pytest.mark.asyncio
@@ -428,16 +427,14 @@ async def test_admission_pins_artifact_spec_only_when_grant_contains_ref(tmp_pat
 
 
 def test_native_caller_permission_requires_explicit_worker_configuration(tmp_path, monkeypatch):
-    """未設定の native Worker を Client 設定だけで有効化しない。"""
+    """local-docker のみが既定 Worker となり、host Client でも native_worker 設定を要求しない。"""
     monkeypatch.setenv("AHS_TEST_TOKEN", "test-only")
     monkeypatch.setattr(
         "harness.config._config",
         HarnessConfig(clients={"caller": Client(workspace_roots=[tmp_path], places=["host"], token_env="AHS_TEST_TOKEN")}),
     )
+    assert list(default_worker_capabilities()) == ["local-docker"]
     config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
-    with pytest.raises(ValueError, match="explicitly configured"):
-        config.validate_credentials()
-    config.native_worker = "systemd-bwrap-v1"
     config.validate_credentials()
 
 

@@ -338,7 +338,6 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
         legacy_bearer=False,
         image_id="sha256:" + "0" * 64,
         sanction_enforcement="agent",
-        native_worker="systemd-bwrap-v1",
         drivers={
             "claude.agent-sdk": DriverInstall(cli_binary=fake_cli),
             "codex.app-server": DriverInstall(
@@ -389,7 +388,7 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
     assert body["enabled"] is True
     assert body["legacy_bearer"] is False
     assert body["sanction_enforcement"] == "agent"
-    assert body["native_worker"] == "systemd-bwrap-v1"
+    assert body["native_worker"] is None
     assert body["drivers"]["claude.agent-sdk"]["cli_version"] == "fake-cli 1.2.3"
     assert body["drivers"]["codex.app-server"]["cli_version"] is None
     assert body["drivers"]["codex.app-server"]["cli_version_note"]

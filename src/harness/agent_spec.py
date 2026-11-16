@@ -676,17 +676,11 @@ def admission_isolation(backend: str, execution_environment: str | None = None) 
 
 
 def native_caller_requires_worker(*, places, native_worker, publishes_host: bool) -> bool:
-    """host を許す Caller は、native worker か host の alias が要る。"""
-    if not places or "host" not in places or native_worker is not None:
-        return False
-    return not publishes_host
+    """Host places no longer require a systemd-bwrap command worker (ADR-0010 Stage 7)."""
+    return False
 
 
 def native_caller_error(*, places, native_worker, publishes_host: bool) -> str | None:
-    if native_caller_requires_worker(
-        places=places, native_worker=native_worker, publishes_host=publishes_host,
-    ):
-        return _NATIVE_CALLER
     return None
 
 
@@ -811,13 +805,8 @@ def requests_room(*, is_agent: bool, backend: str | None, provider: str | None,
 
 
 def room_requires_host_scope(provider: str | None, host_coding: bool) -> bool:
-    """profile が場所を決める部屋は host scope を要求する。要求が決める部屋は container 側。"""
-    if not host_coding or not provider:
-        return True
-    try:
-        return _behavior(provider).surface_selector != "request"
-    except KeyError:
-        return True
+    """All rooms run in Docker containers via JailPlace; systemd host scopes were removed."""
+    return False
 
 
 def _rejects(cell: SurfaceCell, *, isolation: str, tools: set[str], has_mcp: bool, has_approval: bool,

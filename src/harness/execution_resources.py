@@ -945,13 +945,6 @@ class WorkerCapabilityConfig(ContractModel):
                 raise ValueError("local-docker has fixed sandbox capability")
             if self.applications:
                 raise ValueError("local-docker application inventory is not verified")
-        elif self.worker_id == "local-systemd-bwrap-v1":
-            if self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none":
-                raise ValueError("local-systemd-bwrap-v1 supports only Linux local CPU native execution")
-            if self.isolation_modes != ["native"] or not self.native:
-                raise ValueError("local-systemd-bwrap-v1 has fixed native capability")
-            if self.applications:
-                raise ValueError("local-systemd-bwrap-v1 application inventory is not verified")
         elif self.worker_id == "local-legacy-agent":
             if (self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none"
                     or self.isolation_modes != ["native"] or not self.native or self.applications):
@@ -999,9 +992,6 @@ def default_worker_capabilities() -> dict[str, WorkerCapabilityConfig]:
     return {
         "local-docker": WorkerCapabilityConfig(
             worker_id="local-docker", os="linux", isolation_modes=["sandbox"],
-        ),
-        "local-systemd-bwrap-v1": WorkerCapabilityConfig(
-            worker_id="local-systemd-bwrap-v1", os="linux", isolation_modes=["native"], native=True,
         ),
     }
 
@@ -1092,7 +1082,6 @@ class NativeExecutionConfig(ContractModel):
     # 公式の口の外の route (needs_ack) を止める範囲。機械ごとの方針で、admin UI が書き換える config.yml ではなくここに置く。
     sanction_enforcement: Literal["off", "agent", "all"] = "off"
     mcp_servers: dict[str, ExternalMcpServerConfig] = Field(default_factory=dict, max_length=32)
-    native_worker: Literal["systemd-bwrap-v1"] | None = None
     artifact_storage: ArtifactStorageConfig = Field(default_factory=ArtifactStorageConfig)
     artifact_disk_limits: ArtifactDiskLimits | None = None
     native_claude_session_store: Literal['postgres'] | None = None
@@ -1170,18 +1159,7 @@ class NativeExecutionConfig(ContractModel):
         tokens = [process_env.get(env) for env in token_envs]
         if not all(tokens) or len(set(tokens)) != len(tokens):
             raise ValueError("Native clients require distinct nonempty token environment variables")
-        config = get_config()
         for policy in client_map.values():
-            if "host" in policy.places and self.native_worker is None:
-                host_alias = any(
-                    agent_model_allowed(alias, policy)
-                    and agent_execution_mode(alias, self, config=config) == "host"
-                    for alias in config.models
-                )
-                if native_caller_requires_worker(
-                    places=policy.places, native_worker=self.native_worker, publishes_host=host_alias,
-                ):
-                    raise ValueError("Native client isolation requires an explicitly configured native worker")
             if set(policy.mcp_servers) - self.mcp_servers.keys():
                 raise ValueError("Client policy references an unknown MCP server")
             for root in policy.workspace_roots:

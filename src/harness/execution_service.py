@@ -62,8 +62,7 @@ _IMPLEMENTED = (
 class ExecutionService:
     """LocalWorker の単一 coordinator。別プロセスの二重起動は DB lease で拒む。"""
 
-    def __init__(self, config: NativeExecutionConfig, store: ExecutionStore, worker: CommandWorker,
-                 *, native_worker: CommandWorker | None = None):
+    def __init__(self, config: NativeExecutionConfig, store: ExecutionStore, worker: CommandWorker):
         self.config = config
         self.store = store
         self.store.artifact_minimum_free_bytes = (
@@ -77,13 +76,6 @@ class ExecutionService:
         self.worker = worker
         self.workers: dict[str, CommandWorker] = {"local-docker": worker}
         self._remote_journals: dict[str, RemoteWorkerJournal] = {}
-        if config.native_worker is not None:
-            if native_worker is None:
-                from .native_worker import NativeLocalWorker
-                native_worker = NativeLocalWorker()
-            self.workers["local-systemd-bwrap-v1"] = native_worker
-        elif native_worker is not None:
-            raise ValueError("Native worker injection requires explicit configuration")
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
@@ -140,11 +132,6 @@ class ExecutionService:
         self.manifest.capabilities['workspace_checkpoints'] = CapabilitySupport(
             status='supported', reason='Stopped generations can capture explicit regular-file manifests and restore fresh workspaces; Session and Git control state are excluded.',
         )
-        if config.native_worker is not None and self.manifest.capabilities["native"].status != "supported":
-            self.manifest.capabilities["native"] = CapabilitySupport(
-                status="supported",
-                reason="Explicit Linux host binaries with systemd cgroups and bubblewrap; workspace-only filesystem and no network.",
-            )
         self.admission = ExecutionAdmission(
             store, self.manifest, config.image_id,
             {key: capability for key, capability in config.worker_capabilities.items()

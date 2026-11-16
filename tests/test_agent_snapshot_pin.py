@@ -175,9 +175,6 @@ def _codex_profile(root: Path, *, coding: bool) -> NativeRuntimeProfile:
 
 async def representative_snapshots(tmp_path: Path, monkeypatch) -> dict[str, dict]:
     """4 種の受付 snapshot。umask を固定し、rootfs digest が実行ごとに揺れないようにする。"""
-    from harness.native_worker import NativeLocalWorker
-
-    monkeypatch.setattr(NativeLocalWorker, "_available", lambda self: True)
     previous = os.umask(0o022)
     try:
         coding_root = tmp_path / "codex-coding"

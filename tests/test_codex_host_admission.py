@@ -29,8 +29,6 @@ from tests.codex_subscription_fixture import subscription_auth
 @pytest.fixture
 def admitted(tmp_path, monkeypatch):
     from harness import config as config_module
-    from harness.native_worker import NativeLocalWorker
-    monkeypatch.setattr(NativeLocalWorker, "_available", lambda self: True)
     root = reviewed_tree(tmp_path, True)
     auth, _ = subscription_auth(tmp_path)
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
@@ -171,40 +169,6 @@ async def test_restart_requires_pid_and_scope_evidence(monkeypatch, pid_proof, s
     scope_stop.assert_awaited_once_with("attempt-1", 7, scope)
     assert pid_stop.await_args.args[1] == 0
     service.store.resolve_operation.assert_awaited_once_with("operation", expected)
-
-
-async def test_missing_recovered_scope_cannot_be_confirmed(monkeypatch):
-    from harness.native_worker import NativeLocalWorker
-    capture = AsyncMock(return_value=None)
-    monkeypatch.setattr(NativeLocalWorker, "_capture_cgroup", capture)
-    assert await stop_recovered_provider_scope("attempt-1", 7, None) == "unconfirmed"
-    evidence = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture", "device": 1, "inode": 2}
-    assert await stop_recovered_provider_scope("attempt-1", 7, evidence) == "unconfirmed"
-
-
-@pytest.mark.parametrize("control_result", ["confirmed", "unconfirmed"])
-async def test_recovery_keeps_validated_events_inode_across_replacement(tmp_path, monkeypatch, control_result):
-    import os
-    from harness import native_worker
-    events = tmp_path / "cgroup.events"
-    events.write_text("populated 1\n")
-    original = events.stat()
-    monkeypatch.setattr(native_worker.NativeLocalWorker, "_capture_cgroup", AsyncMock(return_value="/fixture"))
-    monkeypatch.setattr(native_worker, "_safe_cgroup_path", lambda group: tmp_path)
-    async def watch(self, fd, wait):
-        assert os.fstat(fd).st_ino == original.st_ino
-        events.unlink()
-        events.write_text("populated 0\n")
-        assert events.stat().st_ino != original.st_ino
-        assert os.pread(fd, 4096, 0) == b"populated 1\n"
-        return None
-    monkeypatch.setattr(native_worker.NativeLocalWorker, "_create_cgroup_watch", watch)
-    # 制御応答だけを置換し、保持 FD から停止を証明する処理は実物を通す。
-    monkeypatch.setattr(native_worker.NativeLocalWorker, "_control",
-                        AsyncMock(return_value=(0 if control_result == "confirmed" else 1, b"", b"")))
-    evidence = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture",
-                "device": original.st_dev, "inode": original.st_ino}
-    assert await stop_recovered_provider_scope("attempt-1", 7, evidence) == "unconfirmed"
 
 
 @pytest.mark.parametrize("pin", [None, "future-mode"])
