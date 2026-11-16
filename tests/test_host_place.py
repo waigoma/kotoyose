@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -13,9 +14,10 @@ from harness.config import HarnessConfig, ModelPreset
 from harness.config_paths import (
     default_config_dir,
     default_data_dir,
+    default_execution_config_path,
     resolve_config_file_path,
 )
-from harness.host_place import HostPlace
+from harness.host_place import HostPlace, shutdown_process_group, watch_work_timeout
 from harness.runtime.claude_options import build_claude_options
 
 
@@ -123,3 +125,32 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
     local_cfg = tmp_path / "config.yml"
     local_cfg.write_text("models: {}\n", encoding="utf-8")
     assert resolve_config_file_path({"XDG_CONFIG_HOME": str(tmp_path / "xdg-cfg")}) == "config.yml"
+
+    # 4. Execution config defaults to XDG config directory without .task-hub or personal paths.
+    exec_from_home = default_execution_config_path(env_home)
+    exec_from_xdg = default_execution_config_path(env_xdg)
+    assert exec_from_home == Path("/tmp/example-home/.config/agent-harness/execution.json")
+    assert exec_from_xdg == Path("/tmp/custom-xdg-cfg/agent-harness/execution.json")
+    assert ".task-hub" not in str(exec_from_home) and "user" not in str(exec_from_home)
+
+
+@pytest.mark.asyncio
+async def test_watch_work_timeout_and_shutdown_process_group() -> None:
+    calls = 0
+
+    def exhausted() -> float:
+        nonlocal calls
+        calls += 1
+        return 0.0
+
+    await asyncio.wait_for(watch_work_timeout(exhausted), timeout=0.5)
+    assert calls == 1
+
+    proc = await asyncio.create_subprocess_exec(
+        "/bin/sh",
+        "-c",
+        "sleep 30",
+        start_new_session=True,
+    )
+    assert await shutdown_process_group(proc, 0.05) == "confirmed"
+    assert proc.returncode is not None

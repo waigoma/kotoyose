@@ -39,7 +39,7 @@ from .jail_place import (
     reap_late_process,
     remove_container_confirmed,
 )
-from .legacy_agent import _shutdown, _watch_limits, _watch_work_timeout
+from .host_place import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult
 from .print_cli_agent import (
     PrintCliJob,

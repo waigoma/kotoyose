@@ -33,6 +33,11 @@ def default_data_dir(environ: Mapping[str, str] | None = None) -> Path:
     return base / APP_DIR_NAME
 
 
+def default_execution_config_path(environ: Mapping[str, str] | None = None) -> Path:
+    """Return `${XDG_CONFIG_HOME:-~/.config}/agent-harness/execution.json`."""
+    return default_config_dir(environ) / "execution.json"
+
+
 def resolve_config_file_path(environ: Mapping[str, str] | None = None) -> str:
     """Resolve `HARNESS_CONFIG`, preferring `./config.yml` then XDG `config.yml`."""
     env = os.environ if environ is None else environ

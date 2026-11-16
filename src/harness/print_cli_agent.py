@@ -21,7 +21,7 @@ import structlog
 
 from .agent_deadlines import AgentStartRejected
 from .execution_resources import ExecutionError
-from .legacy_agent import _shutdown, _watch_limits, _watch_work_timeout
+from .host_place import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import create_print_cli_parser, parse_agy_error, read_stderr_tail
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile

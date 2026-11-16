@@ -967,7 +967,7 @@ class ExecutionService:
                         from .codex_egress import forget_unsettled_egress
                         forget_unsettled_egress(attempt["id"])
                 elif attempt["snapshot"].get("backend") in ("legacy", "print_cli"):
-                    from .legacy_agent import stop_recovered_group
+                    from .host_place import stop_recovered_group
                     stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
                 elif attempt["snapshot"].get("provider") == "codex":
                     from .codex_process_stop import stop_codex_process

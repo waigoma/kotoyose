@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import signal
 import sys
 from collections.abc import Awaitable, Callable
 
 import structlog
 
 from . import process_env
-from .native_claude import NativeAgentResult
 from .agent_deadlines import AgentStartRejected
-from .process_identity import ProcessIdentity, capture_process_identity
+from .host_place import (
+    _recovered_group_exists as _recovered_group_exists,
+    _shutdown as _shutdown,
+    _watch_work_timeout as _watch_work_timeout,
+    stop_recovered_group as stop_recovered_group,
+    watch_process_group_limits,
+)
+from .native_claude import NativeAgentResult
 
 
 log = structlog.get_logger()
@@ -228,115 +232,6 @@ class LegacyAgentWorker:
                                  launch_outcome="started" if process is not None else "unknown" if spawn is not None else "not_started")
 
 
-async def _watch_work_timeout(remaining: Callable[[], float]) -> None:
-    while True:
-        seconds = remaining()
-        if seconds <= 0:
-            return
-        await asyncio.sleep(min(seconds, 0.25))
-
-
-async def _shutdown(process: asyncio.subprocess.Process, grace: float) -> str:
-    """TERM → grace → KILL を group 全体へ送り、wait 完了後だけ confirmed にする。"""
-    try:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGCONT)
-            os.killpg(process.pid, signal.SIGTERM)
-        try:
-            await asyncio.wait_for(asyncio.shield(process.wait()), grace)
-        except TimeoutError:
-            pass
-        # leader が先に終了しても、生き残った同一 group の子を放置しない。
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        await asyncio.wait_for(process.wait(), 5)
-        return "confirmed" if process.returncode is not None else "unconfirmed"
-    except (OSError, TimeoutError):
-        return "unconfirmed"
-
-
 async def _watch_limits(group: int, job: LegacyAgentJob) -> str:
-    """host group の RSS / thread 数を監視し、累積 CPU 使用で実行速度を制限する。"""
-    started = asyncio.get_running_loop().time()
-    ticks = os.sysconf("SC_CLK_TCK")
-    page_size = os.sysconf("SC_PAGE_SIZE")
-    peak_cpu = 0.0
-    while True:
-        memory = pids = cpu = 0
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                fields = (entry / "stat").read_text().rpartition(")")[2].split()
-                if int(fields[2]) != group:
-                    continue
-                memory += int(fields[21]) * page_size
-                pids += int(fields[17])
-                cpu += sum(int(fields[index]) for index in (11, 12, 13, 14))
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                continue
-        if memory > job.memory_bytes:
-            return "memory_limit_exceeded"
-        if pids > job.pids_limit:
-            return "pids_limit_exceeded"
-        peak_cpu = max(peak_cpu, cpu / ticks)
-        delay = peak_cpu / job.cpus - (asyncio.get_running_loop().time() - started)
-        if delay > 0:
-            try:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(group, signal.SIGSTOP)
-                await asyncio.sleep(min(delay, 0.1))
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(group, signal.SIGCONT)
-        else:
-            await asyncio.sleep(0.05)
-
-
-def _recovered_group_exists(identity: ProcessIdentity) -> bool:
-    """所有根拠を再照合し、leaderless group も同じ PGID のまま追跡する。"""
-    try:
-        os.killpg(identity.pid, 0)
-    except ProcessLookupError:
-        return False
-    try:
-        current = capture_process_identity(identity.pid)
-    except RuntimeError:
-        try:
-            os.stat(f"/proc/{identity.pid}")
-        except FileNotFoundError:
-            # Linux は group ID として使用中の PID を再割当しない。
-            # 同じ boot / UID で leader が不在なら、残る group は元の実行に属する。
-            if (identity.boot_id == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-                    and identity.uid == os.getuid()):
-                return True
-        raise
-    if current != identity or current.uid != os.getuid():
-        raise ValueError("Recovered process group identity does not match")
-    return True
-
-
-async def stop_recovered_group(identity: ProcessIdentity, grace: float) -> str:
-    """回復した group を TERM / KILL し、leader の有無によらず group 消滅を確認する。"""
-
-    try:
-        if not _recovered_group_exists(identity):
-            return "confirmed"
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(identity.pid, signal.SIGCONT)
-            os.killpg(identity.pid, signal.SIGTERM)
-        await asyncio.sleep(grace)
-        if not _recovered_group_exists(identity):
-            return "confirmed"
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(identity.pid, signal.SIGKILL)
-        deadline = asyncio.get_running_loop().time() + 5
-        while True:
-            if not _recovered_group_exists(identity):
-                return "confirmed"
-            if asyncio.get_running_loop().time() >= deadline:
-                break
-            await asyncio.sleep(0.01)
-    except (OSError, RuntimeError, ValueError):
-        pass
-    return "unconfirmed"
+    """Delegate process-group limit checks to `HostPlace`."""
+    return await watch_process_group_limits(group, job, path_cls=Path, killpg_fn=os.killpg)
