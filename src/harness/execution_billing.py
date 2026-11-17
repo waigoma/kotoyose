@@ -51,7 +51,20 @@ def owner_claude_subscription_billing(runtime: dict, *, adapter: str) -> dict | 
         raise ValueError("Unknown owner-policy adapter")
     backend, credential_name, policy_adapter = bindings[adapter]
     if not (runtime.get("backend") == backend and runtime.get("provider") == "claude"
-            and runtime.get("subscription_only") is True and runtime.get("base_url")
+            and runtime.get("subscription_only") is True):
+        return None
+    if (adapter == "native_claude"
+            and runtime.get("base_url") is None
+            and runtime.get("credential_mode") == "runtime_managed"
+            and runtime.get("credential_name") == "CLAUDE_CODE_OAUTH_TOKEN"
+            and runtime.get("credential_env") is None
+            and runtime.get("credential_secret") is None):
+        policy = {"adapter": "claude_oauth_owner_route_v1", "metered_fallback": "forbidden",
+                  **{key: runtime[key] for key in ("backend", "provider", "model",
+                     "credential_mode", "credential_name", "subscription_only")}}
+        return {"mode": "subscription", "metered_fallback": "forbidden",
+                "policy_digest": content_digest(policy)}
+    if not (runtime.get("base_url")
             and runtime.get("credential_mode") == "environment"
             and runtime.get("credential_name") == credential_name and runtime.get("credential_env")):
         return None

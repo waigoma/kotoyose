@@ -1284,19 +1284,24 @@ class HarnessConfig(BaseModel):
                 )
             if route.subscription_only:
                 endpoint = urlsplit(conn.endpoint or "")
-                if (
-                    driver_provider != "claude"
-                    or conn.kind != "endpoint"
-                    or endpoint.scheme not in {"http", "https"}
-                    or not endpoint.hostname
-                    or endpoint.username is not None
-                    or endpoint.password is not None
-                    or endpoint.query
-                    or endpoint.fragment
-                    or not conn.secret
-                ):
+                valid_endpoint = (
+                    conn.kind == "endpoint"
+                    and endpoint.scheme in {"http", "https"}
+                    and bool(endpoint.hostname)
+                    and endpoint.username is None
+                    and endpoint.password is None
+                    and not endpoint.query
+                    and not endpoint.fragment
+                    and bool(conn.secret)
+                )
+                valid_oauth_subscription = (
+                    conn.kind == "subscription"
+                    and conn.config_dir is None
+                    and bool(conn.secret)
+                )
+                if driver_provider != "claude" or not (valid_endpoint or valid_oauth_subscription):
                     raise ValueError(
-                        "subscription_only requires an explicit Claude endpoint connection and credential environment or secret source"
+                        "subscription_only requires an explicit Claude endpoint or OAuth subscription connection and credential source"
                     )
         for ack in self.risk_acks:
             if ack.route not in self.routes:

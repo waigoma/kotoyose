@@ -466,3 +466,116 @@ async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admiss
         await executor.execute({"snapshot": plan}, asyncio.Event())
     assert caught.value.code == "request_conflict"
     executor.store.prepare_operation.assert_not_called()
+
+
+def test_claude_oauth_subscription_route_validation_and_profile():
+    from harness.execution_resources import NativeRuntimeProfile
+    cfg = HarnessConfig(
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-setup-token")},
+        routes={"claude-sub": AgentRoute(
+            driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-oauth", subscription_only=True,
+        )},
+    )
+    assert cfg.routes["claude-sub"].subscription_only is True
+    profile = NativeRuntimeProfile(
+        provider="claude", model="claude-sonnet-5-5", cli_binary=Path("/usr/bin/true"),
+        credential_mode="runtime_managed", credential_name="CLAUDE_CODE_OAUTH_TOKEN", subscription_only=True,
+    )
+    assert profile.base_url is None and profile.subscription_only is True
+    with pytest.raises(ValueError):
+        HarnessConfig(
+            connections={"claude-host": Connection(provider="claude", kind="subscription", config_dir="/tmp/claude-host")},
+            routes={"claude-sub": AgentRoute(
+                driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-host", subscription_only=True,
+            )},
+        )
+
+
+async def test_claude_oauth_subscription_route_admits_subscription_billing(tmp_path, monkeypatch):
+    from harness.config import Client
+    from harness.execution_snapshot import resolved_attempt_snapshot
+    from harness.execution_resources import content_digest
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    info = workspace.stat()
+    config = HarnessConfig(
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-setup-token")},
+        routes={"claude-sub": AgentRoute(
+            driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-oauth", subscription_only=True,
+        )},
+        models={"taskhub-review": {"route": "claude-sub", "agent": AliasAgent(place="isolated", surface="none")}},
+        clients={"caller": Client(
+            token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], models=["taskhub-review"],
+            allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+            max_processes=32, max_cpus=1, max_concurrent_runs=1,
+        )},
+    )
+    monkeypatch.setattr("harness.config._config", config)
+    policy = CallerPolicy(
+        token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-review"],
+        provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
+        max_pids=32, max_cpus=1, max_concurrent=1,
+    )
+    settings = NativeExecutionConfig(
+        schema_version="1", image_id="sha256:" + "a" * 64,
+        drivers={"claude.agent-sdk": DriverInstall(cli_binary=Path("/usr/bin/true"))},
+    )
+    now = datetime.now(timezone.utc)
+    resources = {
+        "input": InputText(schema_version="1", kind="text", text="Do not run.", provenance="trusted"),
+        "timeout": TimeoutPolicy(schema_version="1", kind="timeout_policy", soft_seconds=1, hard_seconds=20, grace_seconds=1),
+        "definition": AgentDefinition(
+            schema_version="1", kind="agent_definition", instructions="fixture", max_turns=2,
+            output_contract="text", timeout_policy_ref="timeout",
+        ),
+        "budget": ExecutionBudget(
+            schema_version="1", kind="budget", reservation_ref="fixture-reservation", mode="observed",
+            deadline=now + timedelta(minutes=5), memory_bytes=64 * 1024 * 1024, pids_limit=16, cpus=1,
+            output_limit_bytes=8192,
+        ),
+        "grant": ExecutionGrant(
+            schema_version="1", kind="grant", grant_id="fixture-grant", version=1,
+            policy_ref="policy:fixture", delegation="none",
+            caller_run_ref="fixture-run", workspace_ref="workspace:fixture:0", isolation="sandbox", network="none",
+            not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=5), max_seconds=30,
+            agent_models=["taskhub-review"], resource_refs=["definition", "budget", "input", "timeout"],
+        ),
+    }
+
+    async def resource(principal, ref):
+        return resources[ref]
+
+    store = SimpleNamespace(
+        resource=resource,
+        workspace=AsyncMock(return_value={
+            "id": "fixture", "generation": 0, "path": str(workspace),
+            "device": info.st_dev, "inode": info.st_ino, "caller_ref": "fixture",
+        }),
+    )
+    manifest = capability_manifest()
+    for name in manifest.capabilities:
+        manifest.capabilities[name] = CapabilitySupport(status="supported", reason="Admission-only fixture")
+    admission = ExecutionAdmission(store, manifest, settings.image_id, settings=settings)
+
+    request = ExecutionEnvelope.model_validate(
+        envelope(model="taskhub-review", required_provider="claude", required_billing_mode="subscription"),
+    ).execution
+    plan = await admission.resolve("caller", policy, request)
+    assert "base_url" not in plan
+    assert plan["credential_mode"] == "runtime_managed"
+    assert plan["credential_name"] == "CLAUDE_CODE_OAUTH_TOKEN"
+    assert plan["subscription_only"] is True
+    assert plan["runtime_billing"] == require_runtime_selection(plan, provider="claude", billing_mode="subscription")
+
+    payload = request.model_dump(mode="json")
+    receipt = resolved_attempt_snapshot({
+        "id": "fixture-attempt", "sequence": 0, "request_digest": content_digest(payload),
+        "request": payload, "snapshot": plan,
+    }).model_dump(mode="json")
+    assert receipt["runtime_billing"] == plan["runtime_billing"]
+
+    config.routes["claude-sub"].subscription_only = False
+    with pytest.raises(ExecutionError) as caught:
+        await admission.resolve("caller", policy, request)
+    assert caught.value.reason_code == "billing_policy_unavailable"

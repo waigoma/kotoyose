@@ -577,12 +577,22 @@ class NativeRuntimeProfile(ContractModel):
                 re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.credential_env or "")
             )
             valid_secret = self.credential_mode == "secret" and bool(self.credential_secret)
-            if (self.provider != "claude" or endpoint.scheme not in {"http", "https"} or not endpoint.hostname
-                    or endpoint.username is not None or endpoint.password is not None or endpoint.query or endpoint.fragment
-                    or any(character.isspace() or character == "\x00" for character in self.base_url or "")
-                    or self.credential_name != "ANTHROPIC_AUTH_TOKEN"
-                    or (not valid_env and not valid_secret)):
-                raise ValueError("subscription_only requires an explicit Claude endpoint and credential environment or secret source")
+            valid_endpoint = (
+                endpoint.scheme in {"http", "https"} and bool(endpoint.hostname)
+                and endpoint.username is None and endpoint.password is None and not endpoint.query and not endpoint.fragment
+                and not any(character.isspace() or character == "\x00" for character in self.base_url or "")
+                and self.credential_name == "ANTHROPIC_AUTH_TOKEN"
+                and (valid_env or valid_secret)
+            )
+            valid_oauth_subscription = (
+                self.base_url is None
+                and self.credential_mode == "runtime_managed"
+                and self.credential_name == "CLAUDE_CODE_OAUTH_TOKEN"
+                and self.credential_env is None
+                and self.credential_secret is None
+            )
+            if self.provider != "claude" or not (valid_endpoint or valid_oauth_subscription):
+                raise ValueError("subscription_only requires an explicit Claude endpoint or OAuth subscription source")
         return self
 
 
