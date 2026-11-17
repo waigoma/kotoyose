@@ -1,7 +1,7 @@
 """Classify terminal attempt failures using the bounded retry policy."""
 from dataclasses import dataclass
 
-from .hub_execution_units import ActivationFacts
+from .agent_execution_units import ActivationFacts
 
 
 @dataclass(frozen=True)

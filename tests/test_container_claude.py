@@ -531,7 +531,7 @@ async def test_provider_error_result_is_not_success(env):
     assert (result.status, result.reason, result.stop_confirmation) == ("failed", "provider_error", "confirmed")
 
 
-async def test_container_coding_does_not_retain_a_session_so_hub_falls_back_to_durable_state(env):
+async def test_container_coding_does_not_retain_a_session_so_agent_execution_falls_back_to_durable_state(env):
     class Store:
         async def load(self, key):
             raise AssertionError("session store must not be used for container coding")

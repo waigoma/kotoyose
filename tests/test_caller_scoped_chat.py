@@ -25,8 +25,8 @@ from harness.execution_resources import (
     CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig, WorkspaceRegistration,
 )
 from harness.execution_service import ExecutionService
-from harness.hub_execution_contract import HubExecutionError
-from harness.hub_work_admission import pin_work
+from harness.agent_execution_contract import AgentExecutionError
+from harness.agent_work_admission import pin_work
 from harness.model_pools import ModelPools
 from harness.routes import chat
 
@@ -348,7 +348,7 @@ async def test_key_only_caller_without_token_env_and_empty_workspace_roots(tmp_p
         await admission.resolve("key-only-chat", policy, cmd_req)
     assert adm_exc.value.status == 403 and adm_exc.value.code == "permission_denied"
 
-    hub_req = SimpleNamespace(
+    agent_req = SimpleNamespace(
         execution=SimpleNamespace(
             work=SimpleNamespace(
                 workspace_ref="ws:missing",
@@ -356,9 +356,9 @@ async def test_key_only_caller_without_token_env_and_empty_workspace_roots(tmp_p
             ),
         ),
     )
-    with pytest.raises(HubExecutionError) as hub_exc:
-        await pin_work(SimpleNamespace(store=SimpleNamespace(), admission=admission), "key-only-chat", policy, hub_req)
-    assert hub_exc.value.status == 403 and hub_exc.value.code == "permission_denied"
+    with pytest.raises(AgentExecutionError) as agent_exc:
+        await pin_work(SimpleNamespace(store=SimpleNamespace(), admission=admission), "key-only-chat", policy, agent_req)
+    assert agent_exc.value.status == 403 and agent_exc.value.code == "permission_denied"
 
     # Key-only caller still works through its bound API key for chat/models and gets 403 on /v1/workspaces
     _, key = await store.create("key-only", "key-only-chat")

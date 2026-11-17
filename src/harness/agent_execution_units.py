@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Sequence
 
-from .hub_execution_digest import hub_utc
+from .agent_execution_digest import agent_utc
 
 
 @dataclass(frozen=True)
@@ -53,4 +53,4 @@ def receipt_body(closure: UnitClosure, *, charge: dict | None, nonces: list[str]
         'activation_nonces': nonces, 'outcome': closure.outcome, 'units': closure.units,
         'active_ms': closure.active_ms, 'turns': closure.turns, 'output_bytes': closure.output_bytes,
         'execution_confirmed': closure.execution_confirmed, 'stop_confirmation': 'confirmed',
-        'side_effect_resolution': 'resolved', 'finished_at': hub_utc(finished_at)}
+        'side_effect_resolution': 'resolved', 'finished_at': agent_utc(finished_at)}

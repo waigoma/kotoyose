@@ -36,7 +36,7 @@ async def check_predecessor_resume(execution, principal, row: dict) -> dict:
     predecessor = row['request']['execution']['predecessor']
     if predecessor is None:
         raise ResumeUnavailable('predecessor_mismatch')
-    old = await execution.store.pool.fetchrow("""SELECT * FROM harness.hub_executions
+    old = await execution.store.pool.fetchrow("""SELECT * FROM harness.agent_executions
         WHERE id::text=$1 AND principal=$2 AND idempotency_key=$3""",
         predecessor['execution_id'], principal, predecessor['idempotency_key'])
     if old is None or old['state'] != 'terminal':
@@ -48,7 +48,7 @@ async def check_predecessor_resume(execution, principal, row: dict) -> dict:
     if (not workspace or workspace['generation'] != row['workspace_generation']
             or workspace['writer_attempt'] or workspace['lifecycle_state'] != 'active'):
         raise ResumeUnavailable('predecessor_mismatch')
-    attempt_id = await execution.store.pool.fetchval("""SELECT attempt_id FROM harness.hub_execution_activations
+    attempt_id = await execution.store.pool.fetchval("""SELECT attempt_id FROM harness.agent_execution_activations
         WHERE execution_id=$1 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1""", old['id'])
     if not attempt_id:
         raise ResumeUnavailable('no_session')

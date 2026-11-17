@@ -24,14 +24,14 @@ from ..client_tool_bridge import ClientConnectionRequest, ClientToolResultReques
 from .external_mcp import router as external_mcp_router
 from .checkpoints import router as checkpoints_router
 from .workspace_retention import router as workspace_retention_router
-from .hub_executions import hub_create, hub_error_response, router as hub_router
+from .agent_executions import agent_execution_create, agent_execution_error_response, router as agent_execution_router
 
 
 router = APIRouter(dependencies=[Depends(authorize)])
 router.include_router(external_mcp_router)
 router.include_router(checkpoints_router)
 router.include_router(workspace_retention_router)
-router.include_router(hub_router)
+router.include_router(agent_execution_router)
 
 
 @router.get("/v1/runtime-identity")
@@ -61,8 +61,8 @@ class ExecutionCreateRoute(APIRoute):
                     raw = await request.json()
                 except ValueError:
                     raise exc
-                if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "hub_execution_v1":
-                    return hub_error_response(exc)
+                if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "agent_execution_v1":
+                    return agent_execution_error_response(exc)
                 raise
 
         return wrapped
@@ -74,8 +74,8 @@ async def create_execution(request: Request) -> JSONResponse:
         raw = await request.json()
     except ValueError:
         return JSONResponse(status_code=422, content={"detail": "Invalid JSON"})
-    if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "hub_execution_v1":
-        return await hub_create(request)
+    if isinstance(raw, dict) and isinstance(raw.get("execution"), dict) and raw["execution"].get("schema_version") == "agent_execution_v1":
+        return await agent_execution_create(request)
     try:
         body = ExecutionEnvelope.model_validate(raw)
     except ValidationError:

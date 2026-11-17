@@ -3,14 +3,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness.hub_execution_authority import HubLeaseRegistry
-from harness.hub_execution_units import ActivationFacts, close_unit_outcome
-from tests.fixtures.hub_execution import isolated_hub
+from harness.agent_execution_authority import AgentExecutionLeaseRegistry
+from harness.agent_execution_units import ActivationFacts, close_unit_outcome
+from tests.fixtures.agent_execution import isolated_agent_execution_harness
 
 
 @pytest.fixture
 async def hub(tmp_path, monkeypatch):
-    async with isolated_hub(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as harness:
+    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as harness:
         yield harness
 
 
@@ -31,7 +31,7 @@ async def test_allow_revisions_are_idempotent_and_monotonic(hub):
                            ({**updated, 'revision': 3, 'activation_nonce': 'other'}, 'stale_activation')]:
         response = await hub.client.put(path, json=decision)
         assert response.status_code == 409 and response.json()['error']['code'] == code
-    await hub.store.pool.execute("UPDATE harness.hub_execution_activations SET state='ended' WHERE nonce=$1", allow['activation_nonce'])
+    await hub.store.pool.execute("UPDATE harness.agent_execution_activations SET state='ended' WHERE nonce=$1", allow['activation_nonce'])
     response = await hub.client.put(path, json={**updated, 'revision': 3})
     assert response.status_code == 409 and response.json()['error']['code'] == 'stale_activation'
 
@@ -73,12 +73,12 @@ def test_unit_outcomes_follow_evidence():
 
 def test_lease_registry_rejects_expiry():
     from harness.agent_deadlines import AgentStartRejected
-    from harness.hub_execution_digest import hub_utc
+    from harness.agent_execution_digest import agent_utc
     now = datetime.now(timezone.utc).replace(microsecond=0)
     clock = [now]
-    registry = HubLeaseRegistry(lambda: clock[0])
+    registry = AgentExecutionLeaseRegistry(lambda: clock[0])
     key = ('execution', 'n')
-    registry.update(key, {'not_before': hub_utc(now - timedelta(seconds=1)), 'expires_at': hub_utc(now + timedelta(seconds=5)),
+    registry.update(key, {'not_before': agent_utc(now - timedelta(seconds=1)), 'expires_at': agent_utc(now + timedelta(seconds=5)),
                           'allowed_active_ms': 10000}, base_active_ms=2000, grace_ms=1000, ceiling_at=None)
     assert registry.remaining_seconds(key, 1000) == 7
     registry.assert_startable(key)
@@ -88,8 +88,8 @@ def test_lease_registry_rejects_expiry():
         registry.assert_startable(key)
     clock[0] = now
     ceiling = now + timedelta(seconds=3)
-    registry.update(key, {'revision': 1, 'not_before': hub_utc(now + timedelta(seconds=1)),
-        'expires_at': hub_utc(now + timedelta(seconds=5)), 'allowed_active_ms': 10000},
+    registry.update(key, {'revision': 1, 'not_before': agent_utc(now + timedelta(seconds=1)),
+        'expires_at': agent_utc(now + timedelta(seconds=5)), 'allowed_active_ms': 10000},
         base_active_ms=2000, grace_ms=1000, ceiling_at=ceiling)
     assert registry.call_deadline(key) == ceiling - timedelta(seconds=1)
     with pytest.raises(AgentStartRejected):
@@ -100,7 +100,7 @@ def test_lease_registry_rejects_expiry():
     with pytest.raises(AgentStartRejected):
         registry.assert_startable(key)
     clock[0] = now
-    update = {'revision': 2, 'not_before': hub_utc(now), 'expires_at': hub_utc(now + timedelta(seconds=5)),
+    update = {'revision': 2, 'not_before': agent_utc(now), 'expires_at': agent_utc(now + timedelta(seconds=5)),
               'allowed_active_ms': 10000}
     registry.prepare(key, 2)
     registry.update(key, {**update, 'revision': 1}, base_active_ms=0, grace_ms=1000, ceiling_at=None)
@@ -123,13 +123,13 @@ async def test_guard_follows_latest_lease(hub):
     from harness.execution_operation_guard import authorize_operation
     from harness.client_tool_bridge import ClientToolRepository
     from harness.execution_resources import ExecutionError
-    from harness.hub_execution_digest import parse_hub_utc
+    from harness.agent_execution_digest import parse_agent_utc
 
     raw = hub.create_body(await hub.register_work())
     response = await hub.client.post('/v1/executions', json=raw)
     attempt, refs = await hub.bind_internal_attempt(UUID(response.json()['execution_id']))
     await hub.store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
-    deadline = parse_hub_utc(raw['execution']['initial_authorization']['expires_at'])
+    deadline = parse_agent_utc(raw['execution']['initial_authorization']['expires_at'])
     repo = ClientToolRepository(hub.store.pool)
     async with hub.store.pool.acquire() as conn, conn.transaction():
         await authorize_operation(conn, attempt['id'], now=deadline - timedelta(milliseconds=1))
@@ -153,7 +153,7 @@ async def test_guard_follows_latest_lease(hub):
 
 
 @pytest.mark.asyncio
-async def test_non_hub_guard_is_unchanged(hub):
+async def test_non_agent_execution_guard_is_unchanged(hub):
     from harness.execution_operation_guard import authorize_operation
     from harness.client_tool_bridge import ClientToolRepository
     from harness.execution_resources import ExecutionError
@@ -184,7 +184,7 @@ async def test_non_hub_guard_is_unchanged(hub):
             recording = RecordingConnection(conn)
             await authorize_operation(recording, attempt['id'])
             await repo._authorized_attempt(recording, principal, attempt['id'])
-            assert all('hub_execution' not in query for query in recording.queries)
+            assert all('agent_execution' not in query for query in recording.queries)
         await hub.store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
         for guard in (lambda conn: authorize_operation(conn, attempt['id']),
                       lambda conn: repo._authorized_attempt(conn, principal, attempt['id'])):
@@ -201,51 +201,51 @@ async def test_non_hub_guard_is_unchanged(hub):
 
 @pytest.mark.asyncio
 async def test_fresh_allow_unblocks_expired_initial(hub):
-    from harness.hub_execution_digest import hub_utc
+    from harness.agent_execution_digest import agent_utc
     raw = hub.create_body(await hub.register_work())
     old = datetime.now(timezone.utc) - timedelta(minutes=2)
     allow = raw['execution']['initial_authorization']
-    allow.update(issued_at=hub_utc(old), not_before=hub_utc(old), expires_at=hub_utc(old + timedelta(seconds=30)))
+    allow.update(issued_at=agent_utc(old), not_before=agent_utc(old), expires_at=agent_utc(old + timedelta(seconds=30)))
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     now = datetime.now(timezone.utc)
-    renewed = {**allow, 'revision': 2, 'issued_at': hub_utc(now), 'not_before': hub_utc(now), 'expires_at': hub_utc(now + timedelta(seconds=30))}
+    renewed = {**allow, 'revision': 2, 'issued_at': agent_utc(now), 'not_before': agent_utc(now), 'expires_at': agent_utc(now + timedelta(seconds=30))}
     response = await hub.client.put(f"/v1/executions/by-key/{raw['execution']['idempotency_key']}/authorization", json=renewed)
     assert response.status_code == 200 and not response.json()['activation']['authority_required']
 
 
 @pytest.mark.asyncio
 async def test_lease_and_charge_bounds(hub):
-    from harness.hub_execution_digest import hub_utc, parse_hub_utc
+    from harness.agent_execution_digest import agent_utc, parse_agent_utc
     raw = hub.create_body(await hub.register_work())
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     body = raw['execution']
     allow = body['initial_authorization']
     path = f"/v1/executions/by-key/{body['idempotency_key']}/authorization"
-    issued = parse_hub_utc(allow['issued_at'])
-    for change, code in [({'expires_at': hub_utc(issued + timedelta(seconds=31, milliseconds=1))}, 422),
+    issued = parse_agent_utc(allow['issued_at'])
+    for change, code in [({'expires_at': agent_utc(issued + timedelta(seconds=31, milliseconds=1))}, 422),
                          ({'charge': None}, 422),
                          ({'charge': {**allow['charge'], 'allocation_units': '2'}}, 422),
                          ({'charge': {**allow['charge'], 'charge_ref': 'other'}}, 409)]:
         response = await hub.client.put(path, json={**allow, 'revision': 2, **change})
         assert response.status_code == code, response.text
-    response = await hub.client.put(path, json={**allow, 'revision': 2, 'expires_at': hub_utc(issued + timedelta(seconds=31))})
+    response = await hub.client.put(path, json={**allow, 'revision': 2, 'expires_at': agent_utc(issued + timedelta(seconds=31))})
     assert response.status_code == 200, response.text
 
     ceiling = issued + timedelta(seconds=20)
     bounded = hub.create_body(await hub.register_work(), authority_ceilings=[
-        {'kind': 'human_repair', 'evidence_ref': 'evidence', 'expires_at': hub_utc(ceiling)}])
+        {'kind': 'human_repair', 'evidence_ref': 'evidence', 'expires_at': agent_utc(ceiling)}])
     auth = bounded['execution']['initial_authorization']
-    auth.update(issued_at=hub_utc(issued), not_before=hub_utc(issued), expires_at=hub_utc(ceiling - timedelta(seconds=1)),
-                authority_ceiling_at=hub_utc(ceiling))
-    for change in ({'authority_ceiling_at': None}, {'authority_ceiling_at': hub_utc(ceiling + timedelta(milliseconds=1))},
-                   {'expires_at': hub_utc(ceiling - timedelta(seconds=1) + timedelta(milliseconds=1))}):
+    auth.update(issued_at=agent_utc(issued), not_before=agent_utc(issued), expires_at=agent_utc(ceiling - timedelta(seconds=1)),
+                authority_ceiling_at=agent_utc(ceiling))
+    for change in ({'authority_ceiling_at': None}, {'authority_ceiling_at': agent_utc(ceiling + timedelta(milliseconds=1))},
+                   {'expires_at': agent_utc(ceiling - timedelta(seconds=1) + timedelta(milliseconds=1))}):
         candidate = {**bounded, 'execution': {**bounded['execution'], 'initial_authorization': {**auth, **change}}}
         assert (await hub.client.post('/v1/executions', json=candidate)).status_code == 422
     assert (await hub.client.post('/v1/executions', json=bounded)).status_code == 202
     bounded_path = f"/v1/executions/by-key/{bounded['execution']['idempotency_key']}/authorization"
     assert (await hub.client.put(bounded_path, json={**auth, 'revision': 2})).status_code == 200
     assert (await hub.client.put(bounded_path, json={**auth, 'revision': 3,
-        'expires_at': hub_utc(ceiling - timedelta(seconds=1) + timedelta(milliseconds=1))})).status_code == 422
+        'expires_at': agent_utc(ceiling - timedelta(seconds=1) + timedelta(milliseconds=1))})).status_code == 422
 
     unbudgeted = hub.create_body(await hub.register_work(), money={'mode': 'unbudgeted'})
     assert (await hub.client.post('/v1/executions', json=unbudgeted)).status_code == 422
@@ -259,11 +259,11 @@ async def test_lease_and_charge_bounds(hub):
     execution_id = UUID((await hub.client.get(f"/v1/executions/by-key/{body['idempotency_key']}")).json()['execution_id'])
     async with hub.store.pool.acquire() as conn, conn.transaction():
         for ordinal in (2, 3):
-            await conn.execute("INSERT INTO harness.hub_execution_charge_units(execution_id,unit_ordinal,charge_ref,reservation_ref,allocation_units,state) VALUES($1,$2,$3,$4,$5,'open')",
+            await conn.execute("INSERT INTO harness.agent_execution_charge_units(execution_id,unit_ordinal,charge_ref,reservation_ref,allocation_units,state) VALUES($1,$2,$3,$4,$5,'open')",
                                execution_id, ordinal, f'old-charge-{ordinal}', f'old-reservation-{ordinal}', allow['charge']['allocation_units'])
-        await conn.execute("INSERT INTO harness.hub_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,4,'open')", execution_id)
-        await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,'next',2,'fault_retry',4,'awaiting','not_started','none')", execution_id)
-        await conn.execute("UPDATE harness.hub_executions SET current_nonce='next' WHERE id=$1", execution_id)
+        await conn.execute("INSERT INTO harness.agent_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,4,'open')", execution_id)
+        await conn.execute("INSERT INTO harness.agent_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,'next',2,'fault_retry',4,'awaiting','not_started','none')", execution_id)
+        await conn.execute("UPDATE harness.agent_executions SET current_nonce='next' WHERE id=$1", execution_id)
     fresh = {**allow, 'revision': 3, 'activation_nonce': 'next',
              'charge': {**allow['charge'], 'charge_ref': 'new-charge', 'reservation_ref': 'new-reservation'}}
     result = await hub.client.put(path, json=fresh)
@@ -281,22 +281,22 @@ async def test_same_nonce_has_independent_execution_leases(hub):
     assert all(r.status_code == 202 for r in responses)
     first, second = [(r.json()['execution_id'], 'shared-nonce') for r in responses]
     now = datetime.now(timezone.utc)
-    hub.hub.clock = lambda: now
-    hub.hub.leases.clock = hub.hub.clock
-    deadline = hub.hub.leases.call_deadline(second)
-    hub.hub.leases.assert_startable(first)
-    hub.hub.leases.assert_startable(second)
+    hub.agent_executions.clock = lambda: now
+    hub.agent_executions.leases.clock = hub.agent_executions.clock
+    deadline = hub.agent_executions.leases.call_deadline(second)
+    hub.agent_executions.leases.assert_startable(first)
+    hub.agent_executions.leases.assert_startable(second)
     body = bodies[0]['execution']
     path = f"/v1/executions/by-key/{body['idempotency_key']}/authorization"
     allow = {**body['initial_authorization'], 'revision': 2, 'allowed_active_ms': 0}
     assert (await hub.client.put(path, json=allow)).status_code == 200
     with pytest.raises(AgentStartRejected):
-        hub.hub.leases.assert_startable(first)
-    hub.hub.leases.assert_startable(second)
-    assert hub.hub.leases.call_deadline(second) == deadline
+        hub.agent_executions.leases.assert_startable(first)
+    hub.agent_executions.leases.assert_startable(second)
+    assert hub.agent_executions.leases.call_deadline(second) == deadline
     deny = hub.deny(bodies[0], {'kind': 'cancelled'}, revision=3, activation_nonce='shared-nonce')
     assert (await hub.client.put(path, json=deny)).status_code == 200
     with pytest.raises(AgentStartRejected):
-        hub.hub.leases.assert_startable(first)
-    hub.hub.leases.assert_startable(second)
-    assert hub.hub.leases.call_deadline(second) == deadline
+        hub.agent_executions.leases.assert_startable(first)
+    hub.agent_executions.leases.assert_startable(second)
+    assert hub.agent_executions.leases.call_deadline(second) == deadline

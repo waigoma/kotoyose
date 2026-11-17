@@ -4,7 +4,7 @@ import json
 from jsonschema import Draft202012Validator, exceptions
 from referencing import Registry
 
-from .hub_execution_contract import HubExecutionError
+from .agent_execution_contract import AgentExecutionError
 
 
 def validate_result_schema(schema: dict) -> None:
@@ -24,7 +24,7 @@ def validate_result_schema(schema: dict) -> None:
         visit(schema)
         Draft202012Validator.check_schema(schema)
     except (ValueError, exceptions.SchemaError, RecursionError) as exc:
-        raise HubExecutionError('invalid_request', 'Invalid result schema', 422) from exc
+        raise AgentExecutionError('invalid_request', 'Invalid result schema', 422) from exc
 
 
 def check_output(result_contract: dict, content: bytes) -> str | None:

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.test_hub_execution_runner import running_hub, wait_snapshot  # noqa: F401
+from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot  # noqa: F401
 
 
 async def create(hub):
@@ -18,23 +18,23 @@ def cancel_body():
 
 
 @pytest.mark.asyncio
-async def test_wait_survives_restart(running_hub):
-    hub = running_hub
+async def test_wait_survives_restart(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'provider'
     _, key = await create(hub)
     before = await wait_snapshot(hub, key, lambda s: s['state'] == 'waiting_provider')
-    step = await hub.store.pool.fetchval('SELECT probe_step FROM harness.hub_executions')
+    step = await hub.store.pool.fetchval('SELECT probe_step FROM harness.agent_executions')
     await hub.crash()
     await hub.restart()
     after = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert (after['next_probe_at'], after['activation']['nonce'], after['fault_retries_used']) == (before['next_probe_at'], before['activation']['nonce'], before['fault_retries_used'])
-    assert await hub.store.pool.fetchval('SELECT probe_step FROM harness.hub_executions') == step
+    assert await hub.store.pool.fetchval('SELECT probe_step FROM harness.agent_executions') == step
     assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
 
 
 @pytest.mark.asyncio
-async def test_running_activation_restart_does_not_retry(running_hub):
-    hub = running_hub
+async def test_running_activation_restart_does_not_retry(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     _, key = await create(hub)
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     before = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'running')
@@ -45,12 +45,12 @@ async def test_running_activation_restart_does_not_retry(running_hub):
     assert not final['usage']['complete'] and final['usage']['active_ms'] >= before['usage']['active_ms']
     assert final['fault_retries_used'] == 0
     assert final['receipts'][0]['outcome'] == 'executed' and final['receipts'][0]['execution_confirmed']
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_execution_activations') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_activations') == 1
 
 
 @pytest.mark.asyncio
-async def test_retry_record_survives_restart(running_hub):
-    hub = running_hub
+async def test_retry_record_survives_restart(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'fault'
     _, key = await create(hub)
     before = await wait_snapshot(hub, key, lambda s: s['state'] == 'retrying')
@@ -63,8 +63,8 @@ async def test_retry_record_survives_restart(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_graceful_shutdown_keeps_the_unit(running_hub):
-    hub = running_hub
+async def test_graceful_shutdown_keeps_the_unit(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, key = await create(hub)
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     await hub.service.close()
@@ -77,8 +77,8 @@ async def test_graceful_shutdown_keeps_the_unit(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_cancel_before_admission_leaves_tombstone(running_hub):
-    hub = running_hub
+async def test_cancel_before_admission_leaves_tombstone(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     key = raw['execution']['idempotency_key']
     path = '/v1/executions/by-key/' + key
@@ -93,9 +93,9 @@ async def test_cancel_before_admission_leaves_tombstone(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_cancel_closes_all_nonces_and_wins(running_hub):
-    hub = running_hub
-    hub.hub.runner.kick = AsyncMock()
+async def test_cancel_closes_all_nonces_and_wins(running_agent_execution_harness):
+    hub = running_agent_execution_harness
+    hub.agent_executions.runner.kick = AsyncMock()
     raw, key = await create(hub)
     path = '/v1/executions/by-key/' + key
     result = await hub.client.post(path + '/cancel', json=cancel_body())
@@ -109,8 +109,8 @@ async def test_cancel_closes_all_nonces_and_wins(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_cancel_completes_without_complete_usage(running_hub, monkeypatch):
-    hub = running_hub
+async def test_cancel_completes_without_complete_usage(running_agent_execution_harness, monkeypatch):
+    hub = running_agent_execution_harness
     _, key = await create(hub)
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     monkeypatch.setattr(hub.service, '_stop_attempt', AsyncMock(return_value='unconfirmed'))
@@ -126,17 +126,17 @@ async def test_cancel_completes_without_complete_usage(running_hub, monkeypatch)
     pending = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert pending['terminal'] is None and pending['cancel_requested'] and pending['stop_confirmation'] == 'unconfirmed'
     monkeypatch.setattr(hub.service, '_stop_attempt', AsyncMock(return_value='confirmed'))
-    await hub.hub.recovery.reconcile_pass(hub.hub.clock())
+    await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock())
     final = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert final['terminal'] == {'kind': 'cancelled'} and not final['usage']['complete']
     assert final['stop_confirmation'] == 'confirmed' and final['side_effect_resolution'] == 'resolved' and final['admission_closed']
 
 
 @pytest.mark.asyncio
-async def test_unconfirmed_stop_is_settled_after_restart(running_hub):
+async def test_unconfirmed_stop_is_settled_after_restart(running_agent_execution_harness):
     # settle が停止の未確認で途中で返った後に再起動すると、起動の照合が停止を確かめる。
     # 回復はその activation の settle をやり直し、execution を終端まで進める。
-    hub = running_hub
+    hub = running_agent_execution_harness
     hub.runtime.script = 'success'
     hub.runtime.stop_confirmation = 'unconfirmed'
     _, key = await create(hub)
@@ -146,46 +146,46 @@ async def test_unconfirmed_stop_is_settled_after_restart(running_hub):
     await hub.restart()
     final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
     assert final['stop_confirmation'] == 'confirmed' and final['workspace_ref'] is not None
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
-    await hub.hub.recovery.reconcile_pass(hub.hub.clock())
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock())
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') == generation
 
 
 @pytest.mark.asyncio
-async def test_recovery_settles_a_confirmed_stop_after_the_last_reconciliation(running_hub):
+async def test_recovery_settles_a_confirmed_stop_after_the_last_reconciliation(running_agent_execution_harness):
     # 最後の照合が call を保存した直後に落ちると settle は走らない。回復がそれを拾う。
-    from tests.test_hub_execution_client_tools import stopped_with_unknown
-    hub = running_hub
+    from tests.test_agent_execution_client_tools import stopped_with_unknown
+    hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
-    execution_id = await hub.store.pool.fetchval('SELECT id FROM harness.hub_executions')
+    execution_id = await hub.store.pool.fetchval('SELECT id FROM harness.agent_executions')
     await hub.store.client_tools.save_result('caller-a', attempt, call['id'], 'client:fixture', 0, {'value': 'done'},
         tool_ref=call['tool_ref'], arguments_digest=call['arguments_digest'], disposition='applied',
-        reconciliation_ref='evidence:1', hub_context=(execution_id, nonce, attempt, True))
+        reconciliation_ref='evidence:1', agent_execution_context=(execution_id, nonce, attempt, True))
     before = await hub.store.attempt('caller-a', attempt)
     assert before['side_effect_resolution'] == 'unresolved'
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
-    assert await hub.hub.recovery.reconcile_pass(hub.hub.clock()) == 1
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    assert await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock()) == 1
     after = await hub.store.attempt('caller-a', attempt)
     assert after['side_effect_resolution'] == 'resolved'
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') > generation
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') > generation
 
 
 @pytest.mark.asyncio
-async def test_recovery_leaves_an_unresolved_call_alone(running_hub):
-    from tests.test_hub_execution_client_tools import stopped_with_unknown
-    hub = running_hub
+async def test_recovery_leaves_an_unresolved_call_alone(running_agent_execution_harness):
+    from tests.test_agent_execution_client_tools import stopped_with_unknown
+    hub = running_agent_execution_harness
     _, _, _, attempt, call, _ = await stopped_with_unknown(hub)
     before = await hub.store.attempt('caller-a', attempt)
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions')
-    assert await hub.hub.recovery.reconcile_pass(hub.hub.clock()) == 0
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    assert await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock()) == 0
     assert await hub.store.attempt('caller-a', attempt) == before
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.hub_executions') == generation
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') == generation
     assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_client_calls WHERE id=$1', call['id']) == 'unknown'
 
 
 @pytest.mark.asyncio
-async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_restart(running_hub, monkeypatch):
+async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_restart(running_agent_execution_harness, monkeypatch):
     # 本番の Run 403 と同じ形: lease 失効で取消された coding attempt の停止証拠が egress だけ未確認、
     # activation は ended、execution は running のまま。再起動後の通常の照合だけで終端まで進む。
     from harness import codex_egress_owner
@@ -193,13 +193,13 @@ async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_res
     from harness.process_identity import capture_process_identity
     import json
     import os
-    hub = running_hub
+    hub = running_agent_execution_harness
     hub.runtime.script = 'success'
     hub.runtime.stop_confirmation = 'unconfirmed'
     _, key = await create(hub)
     pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
     assert pending['state'] == 'running' and pending['terminal'] is None
-    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations')
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations')
     attempt = await hub.store.attempt('caller-a', attempt_id)
     workspace = await hub.store.pool.fetchrow('SELECT device,inode FROM harness.execution_workspaces WHERE id=$1', attempt['workspace_id'])
     snapshot = {**attempt['snapshot'], 'kind': 'agent', 'backend': 'native', 'provider': 'codex',
@@ -225,7 +225,7 @@ async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_res
     await hub.crash()
     await hub.restart()
     # 前の coordinator が期限内に終わるまでは確定しない。
-    await hub.hub.recovery.reconcile_pass(hub.hub.clock())
+    await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock())
     still = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert still['state'] == 'running' and still['stop_confirmation'] == 'unconfirmed'
     monkeypatch.setattr(codex_egress_owner, 'PREDECESSOR_EXIT_BOUND_SECONDS', 0)

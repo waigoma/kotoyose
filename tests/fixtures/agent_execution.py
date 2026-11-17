@@ -19,12 +19,12 @@ from harness.execution_resources import ClientToolSpec, NativeExecutionConfig
 from harness.execution_limits import ProviderUsageLimit
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
-from harness.hub_execution_digest import hub_utc, hub_work_digest
-from harness.routes.hub_executions import HubExecutionRoute, hub_create, router
+from harness.agent_execution_digest import agent_utc, agent_work_digest
+from harness.routes.agent_executions import AgentExecutionRoute, agent_execution_create, router
 from harness.native_claude import NativeAgentResult
 from harness.runtime.resume import ResumeSupport
 from tests.test_execution_agent import _config, _NoopWorker, _resources
-from tests.fixtures.clients import clients, set_client
+from tests.fixtures.clients import clients
 
 
 class ScriptedRuntime:
@@ -106,9 +106,9 @@ class FakeClock:
         self.now += timedelta(**kwargs)
 
 
-class HubHarness:
+class AgentExecutionHarness:
     def __init__(self, store, service, app, client, client_b, root, monkeypatch):
-        self.store, self.service, self.hub, self.app = store, service, service.hub, app
+        self.store, self.service, self.agent_executions, self.app = store, service, service.agent_executions, app
         self.client, self.client_b, self.root = client, client_b, root
         self.monkeypatch = monkeypatch
         self.crashed = False
@@ -126,7 +126,7 @@ class HubHarness:
     async def crash(self):
         self.crashed = True
         self.service._accepting = False
-        await self.hub.stop_background()
+        await self.agent_executions.stop_background()
         tasks = list(self.service._tasks.values())
         for task in tasks:
             task.cancel()
@@ -143,7 +143,7 @@ class HubHarness:
         from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION
         self.monkeypatch.setattr('harness.execution_service.version', lambda _: NATIVE_CLAUDE_SDK_VERSION)
         self.monkeypatch.setattr('harness.execution_service.shutil.which', lambda _: '/bin/sh')
-        self.service, self.hub = service, service.hub
+        self.service, self.agent_executions = service, service.agent_executions
         self.app.state.execution_service = service
         self.crashed = False
         self._guard_settlement()
@@ -169,7 +169,7 @@ class HubHarness:
         return {'request': request, 'workspace': workspace, 'tool': tool, **refs}
 
     def create_body(self, refs, **overrides):
-        fixture = json.loads((Path(__file__).parent / 'hub_execution_v1.json').read_text())
+        fixture = json.loads((Path(__file__).parent / 'agent_execution_v1.json').read_text())
         raw = copy.deepcopy(fixture['creates'][0]['value'])
         body, request = raw['execution'], refs['request']
         body.update(idempotency_key=str(uuid4()), caller_run_ref=request.caller_run_ref)
@@ -184,7 +184,7 @@ class HubHarness:
                                                         for item in request.approval_bindings])
         body['time'] = {'run_hard_ms': 10000, 'grace_ms': 1000}
         body.update(overrides)
-        body['work_digest'] = hub_work_digest(raw)
+        body['work_digest'] = agent_work_digest(raw)
         body['initial_authorization'] = self.allow(raw)
         return raw
 
@@ -196,8 +196,8 @@ class HubHarness:
         lifetime_ms = min(50_000, 3 * time['run_hard_ms'] + time['grace_ms'] - 1000)
         result = {'decision': 'allow', 'revision': 1, 'activation_nonce': str(uuid4()),
             'work_digest': body['work_digest'], 'caller_run_ref': body['caller_run_ref'],
-            'issued_at': hub_utc(now), 'not_before': hub_utc(now - timedelta(seconds=1)),
-            'expires_at': hub_utc(now + timedelta(milliseconds=lifetime_ms)), 'allowed_active_ms': 10000,
+            'issued_at': agent_utc(now), 'not_before': agent_utc(now - timedelta(seconds=1)),
+            'expires_at': agent_utc(now + timedelta(milliseconds=lifetime_ms)), 'allowed_active_ms': 10000,
             'stop_limit': 'run_seconds', 'charge': {'charge_ref': 'charge:' + str(uuid4()),
             'reservation_ref': 'reservation:' + str(uuid4()), 'allocation_units': '1.250000000001'},
             'authority_ceiling_at': None, 'approval': None, 'settled_receipt_cursor': 0}
@@ -218,17 +218,17 @@ class HubHarness:
         root.mkdir()
         _, refs, request, snapshot = await _admit_ready(self.store, root, key=str(uuid4()))
         attempt, _ = await self.store.admit('caller-a', request, snapshot, 1)
-        await self.store.pool.execute("UPDATE harness.execution_attempts SET api_operation='hub_activation',status='running' WHERE id=$1", attempt['id'])
-        await self.store.pool.execute("UPDATE harness.hub_execution_activations SET attempt_id=$2,state='running',launch='started' WHERE execution_id=$1", execution_id, attempt['id'])
+        await self.store.pool.execute("UPDATE harness.execution_attempts SET api_operation='agent_activation',status='running' WHERE id=$1", attempt['id'])
+        await self.store.pool.execute("UPDATE harness.agent_execution_activations SET attempt_id=$2,state='running',launch='started' WHERE execution_id=$1", execution_id, attempt['id'])
         return attempt, refs
 
 
 @asynccontextmanager
-async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
+async def isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, *, execute=False):
     if not database_url:
         raise RuntimeError('Isolated test database connection is required')
     admin = await asyncpg.connect(database_url)
-    name = 'ahs_execution_test_hub_' + uuid4().hex
+    name = 'ahs_execution_test_agent_exec_' + uuid4().hex
     pool = None
     created = False
     try:
@@ -239,7 +239,11 @@ async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
         store = ExecutionStore(pool)
         await store.initialize()
         config = _config(tmp_path)
-        set_client('caller-b', clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True))
+        from harness import config as config_module
+        previous_config = config_module.get_config()
+        monkeypatch.setattr(config_module, '_config', previous_config.model_copy(update={
+            'clients': {**previous_config.clients, 'caller-b': clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True)},
+        }))
         monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'caller-a-test')
         monkeypatch.setenv('AHS_TEST_CALLER_B_TOKEN', 'caller-b-test')
         def authenticate(config, auth):
@@ -252,17 +256,17 @@ async def isolated_hub(database_url, tmp_path, monkeypatch, *, execute=False):
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-provider-token')
         service = ExecutionService(config, store, _NoopWorker())
         if not execute:
-            service.hub.runner.kick = AsyncMock()
+            service.agent_executions.runner.kick = AsyncMock()
         service._accepting = True
         app = FastAPI()
         app.state.execution_service = service
         app.include_router(router)
-        app.router.add_api_route('/v1/executions', hub_create, methods=['POST'], dependencies=[Depends(authorize_execution)],
-                                 route_class_override=HubExecutionRoute)
+        app.router.add_api_route('/v1/executions', agent_execution_create, methods=['POST'], dependencies=[Depends(authorize_execution)],
+                                 route_class_override=AgentExecutionRoute)
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
         async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-a'}) as client:
             async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-b'}) as client_b:
-                harness = HubHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
+                harness = AgentExecutionHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
                 try:
                     yield harness
                 finally:

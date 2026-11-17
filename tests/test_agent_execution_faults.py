@@ -2,10 +2,10 @@ from dataclasses import replace
 
 import pytest
 
-from harness.hub_execution_faults import classify_fault
-from harness.hub_execution_output import check_output, validate_result_schema
-from harness.hub_execution_contract import HubExecutionError
-from harness.hub_execution_units import ActivationFacts
+from harness.agent_execution_faults import classify_fault
+from harness.agent_execution_output import check_output, validate_result_schema
+from harness.agent_execution_contract import AgentExecutionError
+from harness.agent_execution_units import ActivationFacts
 
 
 @pytest.mark.parametrize('launch,status,reason,cause,retryable', [
@@ -28,12 +28,12 @@ def test_json_schema_local_only():
     assert check_output({'format': 'json', 'json_schema': schema}, b'3') is None
     assert check_output({'format': 'json', 'json_schema': schema}, b'"wrong"') == 'output_schema_mismatch'
     for invalid in ({'$ref': 'https://example.test/schema'}, {'$schema': 'http://json-schema.org/draft-07/schema#'}, {'type': 'wrong'}):
-        with pytest.raises(HubExecutionError):
+        with pytest.raises(AgentExecutionError):
             validate_result_schema(invalid)
 
 
-from harness.hub_execution_digest import hub_work_digest
-from tests.test_hub_execution_runner import running_hub, wait_snapshot  # noqa: F401
+from harness.agent_execution_digest import agent_work_digest
+from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot  # noqa: F401
 
 
 async def _authorize_retry(hub, raw, snapshot):
@@ -45,8 +45,8 @@ async def _authorize_retry(hub, raw, snapshot):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('second_fault', [False, True])
-async def test_fault_retry_is_durable_and_limited(running_hub, second_fault):
-    hub = running_hub
+async def test_fault_retry_is_durable_and_limited(running_agent_execution_harness, second_fault):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'fault'
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     key = raw['execution']['idempotency_key']
@@ -83,15 +83,15 @@ async def _successor(hub, refs, first, predecessor, *, change=None):
                            'execution_id': predecessor['execution_id'], 'relation': 'condition_change'}
     if change:
         change(body)
-    body['work_digest'] = hub_work_digest(raw)
+    body['work_digest'] = agent_work_digest(raw)
     body['initial_authorization'] = hub.allow(raw)
     return raw
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [True, False])
-async def test_safe_resume_predecessor_session(running_hub, retained):
-    hub = running_hub
+async def test_safe_resume_predecessor_session(running_agent_execution_harness, retained):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'success'
     refs = await hub.register_work(tool_refs=[])
     raw = hub.create_body(refs)
@@ -115,28 +115,28 @@ async def test_safe_resume_predecessor_session(running_hub, retained):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mismatch', ['key', 'principal', 'state', 'stop', 'effects', 'workspace', 'runtime', 'authentication', 'no_session'])
-async def test_safe_resume_rejects_predecessor_mismatch(running_hub, mismatch):
-    hub = running_hub
+async def test_safe_resume_rejects_predecessor_mismatch(running_agent_execution_harness, mismatch):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'success'
     refs = await hub.register_work(tool_refs=[])
     raw = hub.create_body(refs)
     ack = await hub.client.post('/v1/executions', json=raw)
     first = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda s: s['state'] == 'terminal')
     if mismatch == 'principal':
-        await hub.store.pool.execute("UPDATE harness.hub_executions SET principal='caller-b' WHERE id=$1::uuid", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE harness.agent_executions SET principal='caller-b' WHERE id=$1::uuid", ack.json()['execution_id'])
     elif mismatch == 'state':
-        await hub.store.pool.execute("UPDATE harness.hub_executions SET state='running' WHERE id=$1::uuid", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE harness.agent_executions SET state='running' WHERE id=$1::uuid", ack.json()['execution_id'])
     elif mismatch in ('stop', 'effects'):
         column, value = ('stop_confirmation', 'unconfirmed') if mismatch == 'stop' else ('side_effect_resolution', 'unresolved')
-        await hub.store.pool.execute(f"UPDATE harness.execution_attempts SET {column}=$1 WHERE id=(SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$2::uuid)", value, ack.json()['execution_id'])
+        await hub.store.pool.execute(f"UPDATE harness.execution_attempts SET {column}=$1 WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$2::uuid)", value, ack.json()['execution_id'])
     elif mismatch == 'no_session':
-        await hub.store.pool.execute("UPDATE harness.execution_attempts SET provider_session_ref=NULL WHERE id=(SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1::uuid)", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE harness.execution_attempts SET provider_session_ref=NULL WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)", ack.json()['execution_id'])
     elif mismatch == 'authentication':
         await hub.store.pool.execute("""UPDATE harness.execution_attempts SET snapshot=jsonb_set(snapshot,'{expected_authentication_binding_digest}', '\"other\"')
-            WHERE id=(SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
+            WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
     elif mismatch == 'runtime':
         await hub.store.pool.execute("""UPDATE harness.execution_attempts SET snapshot=jsonb_set(snapshot,'{model}', '"other"')
-            WHERE id=(SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
+            WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
     elif mismatch == 'workspace':
         refs = await hub.register_work(tool_refs=[])
         first['workspace_ref'] = refs['workspace']
@@ -152,8 +152,8 @@ async def test_safe_resume_rejects_predecessor_mismatch(running_hub, mismatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('script,used,kind', [('fault', 1, 'execution_fault'), ('unknown', 0, 'execution_fault'), ('incomplete', 0, 'execution_fault'), ('turns', 0, 'cost_limit'), ('success', 0, 'succeeded')])
-async def test_retry_gate_and_non_faults(running_hub, monkeypatch, script, used, kind):
-    hub = running_hub
+async def test_retry_gate_and_non_faults(running_agent_execution_harness, monkeypatch, script, used, kind):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'fault' if script == 'incomplete' else script
     if script == 'incomplete':
         execute = hub.runtime.execute
@@ -163,7 +163,7 @@ async def test_retry_gate_and_non_faults(running_hub, monkeypatch, script, used,
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     body = raw['execution']
     body['recovery']['fault_retries_used'] = used
-    body['work_digest'] = hub_work_digest(raw)
+    body['work_digest'] = agent_work_digest(raw)
     body['initial_authorization']['work_digest'] = body['work_digest']
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     final = await wait_snapshot(hub, body['idempotency_key'], lambda s: s['state'] == 'terminal')
@@ -179,8 +179,8 @@ async def test_retry_gate_and_non_faults(running_hub, monkeypatch, script, used,
 
 
 @pytest.mark.asyncio
-async def test_output_schema_mismatch_retries_once(running_hub):
-    hub = running_hub
+async def test_output_schema_mismatch_retries_once(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     hub.runtime.script = 'success'
     refs = await hub.register_work(tool_refs=[])
     definition = await hub.store.resource('caller-a', refs['definition'])
@@ -193,7 +193,7 @@ async def test_output_schema_mismatch_retries_once(running_hub):
     raw = hub.create_body(refs)
     body = raw['execution']
     body['work']['result_contract'] = {'format': 'json', 'json_schema': {'type': 'object'}}
-    body['work_digest'] = hub_work_digest(raw)
+    body['work_digest'] = agent_work_digest(raw)
     body['initial_authorization']['work_digest'] = body['work_digest']
     response = await hub.client.post('/v1/executions', json=raw)
     assert response.status_code == 202, response.text
@@ -206,13 +206,13 @@ async def test_output_schema_mismatch_retries_once(running_hub):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('schema', [{'$ref': 'https://example.test/schema'}, {'$schema': 'http://json-schema.org/draft-07/schema#'}, {'type': 'bad'}])
-async def test_create_rejects_invalid_schema(running_hub, schema):
-    hub = running_hub
+async def test_create_rejects_invalid_schema(running_agent_execution_harness, schema):
+    hub = running_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     body = raw['execution']
     body['work']['result_contract'] = {'format': 'json', 'json_schema': schema}
-    body['work_digest'] = hub_work_digest(raw)
+    body['work_digest'] = agent_work_digest(raw)
     body['initial_authorization']['work_digest'] = body['work_digest']
     response = await hub.client.post('/v1/executions', json=raw)
     assert response.status_code == 422
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_executions') == 0
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 0

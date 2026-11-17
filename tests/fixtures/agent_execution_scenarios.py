@@ -6,8 +6,8 @@ from typing import TypeAlias
 from uuid import uuid4
 
 from harness.execution_limits import ProviderUsageLimit
-from harness.hub_execution_digest import hub_utc
-from tests.fixtures.hub_execution import FakeClock
+from harness.agent_execution_digest import agent_utc
+from tests.fixtures.agent_execution import FakeClock
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,7 @@ SCENARIOS: dict[str, list[Step]] = {
                         Authorize(), Expect('terminal')],
     'fault_retry': [Runtime('fault'), Create(), Expect('retrying', True), Runtime('success'),
                     Authorize(), Expect('terminal')],
-    'hub_gap': [Runtime('wait'), Create(), Expect('running'), Advance(20),
+    'agent_exec_gap': [Runtime('wait'), Create(), Expect('running'), Advance(20),
                 Authorize(same_charge=True), Expect('running')],
     'wait_restart': [Runtime('provider'), Create(), Expect('waiting_provider'), Crash(), Restart(),
                      Expect('waiting_provider')],
@@ -91,8 +91,8 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
     hub = harness
     clock = FakeClock()
     hub.clock = clock
-    hub.hub.clock = clock
-    hub.hub.leases.clock = clock
+    harness.agent_executions.clock = clock
+    harness.agent_executions.leases.clock = clock
     raw = None
     snapshot = None
     trace = []
@@ -105,23 +105,23 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
                     reset_at=reset, detected_at=clock(), resume='native', unavailable_reason=None)
         elif isinstance(step, Create):
             raw = hub.create_body(await hub.register_work(tool_refs=[]))
-            raw['execution']['initial_authorization'].update(issued_at=hub_utc(clock()),
-                not_before=hub_utc(clock() - timedelta(seconds=30)),
-                expires_at=hub_utc(clock() + timedelta(seconds=30)))
+            raw['execution']['initial_authorization'].update(issued_at=agent_utc(clock()),
+                not_before=agent_utc(clock() - timedelta(seconds=30)),
+                expires_at=agent_utc(clock() + timedelta(seconds=30)))
             response = await hub.client.post('/v1/executions', json=raw)
             assert response.status_code == 202, response.text
         elif isinstance(step, Advance):
             clock.advance(seconds=step.seconds)
         elif isinstance(step, RunDue):
-            await hub.hub.run_due()
+            await harness.agent_executions.run_due()
         elif isinstance(step, Crash):
             await hub.crash()
         elif isinstance(step, Restart):
             await hub.restart()
-            # public_hub mounts a separate app from isolated_hub's internal router.
+            # public_agent_execution_harness mounts a separate app from isolated_agent_execution_harness's internal router.
             hub.client._transport.app.state.execution_service = hub.service
-            hub.hub.clock = clock
-            hub.hub.leases.clock = clock
+            harness.agent_executions.clock = clock
+            harness.agent_executions.leases.clock = clock
         else:
             assert raw is not None
             key = raw['execution']['idempotency_key']
@@ -143,14 +143,14 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
                     raise AssertionError(f'Expected {step}; observed {current}') from exc
                 trace.append({'state': snapshot['state'], 'activation': snapshot['activation'],
                     'usage': snapshot['usage'], 'receipts': snapshot['receipts'],
-                    'attempts': len(hub.runtime.jobs), 'snapshot': snapshot, 'time': hub_utc(clock())})
+                    'attempts': len(hub.runtime.jobs), 'snapshot': snapshot, 'time': agent_utc(clock())})
             elif isinstance(step, Authorize):
                 assert snapshot is not None
                 charge = raw['execution']['initial_authorization']['charge'] if step.same_charge else None
                 overrides = {'revision': step.revision, 'activation_nonce': snapshot['activation']['nonce'],
-                    'settled_receipt_cursor': snapshot['final_receipt_cursor'], 'issued_at': hub_utc(clock()),
+                    'settled_receipt_cursor': snapshot['final_receipt_cursor'], 'issued_at': agent_utc(clock()),
                     'not_before': raw['execution']['initial_authorization']['not_before'],
-                    'expires_at': hub_utc(clock() + timedelta(seconds=30))}
+                    'expires_at': agent_utc(clock() + timedelta(seconds=30))}
                 if step.same_charge:
                     overrides['charge'] = charge
                 response = await hub.client.put(path + '/authorization', json=hub.allow(snapshot, **overrides))

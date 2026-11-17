@@ -13,7 +13,7 @@ from .agent_sanction import alias_route_sanction
 from .agent_spec import driver_manifest
 from .execution_limits import ProviderUsageLimit
 from .execution_resources import ExecutionError
-from .hub_execution_provider import KNOWN_RESET_PAD_MS, UNKNOWN_BACKOFF_MS
+from .agent_execution_provider import KNOWN_RESET_PAD_MS, UNKNOWN_BACKOFF_MS
 from .pool_strategies import PoolCandidate, PoolContext, get_strategy, supports, usable
 
 log = structlog.get_logger()

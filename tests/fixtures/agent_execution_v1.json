@@ -3,7 +3,7 @@
     {
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",
@@ -98,12 +98,12 @@
         }
       },
       "work_digest": "75b5f5262ea213a7bf20d0356145726916b0daace7d20b772b150121495fcff1",
-      "request_digest": "93d58adc69d7251c2f538661e3d66d84f31cf2183cef0d35f60d361c349edf34"
+      "request_digest": "81fbb06c476b0e0c4e6cd830c3f8089c755c9b13b7a043f42690a968bd1edfa3"
     },
     {
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:role",
           "caller_run_ref": "run:1",
@@ -191,12 +191,12 @@
         }
       },
       "work_digest": "65666567fd69605ddf3b629ac3b06726dc27410149aa9a6fdf4ab3435c6a7b19",
-      "request_digest": "304f3745262b1dc5046df2fe2ebef6be7744041360d4d641c786892f76b511e6"
+      "request_digest": "52cd01ba8efd7bb3b716b4e61cda3359ede2095662b3ead9f9927c0eb2c3b903"
     },
     {
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:successor",
           "caller_run_ref": "run:1",
@@ -295,12 +295,12 @@
         }
       },
       "work_digest": "439dfdf5f9501f4c10055846110285c0a3809e17186c55ca09f138598992156e",
-      "request_digest": "0020ff63f73c1490bcae046381045c32ba4430fe69034d72ad11e65ff2ad5221"
+      "request_digest": "7e25ba660f352290c4643fa797d85af63be1a860e7788a8aec64bf3294b5a4ca"
     }
   ],
   "acks": [
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "request_digest": "93d58adc69d7251c2f538661e3d66d84f31cf2183cef0d35f60d361c349edf34"
@@ -308,7 +308,7 @@
   ],
   "snapshots": [
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -353,7 +353,7 @@
       "workspace_ref": null
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -398,7 +398,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -450,7 +450,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -502,7 +502,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -547,7 +547,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -592,7 +592,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -641,7 +641,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -688,7 +688,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -735,7 +735,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -783,7 +783,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -831,7 +831,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -880,7 +880,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -928,7 +928,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -979,7 +979,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -1026,7 +1026,7 @@
       "workspace_ref": "workspace:generation:1"
     },
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "execution_id": "execution:1",
       "idempotency_key": "key:1",
       "caller_run_ref": "run:1",
@@ -1242,7 +1242,10 @@
       "charge_ref": "charge:1",
       "reservation_ref": "reservation:1",
       "allocation_units": "1.250000000001",
-      "activation_nonces": ["nonce:1", "nonce:2"],
+      "activation_nonces": [
+        "nonce:1",
+        "nonce:2"
+      ],
       "outcome": "executed",
       "units": "1.250000000001",
       "active_ms": 1200,
@@ -1260,7 +1263,10 @@
       "charge_ref": "charge:1",
       "reservation_ref": "reservation:1",
       "allocation_units": "1.250000000001",
-      "activation_nonces": ["nonce:1", "nonce:2"],
+      "activation_nonces": [
+        "nonce:1",
+        "nonce:2"
+      ],
       "outcome": "provider_zero_turn",
       "units": "0",
       "active_ms": 1200,
@@ -1278,7 +1284,10 @@
       "charge_ref": "charge:1",
       "reservation_ref": "reservation:1",
       "allocation_units": "1.250000000001",
-      "activation_nonces": ["nonce:1", "nonce:2"],
+      "activation_nonces": [
+        "nonce:1",
+        "nonce:2"
+      ],
       "outcome": "not_started_closed",
       "units": "0",
       "active_ms": 1200,
@@ -1296,7 +1305,10 @@
       "charge_ref": null,
       "reservation_ref": null,
       "allocation_units": null,
-      "activation_nonces": ["nonce:1", "nonce:2"],
+      "activation_nonces": [
+        "nonce:1",
+        "nonce:2"
+      ],
       "outcome": "executed",
       "units": null,
       "active_ms": 1200,
@@ -1330,7 +1342,7 @@
   ],
   "closed": [
     {
-      "schema_version": "hub_execution_v1",
+      "schema_version": "agent_execution_v1",
       "idempotency_key": "key:1",
       "outcome": "not_admitted",
       "admission_closed": true,
@@ -1341,7 +1353,7 @@
   "errors": [
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "invalid_request",
         "message": "example",
         "current": null
@@ -1349,7 +1361,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "request_conflict",
         "message": "example",
         "current": null
@@ -1357,11 +1369,11 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "stale_revision",
         "message": "example",
         "current": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "execution_id": "execution:1",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",
@@ -1409,7 +1421,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "stale_activation",
         "message": "example",
         "current": null
@@ -1417,7 +1429,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "permission_denied",
         "message": "example",
         "current": null
@@ -1425,7 +1437,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "unsupported_capability",
         "message": "example",
         "current": null
@@ -1433,7 +1445,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "not_found",
         "message": "example",
         "current": null
@@ -1441,7 +1453,7 @@
     },
     {
       "error": {
-        "type": "hub_execution_error",
+        "type": "agent_execution_error",
         "code": "request_conflict",
         "message": "Execution key was closed by cancel",
         "current": null
@@ -1499,7 +1511,7 @@
     {
       "after_receipt": 0,
       "snapshot": {
-        "schema_version": "hub_execution_v1",
+        "schema_version": "agent_execution_v1",
         "execution_id": "execution:1",
         "idempotency_key": "key:1",
         "caller_run_ref": "run:1",
@@ -1551,7 +1563,10 @@
             "charge_ref": "charge:1",
             "reservation_ref": "reservation:1",
             "allocation_units": "1.250000000001",
-            "activation_nonces": ["nonce:1", "nonce:2"],
+            "activation_nonces": [
+              "nonce:1",
+              "nonce:2"
+            ],
             "outcome": "executed",
             "units": "1.250000000001",
             "active_ms": 1200,
@@ -1569,7 +1584,10 @@
             "charge_ref": "charge:1",
             "reservation_ref": "reservation:1",
             "allocation_units": "1.250000000001",
-            "activation_nonces": ["nonce:1", "nonce:2"],
+            "activation_nonces": [
+              "nonce:1",
+              "nonce:2"
+            ],
             "outcome": "provider_zero_turn",
             "units": "0",
             "active_ms": 1200,
@@ -1591,7 +1609,7 @@
     {
       "after_receipt": 2,
       "snapshot": {
-        "schema_version": "hub_execution_v1",
+        "schema_version": "agent_execution_v1",
         "execution_id": "execution:1",
         "idempotency_key": "key:1",
         "caller_run_ref": "run:1",
@@ -1638,7 +1656,10 @@
             "charge_ref": "charge:1",
             "reservation_ref": "reservation:1",
             "allocation_units": "1.250000000001",
-            "activation_nonces": ["nonce:1", "nonce:2"],
+            "activation_nonces": [
+              "nonce:1",
+              "nonce:2"
+            ],
             "outcome": "not_started_closed",
             "units": "0",
             "active_ms": 1200,
@@ -1660,7 +1681,7 @@
     {
       "after_receipt": 3,
       "snapshot": {
-        "schema_version": "hub_execution_v1",
+        "schema_version": "agent_execution_v1",
         "execution_id": "execution:1",
         "idempotency_key": "key:1",
         "caller_run_ref": "run:1",
@@ -1716,7 +1737,7 @@
       "status": 409,
       "body": {
         "error": {
-          "type": "hub_execution_error",
+          "type": "agent_execution_error",
           "code": "request_conflict",
           "message": "Execution key was closed by cancel",
           "current": null
@@ -1729,7 +1750,7 @@
       "name": "slash_key",
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "bad/key",
           "caller_run_ref": "run:1",
@@ -1828,7 +1849,7 @@
       "name": "slash_predecessor_key",
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",
@@ -1931,7 +1952,7 @@
       "name": "slash_client_key",
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",
@@ -2030,7 +2051,7 @@
       "name": "model_profile_both_null",
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",
@@ -2129,7 +2150,7 @@
       "name": "model_profile_both_set",
       "value": {
         "execution": {
-          "schema_version": "hub_execution_v1",
+          "schema_version": "agent_execution_v1",
           "kind": "agent",
           "idempotency_key": "key:1",
           "caller_run_ref": "run:1",

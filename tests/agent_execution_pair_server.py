@@ -1,14 +1,14 @@
 """Test-only HTTP launcher for the Hub / AHS pair smoke (boundary rework F1d).
 
 It serves the real public execution router (``harness.routes.executions.router``) over HTTP on 127.0.0.1 with the same service
-that ``tests.fixtures.hub_execution.isolated_hub(database_url, tmp_path, monkeypatch, execute=True)`` builds: the same
+that ``tests.fixtures.agent_execution.isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, execute=True)`` builds: the same
 ``_config``, the same callers (``Bearer caller-a`` is the principal) and ``ScriptedRuntime`` instead of a provider.
 The Hub's real HTTP clients can therefore be pointed at it. Unlike the fixture, ``service.start()`` is called (as
-``HubHarness.restart()`` does), so the background probe loop and the recovery of a killed predecessor run for real.
+``AgentExecutionHarness.restart()`` does), so the background probe loop and the recovery of a killed predecessor run for real.
 
 Run it from the AHS worktree with the disposable PostgreSQL named by ``HARNESS_EXECUTION_TEST_DATABASE_URL``::
 
-    .venv/bin/python -m tests.hub_execution_pair_server --database ahs_execution_test_pair_x --root /abs/workspace/root [--port 0]
+    .venv/bin/python -m tests.agent_execution_pair_server --database ahs_execution_test_pair_x --root /abs/workspace/root [--port 0]
 
 ``--database`` is created when absent (it must start with ``ahs_execution_test_``). ``--reuse`` accepts an existing one, so that
 a killed launcher can be started again on the same data. A launcher never drops anything; the caller owns the database.
@@ -16,10 +16,10 @@ a killed launcher can be started again on the same data. A launcher never drops 
 ``install_independent_stop_check``.
 
 Control routes for the smoke, none of them authenticated: ``POST /_pair/script`` (what the next activation does, and a provider
-refusal's reset in seconds), ``POST /_pair/release`` (ends a waiting script), ``POST /_pair/work`` (``HubHarness.register_work()``
+refusal's reset in seconds), ``POST /_pair/release`` (ends a waiting script), ``POST /_pair/work`` (``AgentExecutionHarness.register_work()``
 and ``create_body()``: registered resources and the Create body they make), ``POST /_pair/command-work`` (the same for a command), ``POST /_pair/tool-work`` (the same with one client tool pinned and
 ``client:fixture`` as the client key), ``POST /_pair/call`` (a client call on the running attempt of an idempotency key, the way
-``tests.test_hub_execution_client_tools.create_call`` makes one) and ``GET /_pair/state`` (runtime starts, provider process ids, row counts, advertised capabilities).
+``tests.test_agent_execution_client_tools.create_call`` makes one) and ``GET /_pair/state`` (runtime starts, provider process ids, row counts, advertised capabilities).
 This module is a test fixture: never deploy it and never point it at a database that holds real data.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION, ExecutionServic
 from harness.execution_store import ExecutionStore
 from harness.native_claude import NativeAgentResult
 from harness.routes.executions import router as public_router
-from tests.fixtures.hub_execution import HubHarness, ScriptedRuntime
+from tests.fixtures.agent_execution import AgentExecutionHarness, ScriptedRuntime
 from tests.test_execution_agent import _config
 from tests.fixtures.clients import clients, set_client
 
@@ -101,7 +101,7 @@ class PairRuntime(ScriptedRuntime):
             self.provider_limit = ProviderUsageLimit(provider='claude', limit_window='rate', reset_at=now + timedelta(seconds=self.reset_in),
                                                      detected_at=now, resume='native', unavailable_reason=None)
         if self.script == 'launch_hang':
-            # Like the AC16 trace in test_hub_execution_conformance: the start is validated, no process identity or start time is ever recorded.
+            # Like the AC16 trace in test_agent_execution_conformance: the start is validated, no process identity or start time is ever recorded.
             self.jobs.append(job)
             await job.validate_start()
             self.entered.set()
@@ -118,7 +118,7 @@ class PairRuntime(ScriptedRuntime):
 @dataclass
 class Pair:
     runtime: PairRuntime
-    harness: HubHarness
+    harness: AgentExecutionHarness
     pool: asyncpg.Pool
 
 
@@ -148,7 +148,7 @@ def die_with_parent() -> None:
 
 
 def patch_for_test_service() -> None:
-    """The steps isolated_hub / HubHarness.restart take with pytest's monkeypatch, done once for this process."""
+    """The steps isolated_agent_execution_harness / AgentExecutionHarness.restart take with pytest's monkeypatch, done once for this process."""
     os.environ['AHS_AGENT_CALLER_TOKEN'] = 'caller-a-test'
     os.environ['AHS_TEST_CALLER_B_TOKEN'] = 'caller-b-test'
     os.environ['AHS_AGENT_PROVIDER_TOKEN'] = 'test-provider-token'
@@ -243,14 +243,14 @@ async def release(request: Request):
 
 @control.post('/work')
 async def register_work(request: Request):
-    """HubHarness.register_work() and create_body(): registered AHS resources and the complete Create body they make (no client tools, no approval)."""
+    """AgentExecutionHarness.register_work() and create_body(): registered AHS resources and the complete Create body they make (no client tools, no approval)."""
     pair = request.app.state.pair
     return pair.harness.create_body(await pair.harness.register_work(tool_refs=[]))
 
 
 @control.post('/tool-work')
 async def register_tool_work(request: Request):
-    """Like /work, with one client tool pinned (HubHarness.register_work(client_tool=True)); also answers the tool ref and the client key."""
+    """Like /work, with one client tool pinned (AgentExecutionHarness.register_work(client_tool=True)); also answers the tool ref and the client key."""
     pair = request.app.state.pair
     refs = await pair.harness.register_work(client_tool=True)
     return {'create': pair.harness.create_body(refs), 'tool_ref': refs['tool'], 'client_key': 'client:fixture'}
@@ -262,7 +262,7 @@ async def create_call(request: Request):
     body = await request.json()
     pair = request.app.state.pair
     attempt = await pair.pool.fetchval(
-        'SELECT a.attempt_id FROM harness.hub_execution_activations a JOIN harness.hub_executions e ON e.id=a.execution_id '
+        'SELECT a.attempt_id FROM harness.agent_execution_activations a JOIN harness.agent_executions e ON e.id=a.execution_id '
         'WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1', body['key'])
     if attempt is None:
         return JSONResponse(status_code=409, content={'error': 'no attempt has started for this key'})
@@ -283,13 +283,13 @@ async def state(request: Request, key: str | None = None):
     pair = request.app.state.pair
     scope = ('', []) if key is None else (' WHERE e.idempotency_key=$1', [key])
     counts = {}
-    for name, table, join in (('executions', 'hub_executions e', ''), ('activations', 'hub_execution_activations a', ' JOIN harness.hub_executions e ON e.id=a.execution_id'),
-                              ('charge_units', 'hub_execution_charge_units a', ' JOIN harness.hub_executions e ON e.id=a.execution_id')):
+    for name, table, join in (('executions', 'agent_executions e', ''), ('activations', 'agent_execution_activations a', ' JOIN harness.agent_executions e ON e.id=a.execution_id'),
+                              ('charge_units', 'agent_execution_charge_units a', ' JOIN harness.agent_executions e ON e.id=a.execution_id')):
         counts[name] = await pair.pool.fetchval(f'SELECT count(*) FROM harness.{table}{join}{scope[0]}', *scope[1])
     attempts = None
     if key is not None:
         attempts = {row['attempt_id'] for row in await pair.pool.fetch(
-            'SELECT a.attempt_id FROM harness.hub_execution_activations a JOIN harness.hub_executions e ON e.id=a.execution_id '
+            'SELECT a.attempt_id FROM harness.agent_execution_activations a JOIN harness.agent_executions e ON e.id=a.execution_id '
             'WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL', key)}
     runtime = pair.runtime
     return {'script': runtime.script, 'started': runtime.started.is_set(), 'entered': runtime.entered.is_set(), 'session_ref': runtime.session_ref,
@@ -306,7 +306,7 @@ async def execution_error_handler(request: Request, exc: ExecutionError):
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog='python -m tests.hub_execution_pair_server', description='Serve the AHS execution API over HTTP with a scripted runtime (test only).')
+    parser = argparse.ArgumentParser(prog='python -m tests.agent_execution_pair_server', description='Serve the AHS execution API over HTTP with a scripted runtime (test only).')
     parser.add_argument('--database', required=True, help='database name, ahs_execution_test_*; created when absent')
     parser.add_argument('--root', required=True, help='existing directory that becomes the caller workspace root')
     parser.add_argument('--port', type=int, default=0, help='127.0.0.1 port; 0 lets the OS choose (READY prints the real one)')
@@ -342,7 +342,7 @@ async def serve(args: argparse.Namespace) -> None:
             runtime = PairRuntime()
             service = await start_service(config, store, runtime)
             app.state.execution_service = service
-            app.state.pair = Pair(runtime, HubHarness(store, service, app, None, None, root, None), pool)
+            app.state.pair = Pair(runtime, AgentExecutionHarness(store, service, app, None, None, root, None), pool)
             announce = asyncio.create_task(announce_ready(holder['server']))
             try:
                 yield

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Mapping
 
 
-def hub_canonical_json(value: object) -> str:
+def agent_canonical_json(value: object) -> str:
     def string(value: str) -> str:
         if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
             raise ValueError('surrogate code point is not allowed')
@@ -43,21 +43,21 @@ def hub_canonical_json(value: object) -> str:
     return encode(value)
 
 
-def hub_digest(value: object) -> str:
-    return hashlib.sha256(hub_canonical_json(value).encode('utf-8')).hexdigest()
+def agent_digest(value: object) -> str:
+    return hashlib.sha256(agent_canonical_json(value).encode('utf-8')).hexdigest()
 
 
-def hub_work_digest(raw: Mapping) -> str:
+def agent_work_digest(raw: Mapping) -> str:
     body = raw['execution']
-    return hub_digest({key: body[key] for key in ('work', 'money', 'predecessor', 'time', 'resources', 'recovery', 'authority_ceilings')})
+    return agent_digest({key: body[key] for key in ('work', 'money', 'predecessor', 'time', 'resources', 'recovery', 'authority_ceilings')})
 
 
-def hub_request_digest(raw: Mapping) -> str:
-    return hub_digest({'execution': raw['execution']})
+def agent_request_digest(raw: Mapping) -> str:
+    return agent_digest({'execution': raw['execution']})
 
 
-def read_hub_json(body: bytes) -> dict:
-    from .hub_execution_contract import HubExecutionError
+def read_agent_json(body: bytes) -> dict:
+    from .agent_execution_contract import AgentExecutionError
 
     def reject(_):
         raise ValueError('non-integer number')
@@ -66,19 +66,19 @@ def read_hub_json(body: bytes) -> dict:
         value = json.loads(body, parse_float=reject, parse_constant=reject)
         if not isinstance(value, dict):
             raise ValueError('expected an object')
-        hub_canonical_json(value)
+        agent_canonical_json(value)
         return value
     except (ValueError, UnicodeError, RecursionError) as exc:
-        raise HubExecutionError('invalid_request', 'Invalid JSON body', 422) from exc
+        raise AgentExecutionError('invalid_request', 'Invalid JSON body', 422) from exc
 
 
-def hub_utc(value: datetime) -> str:
+def agent_utc(value: datetime) -> str:
     if value.tzinfo is None:
         raise ValueError('timezone required')
     return value.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
-def parse_hub_utc(value: str) -> datetime:
+def parse_agent_utc(value: str) -> datetime:
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z', value):
         raise ValueError('UTC timestamp required')
     return datetime.fromisoformat(value[:-1] + '+00:00')

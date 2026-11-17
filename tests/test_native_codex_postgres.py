@@ -213,7 +213,7 @@ async def test_subscription_auth_source_and_account_drift_fence_snapshot(codex_s
 
 
 @pytest.mark.parametrize("change", ["account", "source", "mode"])
-async def test_hub_pinned_authentication_rejects_drift_before_admission(codex_service, monkeypatch, change):
+async def test_agent_execution_pinned_authentication_rejects_drift_before_admission(codex_service, monkeypatch, change):
     service, policy, request, workspace = codex_service
     path, _ = subscription_auth(workspace.parent)
     credential = _use_subscription(service, path)

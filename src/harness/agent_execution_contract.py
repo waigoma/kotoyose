@@ -8,9 +8,9 @@ from typing import Annotated, Literal, Mapping
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from .hub_execution_digest import hub_canonical_json, hub_work_digest, parse_hub_utc
+from .agent_execution_digest import agent_canonical_json, agent_work_digest, parse_agent_utc
 
-HUB_SCHEMA_VERSION = 'hub_execution_v1'
+AGENT_EXECUTION_SCHEMA_VERSION = 'agent_execution_v1'
 LEASE_WALL_FACTOR = 3
 MAX_GRACE_MS = 60_000
 RECEIPT_PAGE_LIMIT = 100
@@ -23,7 +23,7 @@ SafeInt = Annotated[int, Field(ge=0, le=2**53 - 1)]
 Positive = Annotated[int, Field(ge=1, le=2**53 - 1)]
 
 def _utc(value: str) -> str:
-    parse_hub_utc(value)
+    parse_agent_utc(value)
     return value
 
 Utc = Annotated[str, AfterValidator(_utc)]
@@ -31,25 +31,25 @@ BudgetLimit = Literal['run_budget', 'task_units', 'project_units', 'day_units', 
 AuthorityCause = Literal['task_changed', 'authority_withdrawn', 'policy_unavailable', 'scope_policy', 'approval_expired', 'human_ceiling_expired', 'archived']
 
 
-class HubModel(BaseModel):
+class AgentExecutionModel(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
     @model_validator(mode='before')
     @classmethod
     def valid_json(cls, value):
         if isinstance(value, dict):
-            hub_canonical_json(value)
+            agent_canonical_json(value)
         return value
 
 
-class HubInput(HubModel):
+class AgentExecutionInput(AgentExecutionModel):
     kind: Literal['instructions', 'task_request', 'repository_context', 'memory_snapshot', 'handoff', 'image']
     provenance: Literal['trusted', 'verified_fact', 'project', 'agent_generated', 'external_untrusted', 'mixed']
     content_ref: Ref
     expected_revocation_epoch: str | None
 
 
-class HubWorkerRequirements(HubModel):
+class AgentExecutionWorkerRequirements(AgentExecutionModel):
     os: Literal['linux', 'windows', 'macos'] | None
     applications: list[str]
     gpu: Literal['none', 'any', 'nvidia', 'amd', 'intel']
@@ -57,23 +57,23 @@ class HubWorkerRequirements(HubModel):
     native: Literal['forbidden', 'allowed', 'required']
 
 
-class HubRequirements(HubModel):
+class AgentExecutionRequirements(AgentExecutionModel):
     isolation: Literal['sandbox', 'native']
     capabilities: list[str]
-    worker_requirements: HubWorkerRequirements
+    worker_requirements: AgentExecutionWorkerRequirements
 
 
-class HubResultContract(HubModel):
+class AgentExecutionResultContract(AgentExecutionModel):
     format: Literal['text', 'json']
     json_schema: dict[str, JsonValue] | None
 
 
-class HubApprovalBinding(HubModel):
+class AgentExecutionApprovalBinding(AgentExecutionModel):
     approval_id: str
     subject_digest: Digest
 
 
-class HubWork(HubModel):
+class AgentExecutionWork(AgentExecutionModel):
     work_kind: Literal['coding', 'repair', 'verification_agent', 'role', 'judge']
     role: Literal['pm', 'structurer', 'task_agent', 'coding', 'reviewer', 'butler'] | None
     automatic: bool
@@ -89,54 +89,54 @@ class HubWork(HubModel):
     expected_authentication_binding_digest: Digest | None
     required_provider: Literal['codex', 'claude'] | None
     required_billing_mode: Literal['subscription'] | None
-    inputs: list[HubInput]
+    inputs: list[AgentExecutionInput]
     tool_refs: list[Ref]
     skill_refs: list[Ref]
     mcp_refs: list[Ref]
-    requirements: HubRequirements
-    result_contract: HubResultContract
-    approval_bindings: list[HubApprovalBinding]
+    requirements: AgentExecutionRequirements
+    result_contract: AgentExecutionResultContract
+    approval_bindings: list[AgentExecutionApprovalBinding]
     continuation_mode: Literal['fresh', 'safe_resume']
     client_key: str | None
 
 
-class HubMoneyFixed(HubModel):
+class AgentExecutionMoneyFixed(AgentExecutionModel):
     mode: Literal['fixed_units']
     basis: Literal['subscription_execution_units_v1']
     allocation_units: Units
     run_units_ceiling: Units
 
 
-class HubMoneyUnbudgeted(HubModel):
+class AgentExecutionMoneyUnbudgeted(AgentExecutionModel):
     mode: Literal['unbudgeted']
 
 
-class HubCharge(HubModel):
+class AgentExecutionCharge(AgentExecutionModel):
     charge_ref: Ref
     reservation_ref: Ref
     allocation_units: Units
 
 
-class HubAuthorityCeiling(HubModel):
+class AgentExecutionAuthorityCeiling(AgentExecutionModel):
     kind: Literal['human_repair', 'retained_recovery', 'repository_recovery', 'approval']
     evidence_ref: Ref
     expires_at: Utc
 
 
-class HubPredecessor(HubModel):
+class AgentExecutionPredecessor(AgentExecutionModel):
     idempotency_key: Key
     execution_id: str
     relation: Literal['condition_change', 'cap_raise', 'resume_unavailable', 'rerun']
 
 
-class HubApproval(HubModel):
+class AgentExecutionApproval(AgentExecutionModel):
     call_id: Ref
     subject_digest: Digest
     decision: Literal['approved', 'denied']
     decision_ref: Ref
 
 
-class HubExecutionAllow(HubModel):
+class AgentExecutionAllow(AgentExecutionModel):
     decision: Literal['allow']
     revision: SafeInt
     activation_nonce: str
@@ -147,88 +147,88 @@ class HubExecutionAllow(HubModel):
     expires_at: Utc
     allowed_active_ms: SafeInt
     stop_limit: Literal['run_seconds', 'task_seconds']
-    charge: HubCharge | None
+    charge: AgentExecutionCharge | None
     authority_ceiling_at: Utc | None
-    approval: HubApproval | None
+    approval: AgentExecutionApproval | None
     settled_receipt_cursor: SafeInt
 
 
-class HubDenyCost(HubModel):
+class AgentExecutionDenyCost(AgentExecutionModel):
     kind: Literal['cost_limit']
     limit: BudgetLimit
 
 
-class HubDenyTime(HubModel):
+class AgentExecutionDenyTime(AgentExecutionModel):
     kind: Literal['time_limit']
     limit: Literal['run_seconds', 'task_seconds']
 
 
-class HubDenyAuthority(HubModel):
+class AgentExecutionDenyAuthority(AgentExecutionModel):
     kind: Literal['authority_denied']
     cause: AuthorityCause
 
 
-class HubDenyCancel(HubModel):
+class AgentExecutionDenyCancel(AgentExecutionModel):
     kind: Literal['cancelled']
 
 
-class HubExecutionDeny(HubModel):
+class AgentExecutionDeny(AgentExecutionModel):
     decision: Literal['deny']
     revision: SafeInt
     activation_nonce: str
     work_digest: Digest
     caller_run_ref: Ref
-    reason: Annotated[HubDenyCost | HubDenyTime | HubDenyAuthority | HubDenyCancel, Field(discriminator='kind')]
+    reason: Annotated[AgentExecutionDenyCost | AgentExecutionDenyTime | AgentExecutionDenyAuthority | AgentExecutionDenyCancel, Field(discriminator='kind')]
     settled_receipt_cursor: SafeInt
 
 
-HubAuthorization = Annotated[HubExecutionAllow | HubExecutionDeny, Field(discriminator='decision')]
+AgentExecutionAuthorization = Annotated[AgentExecutionAllow | AgentExecutionDeny, Field(discriminator='decision')]
 
 
-class HubTime(HubModel):
+class AgentExecutionTime(AgentExecutionModel):
     run_hard_ms: Positive
     grace_ms: Annotated[int, Field(ge=1, le=MAX_GRACE_MS)]
 
 
-class HubResources(HubModel):
+class AgentExecutionResources(AgentExecutionModel):
     max_turns: Positive
     max_output_bytes: Positive
 
 
-class HubRecovery(HubModel):
+class AgentExecutionRecoveryPolicy(AgentExecutionModel):
     provider_wait: Literal['enabled']
     fault_retry_limit: Annotated[int, Field(ge=1, le=1)]
     fault_retries_used: Annotated[int, Field(ge=0, le=1)]
 
 
-class HubCreateBody(HubModel):
-    schema_version: Literal['hub_execution_v1']
+class AgentExecutionCreateBody(AgentExecutionModel):
+    schema_version: Literal['agent_execution_v1']
     kind: Literal['agent']
     idempotency_key: Key
     caller_run_ref: Ref
     work_digest: Digest
-    work: HubWork
-    money: Annotated[HubMoneyFixed | HubMoneyUnbudgeted, Field(discriminator='mode')]
-    time: HubTime
-    resources: HubResources
-    recovery: HubRecovery
-    predecessor: HubPredecessor | None
-    authority_ceilings: list[HubAuthorityCeiling]
-    initial_authorization: HubExecutionAllow
+    work: AgentExecutionWork
+    money: Annotated[AgentExecutionMoneyFixed | AgentExecutionMoneyUnbudgeted, Field(discriminator='mode')]
+    time: AgentExecutionTime
+    resources: AgentExecutionResources
+    recovery: AgentExecutionRecoveryPolicy
+    predecessor: AgentExecutionPredecessor | None
+    authority_ceilings: list[AgentExecutionAuthorityCeiling]
+    initial_authorization: AgentExecutionAllow
 
 
-class HubExecutionCreate(HubModel):
-    execution: HubCreateBody
+class AgentExecutionCreate(AgentExecutionModel):
+    execution: AgentExecutionCreateBody
 
 
-class HubExecutionAck(HubModel):
-    schema_version: Literal['hub_execution_v1']
+class AgentExecutionAck(AgentExecutionModel):
+    schema_version: Literal['agent_execution_v1']
     execution_id: str
     idempotency_key: Key
     request_digest: Digest
 
 
-class HubProviderLimit(HubModel):
+class AgentExecutionProviderLimit(AgentExecutionModel):
     provider: Literal['codex', 'claude', 'print_cli']
     limit_window: Literal['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'overage', 'rate', 'unknown']
     reset_at: Utc | None
@@ -237,7 +237,7 @@ class HubProviderLimit(HubModel):
     unavailable_reason: Literal['no_session', 'not_retained', 'adapter_unsupported'] | None
 
 
-class HubExecutionReceipt(HubModel):
+class AgentExecutionReceipt(AgentExecutionModel):
     cursor: SafeInt
     receipt_id: Ref
     digest: Digest
@@ -256,29 +256,29 @@ class HubExecutionReceipt(HubModel):
     finished_at: Utc
 
 
-class HubTerminalSimple(HubModel):
+class AgentExecutionTerminalSimple(AgentExecutionModel):
     kind: Literal['succeeded', 'cancelled']
 
 
-class HubTerminalCost(HubDenyCost):
+class AgentExecutionTerminalCost(AgentExecutionDenyCost):
     pass
 
 
-class HubTerminalTime(HubDenyTime):
+class AgentExecutionTerminalTime(AgentExecutionDenyTime):
     pass
 
 
-class HubTerminalAuthority(HubDenyAuthority):
+class AgentExecutionTerminalAuthority(AgentExecutionDenyAuthority):
     pass
 
 
-class HubTerminalFault(HubModel):
+class AgentExecutionTerminalFault(AgentExecutionModel):
     kind: Literal['execution_fault']
     cause: Literal['launch_failure', 'worker_lost', 'agent_failure', 'output_invalid', 'unknown_failure', 'hub_inconsistency']
     code: str | None
 
 
-class HubTerminalResume(HubModel):
+class AgentExecutionTerminalResume(AgentExecutionModel):
     kind: Literal['resume_unavailable']
     cause: Literal['no_session', 'not_retained', 'adapter_unsupported', 'predecessor_mismatch']
     handoff_refs: list[Ref]
@@ -286,10 +286,10 @@ class HubTerminalResume(HubModel):
     work_digest: Digest
 
 
-HubTerminal = Annotated[HubTerminalSimple | HubTerminalCost | HubTerminalTime | HubTerminalAuthority | HubTerminalFault | HubTerminalResume, Field(discriminator='kind')]
+AgentExecutionTerminal = Annotated[AgentExecutionTerminalSimple | AgentExecutionTerminalCost | AgentExecutionTerminalTime | AgentExecutionTerminalAuthority | AgentExecutionTerminalFault | AgentExecutionTerminalResume, Field(discriminator='kind')]
 
 
-class HubActivation(HubModel):
+class AgentExecutionActivation(AgentExecutionModel):
     nonce: str
     ordinal: SafeInt
     reason: Literal['initial', 'provider_resume', 'fault_retry', 'approval_continue', 'lease_resume']
@@ -298,13 +298,13 @@ class HubActivation(HubModel):
     authorization_revision: SafeInt
 
 
-class HubPause(HubModel):
+class AgentExecutionPause(AgentExecutionModel):
     kind: Literal['approval_required']
     call_id: Ref
     subject_digest: Digest
 
 
-class HubUsage(HubModel):
+class AgentExecutionUsage(AgentExecutionModel):
     state: Literal['not_started', 'running', 'ended', 'unknown']
     active_ms: SafeInt
     turns: SafeInt | None
@@ -316,7 +316,7 @@ class HubUsage(HubModel):
     finished_at: Utc | None
 
 
-class HubArtifact(HubModel):
+class AgentExecutionArtifact(AgentExecutionModel):
     ref: Ref
     name: str
     digest: Digest
@@ -324,8 +324,8 @@ class HubArtifact(HubModel):
     media_type: str
 
 
-class HubExecutionSnapshot(HubModel):
-    schema_version: Literal['hub_execution_v1']
+class AgentExecutionSnapshot(AgentExecutionModel):
+    schema_version: Literal['agent_execution_v1']
     execution_id: str
     idempotency_key: Key
     caller_run_ref: Ref
@@ -334,37 +334,37 @@ class HubExecutionSnapshot(HubModel):
     sequence: SafeInt
     state: Literal['queued', 'running', 'waiting_provider', 'resuming', 'retrying', 'terminal']
     state_revision: SafeInt
-    activation: HubActivation
-    pause: HubPause | None
-    provider_limit: HubProviderLimit | None
+    activation: AgentExecutionActivation
+    pause: AgentExecutionPause | None
+    provider_limit: AgentExecutionProviderLimit | None
     next_probe_at: Utc | None
     fault_retries_used: Annotated[int, Field(ge=0, le=1)]
     cancel_requested: bool
     admission_closed: bool
-    usage: HubUsage
+    usage: AgentExecutionUsage
     stop_confirmation: Literal['confirmed', 'unconfirmed']
     side_effect_resolution: Literal['resolved', 'unresolved']
     workspace_ref: Ref | None
-    terminal: HubTerminal | None
-    receipts: list[HubExecutionReceipt]
+    terminal: AgentExecutionTerminal | None
+    receipts: list[AgentExecutionReceipt]
     next_receipt_cursor: SafeInt
     final_receipt_cursor: SafeInt
     receipts_complete: bool
-    artifacts: list[HubArtifact]
+    artifacts: list[AgentExecutionArtifact]
 
 
-class HubExecutionAction(HubModel):
+class AgentExecutionAction(AgentExecutionModel):
     action_key: Key
     expected_revision: SafeInt
 
 
-class HubExecutionCancel(HubModel):
+class AgentExecutionCancel(AgentExecutionModel):
     action_key: Key
     reason: Literal['owner_abort', 'task_cancelled', 'authority_withdrawn']
 
 
-class HubExecutionClosed(HubModel):
-    schema_version: Literal['hub_execution_v1']
+class AgentExecutionClosed(AgentExecutionModel):
+    schema_version: Literal['agent_execution_v1']
     idempotency_key: Key
     outcome: Literal['not_admitted']
     admission_closed: bool
@@ -378,47 +378,47 @@ class HubExecutionClosed(HubModel):
         return self
 
 
-class HubError(HubModel):
-    type: Literal['hub_execution_error']
+class AgentExecutionErrorBody(AgentExecutionModel):
+    type: Literal['agent_execution_error']
     code: Literal['invalid_request', 'request_conflict', 'stale_revision', 'stale_activation', 'permission_denied', 'unsupported_capability', 'not_found']
     message: str
-    current: HubExecutionSnapshot | None
+    current: AgentExecutionSnapshot | None
 
 
-class HubErrorEnvelope(HubModel):
-    error: HubError
+class AgentExecutionErrorEnvelope(AgentExecutionModel):
+    error: AgentExecutionErrorBody
 
 
-class HubExecutionError(Exception):
+class AgentExecutionError(Exception):
     def __init__(self, code: str, message: str, status: int, current: dict | None = None):
         super().__init__(message)
         self.code, self.status, self.current = code, status, current
 
 
-def lease_wall_cap(time: HubTime) -> timedelta:
+def lease_wall_cap(time: AgentExecutionTime) -> timedelta:
     """許可の期限の上限。issued_at はコンテナ起動より前なので、走り切る Run のために稼働上限の 3 倍を取る。"""
     return timedelta(milliseconds=LEASE_WALL_FACTOR * time.run_hard_ms + time.grace_ms)
 
 
-def validate_allow_bounds(create: HubExecutionCreate, allow: HubExecutionAllow) -> None:
+def validate_allow_bounds(create: AgentExecutionCreate, allow: AgentExecutionAllow) -> None:
     body = create.execution
-    issued, before, expires = map(parse_hub_utc, (allow.issued_at, allow.not_before, allow.expires_at))
-    ceilings = [parse_hub_utc(item.expires_at) for item in body.authority_ceilings]
-    ceiling = parse_hub_utc(allow.authority_ceiling_at) if allow.authority_ceiling_at else None
+    issued, before, expires = map(parse_agent_utc, (allow.issued_at, allow.not_before, allow.expires_at))
+    ceilings = [parse_agent_utc(item.expires_at) for item in body.authority_ceilings]
+    ceiling = parse_agent_utc(allow.authority_ceiling_at) if allow.authority_ceiling_at else None
     bad = not before < expires <= issued + lease_wall_cap(body.time)
     bad |= (not ceilings and ceiling is not None) or (bool(ceilings) and ceiling is None)
     if ceiling is not None and ceilings:
         bad |= ceiling > min(ceilings) or expires > ceiling - timedelta(milliseconds=body.time.grace_ms)
     bad |= allow.allowed_active_ms > body.time.run_hard_ms
-    if isinstance(body.money, HubMoneyFixed):
+    if isinstance(body.money, AgentExecutionMoneyFixed):
         bad |= allow.charge is None or Decimal(allow.charge.allocation_units) != Decimal(body.money.allocation_units)
     else:
         bad |= allow.charge is not None
     if bad:
-        raise HubExecutionError('invalid_request', 'Authorization exceeds execution bounds', 422)
+        raise AgentExecutionError('invalid_request', 'Authorization exceeds execution bounds', 422)
 
 
-def validate_create(create: HubExecutionCreate, raw: Mapping) -> None:
+def validate_create(create: AgentExecutionCreate, raw: Mapping) -> None:
     body = create.execution
     work = body.work
     allow = body.initial_authorization
@@ -426,10 +426,10 @@ def validate_create(create: HubExecutionCreate, raw: Mapping) -> None:
     bad |= work.result_contract.format == 'text' and work.result_contract.json_schema is not None
     bad |= (work.model is None) == (work.runtime_profile is None)
     bad |= work.continuation_mode == 'safe_resume' and body.predecessor is None
-    bad |= body.work_digest != hub_work_digest(raw)
+    bad |= body.work_digest != agent_work_digest(raw)
     bad |= allow.work_digest != body.work_digest or allow.caller_run_ref != body.caller_run_ref or allow.approval is not None
     if bad:
-        raise HubExecutionError('invalid_request', 'Create does not match its work or authorization', 422)
+        raise AgentExecutionError('invalid_request', 'Create does not match its work or authorization', 422)
     if work.result_contract.json_schema is not None:
         from jsonschema import Draft202012Validator
         try:
@@ -446,7 +446,7 @@ def validate_create(create: HubExecutionCreate, raw: Mapping) -> None:
             check_refs(work.result_contract.json_schema)
             Draft202012Validator.check_schema(work.result_contract.json_schema)
         except Exception as exc:
-            raise HubExecutionError('invalid_request', 'Invalid result schema', 422) from exc
+            raise AgentExecutionError('invalid_request', 'Invalid result schema', 422) from exc
     validate_allow_bounds(create, allow)
 
 
@@ -461,12 +461,12 @@ def event_cursor(activation_ordinal: int, sequence: int) -> str:
 
 def parse_event_cursor(value: str) -> tuple[int, int]:
     if not re.fullmatch(EVENT_CURSOR_PATTERN, value):
-        raise HubExecutionError('invalid_request', 'Invalid event cursor', 422)
+        raise AgentExecutionError('invalid_request', 'Invalid event cursor', 422)
     ordinal, sequence = value.split(':')
     return int(ordinal), int(sequence)
 
 
-class HubExecutionEvent(HubModel):
+class AgentExecutionEvent(AgentExecutionModel):
     cursor: Annotated[str, Field(pattern=r'^' + EVENT_CURSOR_PATTERN + r'$')]
     activation_ordinal: Positive
     attempt_id: Ref
@@ -476,9 +476,9 @@ class HubExecutionEvent(HubModel):
     created_at: Utc
 
 
-class HubExecutionEvents(HubModel):
-    schema_version: Literal['hub_execution_v1']
+class AgentExecutionEvents(AgentExecutionModel):
+    schema_version: Literal['agent_execution_v1']
     idempotency_key: Key
-    events: list[HubExecutionEvent]
+    events: list[AgentExecutionEvent]
     next_cursor: Annotated[str, Field(pattern=r'^' + EVENT_CURSOR_PATTERN + r'$')]
     complete: bool

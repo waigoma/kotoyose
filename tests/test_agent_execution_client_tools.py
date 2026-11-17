@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from harness.hub_execution_client_tools import HubClientConnectionRequest
-from tests.test_hub_execution_runner import running_hub, wait_snapshot
+from harness.agent_execution_client_tools import AgentExecutionClientConnectionRequest
+from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot
 
 
 async def start_tool(hub):
@@ -15,7 +15,7 @@ async def start_tool(hub):
     assert response.status_code == 202, response.text
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     key = raw['execution']['idempotency_key']
-    attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations WHERE nonce=$1', raw['execution']['initial_authorization']['activation_nonce'])
+    attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', raw['execution']['initial_authorization']['activation_nonce'])
     return raw, refs, key, attempt
 
 
@@ -38,24 +38,24 @@ def result_body(call, nonce, **extra):
 
 
 @pytest.mark.asyncio
-async def test_connection_binds_execution_and_current_activation(running_hub):
-    hub = running_hub
+async def test_connection_binds_execution_and_current_activation(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, _, key, attempt = await start_tool(hub)
     response = await connect(hub, key)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body['schema_version'] == 'hub_execution_v1'
+    assert body['schema_version'] == 'agent_execution_v1'
     assert body['connection']['activation_nonce'] == raw['execution']['initial_authorization']['activation_nonce']
     assert body['connection']['execution_id']
     assert attempt not in response.text and 'attempt_id' not in response.text
     assert (await connect(hub, key, client_key='other')).status_code == 403
     with pytest.raises(ValueError):
-        HubClientConnectionRequest.model_validate({'client_key': 'client', 'generation': 0, 'extra': True})
+        AgentExecutionClientConnectionRequest.model_validate({'client_key': 'client', 'generation': 0, 'extra': True})
 
 
 @pytest.mark.asyncio
-async def test_calls_and_results_keep_operation_fencing(running_hub):
-    hub = running_hub
+async def test_calls_and_results_keep_operation_fencing(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, refs, key, attempt = await start_tool(hub)
     await connect(hub, key)
     call = await create_call(hub, refs, attempt)
@@ -91,8 +91,8 @@ def approval_allow(hub, raw, snap, decision='approved'):
 
 
 @pytest.mark.asyncio
-async def test_approval_required_pauses_without_agent_time(running_hub):
-    hub = running_hub
+async def test_approval_required_pauses_without_agent_time(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     _, key, snap = await pause_for_approval(hub)
     assert snap['state'] == 'queued' and snap['stop_confirmation'] == 'confirmed'
     assert snap['side_effect_resolution'] == 'resolved' and snap['activation']['reason'] == 'approval_continue'
@@ -104,8 +104,8 @@ async def test_approval_required_pauses_without_agent_time(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_poll_and_plain_allow_do_not_approve(running_hub):
-    hub = running_hub
+async def test_poll_and_plain_allow_do_not_approve(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, key, snap = await pause_for_approval(hub)
     path = f'/v1/executions/by-key/{key}/authorization'
     allow = approval_allow(hub, raw, snap)
@@ -118,8 +118,8 @@ async def test_poll_and_plain_allow_do_not_approve(running_hub):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('decision,retained', [('approved', True), ('denied', True), ('approved', False)])
-async def test_approval_continue_opens_new_charge_unit(running_hub, decision, retained):
-    hub = running_hub
+async def test_approval_continue_opens_new_charge_unit(running_agent_execution_harness, decision, retained):
+    hub = running_agent_execution_harness
     raw, key, snap = await pause_for_approval(hub)
     hub.runtime.retained = retained
     allow = approval_allow(hub, raw, snap, decision)
@@ -144,7 +144,7 @@ async def stopped_with_unknown(hub, *, stop='confirmed'):
     assert len((await delivery(hub, key)).json()['calls']) == 1
     hub.runtime.stop_confirmation = stop
     execution_id = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()['execution_id']
-    hub.hub.runner.interrupt(execution_id, 'lease_expired')
+    hub.agent_executions.runner.interrupt(execution_id, 'lease_expired')
     async def wait_finished():
         while True:
             current = await hub.store.attempt('caller-a', attempt)
@@ -162,8 +162,8 @@ async def reconcile_call(hub, key, call, nonce, **changes):
 
 
 @pytest.mark.asyncio
-async def test_client_reconciliation_never_confirms_process_stop(running_hub):
-    hub = running_hub
+async def test_client_reconciliation_never_confirms_process_stop(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, _, key, attempt, call, current = await stopped_with_unknown(hub, stop='unconfirmed')
     nonce = raw['execution']['initial_authorization']['activation_nonce']
     assert (await connect(hub, key, 1)).status_code == 200
@@ -174,7 +174,7 @@ async def test_client_reconciliation_never_confirms_process_stop(running_hub):
     snap = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()
     assert snap['stop_confirmation'] == 'unconfirmed' and snap['state'] != 'terminal' and not snap['receipts']
     await hub.store.confirm_stop(attempt)
-    await hub.hub.runner.settle(current)
+    await hub.agent_executions.runner.settle(current)
     snap = await wait_snapshot(hub, key, lambda s: s['state'] == 'resuming')
     assert snap['stop_confirmation'] == 'confirmed' and snap['side_effect_resolution'] == 'resolved'
 
@@ -183,10 +183,10 @@ async def resume_after_reconcile(hub, disposition='applied'):
     raw, refs, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
     # Reconciliation can commit before the runner records the unknown call.
-    await hub.store.pool.execute('DELETE FROM harness.hub_execution_client_replays WHERE call_id=$1', call['id'])
+    await hub.store.pool.execute('DELETE FROM harness.agent_execution_client_replays WHERE call_id=$1', call['id'])
     response = await reconcile_call(hub, key, call, nonce, disposition=disposition)
     assert response.status_code == 200, response.text
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_execution_client_replays WHERE call_id=$1', call['id']) == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_client_replays WHERE call_id=$1', call['id']) == 1
     snap = await wait_snapshot(hub, key, lambda s: s['state'] == 'resuming')
     hub.runtime.script = 'wait'
     hub.runtime.started.clear()
@@ -194,13 +194,13 @@ async def resume_after_reconcile(hub, disposition='applied'):
     result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
     assert result.status_code == 200, result.text
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
-    new_attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
+    new_attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
     return raw, refs, key, attempt, call, snap, new_attempt
 
 
 @pytest.mark.asyncio
-async def test_old_activation_cannot_receive_new_tool_calls(running_hub):
-    hub = running_hub
+async def test_old_activation_cannot_receive_new_tool_calls(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, _, key, old, call, snap, _ = await resume_after_reconcile(hub)
     assert (await connect(hub, key, 0)).status_code == 409
     assert (await connect(hub, key, 2)).status_code == 200
@@ -211,14 +211,14 @@ async def test_old_activation_cannot_receive_new_tool_calls(running_hub):
     assert stale.status_code == 409 and stale.json()['error']['code'] == 'stale_activation'
     assert (await delivery(hub, key, 2)).json()['calls'] == []
     assert (await reconcile_call(hub, key, call, nonce, generation=2)).status_code == 200
-    assert hub.hub.runner._running[snap['execution_id']][0][1] == snap['activation']['nonce']
-    assert old != await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
+    assert hub.agent_executions.runner._running[snap['execution_id']][0][1] == snap['activation']['nonce']
+    assert old != await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('disposition', ['applied', 'not_applied'])
-async def test_reconciled_call_is_not_redelivered_after_resume(running_hub, disposition):
-    hub = running_hub
+async def test_reconciled_call_is_not_redelivered_after_resume(running_agent_execution_harness, disposition):
+    hub = running_agent_execution_harness
     _, refs, key, _, call, _, attempt = await resume_after_reconcile(hub, disposition)
     if disposition == 'applied':
         outcome = await hub.store.client_tools.call('caller-a', attempt, refs['tool'], {'value': 'hello'}, datetime.now(timezone.utc) + timedelta(seconds=30))
@@ -251,8 +251,8 @@ CALL_WIRE_FIELDS = {'id', 'execution_id', 'activation_nonce', 'client_key', 'gen
 
 
 @pytest.mark.asyncio
-async def test_delivered_call_uses_the_wire_date_format(running_hub):
-    hub = running_hub
+async def test_delivered_call_uses_the_wire_date_format(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, refs, key, attempt = await start_tool(hub)
     await connect(hub, key)
     await create_call(hub, refs, attempt)
@@ -262,8 +262,8 @@ async def test_delivered_call_uses_the_wire_date_format(running_hub):
 
 
 @pytest.mark.asyncio
-async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub):
-    hub = running_hub
+async def test_unresolved_lists_unknown_calls_without_changing_state(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
     sql = 'SELECT * FROM harness.execution_client_calls WHERE id=$1'
@@ -272,7 +272,7 @@ async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub
     response = await hub.client.get(unresolved_path(key))
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body['schema_version'] == 'hub_execution_v1' and len(body['calls']) == 1
+    assert body['schema_version'] == 'agent_execution_v1' and len(body['calls']) == 1
     listed = body['calls'][0]
     assert listed['id'] == call['id'] and listed['state'] == 'unknown' and listed['activation_nonce'] == nonce
     assert listed['arguments_digest'] == call['arguments_digest'] and listed['tool_ref'] == call['tool_ref']
@@ -285,39 +285,39 @@ async def test_unresolved_lists_unknown_calls_without_changing_state(running_hub
 
 
 @pytest.mark.asyncio
-async def test_unresolved_is_empty_after_reconciliation(running_hub):
-    hub = running_hub
+async def test_unresolved_is_empty_after_reconciliation(running_agent_execution_harness):
+    hub = running_agent_execution_harness
     raw, _, key, _, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
     assert len((await hub.client.get(unresolved_path(key))).json()['calls']) == 1
     assert (await reconcile_call(hub, key, call, nonce)).status_code == 200
-    assert (await hub.client.get(unresolved_path(key))).json() == {'schema_version': 'hub_execution_v1', 'calls': []}
+    assert (await hub.client.get(unresolved_path(key))).json() == {'schema_version': 'agent_execution_v1', 'calls': []}
 
 
 @pytest.mark.asyncio
-async def test_unresolved_returns_the_calls_own_activation_nonce(running_hub):
+async def test_unresolved_returns_the_calls_own_activation_nonce(running_agent_execution_harness):
     # 古い activation の unknown call を安価に作れないため、別 activation の行へ状態を直接書いている。
-    hub = running_hub
+    hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     old = raw['execution']['initial_authorization']['activation_nonce']
     await hub.store.pool.execute("UPDATE harness.execution_client_calls SET state='unknown' WHERE id=$1", call['id'])
-    execution_id = await hub.store.pool.fetchval('SELECT execution_id FROM harness.hub_execution_activations WHERE nonce=$1', old)
-    await hub.store.pool.execute('UPDATE harness.hub_executions SET current_nonce=$2 WHERE id=$1', execution_id, 'newer-nonce')
-    await hub.store.pool.execute('''INSERT INTO harness.hub_execution_activations (SELECT (jsonb_populate_record(NULL::harness.hub_execution_activations,
-        to_jsonb(a) || jsonb_build_object('nonce','newer-nonce','ordinal',a.ordinal+1,'attempt_id',NULL))).* FROM harness.hub_execution_activations a WHERE a.nonce=$1)''', old)
+    execution_id = await hub.store.pool.fetchval('SELECT execution_id FROM harness.agent_execution_activations WHERE nonce=$1', old)
+    await hub.store.pool.execute('UPDATE harness.agent_executions SET current_nonce=$2 WHERE id=$1', execution_id, 'newer-nonce')
+    await hub.store.pool.execute('''INSERT INTO harness.agent_execution_activations (SELECT (jsonb_populate_record(NULL::harness.agent_execution_activations,
+        to_jsonb(a) || jsonb_build_object('nonce','newer-nonce','ordinal',a.ordinal+1,'attempt_id',NULL))).* FROM harness.agent_execution_activations a WHERE a.nonce=$1)''', old)
     response = await hub.client.get(unresolved_path(key))
     assert response.status_code == 200, response.text
     assert [c['activation_nonce'] for c in response.json()['calls']] == [old]
 
 
 @pytest.mark.asyncio
-async def test_unresolved_unknown_key_is_404(running_hub):
-    assert (await running_hub.client.get(unresolved_path('no-such-key'))).status_code == 404
+async def test_unresolved_unknown_key_is_404(running_agent_execution_harness):
+    assert (await running_agent_execution_harness.client.get(unresolved_path('no-such-key'))).status_code == 404
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('limit', [0, 101, -1])
-async def test_unresolved_rejects_limit_out_of_range(running_hub, limit):
-    hub = running_hub
+async def test_unresolved_rejects_limit_out_of_range(running_agent_execution_harness, limit):
+    hub = running_agent_execution_harness
     _, _, key, _ = await start_tool(hub)
     assert (await hub.client.get(unresolved_path(key), params={'limit': limit})).status_code == 422

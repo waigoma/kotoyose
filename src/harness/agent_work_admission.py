@@ -4,7 +4,7 @@ from typing import get_args
 from .capabilities import CapabilityName
 from .execution_contract import AgentExecution
 from .execution_resources import AgentDefinition, ExecutionBudget, ExecutionError, ExecutionGrant
-from .hub_execution_contract import HubExecutionError
+from .agent_execution_contract import AgentExecutionError
 
 
 def internal_agent_request(create, *, idempotency_key: str, workspace_ref: str, budgets_ref: str) -> AgentExecution:
@@ -31,7 +31,7 @@ async def _predecessor_candidate(execution, principal: str, create) -> str | Non
     if work.model is None or body.predecessor is None or work.continuation_mode != 'safe_resume':
         return None
     return await execution.store.pool.fetchval(
-        """SELECT pinned_plan->>'resolved_model' FROM harness.hub_executions
+        """SELECT pinned_plan->>'resolved_model' FROM harness.agent_executions
         WHERE id::text=$1 AND principal=$2 AND idempotency_key=$3 AND pinned_plan->>'requested_model'=$4""",
         str(body.predecessor.execution_id), principal, body.predecessor.idempotency_key, work.model)
 
@@ -39,29 +39,29 @@ async def _predecessor_candidate(execution, principal: str, create) -> str | Non
 async def pin_work(execution, principal: str, policy, create, api_key_name: str | None = None) -> dict:
     body, work = create.execution, create.execution.work
     if not getattr(policy, "workspace_roots", None):
-        raise HubExecutionError('permission_denied', 'Caller has no workspace roots configured', 403)
+        raise AgentExecutionError('permission_denied', 'Caller has no workspace roots configured', 403)
     if set(work.requirements.capabilities) - set(get_args(CapabilityName)):
-        raise HubExecutionError('unsupported_capability', 'Unknown capability', 501)
+        raise AgentExecutionError('unsupported_capability', 'Unknown capability', 501)
     grant = await execution.store.resource(principal, work.scope_grant_ref)
     if not isinstance(grant, ExecutionGrant):
         raise ExecutionError('invalid_request', 'Scope grant is not a grant', 422)
     if grant.policy_ref != work.policy_ref or not set(work.resource_refs).issubset(grant.resource_refs):
-        raise HubExecutionError('permission_denied', 'Resource is outside scope grant', 403)
+        raise AgentExecutionError('permission_denied', 'Resource is outside scope grant', 403)
     resources = [await execution.store.resource(principal, ref) for ref in work.resource_refs]
     budgets = [ref for ref, resource in zip(work.resource_refs, resources) if isinstance(resource, ExecutionBudget)]
     if len(budgets) != 1:
-        raise HubExecutionError('invalid_request', 'Exactly one budget resource is required', 422)
+        raise AgentExecutionError('invalid_request', 'Exactly one budget resource is required', 422)
     definition = await execution.store.resource(principal, work.agent_definition_ref)
     if not isinstance(definition, AgentDefinition) or definition.output_contract != work.result_contract.format:
-        raise HubExecutionError('invalid_request', 'Result format does not match definition', 422)
+        raise AgentExecutionError('invalid_request', 'Result format does not match definition', 422)
     if body.time.run_hard_ms > policy.max_seconds * 1000:
-        raise HubExecutionError('permission_denied', 'Run time exceeds caller ceiling', 403)
-    request = internal_agent_request(create, idempotency_key='hub:pending:initial', workspace_ref=work.workspace_ref,
+        raise AgentExecutionError('permission_denied', 'Run time exceeds caller ceiling', 403)
+    request = internal_agent_request(create, idempotency_key='agent-exec:pending:initial', workspace_ref=work.workspace_ref,
                                      budgets_ref=budgets[0])
     pinned = await _predecessor_candidate(execution, principal, create)
     plan = await execution.admission.resolve(principal, policy, request, **({'pinned_model': pinned} if pinned else {}))
     if api_key_name is not None:  # 旧 token の実行は snapshot を変えない (digest が変わる)
         plan['api_key_name'] = api_key_name
     plan['budgets_ref'] = budgets[0]
-    plan['hub_result_contract'] = work.result_contract.model_dump(mode='json')
+    plan['agent_result_contract'] = work.result_contract.model_dump(mode='json')
     return plan

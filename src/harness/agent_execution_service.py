@@ -7,28 +7,28 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
-from .hub_execution_contract import HubExecutionAck, HubExecutionAction, HubExecutionCancel, HubExecutionCreate, HubExecutionError, HubExecutionEvents, Key, validate_create
-from .hub_execution_contract import parse_event_cursor
-from .hub_execution_digest import hub_digest, hub_request_digest
-from .hub_execution_digest import parse_hub_utc
-from .hub_execution_store import HubExecutionStore
-from .hub_work_admission import pin_work
-from .hub_execution_authority import HubLeaseRegistry, apply_authorization
-from .hub_execution_runner import HubExecutionRunner
-from .hub_execution_provider import TRY_NOW_DEDUP_MS
-from .hub_execution_resume import session_available
-from .hub_execution_output import validate_result_schema
-from .hub_execution_store import _row
-from .hub_execution_client_tools import HubClientPolicy, HubClientTools
-from .hub_execution_recovery import HubExecutionRecovery
+from .agent_execution_contract import AgentExecutionAck, AgentExecutionAction, AgentExecutionCancel, AgentExecutionCreate, AgentExecutionError, AgentExecutionEvents, Key, validate_create
+from .agent_execution_contract import parse_event_cursor
+from .agent_execution_digest import agent_digest, agent_request_digest
+from .agent_execution_digest import parse_agent_utc
+from .agent_execution_store import AgentExecutionStore
+from .agent_work_admission import pin_work
+from .agent_execution_authority import AgentExecutionLeaseRegistry, apply_authorization
+from .agent_execution_runner import AgentExecutionRunner
+from .agent_execution_provider import TRY_NOW_DEDUP_MS
+from .agent_execution_resume import session_available
+from .agent_execution_output import validate_result_schema
+from .agent_execution_store import _row
+from .agent_execution_client_tools import AgentExecutionClientPolicy, AgentExecutionClientTools
+from .agent_execution_recovery import AgentExecutionRecovery
 
 
 log = logging.getLogger(__name__)
 
-_accepted_decision = ContextVar('hub_accepted_decision', default=None)
+_accepted_decision = ContextVar('agent_execution_accepted_decision', default=None)
 
 
-class _DecisionLeaseRegistry(HubLeaseRegistry):
+class _DecisionLeaseRegistry(AgentExecutionLeaseRegistry):
     def prepare(self, *args, **kwargs):
         marker = _accepted_decision.get()
         if marker is not None:
@@ -42,23 +42,23 @@ class _DecisionLeaseRegistry(HubLeaseRegistry):
         return super().fence(*args, **kwargs)
 
 
-class HubExecutionService:
+class AgentExecutionService:
     def __init__(self, execution, *, clock=None):
         self.execution = execution
-        self.store = HubExecutionStore(getattr(execution.store, 'pool', None))
+        self.store = AgentExecutionStore(getattr(execution.store, 'pool', None))
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.leases = _DecisionLeaseRegistry(self.clock)
-        self.runner = HubExecutionRunner(self)
-        self.recovery = HubExecutionRecovery(self)
+        self.runner = AgentExecutionRunner(self)
+        self.recovery = AgentExecutionRecovery(self)
         self._background = None
         self._client_tools = None
-        execution.agent_executor.hub_leases = self.leases
+        execution.agent_executor.agent_execution_leases = self.leases
 
     @property
     def client_tools(self):
         if self._client_tools is None:
-            self.execution.store.client_tools.hub_policy = HubClientPolicy(self)
-            self._client_tools = HubClientTools(self)
+            self.execution.store.client_tools.agent_execution_policy = AgentExecutionClientPolicy(self)
+            self._client_tools = AgentExecutionClientTools(self)
         return self._client_tools
 
     async def _kick(self, execution_id):
@@ -84,8 +84,8 @@ class HubExecutionService:
             try:
                 await self.run_due()
                 await self.recovery.reconcile_pass(self.clock())
-                rows = await self.store.pool.fetch("""SELECT e.id FROM harness.hub_executions e
-                    JOIN harness.hub_execution_activations a ON a.execution_id=e.id AND a.nonce=e.current_nonce
+                rows = await self.store.pool.fetch("""SELECT e.id FROM harness.agent_executions e
+                    JOIN harness.agent_execution_activations a ON a.execution_id=e.id AND a.nonce=e.current_nonce
                     WHERE e.state!='terminal' AND NOT e.admission_closed AND a.state='awaiting'""")
                 for row in rows:
                     await self._kick(row['id'])
@@ -98,44 +98,44 @@ class HubExecutionService:
     async def cancel(self, principal, key, raw) -> tuple[int, dict]:
         try:
             TypeAdapter(Key).validate_python(key)
-            action = HubExecutionCancel.model_validate(raw)
-            digest = hub_digest(raw)
+            action = AgentExecutionCancel.model_validate(raw)
+            digest = agent_digest(raw)
         except (ValidationError, ValueError, TypeError) as exc:
-            raise HubExecutionError('invalid_request', 'Invalid cancel', 422) from exc
+            raise AgentExecutionError('invalid_request', 'Invalid cancel', 422) from exc
         now = self.clock()
         attempt_id = None
         error = None
         async with self.store.pool.acquire() as conn, conn.transaction():
             await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', 'ahs-caller:' + principal)
-            raw_row = await conn.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
+            raw_row = await conn.fetchrow('SELECT * FROM harness.agent_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
             if raw_row is None:
                 closed = await self.store.close_key(principal, key, raw, now, conn=conn)
                 return 200, closed
             row = _row(raw_row)
-            old = await conn.fetchrow('SELECT kind,body_digest FROM harness.hub_execution_actions WHERE execution_id=$1 AND action_key=$2', row['id'], action.action_key)
+            old = await conn.fetchrow('SELECT kind,body_digest FROM harness.agent_execution_actions WHERE execution_id=$1 AND action_key=$2', row['id'], action.action_key)
             if old and (old['kind'] != 'cancel' or old['body_digest'] != digest):
                 error = ('request_conflict', 'Action key has different body')
             elif not old:
-                await conn.execute("INSERT INTO harness.hub_execution_actions(execution_id,action_key,kind,body_digest,created_at) VALUES($1,$2,'cancel',$3,$4)", row['id'], action.action_key, digest, now)
+                await conn.execute("INSERT INTO harness.agent_execution_actions(execution_id,action_key,kind,body_digest,created_at) VALUES($1,$2,'cancel',$3,$4)", row['id'], action.action_key, digest, now)
                 if row['state'] != 'terminal':
-                    await conn.execute("UPDATE harness.hub_executions SET cancel_requested=true,admission_closed=true,authority_required=false,sequence=sequence+1,state_revision=state_revision+1,updated_at=$2 WHERE id=$1", row['id'], now)
-                    await conn.execute("UPDATE harness.hub_execution_activations SET state='closed' WHERE execution_id=$1 AND state='awaiting'", row['id'])
-                    attempt_id = await conn.fetchval("SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1 AND state IN ('starting','running') ORDER BY ordinal DESC LIMIT 1", row['id'])
+                    await conn.execute("UPDATE harness.agent_executions SET cancel_requested=true,admission_closed=true,authority_required=false,sequence=sequence+1,state_revision=state_revision+1,updated_at=$2 WHERE id=$1", row['id'], now)
+                    await conn.execute("UPDATE harness.agent_execution_activations SET state='closed' WHERE execution_id=$1 AND state='awaiting'", row['id'])
+                    attempt_id = await conn.fetchval("SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1 AND state IN ('starting','running') ORDER BY ordinal DESC LIMIT 1", row['id'])
                     await self.store.close_open_units(conn, row['id'], now)
-                    pending = await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM harness.hub_execution_activations a
+                    pending = await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM harness.agent_execution_activations a
                         LEFT JOIN harness.execution_attempts t ON t.id=a.attempt_id WHERE a.execution_id=$1 AND
                         (a.state IN ('starting','running') OR (a.attempt_id IS NOT NULL AND
                         (t.id IS NULL OR t.stop_confirmation!='confirmed' OR t.side_effect_resolution!='resolved'))))""", row['id'])
                     if not pending:
                         await self.store.finish_terminal(conn, row['id'], {'kind': 'cancelled'}, now)
             if old and error is None and row['state'] != 'terminal':
-                attempt_id = await conn.fetchval("SELECT attempt_id FROM harness.hub_execution_activations WHERE execution_id=$1 AND state IN ('starting','running') ORDER BY ordinal DESC LIMIT 1", row['id'])
+                attempt_id = await conn.fetchval("SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1 AND state IN ('starting','running') ORDER BY ordinal DESC LIMIT 1", row['id'])
         if attempt_id:
-            await self.execution.store.cancel(principal, attempt_id, 'hub_cancelled')
+            await self.execution.store.cancel(principal, attempt_id, 'agent_execution_cancelled')
             self.runner.interrupt(str(row['id']), 'cancel')
         snapshot = await self.store.snapshot(principal, key, 0, now)
         if error:
-            raise HubExecutionError(error[0], error[1], 409, snapshot)
+            raise AgentExecutionError(error[0], error[1], 409, snapshot)
         return 202, snapshot
 
     async def _replay(self, principal, key, digest):
@@ -143,20 +143,20 @@ class HubExecutionService:
         if existing is None:
             return None
         if existing.get('closed'):
-            raise HubExecutionError('request_conflict', 'Key was closed', 409)
+            raise AgentExecutionError('request_conflict', 'Key was closed', 409)
         if existing['request_digest'] != digest:
             current = await self.store.snapshot(principal, key, 0, self.clock())
-            raise HubExecutionError('request_conflict', 'Key has a different request', 409, current)
-        return HubExecutionAck.model_validate({'schema_version': 'hub_execution_v1', 'execution_id': str(existing['id']),
+            raise AgentExecutionError('request_conflict', 'Key has a different request', 409, current)
+        return AgentExecutionAck.model_validate({'schema_version': 'agent_execution_v1', 'execution_id': str(existing['id']),
             'idempotency_key': key, 'request_digest': digest}).model_dump(mode='json')
 
     async def create(self, principal, policy, raw, api_key_name: str | None = None) -> dict:
         try:
-            create = HubExecutionCreate.model_validate(raw)
+            create = AgentExecutionCreate.model_validate(raw)
             validate_create(create, raw)
-            digest = hub_request_digest(raw)
+            digest = agent_request_digest(raw)
         except (ValidationError, ValueError, KeyError, TypeError) as exc:
-            raise HubExecutionError('invalid_request', 'Invalid execution request', 422) from exc
+            raise AgentExecutionError('invalid_request', 'Invalid execution request', 422) from exc
         schema = create.execution.work.result_contract.json_schema
         if schema is not None:
             validate_result_schema(schema)
@@ -178,11 +178,11 @@ class HubExecutionService:
         if not created:
             return await self._replay(principal, key, digest)
         allow = raw['execution']['initial_authorization']
-        ceiling = parse_hub_utc(allow['authority_ceiling_at']) if allow['authority_ceiling_at'] else None
+        ceiling = parse_agent_utc(allow['authority_ceiling_at']) if allow['authority_ceiling_at'] else None
         self.leases.update((str(row['id']), allow['activation_nonce']), allow, base_active_ms=0,
             grace_ms=create.execution.time.grace_ms, ceiling_at=ceiling)
         await self._kick(str(row['id']))
-        return HubExecutionAck.model_validate({'schema_version': 'hub_execution_v1', 'execution_id': str(row['id']),
+        return AgentExecutionAck.model_validate({'schema_version': 'agent_execution_v1', 'execution_id': str(row['id']),
             'idempotency_key': key, 'request_digest': digest}).model_dump(mode='json')
 
     async def read(self, principal, key, after_receipt) -> dict:
@@ -192,7 +192,7 @@ class HubExecutionService:
     async def events(self, principal, key, after: str, limit: int) -> dict:
         cursor = parse_event_cursor(after)
         page = await self.store.events(principal, key, cursor, limit)
-        return HubExecutionEvents.model_validate(page).model_dump(mode='json')
+        return AgentExecutionEvents.model_validate(page).model_dump(mode='json')
 
     async def authorize(self, principal, key, raw) -> dict:
         accepted = []
@@ -210,7 +210,7 @@ class HubExecutionService:
 
     async def _probe(self, raw, now):
         row = _row(raw)
-        attempt_id = await self.store.pool.fetchval('''SELECT attempt_id FROM harness.hub_execution_activations
+        attempt_id = await self.store.pool.fetchval('''SELECT attempt_id FROM harness.agent_execution_activations
             WHERE execution_id=$1 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1''', row['id'])
         previous = await self.execution.store.attempt(row['principal'], attempt_id) if attempt_id else None
         cause = await session_available(self.execution, previous) if previous else 'no_session'
@@ -227,20 +227,20 @@ class HubExecutionService:
                 terminal = {'kind': 'resume_unavailable', 'cause': cause, 'handoff_refs': refs,
                     'workspace_ref': current['workspace_ref'], 'work_digest': current['work_digest']}
                 await self.store.finish_terminal(conn, row['id'], terminal, now)
-                await conn.execute('UPDATE harness.hub_executions SET next_probe_at=NULL WHERE id=$1', row['id'])
+                await conn.execute('UPDATE harness.agent_executions SET next_probe_at=NULL WHERE id=$1', row['id'])
             else:
-                act = await conn.fetchrow('SELECT * FROM harness.hub_execution_activations WHERE execution_id=$1 AND nonce=$2', row['id'], current['current_nonce'])
+                act = await conn.fetchrow('SELECT * FROM harness.agent_execution_activations WHERE execution_id=$1 AND nonce=$2', row['id'], current['current_nonce'])
                 ordinal = act['ordinal'] + 1
-                unit = await conn.fetchval('SELECT COALESCE(MAX(unit_ordinal),0)+1 FROM harness.hub_execution_charge_units WHERE execution_id=$1', row['id'])
+                unit = await conn.fetchval('SELECT COALESCE(MAX(unit_ordinal),0)+1 FROM harness.agent_execution_charge_units WHERE execution_id=$1', row['id'])
                 nonce = 'act:' + uuid4().hex
-                await conn.execute("INSERT INTO harness.hub_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,$2,'open')", row['id'], unit)
-                await conn.execute("INSERT INTO harness.hub_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'provider_resume',$4,'awaiting','not_started','none')", row['id'], nonce, ordinal, unit)
-                await conn.execute("UPDATE harness.hub_executions SET state='resuming',current_nonce=$2,authority_required=true,next_probe_at=NULL,sequence=sequence+1,state_revision=state_revision+1,updated_at=$3 WHERE id=$1", row['id'], nonce, now)
+                await conn.execute("INSERT INTO harness.agent_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,$2,'open')", row['id'], unit)
+                await conn.execute("INSERT INTO harness.agent_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,$2,$3,'provider_resume',$4,'awaiting','not_started','none')", row['id'], nonce, ordinal, unit)
+                await conn.execute("UPDATE harness.agent_executions SET state='resuming',current_nonce=$2,authority_required=true,next_probe_at=NULL,sequence=sequence+1,state_revision=state_revision+1,updated_at=$3 WHERE id=$1", row['id'], nonce, now)
             return True
 
     async def run_due(self, now: datetime | None = None) -> int:
         now = now or self.clock()
-        rows = await self.store.pool.fetch("SELECT * FROM harness.hub_executions WHERE state='waiting_provider' AND next_probe_at <= $1", now)
+        rows = await self.store.pool.fetch("SELECT * FROM harness.agent_executions WHERE state='waiting_provider' AND next_probe_at <= $1", now)
         count = 0
         for row in rows:
             count += int(await self._probe(row, now))
@@ -248,19 +248,19 @@ class HubExecutionService:
 
     async def try_now(self, principal, key, raw) -> dict:
         try:
-            action = HubExecutionAction.model_validate(raw)
-            digest = hub_digest(raw)
+            action = AgentExecutionAction.model_validate(raw)
+            digest = agent_digest(raw)
         except (ValidationError, ValueError, TypeError) as exc:
-            raise HubExecutionError('invalid_request', 'Invalid action', 422) from exc
+            raise AgentExecutionError('invalid_request', 'Invalid action', 422) from exc
         now = self.clock()
         error = None
         probe = False
         async with self.store.pool.acquire() as conn, conn.transaction():
-            raw_row = await conn.fetchrow('SELECT * FROM harness.hub_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
+            raw_row = await conn.fetchrow('SELECT * FROM harness.agent_executions WHERE principal=$1 AND idempotency_key=$2 FOR UPDATE', principal, key)
             if not raw_row:
-                raise HubExecutionError('not_found', 'Execution not found', 404)
+                raise AgentExecutionError('not_found', 'Execution not found', 404)
             row = _row(raw_row)
-            old = await conn.fetchrow('SELECT kind,body_digest FROM harness.hub_execution_actions WHERE execution_id=$1 AND action_key=$2', row['id'], action.action_key)
+            old = await conn.fetchrow('SELECT kind,body_digest FROM harness.agent_execution_actions WHERE execution_id=$1 AND action_key=$2', row['id'], action.action_key)
             if row['admission_closed']:
                 error = ('request_conflict', 'Execution is closed')
             elif old:
@@ -271,15 +271,15 @@ class HubExecutionService:
             elif row['state'] != 'waiting_provider':
                 error = ('request_conflict', 'Execution is not waiting for provider')
             else:
-                await conn.execute("INSERT INTO harness.hub_execution_actions(execution_id,action_key,kind,body_digest,created_at) VALUES($1,$2,'try_now',$3,$4)", row['id'], action.action_key, digest, now)
+                await conn.execute("INSERT INTO harness.agent_execution_actions(execution_id,action_key,kind,body_digest,created_at) VALUES($1,$2,'try_now',$3,$4)", row['id'], action.action_key, digest, now)
                 if row['last_try_now_at'] is None or now - row['last_try_now_at'] >= timedelta(milliseconds=TRY_NOW_DEDUP_MS):
-                    await conn.execute('UPDATE harness.hub_executions SET next_probe_at=$2,last_try_now_at=$2,sequence=sequence+1,state_revision=state_revision+1,updated_at=$2 WHERE id=$1', row['id'], now)
+                    await conn.execute('UPDATE harness.agent_executions SET next_probe_at=$2,last_try_now_at=$2,sequence=sequence+1,state_revision=state_revision+1,updated_at=$2 WHERE id=$1', row['id'], now)
                     probe = True
         if probe:
-            candidate = await self.store.pool.fetchrow('SELECT * FROM harness.hub_executions WHERE id=$1', row['id'])
+            candidate = await self.store.pool.fetchrow('SELECT * FROM harness.agent_executions WHERE id=$1', row['id'])
             if candidate:
                 await self._probe(candidate, now)
         snapshot = await self.store.snapshot(principal, key, 0, now)
         if error:
-            raise HubExecutionError(error[0], error[1], 409, snapshot)
+            raise AgentExecutionError(error[0], error[1], 409, snapshot)
         return snapshot

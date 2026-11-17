@@ -41,12 +41,12 @@ from harness.execution_resources import (
     resolve_agent_model,
 )
 from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.hub_execution_digest import hub_utc, hub_work_digest
-from harness.hub_execution_runner import HubExecutionRunner
+from harness.agent_execution_digest import agent_utc, agent_work_digest
+from harness.agent_execution_runner import AgentExecutionRunner
 from harness.mcp_resources import McpResourceResolver
 from harness.print_cli_agent import _HOME_SEMAPHORES
 from harness.print_cli_profiles import AGY_PROFILE
-from harness.routes.hub_executions import hub_error_response
+from harness.routes.agent_executions import agent_execution_error_response
 
 
 def _write_fake_agy(path: Path, body: str) -> Path:
@@ -408,7 +408,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         await adm_img.resolve("caller-a", get_client("caller-a"), req_img)
     assert e_img.value.status == 501
 
-    # Oversize prompt -> 413 payload_too_large (and hub_error_response returns 413)
+    # Oversize prompt -> 413 payload_too_large (and agent_execution_error_response returns 413)
     req_big, adm_big, _, ncfg_big, _, _, _ = _setup_admission_Fixture(
         tmp_path / "big", monkeypatch, prompt_text="A" * (125 * 1024)
     )
@@ -416,7 +416,7 @@ async def test_admission_rejects_client_tools_mcp_images_and_oversize_prompt(
         await adm_big.resolve("caller-a", get_client("caller-a"), req_big)
     assert e_big.value.status == 413
     assert e_big.value.code == "payload_too_large"
-    resp = hub_error_response(e_big.value)
+    resp = agent_execution_error_response(e_big.value)
     assert resp.status_code == 413
     assert json.loads(resp.body)["error"]["code"] == "payload_too_large"
 
@@ -444,7 +444,7 @@ async def test_executor_detects_binary_change_with_409_before_running(
     assert exc_info.value.code == "request_conflict"
 
 
-def _setup_hub_harness(
+def _setup_agent_execution_harness(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -494,7 +494,7 @@ def _setup_hub_harness(
                 "native": "allowed",
             },
         },
-        "result_contract": plan["hub_result_contract"],
+        "result_contract": plan["agent_result_contract"],
         "approval_bindings": [],
         "continuation_mode": "fresh",
         "client_key": None,
@@ -508,7 +508,7 @@ def _setup_hub_harness(
     time_cfg = {"run_hard_ms": 10000, "grace_ms": 1000}
     resources = {"max_turns": 4, "max_output_bytes": 32768}
     recovery = {"provider_wait": "enabled", "fault_retry_limit": 1, "fault_retries_used": 0}
-    work_digest = hub_work_digest(
+    work_digest = agent_work_digest(
         {
             "execution": {
                 "work": work,
@@ -527,9 +527,9 @@ def _setup_hub_harness(
         "activation_nonce": nonce,
         "work_digest": work_digest,
         "caller_run_ref": "run-1",
-        "issued_at": hub_utc(now),
-        "not_before": hub_utc(now - timedelta(seconds=1)),
-        "expires_at": hub_utc(now + timedelta(minutes=2)),
+        "issued_at": agent_utc(now),
+        "not_before": agent_utc(now - timedelta(seconds=1)),
+        "expires_at": agent_utc(now + timedelta(minutes=2)),
         "allowed_active_ms": 10000,
         "stop_limit": "run_seconds",
         "charge": {"charge_ref": "charge:1", "reservation_ref": "resv:1", "allocation_units": "1.0"},
@@ -538,9 +538,9 @@ def _setup_hub_harness(
         "settled_receipt_cursor": 0,
     }
     body = {
-        "schema_version": "hub_execution_v1",
+        "schema_version": "agent_execution_v1",
         "kind": "agent",
-        "idempotency_key": f"hub-k-{uuid4().hex}",
+        "idempotency_key": f"exec-k-{uuid4().hex}",
         "caller_run_ref": "run-1",
         "work_digest": work_digest,
         "work": work,
@@ -602,11 +602,11 @@ def _setup_hub_harness(
             return _Tx()
 
         async def fetchrow(self, sql: str, *args):
-            if "FROM harness.hub_execution_activations" in sql:
+            if "FROM harness.agent_execution_activations" in sql:
                 return act_row
-            if "FROM harness.hub_execution_authorizations" in sql:
+            if "FROM harness.agent_execution_authorizations" in sql:
                 return {"body": auth_body}
-            if "FROM harness.hub_executions" in sql:
+            if "FROM harness.agent_executions" in sql:
                 return exec_row
             return None
 
@@ -622,14 +622,14 @@ def _setup_hub_harness(
             return None
 
         async def execute(self, sql: str, *args):
-            if "UPDATE harness.hub_execution_activations SET state='ended'" in sql:
+            if "UPDATE harness.agent_execution_activations SET state='ended'" in sql:
                 _, _, launch, meas, active_ms, turns, out_bytes, rej_only, started_at, finished_at = args
                 act_row.update(
                     state="ended", launch=launch, measurement=meas, active_ms=active_ms,
                     turns=turns, output_bytes=out_bytes, provider_rejected_only=rej_only,
                     started_at=started_at, finished_at=finished_at,
                 )
-            elif "UPDATE harness.hub_executions SET workspace_generation" in sql:
+            elif "UPDATE harness.agent_executions SET workspace_generation" in sql:
                 exec_row["workspace_generation"] = args[1]
                 exec_row["workspace_ref"] = args[2]
 
@@ -677,13 +677,13 @@ def _setup_hub_harness(
         def __init__(self) -> None:
             self.config = ncfg
             self.store = mem_store
-            self.hub_leases = _FakeLeases()
+            self.agent_execution_leases = _FakeLeases()
             self.executor = AgentExecutor(ncfg, mem_store, object())
-            self.executor.hub_leases = self.hub_leases
+            self.executor.agent_execution_leases = self.agent_execution_leases
             self._tasks: dict[str, asyncio.Task] = {}
 
-        async def admit_for_hub(self, principal, req_dump, snapshot, max_conc, hub):
-            att_id = "att-hub-1"
+        async def admit_for_agent_execution(self, principal, req_dump, snapshot, max_conc, agent_execution):
+            att_id = "att-exec-1"
             att = {
                 "id": att_id,
                 "principal": principal,
@@ -732,23 +732,23 @@ def _setup_hub_harness(
             return cancel
 
     exec_svc = _FakeExecutionService()
-    mem_store.admit = exec_svc.admit_for_hub  # type: ignore[attr-defined]
-    fake_hub_store = SimpleNamespace(
+    mem_store.admit = exec_svc.admit_for_agent_execution  # type: ignore[attr-defined]
+    fake_agent_execution_store = SimpleNamespace(
         pool=_FakePool(),
         lock_execution=lock_execution,
         close_open_units=close_open_units,
         finish_terminal=finish_terminal,
     )
     hub = SimpleNamespace(
-        store=fake_hub_store,
+        store=fake_agent_execution_store,
         execution=SimpleNamespace(config=ncfg, store=mem_store, _schedule=exec_svc._schedule),
-        leases=exec_svc.hub_leases,
+        leases=exec_svc.agent_execution_leases,
         clock=lambda: datetime.now(timezone.utc),
     )
-    return eid, exec_row, act_row, receipts, exec_svc, HubExecutionRunner(hub)
+    return eid, exec_row, act_row, receipts, exec_svc, AgentExecutionRunner(hub)
 
 
-async def test_hub_execution_runner_produces_complete_receipt_for_print_cli(
+async def test_agent_execution_runner_produces_complete_receipt_for_print_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     req, admission, mem_store, ncfg, _, _, _ = _setup_admission_Fixture(
@@ -756,7 +756,7 @@ async def test_hub_execution_runner_produces_complete_receipt_for_print_cli(
     )
     plan = await admission.resolve("caller-a", get_client("caller-a"), req)
     plan["limits_mode"] = "agent_work_v1"
-    plan["hub_result_contract"] = {
+    plan["agent_result_contract"] = {
         "format": "json",
         "json_schema": {
             "type": "object",
@@ -769,19 +769,19 @@ async def test_hub_execution_runner_produces_complete_receipt_for_print_cli(
         fake_agy_path,
         """
         import json
-        print(json.dumps({"event": "init", "conversation_id": "conv-hub", "init": {"model": "gemini-4-hydrogen-high"}}))
+        print(json.dumps({"event": "init", "conversation_id": "conv-exec", "init": {"model": "gemini-4-hydrogen-high"}}))
         print(json.dumps({"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "agent_response", "text_delta": "{\\"status\\": \\"ok\\"}", "usage": {"input_tokens": 14, "output_tokens": 6}}}))
-        print(json.dumps({"event": "result", "result": {"conversation_id": "conv-hub", "status": "SUCCESS", "response": "{\\"status\\": \\"ok\\"}", "num_turns": 1, "usage": {"input_tokens": 14, "output_tokens": 6}}}))
+        print(json.dumps({"event": "result", "result": {"conversation_id": "conv-exec", "status": "SUCCESS", "response": "{\\"status\\": \\"ok\\"}", "num_turns": 1, "usage": {"input_tokens": 14, "output_tokens": 6}}}))
         """,
     )
     plan["cli_digest"] = hashlib.sha256(fake_agy_path.read_bytes()).hexdigest()
 
-    eid, exec_row, _, receipts, exec_svc, runner = _setup_hub_harness(
+    eid, exec_row, _, receipts, exec_svc, runner = _setup_agent_execution_harness(
         tmp_path, monkeypatch, plan=plan, mem_store=mem_store, ncfg=ncfg
     )
     started = await runner.start(eid)
     assert started is True
-    await exec_svc._tasks["att-hub-1"]
+    await exec_svc._tasks["att-exec-1"]
 
     assert len(receipts) == 1
     rcpt = receipts[0]
@@ -794,7 +794,7 @@ async def test_hub_execution_runner_produces_complete_receipt_for_print_cli(
     assert exec_row["state"] == "terminal"
 
 
-async def test_hub_execution_runner_semaphore_leaves_activation_waiting(
+async def test_agent_execution_runner_semaphore_leaves_activation_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     req, admission, mem_store, ncfg, _, _, login_home = _setup_admission_Fixture(
@@ -802,9 +802,9 @@ async def test_hub_execution_runner_semaphore_leaves_activation_waiting(
     )
     plan = await admission.resolve("caller-a", get_client("caller-a"), req)
     plan["limits_mode"] = "agent_work_v1"
-    plan["hub_result_contract"] = {"format": "json", "json_schema": {"type": "object"}}
+    plan["agent_result_contract"] = {"format": "json", "json_schema": {"type": "object"}}
 
-    eid, exec_row, act_row, receipts, _, runner = _setup_hub_harness(
+    eid, exec_row, act_row, receipts, _, runner = _setup_agent_execution_harness(
         tmp_path, monkeypatch, plan=plan, mem_store=mem_store, ncfg=ncfg
     )
     sem = _HOME_SEMAPHORES.get("agy", login_home, 2)

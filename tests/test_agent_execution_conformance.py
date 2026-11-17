@@ -3,29 +3,29 @@ from datetime import timedelta
 
 import pytest
 
-from harness.hub_execution_digest import parse_hub_utc
+from harness.agent_execution_digest import parse_agent_utc
 
-from tests.fixtures.hub_execution_scenarios import SCENARIOS, run_scenario
-from tests.test_hub_execution_routes import public_hub  # noqa: F401
+from tests.fixtures.agent_execution_scenarios import SCENARIOS, run_scenario
+from tests.test_agent_execution_routes import public_agent_execution_harness  # noqa: F401
 
 
 @pytest.mark.asyncio
-async def test_provider_resume_trace(public_hub):
-    trace = await run_scenario(public_hub, SCENARIOS['provider_resume'])
+async def test_provider_resume_trace(public_agent_execution_harness):
+    trace = await run_scenario(public_agent_execution_harness, SCENARIOS['provider_resume'])
     waiting, resuming, final = trace
-    assert parse_hub_utc(waiting['snapshot']['next_probe_at']) == parse_hub_utc(waiting['time']) + timedelta(seconds=25)
-    assert parse_hub_utc(resuming['time']) == parse_hub_utc(waiting['time']) + timedelta(seconds=26)
+    assert parse_agent_utc(waiting['snapshot']['next_probe_at']) == parse_agent_utc(waiting['time']) + timedelta(seconds=25)
+    assert parse_agent_utc(resuming['time']) == parse_agent_utc(waiting['time']) + timedelta(seconds=26)
     assert resuming['activation']['reason'] == 'provider_resume'
     assert final['snapshot']['terminal'] == {'kind': 'succeeded'}
     assert final['attempts'] == 2
     assert [receipt['outcome'] for receipt in final['receipts']] == ['provider_zero_turn', 'executed']
-    assert public_hub.runtime.jobs[-1].provider_session_ref == public_hub.runtime.session_ref
+    assert public_agent_execution_harness.runtime.jobs[-1].provider_session_ref == public_agent_execution_harness.runtime.session_ref
     assert waiting['snapshot']['caller_run_ref'] == final['snapshot']['caller_run_ref']
 
 
 @pytest.mark.asyncio
-async def test_fault_retry_trace(public_hub):
-    retry, final = await run_scenario(public_hub, SCENARIOS['fault_retry'])
+async def test_fault_retry_trace(public_agent_execution_harness):
+    retry, final = await run_scenario(public_agent_execution_harness, SCENARIOS['fault_retry'])
     assert retry['activation']['reason'] == 'fault_retry'
     assert final['snapshot']['fault_retries_used'] == 1
     assert final['snapshot']['terminal'] == {'kind': 'succeeded'}
@@ -33,8 +33,8 @@ async def test_fault_retry_trace(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_hub_gap_keeps_activation(public_hub):
-    first, renewed = await run_scenario(public_hub, SCENARIOS['hub_gap'])
+async def test_agent_exec_gap_keeps_activation(public_agent_execution_harness):
+    first, renewed = await run_scenario(public_agent_execution_harness, SCENARIOS['agent_exec_gap'])
     assert first['activation']['nonce'] == renewed['activation']['nonce']
     assert first['activation']['charge_ref'] == renewed['activation']['charge_ref']
     assert first['attempts'] == renewed['attempts'] == 1
@@ -50,7 +50,7 @@ async def _create(hub, *, script='wait', approval=False):
 
 
 async def _snapshot(hub, raw, predicate):
-    from tests.test_hub_execution_runner import wait_snapshot
+    from tests.test_agent_execution_runner import wait_snapshot
     return await wait_snapshot(hub, raw['execution']['idempotency_key'], predicate)
 
 
@@ -59,11 +59,11 @@ def _path(raw):
 
 
 @pytest.mark.asyncio
-async def test_ac01_create_replay_conflict_and_closed_key(public_hub):
+async def test_ac01_create_replay_conflict_and_closed_key(public_agent_execution_harness):
     import asyncio
     from copy import deepcopy
 
-    hub = public_hub
+    hub = public_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     replies = await asyncio.gather(*(hub.client.post('/v1/executions', json=raw) for _ in range(2)))
     assert [r.status_code for r in replies] == [202, 202]
@@ -72,9 +72,9 @@ async def test_ac01_create_replay_conflict_and_closed_key(public_hub):
     changed = deepcopy(raw)
     changed['execution']['initial_authorization']['charge']['reservation_ref'] = 'different'
     assert (await hub.client.post('/v1/executions', json=changed)).status_code == 409
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_executions') == 1
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_execution_activations') == 1
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.hub_execution_charge_units') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_activations') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_charge_units') == 1
     assert len(hub.runtime.jobs) == 1
     closed = hub.create_body(await hub.register_work(tool_refs=[]))
     result = await hub.client.post(_path(closed) + '/cancel', json={'action_key': 'close', 'reason': 'owner_abort'})
@@ -84,9 +84,9 @@ async def test_ac01_create_replay_conflict_and_closed_key(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac02_known_reset_and_ac06_zero_turn(public_hub):
-    waiting, resuming, final = await run_scenario(public_hub, SCENARIOS['provider_resume'])
-    assert parse_hub_utc(waiting['snapshot']['next_probe_at']) == parse_hub_utc(waiting['time']) + timedelta(seconds=25)
+async def test_ac02_known_reset_and_ac06_zero_turn(public_agent_execution_harness):
+    waiting, resuming, final = await run_scenario(public_agent_execution_harness, SCENARIOS['provider_resume'])
+    assert parse_agent_utc(waiting['snapshot']['next_probe_at']) == parse_agent_utc(waiting['time']) + timedelta(seconds=25)
     assert waiting['usage']['active_ms'] == resuming['usage']['active_ms']
     assert waiting['receipts'][0]['outcome'] == 'provider_zero_turn'
     assert waiting['receipts'][0]['units'] == '0'
@@ -94,67 +94,67 @@ async def test_ac02_known_reset_and_ac06_zero_turn(public_hub):
     assert len(final['receipts']) == 2 and final['receipts'][1]['outcome'] == 'executed'
     assert final['receipts'][1]['units'] == final['receipts'][1]['allocation_units']
     assert len({r['charge_ref'] for r in final['receipts']}) == 2
-    assert public_hub.runtime.jobs[-1].provider_session_ref == public_hub.runtime.session_ref
+    assert public_agent_execution_harness.runtime.jobs[-1].provider_session_ref == public_agent_execution_harness.runtime.session_ref
     assert waiting['snapshot']['caller_run_ref'] == final['snapshot']['caller_run_ref']
 
 
 @pytest.mark.asyncio
-async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_hub, monkeypatch):
+async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_agent_execution_harness, monkeypatch):
     from datetime import timedelta
     from harness.execution_limits import ProviderUsageLimit
-    from harness.hub_execution_digest import hub_utc
-    from tests.fixtures.hub_execution import FakeClock
+    from harness.agent_execution_digest import agent_utc
+    from tests.fixtures.agent_execution import FakeClock
 
-    hub = public_hub
+    hub = public_agent_execution_harness
     clock = FakeClock()
-    hub.hub.clock = hub.hub.leases.clock = clock
+    hub.agent_executions.clock = hub.agent_executions.leases.clock = clock
     hub.runtime.provider_limit = ProviderUsageLimit(provider='claude', limit_window='rate', reset_at=None,
         detected_at=clock(), resume='native', unavailable_reason=None)
     raw, _, _ = await _create(hub, script='provider')
     waiting = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider')
-    assert parse_hub_utc(waiting['next_probe_at']) == clock() + timedelta(seconds=60)
-    probe = hub.hub._probe
+    assert parse_agent_utc(waiting['next_probe_at']) == clock() + timedelta(seconds=60)
+    probe = hub.agent_executions._probe
     async def defer(*args):
         return False
-    monkeypatch.setattr(hub.hub, '_probe', defer)
+    monkeypatch.setattr(hub.agent_executions, '_probe', defer)
     action = {'action_key': 'now', 'expected_revision': waiting['state_revision']}
     first = await hub.client.post(_path(raw) + '/try-now', json=action)
     second = await hub.client.post(_path(raw) + '/try-now', json=action)
     assert first.status_code == second.status_code == 202
     assert first.json()['activation']['nonce'] == second.json()['activation']['nonce']
-    monkeypatch.setattr(hub.hub, '_probe', probe)
-    await hub.store.pool.execute('UPDATE harness.hub_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
+    monkeypatch.setattr(hub.agent_executions, '_probe', probe)
+    await hub.store.pool.execute('UPDATE harness.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
                                  raw['execution']['idempotency_key'], clock())
-    await hub.hub.run_due()
+    await hub.agent_executions.run_due()
     resume = await _snapshot(hub, raw, lambda s: s['state'] == 'resuming')
     replay = await hub.client.put(_path(raw) + '/authorization', json=raw['execution']['initial_authorization'])
     assert replay.status_code == 200 and len(hub.runtime.jobs) == 1
     stale = {**raw['execution']['initial_authorization'], 'revision': 2}
     assert (await hub.client.put(_path(raw) + '/authorization', json=stale)).status_code == 409
     allow = hub.allow(resume, revision=2, activation_nonce=resume['activation']['nonce'],
-        issued_at=hub_utc(clock()), not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=30)))
+        issued_at=agent_utc(clock()), not_before=agent_utc(clock()), expires_at=agent_utc(clock() + timedelta(seconds=30)))
     assert (await hub.client.put(_path(raw) + '/authorization', json=allow)).status_code == 200
     again = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider' and s['activation']['ordinal'] == 2)
-    assert parse_hub_utc(again['next_probe_at']) == clock() + timedelta(seconds=120)
+    assert parse_agent_utc(again['next_probe_at']) == clock() + timedelta(seconds=120)
     assert again['fault_retries_used'] == 0 and len(hub.runtime.jobs) == 2
     assert len({r['activation_nonces'][0] for r in again['receipts']}) == 2
     for ordinal, seconds in enumerate((240, 480, 900, 900), 3):
-        await hub.store.pool.execute('UPDATE harness.hub_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
+        await hub.store.pool.execute('UPDATE harness.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
                                      raw['execution']['idempotency_key'], clock())
-        await hub.hub.run_due()
+        await hub.agent_executions.run_due()
         resume = await _snapshot(hub, raw, lambda s: s['state'] == 'resuming')
         allow = hub.allow(resume, revision=ordinal, activation_nonce=resume['activation']['nonce'],
-            settled_receipt_cursor=resume['final_receipt_cursor'], issued_at=hub_utc(clock()),
-            not_before=hub_utc(clock()), expires_at=hub_utc(clock() + timedelta(seconds=30)))
+            settled_receipt_cursor=resume['final_receipt_cursor'], issued_at=agent_utc(clock()),
+            not_before=agent_utc(clock()), expires_at=agent_utc(clock() + timedelta(seconds=30)))
         assert (await hub.client.put(_path(raw) + '/authorization', json=allow)).status_code == 200
         again = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider' and s['activation']['ordinal'] == ordinal)
-        assert parse_hub_utc(again['next_probe_at']) == clock() + timedelta(seconds=seconds)
+        assert parse_agent_utc(again['next_probe_at']) == clock() + timedelta(seconds=seconds)
         assert again['fault_retries_used'] == 0 and len(hub.runtime.jobs) == ordinal
 
 
 @pytest.mark.asyncio
-async def test_ac04_session_disappears_after_probe(public_hub, monkeypatch):
-    hub = public_hub
+async def test_ac04_session_disappears_after_probe(public_agent_execution_harness, monkeypatch):
+    hub = public_agent_execution_harness
     raw, _, _ = await _create(hub, script='provider')
     waiting = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider')
     action = {'action_key': 'probe', 'expected_revision': waiting['state_revision']}
@@ -176,8 +176,8 @@ async def test_ac04_session_disappears_after_probe(public_hub, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ac05_ac11_retry_claim_survives_restart(public_hub):
-    before, after, final = await run_scenario(public_hub, SCENARIOS['retry_restart'])
+async def test_ac05_ac11_retry_claim_survives_restart(public_agent_execution_harness):
+    before, after, final = await run_scenario(public_agent_execution_harness, SCENARIOS['retry_restart'])
     assert before['activation']['nonce'] == after['activation']['nonce']
     assert before['snapshot']['fault_retries_used'] == after['snapshot']['fault_retries_used'] == 1
     assert before['attempts'] == after['attempts'] == 1
@@ -187,8 +187,8 @@ async def test_ac05_ac11_retry_claim_survives_restart(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac06_receipt_and_authorization_replay(public_hub):
-    hub = public_hub
+async def test_ac06_receipt_and_authorization_replay(public_agent_execution_harness):
+    hub = public_agent_execution_harness
     raw, _, ack = await _create(hub, script='success')
     final = await _snapshot(hub, raw, lambda s: s['state'] == 'terminal')
     receipt = final['receipts'][0]
@@ -205,8 +205,8 @@ async def test_ac06_receipt_and_authorization_replay(public_hub):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('limit', ['run_seconds', 'task_seconds'])
-async def test_ac08_allowed_active_time_limit(public_hub, limit):
-    hub = public_hub
+async def test_ac08_allowed_active_time_limit(public_agent_execution_harness, limit):
+    hub = public_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     raw['execution']['initial_authorization'].update(allowed_active_ms=350, stop_limit=limit)
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
@@ -217,8 +217,8 @@ async def test_ac08_allowed_active_time_limit(public_hub, limit):
 
 
 @pytest.mark.asyncio
-async def test_ac10_ac14_hub_gap_keeps_nonce_charge_and_usage(public_hub):
-    first, renewed = await run_scenario(public_hub, SCENARIOS['hub_gap'])
+async def test_ac10_ac14_agent_exec_gap_keeps_nonce_charge_and_usage(public_agent_execution_harness):
+    first, renewed = await run_scenario(public_agent_execution_harness, SCENARIOS['agent_exec_gap'])
     assert first['activation']['nonce'] == renewed['activation']['nonce']
     assert first['activation']['charge_ref'] == renewed['activation']['charge_ref']
     assert first['attempts'] == renewed['attempts'] == 1
@@ -227,8 +227,8 @@ async def test_ac10_ac14_hub_gap_keeps_nonce_charge_and_usage(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac11_provider_wait_survives_restart(public_hub):
-    before, after = await run_scenario(public_hub, SCENARIOS['wait_restart'])
+async def test_ac11_provider_wait_survives_restart(public_agent_execution_harness):
+    before, after = await run_scenario(public_agent_execution_harness, SCENARIOS['wait_restart'])
     for field in ('next_probe_at', 'fault_retries_used', 'usage'):
         assert before['snapshot'][field] == after['snapshot'][field]
     assert before['activation']['nonce'] == after['activation']['nonce']
@@ -236,9 +236,9 @@ async def test_ac11_provider_wait_survives_restart(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac12_cancel_fences_wait_and_resume(public_hub):
+async def test_ac12_cancel_fences_wait_and_resume(public_agent_execution_harness):
     import asyncio
-    hub = public_hub
+    hub = public_agent_execution_harness
     raw, _, _ = await _create(hub, script='provider')
     waiting = await _snapshot(hub, raw, lambda s: s['state'] == 'waiting_provider')
     path = _path(raw)
@@ -256,9 +256,9 @@ async def test_ac12_cancel_fences_wait_and_resume(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac12_cancel_waits_for_stop_evidence(public_hub):
+async def test_ac12_cancel_waits_for_stop_evidence(public_agent_execution_harness):
     import asyncio
-    hub = public_hub
+    hub = public_agent_execution_harness
     hub.runtime.stop_confirmation = 'unconfirmed'
     raw, _, _ = await _create(hub)
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
@@ -267,22 +267,22 @@ async def test_ac12_cancel_waits_for_stop_evidence(public_hub):
     pending = await _snapshot(hub, raw, lambda s: s['usage']['state'] == 'unknown')
     assert pending['terminal'] is None and pending['cancel_requested']
     assert pending['stop_confirmation'] == 'unconfirmed' and pending['receipts'] == []
-    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.hub_execution_activations')
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations')
     # The fake process has exited; record the independent stop confirmation.
     assert hub.runtime.ended_at is not None
     await hub.store.confirm_stop(attempt_id)
-    await hub.hub.runner.settle(await hub.store.attempt('caller-a', attempt_id))
+    await hub.agent_executions.runner.settle(await hub.store.attempt('caller-a', attempt_id))
     final = await _snapshot(hub, raw, lambda s: s['state'] == 'terminal')
     assert final['admission_closed'] and final['terminal'] == {'kind': 'cancelled'}
     assert final['stop_confirmation'] == 'confirmed' and final['side_effect_resolution'] == 'resolved'
 
 
 @pytest.mark.asyncio
-async def test_ac16_crash_before_launch_evidence_then_cancel(public_hub, monkeypatch):
+async def test_ac16_crash_before_launch_evidence_then_cancel(public_agent_execution_harness, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
     from harness.execution_service import ExecutionService
-    hub = public_hub
+    hub = public_agent_execution_harness
     entered = asyncio.Event()
     async def interrupted_launch(job, cancel, execute_tool, *, on_process_started):
         hub.runtime.jobs.append(job)
@@ -306,9 +306,9 @@ async def test_ac16_crash_before_launch_evidence_then_cancel(public_hub, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_ac16_crash_during_proven_start_then_cancel(public_hub):
+async def test_ac16_crash_during_proven_start_then_cancel(public_agent_execution_harness):
     import asyncio
-    hub = public_hub
+    hub = public_agent_execution_harness
     raw, _, _ = await _create(hub)
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     running = await _snapshot(hub, raw, lambda s: s['usage']['state'] == 'running')
@@ -325,9 +325,9 @@ async def test_ac16_crash_during_proven_start_then_cancel(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac17_lease_resume_closes_one_charge(public_hub):
-    from tests.test_hub_execution_runner import set_ttl
-    hub = public_hub
+async def test_ac17_lease_resume_closes_one_charge(public_agent_execution_harness):
+    from tests.test_agent_execution_runner import set_ttl
+    hub = public_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     set_ttl(raw, 2)
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
@@ -346,9 +346,9 @@ async def test_ac17_lease_resume_closes_one_charge(public_hub):
 
 
 @pytest.mark.asyncio
-async def test_ac19_approval_continue_and_safe_resume_successor(public_hub):
-    from tests.test_hub_execution_faults import _successor
-    hub = public_hub
+async def test_ac19_approval_continue_and_safe_resume_successor(public_agent_execution_harness):
+    from tests.test_agent_execution_faults import _successor
+    hub = public_agent_execution_harness
     raw, refs, ack = await _create(hub, script='approval', approval=True)
     pause = await _snapshot(hub, raw, lambda s: s['pause'] is not None)
     assert pause['state'] == 'queued' and pause['activation']['reason'] == 'approval_continue'

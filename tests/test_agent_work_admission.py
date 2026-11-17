@@ -255,4 +255,4 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
 
 def test_capabilities_advertise_complete_contract():
     from harness.capabilities import capability_manifest
-    assert capability_manifest().capabilities['hub_execution_v1'].status == 'unsupported'
+    assert capability_manifest().capabilities['agent_execution_v1'].status == 'unsupported'

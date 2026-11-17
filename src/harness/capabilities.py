@@ -13,7 +13,7 @@ CapabilityName = Literal[
     "strict_cost", "repository_context_pack", "memory_bootstrap", "skill_resources", "client_tools", "artifact_retention", "external_mcp",
     "runtime_managed_compression", "manual_compression", "context_observation",
     "workspace_checkpoints", "workspace_retention",
-    "hub_execution_v1",
+    "agent_execution_v1",
 ]
 
 
@@ -95,7 +95,7 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "manual_compression": "Manual runtime compression has no conformance-tested operation.",
     "context_observation": "Runtime context observations are not available on this entry point.",
     "workspace_checkpoints": "Verified checkpoint capture and fresh workspace restore are not configured.",
-    "hub_execution_v1": "Execution service is not enabled.",
+    "agent_execution_v1": "Execution service is not enabled.",
 }
 
 
