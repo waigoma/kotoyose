@@ -38,6 +38,19 @@ def default_execution_config_path(environ: Mapping[str, str] | None = None) -> P
     return default_config_dir(environ) / "execution.json"
 
 
+def resolve_execution_config_path(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return the machine execution config path, or None when execution is not configured.
+
+    `HARNESS_EXECUTION_CONFIG` wins when set; otherwise the XDG default is used if the file exists.
+    """
+    env = os.environ if environ is None else environ
+    explicit = (env.get("HARNESS_EXECUTION_CONFIG") or "").strip()
+    if explicit:
+        return explicit
+    default = default_execution_config_path(env)
+    return str(default) if default.is_file() else None
+
+
 def resolve_config_file_path(environ: Mapping[str, str] | None = None) -> str:
     """Resolve `HARNESS_CONFIG`, preferring `./config.yml` then XDG `config.yml`."""
     env = os.environ if environ is None else environ

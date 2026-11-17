@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from . import auth, db, process_env
 from .api_key_store import ApiKeyStore
 from .config import SESSION_TTL_SECONDS, get_config
+from .config_paths import resolve_execution_config_path
 from .claude_login import shutdown_claude_login_sessions
 from .cli_login import shutdown_cli_login_sessions
 from .codex_login import shutdown_login_sessions
@@ -54,7 +55,7 @@ async def lifespan(app: FastAPI):
     """アプリの起動/終了フック。"""
     configure_logging()
     scrub_extra = process_env.collect_config_env_names(get_config()) + process_env.collect_execution_config_file_env_names(
-        os.environ.get("HARNESS_EXECUTION_CONFIG")
+        resolve_execution_config_path()
     )
     process_env.scrub(scrub_extra)
     await init_db()

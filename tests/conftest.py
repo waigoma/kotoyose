@@ -42,3 +42,13 @@ def _reset_process_env():
         if key in before:
             os.environ[key] = before[key]
     process_env._reset_for_tests(restore_environ=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_xdg_config_home(tmp_path_factory, monkeypatch):
+    """XDG の設定ディレクトリを試験ごとの空ディレクトリへ向ける。
+
+    開発機には本物の ~/.config/agent-harness/execution.json があり、HARNESS_EXECUTION_CONFIG を
+    外した試験が既定パス経由でそれを読んでしまう。試験が自分で XDG を設定する場合はそちらが勝つ。
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))

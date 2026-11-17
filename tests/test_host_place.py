@@ -154,3 +154,35 @@ async def test_watch_work_timeout_and_shutdown_process_group() -> None:
     )
     assert await shutdown_process_group(proc, 0.05) == "confirmed"
     assert proc.returncode is not None
+
+
+def test_execution_config_path_prefers_env_then_existing_xdg_default(tmp_path):
+    from harness.config_paths import resolve_execution_config_path
+
+    xdg = tmp_path / "xdg"
+    env = {"XDG_CONFIG_HOME": str(xdg), "HOME": str(tmp_path / "home")}
+    # 既定ファイルが無ければ実行は未設定。
+    assert resolve_execution_config_path(env) is None
+    default = xdg / "agent-harness" / "execution.json"
+    default.parent.mkdir(parents=True)
+    default.write_text("{}")
+    assert resolve_execution_config_path(env) == str(default)
+    # env の明示が既定より勝つ。空白だけの値は未設定と同じ。
+    assert resolve_execution_config_path({**env, "HARNESS_EXECUTION_CONFIG": "/etc/explicit.json"}) == "/etc/explicit.json"
+    assert resolve_execution_config_path({**env, "HARNESS_EXECUTION_CONFIG": "  "}) == str(default)
+
+
+@pytest.mark.asyncio
+async def test_execution_bootstrap_reads_xdg_default_when_env_is_unset(tmp_path, monkeypatch):
+    from harness import execution_bootstrap
+
+    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert await execution_bootstrap.start_execution_service() is None
+
+    default = tmp_path / "agent-harness" / "execution.json"
+    default.parent.mkdir(parents=True)
+    default.write_text("not json")
+    # 既定ファイルがあれば読みに行く (壊れていれば起動時に失敗させる)。
+    with pytest.raises(ValueError):
+        await execution_bootstrap.start_execution_service()

@@ -196,7 +196,9 @@ class PluginRegistry:
             if self._loaded:
                 return
             self._loaded = True
-            grants = _read_grants(os.environ.get("HARNESS_EXECUTION_CONFIG"), self._warn)
+            from ..config_paths import resolve_execution_config_path
+
+            grants = _read_grants(resolve_execution_config_path(), self._warn)
             if grants:
                 self.load_plugins(grants)
 

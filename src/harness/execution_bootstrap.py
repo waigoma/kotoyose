@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from . import db
+from .config_paths import resolve_execution_config_path
 from .artifact_storage_factory import create_artifact_storage
 from .config import get_clients
 from .execution_resources import NativeExecutionConfig
@@ -17,7 +18,7 @@ import asyncio
 
 async def start_execution_service() -> ExecutionService | None:
     """設定なしは legacy 運用を維持し、設定不備は起動時に失敗させる。"""
-    config_path = os.environ.get("HARNESS_EXECUTION_CONFIG")
+    config_path = resolve_execution_config_path()
     if config_path is None:
         return None
     # 外部 plugin は起動時にだけ、grant に載ったものを読む (config の検証より前に driver 表が揃う)。
