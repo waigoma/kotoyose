@@ -112,7 +112,7 @@ async def test_discover_cursor_models_uses_settings_key_over_environment(monkeyp
     from harness.config import Connection, HarnessConfig
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
-    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
     monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
     monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
     monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
@@ -140,7 +140,7 @@ async def test_discover_cursor_models_uses_settings_key_without_environment(monk
 
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
-    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
     monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
     monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
     monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
@@ -1067,6 +1067,7 @@ async def test_claude_subscription_secret_connection_uses_sdk_initialize_and_str
         "  claude-oauth:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "    secret: claude-oauth-secret\n"
         "models: {}\n"
     )
@@ -1139,6 +1140,7 @@ async def test_claude_subscription_config_dir_connection_uses_config_dir_without
         "  claude-login:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         f"    config_dir: {cfg_dir}\n"
         "models: {}\n"
     )
@@ -1172,6 +1174,7 @@ async def test_claude_subscription_missing_config_dir_falls_back_without_launchi
         "  claude-login:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         f"    config_dir: {missing_dir}\n"
         "models: {}\n"
     )
@@ -1197,6 +1200,7 @@ async def test_claude_subscription_timeout_falls_back_to_bundled_and_is_not_cach
         "  claude-oauth:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
         "models: {}\n"
     )
@@ -1235,6 +1239,7 @@ async def test_claude_subscription_login_error_falls_back_with_login_reason_and_
         "  claude-oauth:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
         "models: {}\n"
     )
@@ -1261,6 +1266,7 @@ async def test_connection_discovery_cache_hits_within_10_minutes_and_expires_aft
         "  claude-oauth:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
         "models: {}\n"
     )
@@ -1305,6 +1311,7 @@ async def test_endpoint_connection_uses_connection_secret_without_leaking_token(
         "  my-router:\n"
         "    provider: claude\n"
         "    kind: endpoint\n"
+        "    data_policy: no_training\n"
         "    endpoint: https://router.example/v1\n"
         "    secret: router-secret\n"
         "models: {}\n"
@@ -1357,14 +1364,17 @@ async def test_api_key_connections_dispatch_by_provider(isolated_config, monkeyp
         "  claude-api:\n"
         "    provider: claude\n"
         "    kind: api_key\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_ANTHROPIC_KEY\n"
         "  codex-api:\n"
         "    provider: codex\n"
         "    kind: api_key\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_ANTHROPIC_KEY\n"
         "  cursor-api:\n"
         "    provider: cursor\n"
         "    kind: api_key\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_CURSOR_KEY\n"
         "models: {}\n"
     )
@@ -1399,6 +1409,7 @@ async def test_codex_subscription_connection_uses_connection_codex_home(
         "  codex-work:\n"
         "    provider: codex\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         f"    home: {codex_home}\n"
         "models: {}\n"
     )
@@ -1437,10 +1448,12 @@ def test_provider_models_api_connection_validation_and_response(isolated_config,
         "  claude-oauth:\n"
         "    provider: claude\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "    secret: env:FAKE_CLAUDE_SUB_TOKEN\n"
         "  codex-main:\n"
         "    provider: codex\n"
         "    kind: subscription\n"
+        "    data_policy: no_training\n"
         "models:\n"
         "  chat:\n"
         "    provider: claude\n"

@@ -540,7 +540,7 @@ def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
 def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
     from harness.config import Client
     config = HarnessConfig(
-        connections={"reviewed-conn": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
+        connections={"reviewed-conn": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"reviewed": AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="reviewed-conn",
         )},

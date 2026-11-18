@@ -76,20 +76,24 @@ connections:
   claude-host:
     provider: claude
     kind: subscription
+    data_policy: no_training
     # host 実行と `/usage` quota 確認専用。端末で `CLAUDE_CONFIG_DIR=<dir> claude` を起動し `/login` する
     config_dir: /home/you/.local/share/agent-harness/claude-host
   claude-oauth:
     provider: claude
     kind: subscription
+    data_policy: no_training
     # `claude setup-token` で発行した token を AHS secret store (`claude-oauth`) または `env:VAR` へ保存する
     secret: claude-oauth
     quota_from: claude-host
   codex-chatgpt:
     provider: codex
     kind: subscription
+    data_policy: no_training
   cursor:
     provider: cursor
     kind: api_key
+    data_policy: unknown
     secret: "env:CURSOR_API_KEY"
 
   # free-endpoint:
@@ -102,6 +106,7 @@ connections:
   # agy-home:
   #   provider: antigravity
   #   kind: subscription
+  #   data_policy: unknown
   #   profile: agy
   #   config_dir: /home/you/.local/share/agent-harness/agy-home
 

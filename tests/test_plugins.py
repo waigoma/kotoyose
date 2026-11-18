@@ -227,7 +227,7 @@ def test_grants_are_read_from_execution_json_once(installed, monkeypatch, tmp_pa
 def _config(driver="fake.host", **route) -> HarnessConfig:
     provider = driver.split(".", 1)[0] + "prov" if driver in ("fake.host", "loose.host") else "claude"
     return HarnessConfig(
-        connections={"k": Connection(provider=provider, kind="api_key", secret="env:K")},
+        connections={"k": Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:K")},
         routes={"r": AgentRoute(driver=driver, model="fake-1", connection="k", **route)},
         models={"m": ModelPreset(cwd="/tmp", route="r", execution="legacy", agent=AliasAgent(place="host", surface="write"))},
     )
@@ -260,7 +260,7 @@ def test_plugin_router_is_usable_by_a_pool_alias(installed):
     manifest = make_manifest()
     installed.append(manifest)
     registry.load_plugins({"acme": grant_for(manifest)})
-    conns = {n: {"provider": "claude", "kind": "api_key", "secret": f"env:{n}"} for n in ("a", "b")}
+    conns = {n: {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": f"env:{n}"} for n in ("a", "b")}
     routes = {n: {"driver": "claude.agent-sdk", "model": "claude-x", "connection": n} for n in ("a", "b")}
     agent = {"place": "isolated", "surface": "write"}
     config = HarnessConfig.model_validate({
@@ -296,8 +296,8 @@ def test_plugin_driver_sanction_follows_the_declared_official_flag(installed):
     assert sanction_reasons("loose.host", "fake-1", None) == ["unofficial_plugin_driver"]
     config = HarnessConfig(
         connections={
-            "ok-conn": Connection(provider="fakeprov", kind="api_key", secret="env:K"),
-            "loose-conn": Connection(provider="looseprov", kind="api_key", secret="env:K"),
+            "ok-conn": Connection(provider="fakeprov", kind="api_key", data_policy="no_training", secret="env:K"),
+            "loose-conn": Connection(provider="looseprov", kind="api_key", data_policy="no_training", secret="env:K"),
         },
         routes={"ok": AgentRoute(driver="fake.host", model="m", connection="ok-conn"),
                 "loose": AgentRoute(driver="loose.host", model="m", connection="loose-conn")},

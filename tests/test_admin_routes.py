@@ -11,11 +11,11 @@ from harness.config import AgentRoute, Connection, get_config, reload_config
 client = TestClient(app)
 
 CONNECTIONS = {
-    "main-env": {"provider": "claude", "kind": "api_key", "secret": "env:ANTHROPIC_AUTH_TOKEN"},
-    "router-conn": {"provider": "claude", "kind": "endpoint", "endpoint": "https://9router.example/v1", "secret": "env:ROUTER_TOKEN"},
-    "other-router-conn": {"provider": "claude", "kind": "endpoint", "endpoint": "https://other-router.example/v1", "secret": "env:OTHER_NAME"},
-    "codex-host": {"provider": "codex", "kind": "subscription"},
-    "cursor-conn": {"provider": "cursor", "kind": "api_key", "secret": "env:CURSOR_API_KEY"},
+    "main-env": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "env:ANTHROPIC_AUTH_TOKEN"},
+    "router-conn": {"provider": "claude", "kind": "endpoint", "data_policy": "no_training", "endpoint": "https://9router.example/v1", "secret": "env:ROUTER_TOKEN"},
+    "other-router-conn": {"provider": "claude", "kind": "endpoint", "data_policy": "no_training", "endpoint": "https://other-router.example/v1", "secret": "env:OTHER_NAME"},
+    "codex-host": {"provider": "codex", "kind": "subscription", "data_policy": "no_training"},
+    "cursor-conn": {"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "env:CURSOR_API_KEY"},
 }
 OFFICIAL = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "main-env"}
 RISKY = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "router-conn"}

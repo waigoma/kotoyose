@@ -46,10 +46,10 @@ def startup(tmp_path, monkeypatch):
         for surface, name in zip(surfaces, names, strict=True):
             if surface == "write":
                 conn_name = "codex-chatgpt"
-                connections[conn_name] = Connection(provider="codex", kind="subscription", auth_file=auth)
+                connections[conn_name] = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth)
             else:
                 conn_name = "codex-env"
-                connections[conn_name] = Connection(provider="codex", kind="api_key", secret="env:CODEX_STARTUP_TOKEN")
+                connections[conn_name] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:CODEX_STARTUP_TOKEN")
             routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection=conn_name)
             models[name] = ModelPreset(
                 route=name,
@@ -203,8 +203,8 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
     from harness import config as config_module
 
     auth = tmp_path / "unused-fixture-auth.json"
-    connections["codex-env"] = Connection(provider="codex", kind="api_key", secret="env:CODEX_STARTUP_TOKEN")
-    connections["codex-chatgpt"] = Connection(provider="codex", kind="subscription", auth_file=auth)
+    connections["codex-env"] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:CODEX_STARTUP_TOKEN")
+    connections["codex-chatgpt"] = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth)
     for surface, name in (("exec", names[0]), ("write", names[1])):
         conn_name = "codex-env" if surface == "exec" else "codex-chatgpt"
         routes[name] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection=conn_name)

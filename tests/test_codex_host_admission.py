@@ -32,7 +32,7 @@ def admitted(tmp_path, monkeypatch):
     root = reviewed_tree(tmp_path, True)
     auth, _ = subscription_auth(tmp_path)
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
-        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=auth)},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth)},
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"saved-coding": ModelPreset(
             effort="max", route="coding",

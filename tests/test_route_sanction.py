@@ -28,8 +28,8 @@ from tests.test_codex_host_admission import admitted as admitted  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "sanction_candidates.py"
-ROUTER_CONN = Connection(provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:ROUTER_KEY")
-OFFICIAL_CONN = Connection(provider="claude", kind="subscription", secret="claude-oauth")
+ROUTER_CONN = Connection(provider="claude", kind="endpoint", data_policy="no_training", endpoint="https://router.example/v1", secret="env:ROUTER_KEY")
+OFFICIAL_CONN = Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")
 ROUTER = {"driver": "claude.agent-sdk", "model": "claude-sonnet-5", "connection": "router-conn"}
 
 
@@ -59,7 +59,7 @@ def test_custom_model_provider_is_a_reason():
 
 
 def test_digest_is_stable_and_changes_on_each_field():
-    conn = Connection(provider="codex", kind="endpoint", endpoint="https://e.example/v1", secret="env:A")
+    conn = Connection(provider="codex", kind="endpoint", data_policy="no_training", endpoint="https://e.example/v1", secret="env:A")
     base = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-ep", model_provider="p")
     assert len(route_digest(base, conn)) == 64
     assert route_digest(base, conn) == route_digest(base.model_copy(), conn)
@@ -69,9 +69,9 @@ def test_digest_is_stable_and_changes_on_each_field():
                    {"model_provider": {"k": 1}}, {"model_provider": None}):
         assert route_digest(base.model_copy(update=change), conn) != route_digest(base, conn), change
     for conn_change in (
-        Connection(provider="codex", kind="endpoint", endpoint="https://other.example/v1", secret="env:A"),
-        Connection(provider="codex", kind="subscription"),
-        Connection(provider="codex", kind="api_key", secret="env:A"),
+        Connection(provider="codex", kind="endpoint", data_policy="no_training", endpoint="https://other.example/v1", secret="env:A"),
+        Connection(provider="codex", kind="subscription", data_policy="no_training"),
+        Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:A"),
     ):
         assert route_digest(base, conn_change) != route_digest(base, conn), conn_change
     claude = AgentRoute(**ROUTER)
@@ -135,7 +135,7 @@ def _set_config(monkeypatch, config):
 
 def _codex_config(*, acks=None, model_provider="custom", auth_file=None) -> HarnessConfig:
     return HarnessConfig(
-        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=auth_file)},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth_file)},
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt",
                                      model_provider=model_provider)},
         models={"saved-coding": ModelPreset(effort="max", route="coding",

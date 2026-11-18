@@ -88,7 +88,7 @@ def _ensure_profile_agent() -> None:
     connections = dict(current.connections)
     routes = dict(current.routes)
     models = dict(current.models)
-    connections["profile-conn"] = Connection(provider="claude", kind="api_key", secret="env:AHS_AGENT_PROVIDER_TOKEN")
+    connections["profile-conn"] = Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:AHS_AGENT_PROVIDER_TOKEN")
     routes["profile-agent"] = AgentRoute(
         driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="profile-conn",
     )

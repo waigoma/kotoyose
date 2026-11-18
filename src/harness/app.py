@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from . import auth, db, process_env
 from .api_key_store import ApiKeyStore
-from .config import SESSION_TTL_SECONDS, get_config
+from .config import SESSION_TTL_SECONDS, get_config, missing_data_policy_message
 from .config_paths import resolve_execution_config_path
 from .claude_login import shutdown_claude_login_sessions
 from .cli_login import shutdown_cli_login_sessions
@@ -227,6 +227,10 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     # msg: 検証エラーメッセージ (e.g., "Input should be a valid dictionary")
     error_messages = []
     for error in exc.errors():
+        conn_id = request.path_params.get("conn_id")
+        if conn_id is not None and error["type"] == "missing" and error["loc"] == ("body", "data_policy"):
+            error_messages.append(missing_data_policy_message(conn_id))
+            continue
         loc_parts = [str(part) for part in error.get("loc", [])]
         loc_str = ".".join(loc_parts) if loc_parts else "unknown"
         msg = error.get("msg", "Validation error")

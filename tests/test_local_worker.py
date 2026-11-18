@@ -325,8 +325,6 @@ def test_create_command_has_required_isolation_and_only_workspace_mount(tmp_path
     worker = DockerLocalWorker(IMAGE_ID)
     job = _job(tmp_path, cwd="src", env={"LANG": "C", "TASK": "one"})
     argv = worker._create_argv(job, tmp_path.resolve(), "ahs-attempt-1-3")
-    joined = " ".join(argv)
-
     assert argv[0] == "create"
     assert "--pull=never" in argv
     assert "--restart=no" in argv
@@ -335,12 +333,15 @@ def test_create_command_has_required_isolation_and_only_workspace_mount(tmp_path
     assert "--network" in argv and "none" in argv
     assert "--read-only" in argv
     assert _job(tmp_path).argv[0] in argv
-    assert f"--mount type=bind,src={tmp_path.resolve()},dst=/workspace" in joined
+    mounts = [value for flag, value in zip(argv, argv[1:]) if flag == "--mount"]
+    workspace_mount = f"type=bind,src={tmp_path.resolve()},dst=/workspace"
+    assert mounts == [workspace_mount]
     assert "HOME=/tmp" in argv
     assert "/tmp:rw,noexec,nosuid,nodev,size=64m" in argv
     assert "LANG=C" in argv and "TASK=one" in argv
-    assert "docker.sock" not in joined
-    assert "/home" not in joined
+    assert "docker.sock" not in " ".join(argv)
+    # The host workspace can live under /home. Reject home paths elsewhere in Docker's arguments.
+    assert "/home" not in " ".join(arg for arg in argv if arg != workspace_mount)
 
 
 @pytest.mark.asyncio

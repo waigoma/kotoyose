@@ -700,7 +700,7 @@ def test_build_antigravity_session_uses_connection_login_home_and_minimal_env(tm
     login_home.mkdir()
     monkeypatch.setenv("AHS_SENTINEL_SECRET", "must-not-leak")
     cfg = HarnessConfig(
-        connections={"agy-home": {"provider": "antigravity", "kind": "subscription", "config_dir": str(login_home)}},
+        connections={"agy-home": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "config_dir": str(login_home)}},
         routes={"agy-route": {"driver": "antigravity.agy", "model": "gemini-3.8-flash", "connection": "agy-home"}},
         models={"agy-chat": {"route": "agy-route", "cwd": str(tmp_path)}},
     )

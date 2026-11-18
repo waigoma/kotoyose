@@ -78,7 +78,7 @@ async def test_claude_api_key_probe_status_mappings(isolated_probe_env, monkeypa
     _, store, secret_store = isolated_probe_env
     key = "sk-ant-synthetic-test-key-001"
     await secret_store.set("claude-key", key)
-    conn = Connection(provider=provider, kind="api_key", secret="claude-key")
+    conn = Connection(provider=provider, kind="api_key", data_policy="no_training", secret="claude-key")
 
     seen_requests: list[httpx.Request] = []
     mode = "200"
@@ -164,7 +164,7 @@ async def test_openai_api_key_probe_status_mappings(isolated_probe_env, monkeypa
     _, store, _ = isolated_probe_env
     key = "sk-openai-synthetic-test-key-002"
     monkeypatch.setenv("TEST_OPENAI_API_KEY", key)
-    conn = Connection(provider=provider, kind="api_key", secret="env:TEST_OPENAI_API_KEY")
+    conn = Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:TEST_OPENAI_API_KEY")
 
     seen_requests: list[httpx.Request] = []
     mode = "200"
@@ -248,7 +248,7 @@ async def test_endpoint_probe_with_and_without_secret_and_v1_fallback(isolated_p
     # 1. Endpoint WITH secret and base URL lacking /v1 -> tries /models (404) then /v1/models (200)
     conn_with_secret = Connection(
         provider="openai",
-        kind="endpoint",
+        kind="endpoint", data_policy="no_training",
         endpoint="https://gateway.example",
         secret="gw-key",
     )
@@ -283,7 +283,7 @@ async def test_endpoint_probe_with_and_without_secret_and_v1_fallback(isolated_p
     # 3. 401 / 403 / 429 / unreachable (timeout + connect error)
     conn_ep = Connection(
         provider="claude",
-        kind="endpoint",
+        kind="endpoint", data_policy="no_training",
         endpoint="https://gateway.example/v1",
         secret="gw-key",
     )
@@ -316,7 +316,7 @@ async def test_missing_secret_store_and_env_returns_logged_out_without_network(
     _install_mock_http(monkeypatch, fail_if_called)
 
     # Secret store missing
-    conn_store = Connection(provider="claude", kind="api_key", secret="nonexistent-secret")
+    conn_store = Connection(provider="claude", kind="api_key", data_policy="no_training", secret="nonexistent-secret")
     st1 = await probe_api_key_connection("c-missing-store", conn_store, store=store)
     assert st1["auth"] == "logged_out"
     assert st1["last_error"] == "secret 'nonexistent-secret' is not set"
@@ -325,7 +325,7 @@ async def test_missing_secret_store_and_env_returns_logged_out_without_network(
     assert st1["quota_source"] is None
 
     # Env var missing
-    conn_env = Connection(provider="openai", kind="api_key", secret="env:MISSING_ENV_API_KEY")
+    conn_env = Connection(provider="openai", kind="api_key", data_policy="no_training", secret="env:MISSING_ENV_API_KEY")
     st2 = await probe_api_key_connection("c-missing-env", conn_env, store=store)
     assert st2["auth"] == "logged_out"
     assert st2["last_error"] == "secret 'MISSING_ENV_API_KEY' is not set"
@@ -333,7 +333,7 @@ async def test_missing_secret_store_and_env_returns_logged_out_without_network(
     # Endpoint with missing secret
     conn_ep = Connection(
         provider="codex",
-        kind="endpoint",
+        kind="endpoint", data_policy="no_training",
         endpoint="https://gw.example/v1",
         secret="missing-gw-secret",
     )
@@ -347,7 +347,7 @@ async def test_no_redirect_following_and_https_only_and_error_cap(isolated_probe
     _, store, secret_store = isolated_probe_env
     secret_key = "sk-do-not-forward-on-redirect"
     await secret_store.set("redirect-key", secret_key)
-    conn = Connection(provider="openai", kind="api_key", secret="redirect-key")
+    conn = Connection(provider="openai", kind="api_key", data_policy="no_training", secret="redirect-key")
 
     visited_urls: list[str] = []
 
@@ -385,7 +385,7 @@ async def test_cursor_api_key_probe_via_fake_sdk_bridge(isolated_probe_env, monk
     _, store, secret_store = isolated_probe_env
     cursor_key = "crsr-synthetic-key-777"
     await secret_store.set("cursor-sec", cursor_key)
-    conn = Connection(provider="cursor", kind="api_key", secret="cursor-sec")
+    conn = Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="cursor-sec")
 
     closed_count = 0
 
@@ -469,14 +469,14 @@ async def test_key_never_appears_in_logs_stored_state_or_admin_api_responses(
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-api": {"provider": "claude", "kind": "api_key", "secret": "sec-claude"},
+                "claude-api": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "sec-claude"},
                 "gw-ep": {
                     "provider": "openai",
-                    "kind": "endpoint",
+                    "kind": "endpoint", "data_policy": "no_training",
                     "endpoint": "https://gw.example/v1",
                     "secret": "env:TEST_EP_SECRET_BETA",
                 },
-                "missing-api": {"provider": "openai", "kind": "api_key", "secret": "env:MISSING_API_KEY_BETA"},
+                "missing-api": {"provider": "openai", "kind": "api_key", "data_policy": "no_training", "secret": "env:MISSING_API_KEY_BETA"},
             }
         }
     )
@@ -532,8 +532,8 @@ async def test_probe_connection_dispatches_api_key_and_endpoint(isolated_probe_e
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "oai": {"provider": "openai", "kind": "api_key", "secret": "oai-k"},
-                "ep": {"provider": "codex", "kind": "endpoint", "endpoint": "https://gw.example/v1", "secret": "oai-k"},
+                "oai": {"provider": "openai", "kind": "api_key", "data_policy": "no_training", "secret": "oai-k"},
+                "ep": {"provider": "codex", "kind": "endpoint", "data_policy": "no_training", "endpoint": "https://gw.example/v1", "secret": "oai-k"},
             }
         }
     )

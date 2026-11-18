@@ -217,16 +217,16 @@ def _install_agy_env(
             "connections": {
                 "agy-dedicated": {
                     "provider": "antigravity",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "config_dir": str(cfg_dir),
                 },
                 "agy-host": {
                     "provider": "antigravity",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                 },
                 "codex-sub": {
                     "provider": "codex",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                 },
             }
         }
@@ -269,14 +269,14 @@ def test_cli_login_helpers_and_config_dir_tilde_expansion(tmp_path: Path, monkey
     monkeypatch.setenv("HOME", str(fake_home))
     conn = Connection(
         provider="antigravity",
-        kind="subscription",
+        kind="subscription", data_policy="no_training",
         config_dir=Path("~/.local/share/agent-harness/agy-home"),
     )
     assert conn.config_dir == fake_home / ".local/share/agent-harness/agy-home"
     assert conn.config_dir.is_absolute()
 
     with pytest.raises(ValidationError):
-        Connection(provider="antigravity", kind="subscription", config_dir=Path("relative/agy-home"))
+        Connection(provider="antigravity", kind="subscription", data_policy="no_training", config_dir=Path("relative/agy-home"))
 
 
 # ── 2. Full cli-login flow: URL, 0700 home, no file open, env, probe rerun ───
@@ -571,7 +571,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
 
     # Missing config_dir -> logged_out without running agy and without creating dir
     missing_dir = tmp_path / "never-logged-in-agy"
-    missing_conn = Connection(provider="antigravity", kind="subscription", config_dir=missing_dir)
+    missing_conn = Connection(provider="antigravity", kind="subscription", data_policy="no_training", config_dir=missing_dir)
     st_missing = await probe_print_cli_connection(
         "agy-missing",
         missing_conn,
@@ -587,7 +587,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
     cfg_missing = HarnessConfig.model_validate(
         {
             "connections": {
-                "agy-missing": {"provider": "antigravity", "kind": "subscription", "config_dir": str(missing_dir)},
+                "agy-missing": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "config_dir": str(missing_dir)},
             }
         }
     )
@@ -603,7 +603,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
     cfg_dir.mkdir(mode=0o700)
     (cfg_dir / ".agy-fake-logged-in").write_text("ok", encoding="utf-8")
 
-    conn = Connection(provider="antigravity", kind="subscription", config_dir=cfg_dir)
+    conn = Connection(provider="antigravity", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
     st_ok = await probe_print_cli_connection(
         "agy-ok",
         conn,
@@ -616,7 +616,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
     cfg_ok = HarnessConfig.model_validate(
         {
             "connections": {
-                "agy-ok": {"provider": "antigravity", "kind": "subscription", "config_dir": str(cfg_dir)},
+                "agy-ok": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
             }
         }
     )
@@ -657,7 +657,7 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
                 auth=BASIC_AUTH,
                 json={
                     "provider": "antigravity",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "config_dir": "~/.local/share/agent-harness/agy-home",
                 },
             )
@@ -821,6 +821,7 @@ const apiResponses = {{
         id: 'agy-google',
         provider: 'antigravity',
         kind: 'subscription',
+        data_policy: 'no_training',
         config_dir: '/home/owner/.local/share/agent-harness/agy-home',
         routes: [],
         state: {{ auth: 'logged_out', quota: [] }},
@@ -892,8 +893,8 @@ const configDirInput = findAll(doc.body, (n) => n.getAttribute && n.getAttribute
 assert.ok(configDirInput);
 assert.equal(configDirInput.value, '~/.local/share/agent-harness/agy-home');
 assert.deepEqual(
-  connectionBody({{ provider: 'antigravity', kind: 'subscription', configDir: configDirInput.value, home: '', showQuota: true }}),
-  {{ provider: 'antigravity', kind: 'subscription', config_dir: '~/.local/share/agent-harness/agy-home', show_quota: true }},
+  connectionBody({{ provider: 'antigravity', kind: 'subscription', configDir: configDirInput.value, home: '', showQuota: true, dataPolicy: 'no_training' }}),
+  {{ provider: 'antigravity', kind: 'subscription', config_dir: '~/.local/share/agent-harness/agy-home', show_quota: true, data_policy: 'no_training' }},
 );
 
 // 2. Peek for agy-google shows Log in, 60s countdown, and Start again after expiry

@@ -122,7 +122,7 @@ async def test_settings_cursor_key_overrides_environment_key(sdk, monkeypatch):
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
-    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
     monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
@@ -136,7 +136,7 @@ async def test_settings_cursor_key_is_used_without_environment_key(sdk, monkeypa
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
-    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
     monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
@@ -159,7 +159,7 @@ async def test_resume_passes_settings_cursor_key_in_agent_options(sdk, monkeypat
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
-    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")})
+    cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
     monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp", session_id="existing-agent")._ensure_agent()
     assert calls["resume"][1].api_key == "settings-key"

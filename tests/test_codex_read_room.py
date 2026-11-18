@@ -100,7 +100,7 @@ def test_models_publish_isolated_read_surface(tmp_path):
     from harness.execution_resources import CallerPolicy, DriverInstall
 
     config = HarnessConfig(
-        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=Path("/tmp/auth.json"))},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=Path("/tmp/auth.json"))},
         routes={"terra": AgentRoute(driver="codex.app-server", model="gpt-6.1-terra", connection="codex-chatgpt")},
         models={"taskhub-review-read": ModelPreset(
             route="terra", effort="high",

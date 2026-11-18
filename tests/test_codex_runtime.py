@@ -274,7 +274,7 @@ def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
     from harness.config import AgentRoute, Connection, HarnessConfig, ModelPreset
 
     cfg = HarnessConfig(
-        connections={"codex-host": Connection(provider="codex", kind="subscription")},
+        connections={"codex-host": Connection(provider="codex", kind="subscription", data_policy="no_training")},
         routes={
             "codex-luna": AgentRoute(driver="codex.app-server", model="gpt-test-luna", connection="codex-host")
         },

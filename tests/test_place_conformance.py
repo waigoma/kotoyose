@@ -97,7 +97,7 @@ def test_conformance_probe_env_dump_scrubs_secrets_across_adapters_and_places(
         connections={
             "claude-sub": Connection(
                 provider="claude",
-                kind="subscription",
+                kind="subscription", data_policy="no_training",
                 config_dir=str(login_home),
             )
         },

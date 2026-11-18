@@ -42,8 +42,8 @@ def test_route_definition_validates_provider_specific_fields():
 def test_route_resolves_definition_and_preserves_inline_priority():
     config = HarnessConfig(
         connections={
-            "codex-host": Connection(provider="codex", kind="subscription"),
-            "claude-router": Connection(provider="claude", kind="endpoint",
+            "codex-host": Connection(provider="codex", kind="subscription", data_policy="no_training"),
+            "claude-router": Connection(provider="claude", kind="endpoint", data_policy="no_training",
                                         endpoint="https://shared-claude.example/v1", secret="env:SHARED_CLAUDE_TOKEN"),
         },
         routes={
@@ -76,7 +76,7 @@ def test_route_validation_and_unreferenced_preset_behavior():
     with pytest.raises(ValueError, match="defaults.route"):
         HarnessConfig(defaults={"route": "missing"})
     default_config = HarnessConfig(
-        connections={"host": Connection(provider="gemini", kind="subscription")},
+        connections={"host": Connection(provider="gemini", kind="subscription", data_policy="no_training")},
         routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "connection": "host"}},
         defaults={"route": "daily"},
     )
@@ -445,7 +445,7 @@ def test_get_oauth_token_from_secret_store(monkeypatch):
     asyncio.run(store.set("claude-oauth", "oauth-secret-value"))
     set_secret_store(store)
     cfg = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")},
         routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
         models={"chat": ModelPreset(route="r", bare=False)},
     )
@@ -476,7 +476,7 @@ def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "env-oauth-override")
     set_secret_store(SecretStore(None))
     cfg = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="missing-secret")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="missing-secret")},
         routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
         models={"chat": ModelPreset(route="r", bare=False)},
     )
@@ -2127,7 +2127,7 @@ def test_replaced_configuration_keys_are_rejected():
 
 def test_route_preset_round_trip_does_not_write_derived_fields():
     config = HarnessConfig.model_validate({
-        "connections": {"router-conn": {"provider": "claude", "kind": "endpoint",
+        "connections": {"router-conn": {"provider": "claude", "kind": "endpoint", "data_policy": "no_training",
                                         "endpoint": "https://example.invalid/v1", "secret": "env:ROUTE_TOKEN"}},
         "routes": {"router": {"driver": "claude.agent-sdk", "model": "fixture",
                               "connection": "router-conn", "subscription_only": True}},

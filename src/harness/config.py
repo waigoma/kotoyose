@@ -190,13 +190,17 @@ def _validate_no_whitespace(value: str, *, label: str) -> str:
     return value
 
 
+def missing_data_policy_message(connection_id: str) -> str:
+    return f"connection '{connection_id}': set data_policy (no_training, trains or unknown)"
+
+
 class Connection(BaseModel):
     """1 つのアカウント login または接続先 endpoint。秘密の値そのものは持たない。"""
 
     model_config = ConfigDict(extra="forbid")
     provider: str = Field(min_length=1)
     kind: Literal["subscription", "api_key", "endpoint"]
-    data_policy: DataPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    data_policy: DataPolicy
     profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
     home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
     auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1149,6 +1153,15 @@ class HarnessConfig(BaseModel):
             if not _CLIENT_NAME_RE.fullmatch(name):
                 raise ValueError(f"Invalid client name '{name}': must match {CLIENT_NAME_PATTERN}")
         return value
+
+    @field_validator("connections", mode="before")
+    @classmethod
+    def _require_connection_data_policies(cls, connections: object) -> object:
+        if isinstance(connections, Mapping):
+            for conn_id, connection in connections.items():
+                if isinstance(connection, Mapping) and "data_policy" not in connection:
+                    raise ValueError(missing_data_policy_message(conn_id))
+        return connections
 
     @model_validator(mode="before")
     @classmethod

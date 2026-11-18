@@ -8,16 +8,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from .agent_spec import PROVIDER_DATA_POLICIES, DataPolicy
+from .agent_spec import DataPolicy
 
 TrainingCapability = Literal["tools", "mcp", "skills", "workspace", "attachments"]
 _TOOLS_WITHOUT_WORKSPACE = frozenset({"WebFetch", "WebSearch"})
 
 
 def connection_data_policy(connection) -> DataPolicy:
-    return connection.data_policy or PROVIDER_DATA_POLICIES.get(
-        (connection.provider.lower(), connection.kind), "unknown",
-    )
+    return connection.data_policy
 
 
 def training_digest(config, alias: str, capabilities) -> str:

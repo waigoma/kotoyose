@@ -328,7 +328,7 @@ async def test_probe_antigravity_connection_on_path_uses_minimal_env_temp_cwd_an
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "agy-host": {"provider": "antigravity", "kind": "subscription"},
+                "agy-host": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training"},
             }
         }
     )
@@ -362,7 +362,7 @@ async def test_probe_antigravity_connection_on_path_uses_minimal_env_temp_cwd_an
 @pytest.mark.asyncio
 async def test_probe_antigravity_connection_variants_and_driver_override(isolated_s5e_env):
     tmp_path, store = isolated_s5e_env
-    conn = Connection(provider="antigravity", kind="subscription")
+    conn = Connection(provider="antigravity", kind="subscription", data_policy="no_training")
 
     for mode, expected_auth, expect_err in (
         ("sign_in_required", "logged_out", False),
@@ -404,7 +404,7 @@ def test_admin_check_now_probes_antigravity_via_driver_install(isolated_s5e_env)
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "agy-main": {"provider": "antigravity", "kind": "subscription"},
+                "agy-main": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training"},
             }
         }
     )
@@ -445,7 +445,7 @@ async def test_antigravity_connection_model_discovery_and_cache(
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "agy-main": {"provider": "antigravity", "kind": "subscription"},
+                "agy-main": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training"},
             }
         }
     )

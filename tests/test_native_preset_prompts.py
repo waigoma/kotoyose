@@ -65,7 +65,7 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
         profile = profile.model_copy(update={"credential_mode": "chatgpt_subscription", "credential_env": None,
             "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": Path("/fixture-never-read/auth.json")})
         config.connections["codex-chatgpt"] = Connection(
-            provider="codex", kind="subscription", auth_file=profile.codex_auth_file,
+            provider="codex", kind="subscription", data_policy="no_training", auth_file=profile.codex_auth_file,
         )
         config.routes["coding"] = config.routes["coding"].model_copy(update={"connection": "codex-chatgpt"})
         monkeypatch.setattr(codex_subscription, "read_subscription", lambda *args: SimpleNamespace(identity="fixture-identity"))

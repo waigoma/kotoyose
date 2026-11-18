@@ -248,7 +248,7 @@ async def test_balanced_spreads_and_is_stable_under_concurrency(pools_db):
 
 def _acked(config: HarnessConfig, route: str) -> None:
     config.connections["a-ep"] = Connection(
-        provider="claude", kind="endpoint", endpoint="https://router.example/v1", secret="env:A",
+        provider="claude", kind="endpoint", data_policy="no_training", endpoint="https://router.example/v1", secret="env:A",
     )
     config.routes[route] = AgentRoute(driver="claude.agent-sdk", model="claude-x", connection="a-ep")
 

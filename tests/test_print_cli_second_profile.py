@@ -177,7 +177,7 @@ async def test_second_profile_across_host_entry_points(
 ):
     home = tmp_path / "login"
     home.mkdir(mode=0o700)
-    connection = {"provider": fake_profile.provider, "kind": "subscription", "config_dir": home}
+    connection = {"provider": fake_profile.provider, "kind": "subscription", "data_policy": "no_training", "config_dir": home}
     if explicit_profile:
         connection["profile"] = fake_profile.id
     cfg = HarnessConfig(
@@ -263,7 +263,7 @@ async def test_profile_without_quota_hook_reports_unknown(tmp_path, fake_profile
     profile = replace(fake_profile, id="fake-no-quota", parse_quota=None)
     print_cli_profiles.register_print_cli_profile(profile)
     cfg = HarnessConfig(connections={"fake": {
-        "provider": profile.provider, "kind": "subscription", "profile": profile.id, "config_dir": tmp_path,
+        "provider": profile.provider, "kind": "subscription", "data_policy": "no_training", "profile": profile.id, "config_dir": tmp_path,
     }})
     service = SimpleNamespace(config=SimpleNamespace(drivers={"cli.print": DriverInstall(
         profile_binaries={profile.id: fake_binary},
@@ -280,7 +280,7 @@ def test_route_rejects_different_profile_for_same_provider(tmp_path, fake_profil
         HarnessConfig(
             connections={"fake": {
                 "provider": fake_profile.provider,
-                "kind": "subscription",
+                "kind": "subscription", "data_policy": "no_training",
                 "profile": "agy",
                 "config_dir": tmp_path,
             }},
@@ -295,7 +295,7 @@ def login_setup(tmp_path, fake_profile, fake_binary):
     def configure(profile):
         home = tmp_path / "login"
         home.mkdir()
-        conn = {"provider": profile.provider, "kind": "subscription", "profile": profile.id, "config_dir": home}
+        conn = {"provider": profile.provider, "kind": "subscription", "data_policy": "no_training", "profile": profile.id, "config_dir": home}
         cfg = HarnessConfig(connections={"fake": conn, "alias": conn})
         service = SimpleNamespace(config=SimpleNamespace(drivers={"cli.print": DriverInstall(
             profile_binaries={profile.id: fake_binary},
@@ -473,7 +473,7 @@ async def test_api_key_fakecli_uses_only_declared_host_environment(tmp_path, fak
     binary.chmod(0o700)
     cfg = HarnessConfig(
         connections={"api": {
-            "provider": profile.provider, "kind": "api_key", "profile": profile.id, "secret": "fake-cli-key",
+            "provider": profile.provider, "kind": "api_key", "data_policy": "no_training", "profile": profile.id, "secret": "fake-cli-key",
         }},
         routes={"api": {"driver": "cli.print", "profile": profile.id, "connection": "api", "model": "fake-model"}},
         models={"fake": {"route": "api", "agent": {"place": "host", "surface": "read"}}},
@@ -541,6 +541,6 @@ async def test_api_key_fakecli_uses_only_declared_host_environment(tmp_path, fak
 def test_agy_rejects_api_key_connections():
     with pytest.raises(ValueError, match="agy.*api_key.*api_key_env"):
         HarnessConfig(
-            connections={"api": {"provider": "antigravity", "kind": "api_key", "secret": "fake-cli-key"}},
+            connections={"api": {"provider": "antigravity", "kind": "api_key", "data_policy": "no_training", "secret": "fake-cli-key"}},
             routes={"api": {"driver": "cli.print", "profile": "agy", "connection": "api", "model": "fake-model"}},
         )

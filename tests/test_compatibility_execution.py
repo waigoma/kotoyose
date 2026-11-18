@@ -94,7 +94,7 @@ async def native_chat(tmp_path, monkeypatch):
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
     alias_config = HarnessConfig(
         clients=callers,
-        connections={"compat-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_COMPAT_PROVIDER")},
+        connections={"compat-conn": Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:AHS_COMPAT_PROVIDER")},
         routes={"profile-chat": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="compat-conn",
         )},

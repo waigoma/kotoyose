@@ -42,7 +42,7 @@ def binding_service(tmp_path, monkeypatch):
     path, token = subscription_auth(tmp_path)
     monkeypatch.setenv("BINDING_CALLER_TOKEN", "false-caller-token")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
-        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", auth_file=path)},
+        connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=path)},
         routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"reviewed-alias": ModelPreset(
             route="reviewed",

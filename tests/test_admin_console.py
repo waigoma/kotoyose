@@ -835,8 +835,8 @@ assert.ok(!fetchedUrls[0].includes('endpoint_api_key_env'));
 const config = {{
   catalog: {{ drivers: {{ 'claude.agent-sdk': {{ provider: 'claude' }} }} }},
   connections: {{
-    'claude-oauth': {{ provider: 'claude', kind: 'subscription', secret: 'claude-oauth-secret' }},
-    'claude-backup': {{ provider: 'claude', kind: 'subscription', config_dir: '/tmp/claude-backup' }},
+    'claude-oauth': {{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', secret: 'claude-oauth-secret' }},
+    'claude-backup': {{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', config_dir: '/tmp/claude-backup' }},
   }},
   routes: {{}},
   models: {{}},
@@ -1068,7 +1068,7 @@ const apiResponses = {{
       {{
         id: 'c-ok',
         provider: 'claude',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         config_dir: '/tmp/claude-ok',
         routes: ['r-claude-1', 'r-claude-2'],
         state: {{ auth: 'ok', plan: 'max', expires_at: inFuture, quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
@@ -1076,7 +1076,7 @@ const apiResponses = {{
       {{
         id: 'c-hot',
         provider: 'anthropic',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         quota_from: 'c-ok',
         routes: ['r-claude-3'],
         state: {{ auth: 'ok', quota_via: 'c-ok', quota: [{{ label: 'Weekly', used_percent: 91, resets_at: inFuture }}] }},
@@ -1084,14 +1084,14 @@ const apiResponses = {{
       {{
         id: 'o-good',
         provider: 'codex',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         routes: [],
         state: {{ auth: 'ok', plan: 'pro', quota: [{{ label: '5h', used_percent: 76, resets_at: inFuture }}] }},
       }},
       {{
         id: 'o-out',
         provider: 'openai',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         routes: [],
         state: {{ auth: 'logged_out', quota: [] }},
       }},
@@ -1149,16 +1149,16 @@ assert.equal(PROVIDER_TO_FAMILY.anthropic, 'claude');
 
 // 3. Attention rule covers all conditions
 const setSecrets = new Set(['existing-secret']);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', config_dir: '/d', state: {{ auth: 'ok', expires_at: inFuture, quota: [{{ used_percent: 89 }}] }} }}, setSecrets).needsAttention, false);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', state: {{ auth: 'expired' }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'logged_out' }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'login_required' }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', state: {{ auth: 'ok', expires_at: inPast }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'missing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'existing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', secret: 'env:CLAUDE_TOKEN', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
-assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', state: {{ auth: 'ok', last_error: 'boom' }} }}, setSecrets).needsAttention, true);
-assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', config_dir: '/d', state: {{ auth: 'ok', quota: [{{ used_percent: 90 }}] }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', config_dir: '/d', state: {{ auth: 'ok', expires_at: inFuture, quota: [{{ used_percent: 89 }}] }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', state: {{ auth: 'expired' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', data_policy: 'no_training', state: {{ auth: 'logged_out' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', data_policy: 'no_training', state: {{ auth: 'login_required' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', state: {{ auth: 'ok', expires_at: inPast }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', secret: 'missing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', secret: 'existing-secret', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', secret: 'env:CLAUDE_TOKEN', state: {{ auth: 'unknown' }} }}, setSecrets).needsAttention, false);
+assert.equal(connectionAttention({{ provider: 'codex', kind: 'subscription', data_policy: 'no_training', state: {{ auth: 'ok', last_error: 'boom' }} }}, setSecrets).needsAttention, true);
+assert.equal(connectionAttention({{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', config_dir: '/d', state: {{ auth: 'ok', quota: [{{ used_percent: 90 }}] }} }}, setSecrets).needsAttention, true);
 
 // 4. Full renderProviders output check
 const findAll = (root, pred, acc = []) => {{
@@ -1172,6 +1172,17 @@ await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''
 
 const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
 assert.deepEqual(sections.map((s) => s.getAttribute('aria-label')), ['Claude family', 'OpenAI family', 'Google family', 'Cursor family']);
+
+for (const section of sections) {{
+  const [toggle] = findAll(section, (n) => n.classList?.contains('family-toggle'));
+  const [body] = findAll(section, (n) => n.classList?.contains('family-body'));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(body.hidden, false);
+  for (const details of findAll(section, (n) => n.classList?.contains('family-drivers'))) {{
+    assert.equal(details.getAttribute('open'), '');
+  }}
+}}
+assert.ok(findAll(sections[2], (n) => n.classList?.contains('family-drivers')).length);
 
 // Claude section: attention card (c-hot) sorts before c-ok; via caption & 1 quota caption
 const claudeCards = findAll(sections[0], (n) => n.classList && n.classList.contains('conn-card'));
@@ -1198,6 +1209,11 @@ assert.equal(claudeToggle.getAttribute('aria-expanded'), 'true');
 claudeToggle.dispatch('click');
 assert.equal(claudeToggle.getAttribute('aria-expanded'), 'false');
 assert.ok(storageMap.get('ahs.console.providers.collapsed').includes('claude'));
+
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
+const [rememberedToggle] = findAll(mainEl, (n) => n.getAttribute?.('aria-controls') === 'family-body-claude');
+assert.equal(rememberedToggle.getAttribute('aria-expanded'), 'false');
 
 // Filter query: family=openai&attention=1 shows only OpenAI with o-out
 mainEl.replaceChildren();
@@ -1440,7 +1456,7 @@ const apiResponses = {{
       {{
         id: 'claude-host',
         provider: 'claude',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         config_dir: '/tmp/claude-host',
         routes: [],
         state: {{ auth: 'ok', quota: sharedClaudeQuota }},
@@ -1448,7 +1464,7 @@ const apiResponses = {{
       {{
         id: 'claude-oauth',
         provider: 'claude',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         secret: 'claude-oauth-sec',
         quota_from: 'claude-host',
         routes: [],
@@ -1457,14 +1473,14 @@ const apiResponses = {{
       {{
         id: 'agy-alpha',
         provider: 'antigravity',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         routes: [],
         state: {{ auth: 'ok', quota_source: 'agy_cli_usage', quota: sharedAgyQuota }},
       }},
       {{
         id: 'agy-beta',
         provider: 'antigravity',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         routes: [],
         state: {{ auth: 'ok', quota_source: 'agy_cli_usage', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
       }},
@@ -1747,7 +1763,7 @@ const apiResponses = {{
       {{
         id: 'c-hidden',
         provider: 'claude',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         config_dir: '/tmp/claude-hidden',
         show_quota: false,
         routes: [],
@@ -1756,7 +1772,7 @@ const apiResponses = {{
       {{
         id: 'c-shown',
         provider: 'claude',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         config_dir: '/tmp/claude-shown',
         show_quota: true,
         routes: [],
@@ -1765,7 +1781,7 @@ const apiResponses = {{
       {{
         id: 'c-hidden-via',
         provider: 'claude',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'env:CLAUDE_KEY',
         quota_from: 'c-shown',
         show_quota: false,
@@ -1775,7 +1791,7 @@ const apiResponses = {{
       {{
         id: 'c-hidden-empty',
         provider: 'claude',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'env:CLAUDE_KEY_2',
         show_quota: false,
         routes: [],
@@ -1785,7 +1801,7 @@ const apiResponses = {{
       {{
         id: 'o-expired',
         provider: 'codex',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         show_quota: false,
         routes: [],
         state: {{ auth: 'expired', quota: [{{ label: '5h', used_percent: 96, resets_at: inFuture }}] }},
@@ -1793,7 +1809,7 @@ const apiResponses = {{
       {{
         id: 'o-ok',
         provider: 'codex',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         show_quota: true,
         routes: [],
         state: {{ auth: 'ok', quota: [{{ label: '5h', used_percent: 25, resets_at: inFuture }}] }},
@@ -1802,7 +1818,7 @@ const apiResponses = {{
       {{
         id: 'agy-1-hidden',
         provider: 'antigravity',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         show_quota: false,
         routes: [],
         state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
@@ -1810,7 +1826,7 @@ const apiResponses = {{
       {{
         id: 'agy-2-shown',
         provider: 'antigravity',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         show_quota: true,
         routes: [],
         state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
@@ -1818,7 +1834,7 @@ const apiResponses = {{
       {{
         id: 'agy-3-shown',
         provider: 'antigravity',
-        kind: 'subscription',
+        kind: 'subscription', data_policy: 'no_training',
         show_quota: true,
         routes: [],
         state: {{ auth: 'ok', quota: JSON.parse(JSON.stringify(sharedAgyQuota)) }},
@@ -1827,7 +1843,7 @@ const apiResponses = {{
       {{
         id: 'cur-hidden',
         provider: 'cursor',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'env:CURSOR_KEY',
         show_quota: false,
         routes: [],
@@ -1871,15 +1887,15 @@ const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.c
   .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
 
 // 1. Attention ignores hot quota when show_quota:false, but still flags auth problems & last_error
-const hiddenHot = {{ provider: 'claude', kind: 'subscription', config_dir: '/d', show_quota: false, state: {{ auth: 'ok', quota: [{{ used_percent: 98 }}] }} }};
+const hiddenHot = {{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', config_dir: '/d', show_quota: false, state: {{ auth: 'ok', quota: [{{ used_percent: 98 }}] }} }};
 assert.equal(connectionAttention(hiddenHot).needsAttention, false);
 
-const hiddenExpired = {{ provider: 'codex', kind: 'subscription', show_quota: false, state: {{ auth: 'expired', quota: [{{ used_percent: 98 }}] }} }};
+const hiddenExpired = {{ provider: 'codex', kind: 'subscription', data_policy: 'no_training', show_quota: false, state: {{ auth: 'expired', quota: [{{ used_percent: 98 }}] }} }};
 const expAtt = connectionAttention(hiddenExpired);
 assert.equal(expAtt.needsAttention, true);
 assert.ok(!expAtt.reasons.includes('quota >= 90%'));
 
-const hiddenError = {{ provider: 'cursor', kind: 'api_key', secret: 'env:K', show_quota: false, state: {{ auth: 'unknown', last_error: 'bad' }} }};
+const hiddenError = {{ provider: 'cursor', kind: 'api_key', data_policy: 'no_training', secret: 'env:K', show_quota: false, state: {{ auth: 'unknown', last_error: 'bad' }} }};
 assert.equal(connectionAttention(hiddenError).needsAttention, true);
 
 // 2. Render providers page
@@ -1951,6 +1967,7 @@ assert.equal(requests.length, 1);
 assert.equal(requests[0].method, 'PUT');
 assert.equal(requests[0].path, '/admin/connections/c-hidden');
 assert.equal(requests[0].body.show_quota, true);
+assert.equal(requests[0].body.data_policy, 'no_training');
 
 // 4. New connection form: checkbox defaults to checked, unchecking submits show_quota=false
 mainEl.replaceChildren();
@@ -1966,6 +1983,21 @@ const configDirInput = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getA
 idInput.value = 'claude-new-quiet';
 configDirInput.value = '/tmp/claude-new-quiet';
 newCheck.checked = false;
+const [policySelect] = findAll(peekPanel, (n) => n.getAttribute?.('name') === 'data_policy');
+assert.equal(policySelect.value, '');
+assert.equal(policySelect.getAttribute('required'), '');
+assert.equal(policySelect.children[0].textContent, 'Choose…');
+const [telemetryHint] = findAll(peekPanel, (n) => n.classList?.contains('hint') &&
+  n.textContent === 'Antigravity also has its own telemetry setting (enable telemetry) in agy; check it matches this choice.');
+assert.ok(telemetryHint);
+assert.equal(telemetryHint.hidden, true);
+const [providerSelect] = findAll(peekPanel, (n) => n.tagName === 'SELECT' && n.getAttribute('aria-label') === 'Provider');
+providerSelect.value = 'antigravity';
+providerSelect.dispatch('change');
+assert.equal(telemetryHint.hidden, false);
+providerSelect.value = 'claude';
+providerSelect.dispatch('change');
+policySelect.value = 'no_training';
 const newForm = findAll(peekPanel, (n) => n.tagName === 'FORM')[0];
 newForm.dispatch('submit');
 await new Promise((r) => setTimeout(r, 0));
@@ -1973,6 +2005,7 @@ assert.equal(requests.length, 2);
 assert.equal(requests[1].method, 'POST');
 assert.equal(requests[1].path, '/admin/connections/claude-new-quiet');
 assert.equal(requests[1].body.show_quota, false);
+assert.equal(requests[1].body.data_policy, 'no_training');
 """
     script_path = tmp_path / "verify_show_quota.mjs"
     script_path.write_text(script, encoding="utf-8")
@@ -1996,9 +2029,9 @@ def test_dashboard_quota_respects_show_quota(tmp_path):
         "globalThis.document = { getElementById: () => null };\n"
         f"const {{ quotaConnections }} = await import({json.dumps(module.as_uri())});\n"
         "const conns = [\n"
-        "  { id: 'a', kind: 'subscription' },\n"
-        "  { id: 'b', kind: 'subscription', show_quota: false },\n"
-        "  { id: 'c', kind: 'api_key' },\n"
+        "  { id: 'a', kind: 'subscription', data_policy: 'no_training' },\n"
+        "  { id: 'b', kind: 'subscription', data_policy: 'no_training', show_quota: false },\n"
+        "  { id: 'c', kind: 'api_key', data_policy: 'no_training' },\n"
         "];\n"
         "const r = quotaConnections(conns);\n"
         "console.log(JSON.stringify({ shown: r.shown.map((c) => c.id), hidden: r.hidden }));\n",
@@ -2196,7 +2229,7 @@ const apiResponses = {{
       {{
         id: 'claude-key-ok',
         provider: 'claude',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'claude-sec',
         routes: [],
         state: {{ auth: 'ok', plan: '12 models', checked_at: checkedNow, last_error: null, quota: [] }},
@@ -2204,7 +2237,7 @@ const apiResponses = {{
       {{
         id: 'openai-key-bad',
         provider: 'openai',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'openai-sec',
         routes: [],
         state: {{ auth: 'logged_out', plan: null, checked_at: checkedNow, last_error: 'API key rejected (HTTP 401)', quota: [] }},
@@ -2212,7 +2245,7 @@ const apiResponses = {{
       {{
         id: 'gw-unreachable',
         provider: 'codex',
-        kind: 'endpoint',
+        kind: 'endpoint', data_policy: 'no_training',
         endpoint: 'https://gw.example/v1',
         secret: 'gw-sec',
         routes: [],
@@ -2221,7 +2254,7 @@ const apiResponses = {{
       {{
         id: 'cursor-unchecked',
         provider: 'cursor',
-        kind: 'api_key',
+        kind: 'api_key', data_policy: 'no_training',
         secret: 'cursor-sec',
         routes: [],
         state: {{ auth: 'unknown', plan: null, checked_at: null, last_error: null, quota: [] }},
@@ -2261,10 +2294,10 @@ const findAll = (root, pred, acc = []) => {{
 const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('conn-card'))
   .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
 
-assert.equal(connectionAuthBadge({{ kind: 'api_key', state: {{ auth: 'ok' }} }}).label, 'key ok');
-assert.equal(connectionAuthBadge({{ kind: 'endpoint', state: {{ auth: 'logged_out' }} }}).label, 'key rejected');
-assert.equal(connectionAuthBadge({{ kind: 'endpoint', state: {{ auth: 'unknown', checked_at: checkedNow }} }}).label, 'unreachable');
-assert.equal(connectionAuthBadge({{ kind: 'api_key', state: {{ auth: 'unknown', checked_at: null, last_error: null }} }}).label, 'not checked');
+assert.equal(connectionAuthBadge({{ kind: 'api_key', data_policy: 'no_training', state: {{ auth: 'ok' }} }}).label, 'key ok');
+assert.equal(connectionAuthBadge({{ kind: 'endpoint', data_policy: 'no_training', state: {{ auth: 'logged_out' }} }}).label, 'key rejected');
+assert.equal(connectionAuthBadge({{ kind: 'endpoint', data_policy: 'no_training', state: {{ auth: 'unknown', checked_at: checkedNow }} }}).label, 'unreachable');
+assert.equal(connectionAuthBadge({{ kind: 'api_key', data_policy: 'no_training', state: {{ auth: 'unknown', checked_at: null, last_error: null }} }}).label, 'not checked');
 
 let refreshCount = 0;
 mainEl.replaceChildren();

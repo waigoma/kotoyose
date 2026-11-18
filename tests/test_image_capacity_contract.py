@@ -65,7 +65,7 @@ def case(tmp_path, images):
     })
     from harness.config import Client
     config_module._config = HarnessConfig(
-        connections={"unused-conn": Connection(provider="codex", kind="api_key", secret="env:UNUSED_FIXTURE_KEY")},
+        connections={"unused-conn": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:UNUSED_FIXTURE_KEY")},
         routes={"profile": AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="unused-conn",
         )},

@@ -101,23 +101,23 @@ def test_unknown_connection_and_provider_mismatch_rejected():
         )
     with pytest.raises(ValidationError, match="provider"):
         HarnessConfig(
-            connections={"codex-conn": Connection(provider="codex", kind="subscription")},
+            connections={"codex-conn": Connection(provider="codex", kind="subscription", data_policy="no_training")},
             routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-6", connection="codex-conn")},
         )
 
 
 def test_subscription_connection_default_home():
-    conn = Connection(provider="claude", kind="subscription", secret="claude-oauth")
+    conn = Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")
     assert conn.home == "default"
     assert conn.secret_name == "claude-oauth"
     with pytest.raises(ValidationError, match="secret"):
-        Connection(provider="claude", kind="subscription")
+        Connection(provider="claude", kind="subscription", data_policy="no_training")
     with pytest.raises(ValidationError, match="secret"):
-        Connection(provider="anthropic", kind="subscription")
+        Connection(provider="anthropic", kind="subscription", data_policy="no_training")
     with pytest.raises(ValidationError, match="secret"):
-        Connection(provider="codex", kind="subscription", secret="codex-secret")
+        Connection(provider="codex", kind="subscription", data_policy="no_training", secret="codex-secret")
     with pytest.raises(ValidationError, match="endpoint"):
-        Connection(provider="claude", kind="endpoint", secret="env:TOKEN")
+        Connection(provider="claude", kind="endpoint", data_policy="no_training", secret="env:TOKEN")
 
 
 # ── Admin API (/admin/connections & /admin/machine) ────────────────────────
@@ -156,12 +156,12 @@ def isolated_admin_config(tmp_path, monkeypatch):
             "connections": {
                 "claude-oauth": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "secret": "env:CLAUDE_CODE_OAUTH_TOKEN",
                 },
                 "nine-router": {
                     "provider": "claude",
-                    "kind": "endpoint",
+                    "kind": "endpoint", "data_policy": "no_training",
                     "endpoint": "https://router.example.invalid/v1",
                     "secret": "env:NINE_ROUTER_KEY",
                 },
@@ -194,14 +194,14 @@ def test_admin_connections_crud_and_delete_refused_while_referenced(isolated_adm
 
     created = client.post(
         "/admin/connections/cursor-key",
-        json={"provider": "cursor", "kind": "api_key", "secret": "env:CURSOR_KEY_TEST"},
+        json={"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "env:CURSOR_KEY_TEST"},
     )
     assert created.status_code == 200
     assert created.json()["connection"]["id"] == "cursor-key"
 
     updated = client.put(
         "/admin/connections/cursor-key",
-        json={"provider": "cursor", "kind": "api_key", "secret": "env:CURSOR_KEY_UPDATED"},
+        json={"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "env:CURSOR_KEY_UPDATED"},
     )
     assert updated.status_code == 200
     assert updated.json()["connection"]["secret"] == "env:CURSOR_KEY_UPDATED"
@@ -232,8 +232,8 @@ def test_admin_machine_no_longer_lists_credentials(isolated_admin_config):
 async def test_pool_state_key_is_connection_and_shared_between_routes():
     config = HarnessConfig.model_validate({
         "connections": {
-            "shared-account": {"provider": "claude", "kind": "api_key", "secret": "env:SHARED_KEY"},
-            "backup-account": {"provider": "claude", "kind": "api_key", "secret": "env:BACKUP_KEY"},
+            "shared-account": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "env:SHARED_KEY"},
+            "backup-account": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "env:BACKUP_KEY"},
         },
         "routes": {
             "route-sonnet": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "shared-account"},
@@ -349,14 +349,14 @@ def test_convert_script_derives_connections_rewrites_acks_and_matches_golden(tmp
     # Refuses in-place writes.
     in_place = subprocess.run(
         [sys.executable, str(CONVERT_SCRIPT), str(src_cfg), str(src_exe),
-         "--config-out", str(src_cfg), "--execution-out", str(dst_exe)],
+         "--data-policy", "no_training", "--config-out", str(src_cfg), "--execution-out", str(dst_exe)],
         capture_output=True, text=True, check=False,
     )
     assert in_place.returncode != 0
 
     proc = subprocess.run(
         [sys.executable, str(CONVERT_SCRIPT), str(src_cfg), str(src_exe),
-         "--config-out", str(dst_cfg), "--execution-out", str(dst_exe)],
+         "--data-policy", "no_training", "--config-out", str(dst_cfg), "--execution-out", str(dst_exe)],
         capture_output=True, text=True, check=True,
     )
     assert secret_marker not in proc.stdout
@@ -367,7 +367,7 @@ def test_convert_script_derives_connections_rewrites_acks_and_matches_golden(tmp
 
     assert set(converted_raw["connections"]) == {"claude-oauth", "codex-chatgpt", "cursor", "nine-router"}
     assert converted_raw["connections"]["cursor"] == {
-        "provider": "cursor", "kind": "api_key", "secret": "cursor-api-key-lu",
+        "provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "cursor-api-key-lu",
     }
     assert "cursor_api_key" not in converted_raw.get("settings", {})
     # Two routes with the same endpoint + credential share the same connection.
@@ -409,7 +409,7 @@ def test_converted_agent_resolution_fixtures_reproduce_both_goldens():
         else:
             route_spec["credential"] = conn_id
 
-    reconverted_cfg, reconverted_exe, _ = convert_documents(old_cfg_raw, old_exe_raw)
+    reconverted_cfg, reconverted_exe, _ = convert_documents(old_cfg_raw, old_exe_raw, data_policy="no_training")
     with patch.object(Path, "is_dir", return_value=True), patch.object(Path, "is_file", return_value=True):
         cfg = HarnessConfig.model_validate(reconverted_cfg)
     exe = NativeExecutionConfig.model_validate(reconverted_exe)
@@ -440,23 +440,23 @@ def test_connection_show_quota_config_roundtrip(tmp_path, monkeypatch):
         "connections": {
             "claude-default": {
                 "provider": "claude",
-                "kind": "subscription",
+                "kind": "subscription", "data_policy": "no_training",
                 "secret": "env:CLAUDE_TOKEN",
             },
             "codex-hidden": {
                 "provider": "codex",
-                "kind": "subscription",
+                "kind": "subscription", "data_policy": "no_training",
                 "show_quota": False,
             },
             "cursor-hidden": {
                 "provider": "cursor",
-                "kind": "api_key",
+                "kind": "api_key", "data_policy": "no_training",
                 "secret": "env:CURSOR_KEY",
                 "show_quota": False,
             },
             "router-hidden": {
                 "provider": "claude",
-                "kind": "endpoint",
+                "kind": "endpoint", "data_policy": "no_training",
                 "endpoint": "https://router.example.invalid/v1",
                 "secret": "env:ROUTER_KEY",
                 "show_quota": False,
@@ -499,7 +499,7 @@ def test_admin_connections_show_quota_api(isolated_admin_config):
 
     created = client.post(
         "/admin/connections/agy-quiet",
-        json={"provider": "antigravity", "kind": "subscription", "show_quota": False},
+        json={"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "show_quota": False},
     )
     assert created.status_code == 200
     assert created.json()["connection"]["show_quota"] is False
@@ -513,7 +513,7 @@ def test_admin_connections_show_quota_api(isolated_admin_config):
 
     updated = client.put(
         "/admin/connections/agy-quiet",
-        json={"provider": "antigravity", "kind": "subscription", "show_quota": True},
+        json={"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "show_quota": True},
     )
     assert updated.status_code == 200
     assert updated.json()["connection"]["show_quota"] is True

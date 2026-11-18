@@ -97,7 +97,7 @@ def test_new_legacy_admission_preserves_omission_but_refuses_incompatible_select
     cfg = config_module._config
     cfg.models["saved-coding"].agent = AliasAgent(place="isolated", surface="exec")
     cfg.models["saved-coding"].codex = {} if saved is None else {"sandbox": saved}
-    cfg.connections["codex-env"] = Connection(provider="codex", kind="api_key", secret="env:FIXTURE")
+    cfg.connections["codex-env"] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE")
     cfg.routes["coding"] = cfg.routes["coding"].model_copy(update={"connection": "codex-env"})
     install = admitted.settings.drivers["codex.app-server"]
     admitted.settings.drivers["codex.app-server"] = install.model_copy(update={"cells": {

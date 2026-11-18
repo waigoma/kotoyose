@@ -204,7 +204,7 @@ async def test_codex_probe_reads_account_rate_limits_models_and_hides_tokens(tmp
     monkeypatch.setenv("LEAKED_PARENT_SECRET", "must-not-appear-in-probe")
 
     store = ConnectionStateStore(None)
-    conn = Connection(provider="codex", kind="subscription", auth_file=auth_file)
+    conn = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth_file)
     state = await probe_codex_connection(
         "codex-work",
         conn,
@@ -264,7 +264,7 @@ async def test_codex_probe_expiring_expired_and_logged_out(tmp_path):
     _write_fake_auth_file(expiring_auth, time.time() + 12 * 3600)
     st_expiring = await probe_codex_connection(
         "c-expiring",
-        Connection(provider="codex", kind="subscription", auth_file=expiring_auth),
+        Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=expiring_auth),
         cli_binary=fake_ok_bin,
         store=store,
     )
@@ -275,7 +275,7 @@ async def test_codex_probe_expiring_expired_and_logged_out(tmp_path):
     _write_fake_auth_file(expired_auth, time.time() - 600)
     st_expired = await probe_codex_connection(
         "c-expired",
-        Connection(provider="codex", kind="subscription", auth_file=expired_auth),
+        Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=expired_auth),
         cli_binary=fake_ok_bin,
         store=store,
     )
@@ -286,7 +286,7 @@ async def test_codex_probe_expiring_expired_and_logged_out(tmp_path):
     logged_out_dir.mkdir()
     st_out = await probe_codex_connection(
         "c-out",
-        Connection(provider="codex", kind="subscription", home=str(logged_out_dir)),
+        Connection(provider="codex", kind="subscription", data_policy="no_training", home=str(logged_out_dir)),
         cli_binary=fake_out_bin,
         store=store,
     )
@@ -302,7 +302,7 @@ async def test_codex_probe_timeout_records_error_cleanly(tmp_path):
 
     state = await probe_codex_connection(
         "c-hang",
-        Connection(provider="codex", kind="subscription", auth_file=auth_file),
+        Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth_file),
         cli_binary=hang_bin,
         store=store,
         timeout_seconds=0.3,
@@ -317,7 +317,7 @@ async def test_claude_never_actively_probed_and_captures_rate_limit_events(isola
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-sub": {"provider": "claude", "kind": "subscription", "secret": "claude-oauth"},
+                "claude-sub": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "secret": "claude-oauth"},
             },
             "routes": {
                 "claude-r": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-sub"},
@@ -418,7 +418,7 @@ async def test_auth_failure_and_usage_limit_update_connection_state(isolated_con
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-sub": {"provider": "claude", "kind": "subscription", "secret": "claude-oauth"},
+                "claude-sub": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "secret": "claude-oauth"},
             },
             "routes": {
                 "claude-r": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-sub"},
@@ -543,7 +543,7 @@ def test_admin_connections_api_includes_state_and_probe_endpoint(isolated_connec
             "connections": {
                 "codex-sub": {
                     "provider": "codex",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "auth_file": str(auth_file),
                 },
             },
@@ -610,8 +610,8 @@ async def test_cursor_runtime_uses_route_connection_with_discovery_fallback(isol
         cfg = HarnessConfig.model_validate(
             {
                 "connections": {
-                    "cursor-a": {"provider": "cursor", "kind": "api_key", "secret": "cursor-sec-a"},
-                    "cursor-b": {"provider": "cursor", "kind": "api_key", "secret": "cursor-sec-b"},
+                    "cursor-a": {"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "cursor-sec-a"},
+                    "cursor-b": {"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "cursor-sec-b"},
                 },
                 "routes": {
                     "cursor-route-b": {"driver": "cursor.sdk", "model": "auto", "connection": "cursor-b"},

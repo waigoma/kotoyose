@@ -31,7 +31,7 @@ def setup_alias(effort="max", codex=None):
         credential_mode="environment", credential_env="FIXTURE_ONLY", credential_name="OPENAI_API_KEY",
         codex_rootfs=Path("/fixture-rootfs-not-created"), codex_rootfs_digest="0" * 64)
     config = HarnessConfig(
-        connections={"fixture-only": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_ONLY")},
+        connections={"fixture-only": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_ONLY")},
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="fixture-only")},
         models={"coding": ModelPreset(
             effort=effort, codex=codex or {}, route="coding",

@@ -202,7 +202,7 @@ async def test_api_never_returns_values_and_delete_protection(isolated_harness):
             auth=auth_tuple,
             json={
                 "provider": "claude",
-                "kind": "endpoint",
+                "kind": "endpoint", "data_policy": "no_training",
                 "endpoint": "https://gateway.example.invalid",
                 "secret": "claude-gateway",
             },
@@ -303,7 +303,7 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
             "connections": {
                 "bad-conn": {
                     "provider": "claude",
-                    "kind": "endpoint",
+                    "kind": "endpoint", "data_policy": "no_training",
                     "endpoint": "https://api.example.invalid",
                     "secret": "does-not-exist",
                 }
@@ -319,6 +319,7 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
         "  bad-conn:\n"
         "    provider: claude\n"
         "    kind: endpoint\n"
+        "    data_policy: no_training\n"
         "    endpoint: https://api.example.invalid\n"
         "    secret: missing-at-load\n",
         encoding="utf-8",
@@ -333,7 +334,7 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
             auth=auth_tuple,
             json={
                 "provider": "claude",
-                "kind": "api_key",
+                "kind": "api_key", "data_policy": "no_training",
                 "secret": "not-created-yet",
             },
         )
@@ -347,7 +348,7 @@ async def test_unknown_secret_rejected_at_config_load_validation_and_launch(isol
             "connections": {
                 "r1-conn": {
                     "provider": "claude",
-                    "kind": "endpoint",
+                    "kind": "endpoint", "data_policy": "no_training",
                     "endpoint": "https://api.example.invalid",
                     "secret": "ephemeral-secret",
                 }
@@ -384,7 +385,7 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
             "connections": {
                 "cursor": {
                     "provider": "cursor",
-                    "kind": "api_key",
+                    "kind": "api_key", "data_policy": "no_training",
                     "secret": "cursor-token",
                 },
                 "claude-gw": {

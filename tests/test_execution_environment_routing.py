@@ -34,7 +34,7 @@ def agent_config(**changes):
     body = preset(**values)
     return HarnessConfig(
         connections={"codex-chatgpt": Connection(
-            provider="codex", kind="subscription", auth_file=Path("/fixture/auth-not-read.json"),
+            provider="codex", kind="subscription", data_policy="no_training", auth_file=Path("/fixture/auth-not-read.json"),
         )},
         routes={"coding": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
         models={"coding": body},
@@ -65,7 +65,7 @@ def test_route_provider_owns_matrix_and_preserves_inheritance():
     saved = ModelPreset(route="codex-route", cwd="/fixture", execution_environment="host")
     definition = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-host", model_provider={"id": "fixture"})
     config = HarnessConfig(
-        connections={"codex-host": Connection(provider="codex", kind="subscription")},
+        connections={"codex-host": Connection(provider="codex", kind="subscription", data_policy="no_training")},
         models={"coding": saved},
         routes={"codex-route": definition},
     )
@@ -76,7 +76,7 @@ def test_route_provider_owns_matrix_and_preserves_inheritance():
     bad = preset(route="claude-route", execution_environment="host")
     with pytest.raises(ValidationError, match="not supported for claude"):
         HarnessConfig(
-            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth")},
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")},
             models={"coding": bad},
             routes={"claude-route": AgentRoute(driver="claude.agent-sdk", model="claude-fixture", connection="claude-oauth")},
         )
@@ -164,7 +164,7 @@ def test_identity_revalidation_does_not_read_current_preferences_or_prompts(monk
 @pytest.mark.parametrize("sandbox", ["workspace-write", "danger-full-access"])
 def test_agent_jail_rejects_non_read_only_sandbox(sandbox):
     config = agent_config(agent=AliasAgent(place="isolated", surface="exec"), codex={"sandbox": sandbox})
-    config.connections["openai-env"] = Connection(provider="codex", kind="api_key", secret="env:OPENAI_API_KEY")
+    config.connections["openai-env"] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:OPENAI_API_KEY")
     config.routes["coding"] = AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="openai-env")
     with pytest.raises(ValueError, match="requires read-only"):
         resolve_agent_model("coding", agent_settings(), config=config)

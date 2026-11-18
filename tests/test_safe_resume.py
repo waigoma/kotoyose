@@ -74,7 +74,7 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     set_client(principal, policy)
     monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
     monkeypatch.setattr("harness.config._config", HarnessConfig(
-        connections={"resume-conn": Connection(provider="claude", kind="api_key", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN")},
+        connections={"resume-conn": Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN")},
         routes={"profile-agent": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-4-5",
             connection="resume-conn",
@@ -227,7 +227,7 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
     elif case == "provider":
         cfg = get_config()
         cfg.connections["resume-codex-conn"] = Connection(
-            provider="codex", kind="api_key", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+            provider="codex", kind="api_key", data_policy="no_training", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
         )
         cfg.routes["profile-agent"] = AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="resume-codex-conn",

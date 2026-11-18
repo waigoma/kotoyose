@@ -101,12 +101,12 @@ def _request(tool_refs: list[str], **extra) -> AgentExecution:
 def _route_for(profile: NativeRuntimeProfile) -> tuple[str, str, Connection]:
     """profile が持っていた pin を、route と connection に移す。"""
     if profile.provider == "claude":
-        return "claude.agent-sdk", "claude-oauth", Connection(provider="claude", kind="subscription", secret="claude-oauth")
+        return "claude.agent-sdk", "claude-oauth", Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")
     if profile.credential_mode == "chatgpt_subscription":
         return "codex.app-server", "codex-chatgpt", Connection(
-            provider="codex", kind="subscription", auth_file=profile.codex_auth_file,
+            provider="codex", kind="subscription", data_policy="no_training", auth_file=profile.codex_auth_file,
         )
-    return "codex.app-server", "openai-env", Connection(provider="codex", kind="api_key", secret="env:OPENAI_API_KEY")
+    return "codex.app-server", "openai-env", Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:OPENAI_API_KEY")
 
 
 def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *, container: bool):

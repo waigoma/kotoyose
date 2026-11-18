@@ -416,7 +416,7 @@ async def test_real_sdk_create_resume_serializes_provider_native_tool_policy(tmp
     from harness.config import Connection
     monkeypatch.setattr(
         "harness.runtime.cursor.get_config",
-        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     session = CursorRuntimeSession(
         "fixture-model", str(tmp_path), session_id=AGENT_ID if resume else None,

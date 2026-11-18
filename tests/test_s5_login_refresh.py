@@ -234,7 +234,7 @@ async def test_codex_keep_alive_refresh_under_3d_cooldown_12h_and_manual(tmp_pat
         refreshed_exp=bump_exp,
         sentinel=sentinel,
     )
-    conn = Connection(provider="codex", kind="subscription", auth_file=auth_file)
+    conn = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth_file)
     store = ConnectionStateStore(None)
 
     try:
@@ -336,10 +336,12 @@ connections:
   codex-chatgpt:
     provider: codex
     kind: subscription
+    data_policy: no_training
     auth_file: {auth_file}
   claude-oauth:
     provider: claude
     kind: subscription
+    data_policy: no_training
     secret: claude-oauth
 routes:
   codex-default:
@@ -522,6 +524,7 @@ connections:
   claude-oauth:
     provider: claude
     kind: subscription
+    data_policy: no_training
     secret: claude-oauth
 routes:
   claude-default:
@@ -585,6 +588,7 @@ connections:
   claude-oauth:
     provider: claude
     kind: subscription
+    data_policy: no_training
     secret: claude-oauth
 routes:
   claude-default:

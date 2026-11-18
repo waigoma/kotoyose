@@ -31,17 +31,17 @@ from scripts.convert_execution_axes import convert_config, inspect_config, main 
 
 
 def test_connection_on_validation_and_serialization():
-    default_conn = Connection(provider="claude", kind="api_key", secret="env:ANTHROPIC_API_KEY")
+    default_conn = Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:ANTHROPIC_API_KEY")
     assert default_conn.on == "local"
     assert "on" not in default_conn.model_dump()
 
-    remote_conn = Connection(provider="codex", kind="subscription", on="child:win1")
+    remote_conn = Connection(provider="codex", kind="subscription", data_policy="no_training", on="child:win1")
     assert remote_conn.on == "child:win1"
     assert remote_conn.model_dump()["on"] == "child:win1"
 
     for bad_on in ("", " ", "child 1", "child\t1"):
         with pytest.raises(ValidationError):
-            Connection(provider="claude", kind="api_key", on=bad_on)
+            Connection(provider="claude", kind="api_key", data_policy="no_training", on=bad_on)
 
 
 def test_alias_allow_and_model_preset_axes_validation():
@@ -103,7 +103,7 @@ def test_harness_config_rejects_config_dir_connection_with_jail_place():
             "connections": {
                 "claude-sub": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "config_dir": "/tmp/claude-home",
                 },
             },
@@ -261,7 +261,7 @@ def test_convert_execution_axes_inspect_and_convert(tmp_path: Path, capsys):
         "connections": {
             "claude-key": {"provider": "claude", "kind": "api_key", "data_policy": "no_training",
                            "secret": "env:ANTHROPIC_API_KEY"},
-            "win-box": {"provider": "codex", "kind": "subscription", "on": "child:win1"},
+            "win-box": {"provider": "codex", "kind": "subscription", "data_policy": "no_training", "on": "child:win1"},
         },
         "routes": {
             "claude-sonnet": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-5", "connection": "claude-key"},

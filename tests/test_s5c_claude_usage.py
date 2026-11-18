@@ -156,46 +156,46 @@ def isolated_s5c_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_connection_validation_claude_config_dir_and_secret_rules(tmp_path: Path):
     cfg_dir = tmp_path / "claude-host"
     # Valid config_dir on claude and anthropic subscriptions
-    c_claude = Connection(provider="claude", kind="subscription", config_dir=cfg_dir)
+    c_claude = Connection(provider="claude", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
     assert c_claude.config_dir == cfg_dir
-    c_anth = Connection(provider="anthropic", kind="subscription", config_dir=cfg_dir)
+    c_anth = Connection(provider="anthropic", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
     assert c_anth.config_dir == cfg_dir
 
     # Must have exactly one of secret or config_dir
     with pytest.raises(ValidationError):
-        Connection(provider="claude", kind="subscription")
+        Connection(provider="claude", kind="subscription", data_policy="no_training")
     with pytest.raises(ValidationError):
-        Connection(provider="claude", kind="subscription", secret="claude-oauth", config_dir=cfg_dir)
+        Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth", config_dir=cfg_dir)
 
     # Relative config_dir rejected
     with pytest.raises(ValidationError):
-        Connection(provider="claude", kind="subscription", config_dir=Path("relative/claude-host"))
+        Connection(provider="claude", kind="subscription", data_policy="no_training", config_dir=Path("relative/claude-host"))
 
     # auth_file still disallowed for Claude subscription
     with pytest.raises(ValidationError):
         Connection(
             provider="claude",
-            kind="subscription",
+            kind="subscription", data_policy="no_training",
             config_dir=cfg_dir,
             auth_file=tmp_path / "auth.json",
         )
 
     # Disallowed on codex subscription, api_key, endpoint
     with pytest.raises(ValidationError):
-        Connection(provider="codex", kind="subscription", config_dir=cfg_dir)
+        Connection(provider="codex", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
     with pytest.raises(ValidationError):
-        Connection(provider="claude", kind="api_key", secret="sk", config_dir=cfg_dir)
+        Connection(provider="claude", kind="api_key", data_policy="no_training", secret="sk", config_dir=cfg_dir)
     with pytest.raises(ValidationError):
         Connection(
             provider="claude",
-            kind="endpoint",
+            kind="endpoint", data_policy="no_training",
             endpoint="https://example.invalid/v1",
             secret="sk",
             config_dir=cfg_dir,
         )
 
     # Codex existing rules unchanged
-    codex_sub = Connection(provider="codex", kind="subscription", auth_file=tmp_path / "auth.json")
+    codex_sub = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=tmp_path / "auth.json")
     assert codex_sub.config_dir is None
 
 
@@ -209,7 +209,7 @@ def test_quota_from_validation_rules(tmp_path: Path):
                 "connections": {
                     "claude-host": {
                         "provider": "claude",
-                        "kind": "subscription",
+                        "kind": "subscription", "data_policy": "no_training",
                         "config_dir": str(cfg_dir),
                         "quota_from": "claude-host",
                     }
@@ -224,7 +224,7 @@ def test_quota_from_validation_rules(tmp_path: Path):
                 "connections": {
                     "claude-oauth": {
                         "provider": "claude",
-                        "kind": "subscription",
+                        "kind": "subscription", "data_policy": "no_training",
                         "secret": "claude-oauth",
                         "quota_from": "missing-conn",
                     }
@@ -237,9 +237,9 @@ def test_quota_from_validation_rules(tmp_path: Path):
         HarnessConfig.model_validate(
             {
                 "connections": {
-                    "a": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
-                    "b": {"provider": "claude", "kind": "subscription", "secret": "s1", "quota_from": "a"},
-                    "c": {"provider": "claude", "kind": "subscription", "secret": "s2", "quota_from": "b"},
+                    "a": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
+                    "b": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "secret": "s1", "quota_from": "a"},
+                    "c": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "secret": "s2", "quota_from": "b"},
                 }
             }
         )
@@ -248,10 +248,10 @@ def test_quota_from_validation_rules(tmp_path: Path):
     valid = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
+                "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
                 "claude-oauth": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "secret": "claude-oauth",
                     "quota_from": "claude-host",
                 },
@@ -268,7 +268,7 @@ def test_config_dir_rejects_isolated_and_jail_routes(tmp_path: Path):
     fake_cli.chmod(0o755)
     base = {
         "connections": {
-            "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
+            "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
         },
         "routes": {
             "r-host": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-host"},
@@ -351,7 +351,7 @@ def test_build_auth_env_and_build_options_with_config_dir(tmp_path: Path, monkey
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
+                "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
             },
             "routes": {
                 "r-host": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-6", "connection": "claude-host"},
@@ -410,10 +410,10 @@ def test_secret_path_remains_unchanged(tmp_path: Path, monkeypatch: pytest.Monke
         cfg = HarnessConfig.model_validate(
             {
                 "connections": {
-                    "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(tmp_path / "host")},
+                    "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(tmp_path / "host")},
                     "claude-oauth": {
                         "provider": "claude",
-                        "kind": "subscription",
+                        "kind": "subscription", "data_policy": "no_training",
                         "secret": "claude-oauth-sec",
                         "quota_from": "claude-host",
                     },
@@ -546,7 +546,7 @@ async def test_probe_claude_connection_uses_minimal_env_temp_cwd_and_never_opens
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
+                "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
             }
         }
     )
@@ -589,7 +589,7 @@ async def test_probe_claude_connection_modes_timeout_setup_token_login_required_
     tmp_path, store = isolated_s5c_env
     cfg_dir = tmp_path / "claude-host"
     cfg_dir.mkdir(parents=True)
-    conn = Connection(provider="claude", kind="subscription", config_dir=cfg_dir)
+    conn = Connection(provider="claude", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
 
     for mode, expected_auth, expected_err in (
         ("setup_token_only", "unknown", "quota unavailable from this login"),
@@ -638,10 +638,10 @@ def test_admin_connections_quota_from_and_console_assets(isolated_s5c_env):
     cfg = HarnessConfig.model_validate(
         {
             "connections": {
-                "claude-host": {"provider": "claude", "kind": "subscription", "config_dir": str(cfg_dir)},
+                "claude-host": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "config_dir": str(cfg_dir)},
                 "claude-oauth": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "secret": "claude-oauth",
                     "quota_from": "claude-host",
                 },

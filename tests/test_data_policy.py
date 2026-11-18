@@ -18,7 +18,7 @@ from harness.routes import chat
 def config() -> HarnessConfig:
     return HarnessConfig.model_validate({
         "connections": {"gateway": {
-            "provider": "claude", "kind": "endpoint", "endpoint": "https://demo.invalid",
+            "provider": "claude", "kind": "endpoint", "data_policy": "unknown", "endpoint": "https://demo.invalid",
             "secret": "env:DEMO_GATEWAY_KEY",
         }},
         "routes": {"gateway": {"driver": "claude.agent-sdk", "model": "demo", "connection": "gateway"}},
@@ -34,11 +34,28 @@ def approve(cfg, *capabilities, alias="demo"):
     ))
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex", "antigravity", "cursor", "gemini"])
-def test_subscription_default(provider, tmp_path):
-    fields = {"config_dir": tmp_path} if provider == "claude" else {}
-    connection = Connection(provider=provider, kind="subscription", **fields)
-    assert connection_data_policy(connection) == ("unknown" if provider == "gemini" else "no_training")
+@pytest.mark.parametrize("policy", ["no_training", "trains", "unknown"])
+def test_explicit_connection_policy_is_used(policy):
+    connection = Connection(provider="codex", kind="subscription", data_policy=policy)
+    assert connection_data_policy(connection) == policy
+
+
+def test_missing_data_policy_is_rejected_at_load_and_save(tmp_path, monkeypatch):
+    from harness.config import _load_yaml_config, save_config
+
+    path = tmp_path / "config.yml"
+    path.write_text("connections: {codex-host: {provider: codex, kind: subscription}}\n")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    message = r"connection 'codex-host': set data_policy \(no_training, trains or unknown\)"
+    with pytest.raises(ValidationError, match=message):
+        _load_yaml_config()
+
+    cfg = HarnessConfig(connections={"codex-host": Connection(
+        provider="codex", kind="subscription", data_policy="no_training",
+    )})
+    del cfg.connections["codex-host"].data_policy
+    with pytest.raises(ValidationError, match=message):
+        save_config(cfg)
 
 
 def test_unknown_route_does_not_grant_implicit_tools():
@@ -202,18 +219,3 @@ async def test_policy_change_invalidates_an_existing_host_chat_session(monkeypat
     assert sdk_sessions[1].options.tools == []
     assert sdk_sessions[1].options.setting_sources == []
     assert sdk_sessions[1].options.cwd == "/"
-
-
-def test_paid_api_key_defaults_are_not_training_but_unknown_endpoints_are():
-    from types import SimpleNamespace
-
-    from harness.data_policy import connection_data_policy
-
-    def conn(provider, kind, policy=None):
-        return SimpleNamespace(provider=provider, kind=kind, data_policy=policy)
-
-    assert connection_data_policy(conn("claude", "api_key")) == "no_training"
-    assert connection_data_policy(conn("codex", "api_key")) == "no_training"
-    assert connection_data_policy(conn("cursor", "api_key")) == "unknown"
-    assert connection_data_policy(conn("openai-compatible", "endpoint")) == "unknown"
-    assert connection_data_policy(conn("claude", "api_key", "trains")) == "trains"

@@ -198,7 +198,7 @@ async def test_existing_idempotent_attempt_is_returned_without_new_resolution(ad
 
 def owner_route(**updates):
     route = {"driver": "claude.agent-sdk", "model": "opaque-model", "subscription_only": True, "connection": "owner-conn"}
-    conn = {"provider": "claude", "kind": "endpoint",
+    conn = {"provider": "claude", "kind": "endpoint", "data_policy": "no_training",
             "endpoint": "http://127.0.0.1:19999/v1", "secret": "env:NEVER_READ_FIXTURE_TOKEN"}
     for key, value in updates.items():
         if key == "provider":
@@ -472,7 +472,7 @@ async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admiss
 def test_claude_oauth_subscription_route_validation_and_profile():
     from harness.execution_resources import NativeRuntimeProfile
     cfg = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-setup-token")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-setup-token")},
         routes={"claude-sub": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-oauth", subscription_only=True,
         )},
@@ -485,7 +485,7 @@ def test_claude_oauth_subscription_route_validation_and_profile():
     assert profile.base_url is None and profile.subscription_only is True
     with pytest.raises(ValueError):
         HarnessConfig(
-            connections={"claude-host": Connection(provider="claude", kind="subscription", config_dir="/tmp/claude-host")},
+            connections={"claude-host": Connection(provider="claude", kind="subscription", data_policy="no_training", config_dir="/tmp/claude-host")},
             routes={"claude-sub": AgentRoute(
                 driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-host", subscription_only=True,
             )},
@@ -501,7 +501,7 @@ async def test_claude_oauth_subscription_route_admits_subscription_billing(tmp_p
     workspace.mkdir()
     info = workspace.stat()
     config = HarnessConfig(
-        connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-setup-token")},
+        connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-setup-token")},
         routes={"claude-sub": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-5-5", connection="claude-oauth", subscription_only=True,
         )},

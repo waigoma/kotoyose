@@ -62,7 +62,7 @@ def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile
         connections={
             "agy-home-1": {
                 "provider": "antigravity",
-                "kind": "subscription",
+                "kind": "subscription", "data_policy": "no_training",
                 "config_dir": str(login_home),
             }
         },
@@ -325,15 +325,15 @@ def test_config_route_and_connection_validation(tmp_path: Path) -> None:
     # Missing config_dir on antigravity subscription fails for cli.print route
     with pytest.raises(ValueError, match="requires config_dir"):
         HarnessConfig(
-            connections={"c": {"provider": "antigravity", "kind": "subscription"}},
+            connections={"c": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training"}},
             routes={"r": {"driver": "cli.print", "model": "m", "connection": "c", "profile": "agy"}},
         )
 
     # Claude subscription semantics preserved
     with pytest.raises(ValueError, match="requires secret or config_dir"):
-        HarnessConfig(connections={"c": {"provider": "claude", "kind": "subscription"}})
+        HarnessConfig(connections={"c": {"provider": "claude", "kind": "subscription", "data_policy": "no_training"}})
     with pytest.raises(ValueError, match="cannot specify config_dir"):
-        HarnessConfig(connections={"c": {"provider": "codex", "kind": "subscription", "config_dir": str(login_home)}})
+        HarnessConfig(connections={"c": {"provider": "codex", "kind": "subscription", "data_policy": "no_training", "config_dir": str(login_home)}})
 
 
 async def test_admission_accepts_no_tools_and_host_coding_and_pins_fields(
@@ -865,7 +865,7 @@ def _make_isolated_setup(
         connections={
             "agy-home-1": {
                 "provider": "antigravity",
-                "kind": "subscription",
+                "kind": "subscription", "data_policy": "no_training",
                 "config_dir": str(login_home),
             }
         },

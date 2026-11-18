@@ -265,17 +265,17 @@ def _install_path_and_config(
             "connections": {
                 "claude-host": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "config_dir": str(cfg_dir),
                 },
                 "claude-oauth": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "secret": secret_name,
                 },
                 "claude-env": {
                     "provider": "claude",
-                    "kind": "subscription",
+                    "kind": "subscription", "data_policy": "no_training",
                     "secret": "env:CLAUDE_CODE_OAUTH_TOKEN",
                 },
             }
@@ -700,7 +700,7 @@ async def test_s5c_probe_records_claude_auth_status_without_email_or_org(
             "planTier": "pro",
         },
     )
-    conn = Connection(provider="claude", kind="subscription", config_dir=cfg_dir)
+    conn = Connection(provider="claude", kind="subscription", data_policy="no_training", config_dir=cfg_dir)
     fixed_now = datetime(2026, 11, 14, 18, 0, 0, tzinfo=timezone.utc)
 
     state = await probe_claude_connection(

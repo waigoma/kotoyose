@@ -103,7 +103,7 @@ async def test_sdk_local_options_receive_sandbox_and_native_sources(monkeypatch)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     monkeypatch.setattr(
         "harness.runtime.cursor.get_config",
-        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", secret="env:FIXTURE_CURSOR_KEY")}),
+        lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     monkeypatch.setattr(
         "harness.runtime.cursor.AsyncClient.launch_bridge",

@@ -29,7 +29,7 @@ def test_claude_subscription_token_resolves_from_secret_store(monkeypatch):
     set_secret_store(store)
     try:
         cfg = HarnessConfig(
-            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth-prod")},
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth-prod")},
             routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
             models={"chat": ModelPreset(route="r", bare=False)},
         )
@@ -52,7 +52,7 @@ def test_claude_subscription_missing_secret_fails_with_setup_token_hint(monkeypa
     set_secret_store(store)
     try:
         cfg = HarnessConfig(
-            connections={"claude-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth-missing")},
+            connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth-missing")},
             routes={"r": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
             models={"chat": ModelPreset(route="r", bare=False)},
         )

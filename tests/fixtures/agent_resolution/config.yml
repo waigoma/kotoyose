@@ -2,17 +2,21 @@ connections:
   claude-oauth:
     provider: claude
     kind: subscription
+    data_policy: no_training
     secret: claude-oauth
   codex-chatgpt:
     provider: codex
     kind: subscription
+    data_policy: no_training
     auth_file: /opt/fixture/.codex/auth.json
   codex-host:
     provider: codex
     kind: subscription
+    data_policy: no_training
   cursor-api-key:
     provider: cursor
     kind: api_key
+    data_policy: no_training
     secret: env:CURSOR_API_KEY
 routes:
   claude-haiku:

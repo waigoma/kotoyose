@@ -54,6 +54,20 @@ def isolated_config(tmp_path, monkeypatch):
     reload_config()
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_connection_save_requires_explicit_data_policy(isolated_config, method):
+    original = isolated_config.read_text()
+    response = client.request(method, "/admin/connections/codex-host", json={
+        "provider": "codex",
+        "kind": "subscription",
+    })
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == (
+        "connection 'codex-host': set data_policy (no_training, trains or unknown)"
+    )
+    assert isolated_config.read_text() == original
+
+
 # ── POST /admin/models ──────────────────────────────────────────────────
 
 def test_create_model(isolated_config):
@@ -507,7 +521,7 @@ def test_routes_are_listed_in_admin_config(isolated_config):
                   "model_provider": {"id": "proxy", "base_url": "https://proxy.example/v1"}}
     isolated_config.write_text(
         yaml.safe_dump({
-            "connections": {"codex-host": {"provider": "codex", "kind": "subscription"}},
+            "connections": {"codex-host": {"provider": "codex", "kind": "subscription", "data_policy": "no_training"}},
             "routes": {"daily": definition},
         }),
         encoding="utf-8",

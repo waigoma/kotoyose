@@ -43,8 +43,8 @@ class _ScriptedProvider:
 def _build_config() -> HarnessConfig:
     return HarnessConfig.model_validate({
         "connections": {
-            "claude-oauth": {"provider": "claude", "kind": "subscription", "secret": "claude-oauth"},
-            "cursor": {"provider": "cursor", "kind": "api_key", "secret": "env:CURSOR_API_KEY"},
+            "claude-oauth": {"provider": "claude", "kind": "subscription", "data_policy": "no_training", "secret": "claude-oauth"},
+            "cursor": {"provider": "cursor", "kind": "api_key", "data_policy": "no_training", "secret": "env:CURSOR_API_KEY"},
         },
         "routes": {
             "claude-route": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-5", "connection": "claude-oauth"},

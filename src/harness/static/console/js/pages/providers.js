@@ -230,7 +230,7 @@ export function connectionBody(values) {
     body.endpoint = (values.endpoint || "").trim();
     body.secret = (values.secret || "").trim();
   }
-  if (values.dataPolicy) body.data_policy = values.dataPolicy;
+  body.data_policy = values.dataPolicy;
   const quotaFrom = (values.quotaFrom || "").trim();
   if (quotaFrom) body.quota_from = quotaFrom;
   if (values.showQuota !== undefined) {
@@ -883,9 +883,8 @@ function familySection(family, familyConns, familyDrivers, config, machine, mach
   if (familyDrivers.length > 0) {
     const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
     const machineDrivers = (machine && machine.drivers) || {};
-    const driversOpen = true;
     bodyEl.append(
-      el("details", { class: "family-drivers", open: driversOpen || familyDrivers.includes(selectedDriver) },
+      el("details", { class: "family-drivers", open: true },
         el("summary", { class: "family-drivers-summary small muted" },
           `Drivers (${familyDrivers.length})`),
         el("div", { class: "chips family-drivers-chips" },
@@ -1099,9 +1098,19 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       el("span", {}, "Show quota on card")),
     el("span", { class: "hint" }, "The panel always shows quota."));
 
+  const dataPolicySelect = el("select", { class: "input", name: "data_policy", required: true },
+    el("option", { value: "", disabled: true }, "Choose…"),
+    el("option", { value: "no_training" }, "Not used for training"),
+    el("option", { value: "trains" }, "Used for training"),
+    el("option", { value: "unknown" }, "Unknown — treated as training"));
+  dataPolicySelect.value = start.data_policy || "";
+  const telemetryHint = el("span", { class: "hint" },
+    "Antigravity also has its own telemetry setting (enable telemetry) in agy; check it matches this choice.");
+
   const syncVisibility = () => {
     const p = providerSelect.value.trim().toLowerCase();
     const k = kindSelect.value;
+    telemetryHint.hidden = p !== "antigravity";
     const claudeSub = isClaudeSubscription(p, k);
     const codexSub = k === "subscription" && p === "codex";
     const printCliSub = isPrintCliLogin(p, k);
@@ -1148,13 +1157,6 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     tracker.markDirty();
   });
 
-  const dataPolicySelect = el("select", { class: "input", name: "data_policy" },
-    el("option", { value: "" }, "Provider default"),
-    el("option", { value: "no_training" }, "Not used for training"),
-    el("option", { value: "trains" }, "Used for training"),
-    el("option", { value: "unknown" }, "Unknown — treated as training"));
-  dataPolicySelect.value = start.data_policy || "";
-
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
   const remove = isNew ? null : deleteConnectionControl(
     start.id,
@@ -1189,6 +1191,10 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     }
     if (!secretField.hidden && !secretInput.value.trim()) {
       failForm("Secret is required.");
+      return;
+    }
+    if (!dataPolicySelect.value) {
+      failForm("Choose a data policy.");
       return;
     }
     const claudeSub = isClaudeSubscription(providerSelect.value, kindSelect.value);
@@ -1228,7 +1234,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       field("Connection ID", idInput, { wide: true }),
       field("Provider", providerSelect),
       field("Kind", kindSelect),
-      field("Data policy", dataPolicySelect),
+      field("Data policy", dataPolicySelect, { hint: telemetryHint }),
       authModeField,
       homeField,
       authFileField,

@@ -162,7 +162,7 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
     monkeypatch.setenv("UNRELATED_ORDINARY_VAR", "keep-me")
 
     harness_cfg = HarnessConfig(
-        connections={"c1": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONN_VAR")},
+        connections={"c1": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONN_VAR")},
         models={
             "m1": ModelPreset(
                 provider="claude",
@@ -296,7 +296,7 @@ async def test_claude_child_process_receives_no_scrubbed_secrets(monkeypatch, tm
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
-        connections={"ext": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONFIG_REF_VAR")},
+        connections={"ext": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR")},
         models={
             "claude-test": ModelPreset(
                 provider="claude",
@@ -350,7 +350,7 @@ async def test_codex_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
-        connections={"ext": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONFIG_REF_VAR")}
+        connections={"ext": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR")}
     )
     process_env.scrub(process_env.collect_config_env_names(cfg))
 
@@ -387,7 +387,7 @@ async def test_cursor_bridge_child_receives_no_scrubbed_secrets_and_passes_api_k
 
     cfg = HarnessConfig(
         connections={
-            "cursor-env": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONFIG_REF_VAR"),
+            "cursor-env": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR"),
         }
     )
     monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
@@ -451,8 +451,8 @@ async def test_agy_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_p
 
     cfg = HarnessConfig(
         connections={
-            "ext": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONFIG_REF_VAR"),
-            "agy": Connection(provider="antigravity", kind="subscription", config_dir=login_home),
+            "ext": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR"),
+            "agy": Connection(provider="antigravity", kind="subscription", data_policy="no_training", config_dir=login_home),
         },
         routes={
             "r-agy": AgentRoute(driver="antigravity.agy", model="gemini-3-pro", connection="agy"),
@@ -494,7 +494,7 @@ async def test_gemini_child_process_receives_no_scrubbed_secrets(monkeypatch, tm
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
-        connections={"ext": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONFIG_REF_VAR")}
+        connections={"ext": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR")}
     )
     process_env.scrub(process_env.collect_config_env_names(cfg))
 
@@ -529,8 +529,8 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
 
     cfg = HarnessConfig(
         connections={
-            "c-env": Connection(provider="cursor", kind="api_key", secret="env:INNOCENT_CONN_VAR"),
-            "c-oauth": Connection(provider="claude", kind="subscription", secret="claude-oauth-prod"),
+            "c-env": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONN_VAR"),
+            "c-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth-prod"),
         },
         routes={
             "r-claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="c-oauth"),
@@ -601,7 +601,7 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
 
     sub_env_cfg = HarnessConfig(
         connections={
-            "c-sub-env": Connection(provider="claude", kind="subscription", secret="env:INNOCENT_CONN_VAR"),
+            "c-sub-env": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="env:INNOCENT_CONN_VAR"),
         },
         routes={
             "r-claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="c-sub-env"),

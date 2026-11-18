@@ -71,7 +71,7 @@ def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr
         max_concurrent_runs=2,
     )
     config_module._config = HarnessConfig(
-        connections={"img-conn": Connection(provider=provider, kind="api_key", secret="env:AHS_IMAGE_PROVIDER_TOKEN")},
+        connections={"img-conn": Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:AHS_IMAGE_PROVIDER_TOKEN")},
         routes={"profile": AgentRoute(driver=driver, model=model, connection="img-conn")},
         models={"profile": ModelPreset(
             route="profile",

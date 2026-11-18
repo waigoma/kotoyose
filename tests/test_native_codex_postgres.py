@@ -51,7 +51,7 @@ def _use_subscription(service, auth_file, *, cli_binary=None):
     if cli_binary is not None:
         install.cli_binary = cli_binary
     cfg = get_config()
-    conn = Connection(provider="codex", kind="subscription", auth_file=auth_file)
+    conn = Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=auth_file)
     cfg.connections["codex-chatgpt"] = conn
     cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"connection": "codex-chatgpt"})
     return conn
@@ -59,7 +59,7 @@ def _use_subscription(service, auth_file, *, cli_binary=None):
 
 def _use_api(service):
     cfg = get_config()
-    cfg.connections["codex-api"] = Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")
+    cfg.connections["codex-api"] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CODEX_TOKEN")
     cfg.routes["automatic"] = cfg.routes["automatic"].model_copy(update={"connection": "codex-api"})
 
 
@@ -75,7 +75,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
         "max_concurrent_runs": 2,
     }
     monkeypatch.setattr("harness.config._config", HarnessConfig(
-        connections={"codex-api": Connection(provider="codex", kind="api_key", secret="env:FIXTURE_CODEX_TOKEN")},
+        connections={"codex-api": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"automatic": AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="codex-api",
         )},
