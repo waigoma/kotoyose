@@ -80,20 +80,34 @@ class QuotaErrorPattern:
 
 @dataclass(frozen=True)
 class PrintCliLoginSpec:
-    """Declarative interactive PTY login specification for a print-mode CLI profile."""
+    """Trusted PTY login declaration.
+
+    URL candidates must match the pattern and an HTTPS host in url_hosts.
+    Device code patterns capture the code in group 1. Browser and device flows
+    run status_command after login and apply the success fields to its result.
+    An unset success_json_field checks the exit code alone.
+    """
 
     command: tuple[str, ...]
     url_pattern: str
-    code_prompt_pattern: str
+    url_hosts: tuple[str, ...]
     cli_timeout_seconds: int
+    code_prompt_pattern: str | None = None
     success_exit_code: int = 0
     success_json_field: str | None = "status"
-    success_json_value: str | None = "SUCCESS"
+    success_json_value: str | bool | int | None = "SUCCESS"
+    user_code_pattern: str | None = None
+    status_command: tuple[str, ...] = ()
+    public_error_lines: tuple[str, ...] = ()
 
     def to_canonical_dict(self) -> dict[str, Any]:
         return {
             "command": list(self.command),
             "url_pattern": self.url_pattern,
+            "url_hosts": list(self.url_hosts),
+            "user_code_pattern": self.user_code_pattern,
+            "status_command": list(self.status_command),
+            "public_error_lines": list(self.public_error_lines),
             "code_prompt_pattern": self.code_prompt_pattern,
             "cli_timeout_seconds": self.cli_timeout_seconds,
             "success_exit_code": self.success_exit_code,
@@ -363,6 +377,8 @@ AGY_PROFILE = PrintCliProfile(
     login=PrintCliLoginSpec(
         command=("-p", "/usage", "--output-format", "json"),
         url_pattern=r"https://accounts\.google\.com/[^\s<>\"'\x00-\x1f\x7f]+",
+        url_hosts=("accounts.google.com",),
+        public_error_lines=("Error: invalid authorization code",),
         code_prompt_pattern=r"(?i)paste the authorization code",
         cli_timeout_seconds=60,
         success_exit_code=0,

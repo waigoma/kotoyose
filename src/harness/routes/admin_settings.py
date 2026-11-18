@@ -59,6 +59,7 @@ from ..connections_probe import (
     probe_connection,
 )
 from ..plugins.registry import registry
+from ..print_cli_home import PrintCliHomeBusyError
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
 from .admin_secrets import require_secret_store, write_secret_value
@@ -163,13 +164,16 @@ async def _run_connection_probe(conn_id: str, request: Request, *, force_refresh
         raise HTTPException(status_code=404, detail=f"connection '{conn_id}' not found")
     store = _resolve_state_store(request)
     execution_service = getattr(request.app.state, "execution_service", None)
-    state = await probe_connection(
-        conn_id,
-        cfg=cfg,
-        execution_service=execution_service,
-        store=store,
-        force_refresh=force_refresh,
-    )
+    try:
+        state = await probe_connection(
+            conn_id,
+            cfg=cfg,
+            execution_service=execution_service,
+            store=store,
+            force_refresh=force_refresh,
+        )
+    except PrintCliHomeBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     states = {conn.quota_from: await store.get(conn.quota_from)} if conn.quota_from else None
     clean_states = {k: v for k, v in (states or {}).items() if v is not None}
     log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"), force_refresh=force_refresh)

@@ -1430,7 +1430,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     if (!host.isConnected || !activeSessionId || submitting) return;
     try {
       const st = await pollApi(activeSessionId);
-      if (st.state !== "waiting_for_code") {
+      if (st.state !== "waiting_for_code" && st.state !== "waiting_for_browser") {
         stopPolling();
         activeSessionId = null;
         startButton.disabled = false;
@@ -1449,7 +1449,9 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     if (!session) return;
     const stateLabel = session.state === "waiting_for_code"
       ? "Waiting for code"
-      : session.state === "submitting"
+      : session.state === "waiting_for_browser"
+        ? "Waiting for browser sign-in"
+        : session.state === "submitting"
         ? "Submitting"
         : session.state === "completed"
           ? "Completed"
@@ -1463,7 +1465,49 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     const errorEl = el("p", { class: "error small", role: "alert" }, session.error || "");
 
     const bodyNodes = [];
-    if (session.state === "waiting_for_code" && session.url) {
+    const cancelBtn = el("button", { class: "btn btn-sm btn-danger", type: "button" }, "Cancel");
+    cancelBtn.addEventListener("click", async () => {
+      cancelBtn.disabled = true;
+      stopPolling();
+      const sid = activeSessionId;
+      activeSessionId = null;
+      try {
+        if (sid) await cancelApi(sid);
+      } catch (failure) {
+        if (statusEl) statusEl.textContent = failure.message;
+      } finally {
+        startButton.disabled = false;
+        host.textContent = "";
+      }
+    });
+
+    if (session.state === "waiting_for_browser" && session.url) {
+      if (session.flow === "device_code" && session.user_code) {
+        const copyBtn = el("button", { class: "btn btn-sm", type: "button" }, "Copy code");
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(session.user_code);
+            progressEl.textContent = "Code copied.";
+          } catch (_err) {
+            errorEl.textContent = "Could not copy code. Select the code to copy it manually.";
+          }
+        });
+        bodyNodes.push(el("div", { class: "chips" },
+          el("strong", { class: "mono" }, session.user_code), copyBtn));
+      }
+      bodyNodes.push(
+        el("div", { class: "chips" },
+          el("a", {
+            class: "btn btn-sm btn-primary",
+            href: session.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          }, "Open sign-in page"),
+          cancelBtn),
+        el("p", { class: "small muted", role: "status" }, "Waiting for the CLI to confirm sign-in…"),
+        progressEl,
+      );
+    } else if (session.state === "waiting_for_code" && session.url && (!isCliLogin || (session.flow ?? "paste_code") === "paste_code")) {
       const codeInput = el("input", {
         class: "input input-mono",
         type: "text",
@@ -1474,24 +1518,6 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
         "aria-label": "Authorization code",
       });
       const submitBtn = el("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Submit");
-      const cancelBtn = el("button", { class: "btn btn-sm btn-danger", type: "button" }, "Cancel");
-
-      cancelBtn.addEventListener("click", async () => {
-        cancelBtn.disabled = true;
-        submitBtn.disabled = true;
-        stopPolling();
-        const sid = activeSessionId;
-        activeSessionId = null;
-        try {
-          if (sid) await cancelApi(sid);
-        } catch (failure) {
-          if (statusEl) statusEl.textContent = failure.message;
-        } finally {
-          startButton.disabled = false;
-          host.textContent = "";
-        }
-      });
-
       const codeForm = el("form", {
         class: "form",
         onsubmit: async (event) => {
@@ -1636,7 +1662,7 @@ function claudeAuthFlow(conn, mode, refresh, statusEl) {
     try {
       const started = await startApi();
       activeSessionId = started.session_id;
-      renderPanel({ ...started, state: "waiting_for_code", error: null });
+      renderPanel({ state: "waiting_for_code", ...started, error: null });
       pollTimer = setInterval(() => {
         if (!host.isConnected || !activeSessionId) {
           stopPolling();

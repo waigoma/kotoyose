@@ -7,9 +7,12 @@ import sys
 from textwrap import dedent
 from types import SimpleNamespace
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 
-from harness import cli_login, model_discovery, print_cli_hooks, print_cli_profiles
+from harness import cli_login, connections_probe, container_print, model_discovery, print_cli_hooks, print_cli_profiles
+from harness.agent_deadlines import AgentStartRejected
 from harness.agent_route import resolve_declared_agent
 from harness.config import HarnessConfig
 from harness.connection_state_store import ConnectionStateStore
@@ -17,7 +20,9 @@ from harness.connections_probe import probe_connection
 from harness.execution_resources import DriverInstall
 from harness.print_cli_agent import PrintCliJob, PrintCliWorker
 from harness.print_cli_events import PrintCliStreamOutcome
+from harness.print_cli_home import PrintCliHomeBusyError
 from harness.print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, QuotaErrorPattern, SurfaceCliSpec
+from harness.routes import admin_settings
 from harness.runtime.base import RuntimeEvent
 
 
@@ -73,6 +78,7 @@ def fake_profile(monkeypatch, request):
         login=PrintCliLoginSpec(
             command=("signin",),
             url_pattern=r"https://example\.invalid/login",
+            url_hosts=("example.invalid",),
             code_prompt_pattern=r"Enter demo value",
             cli_timeout_seconds=10,
             success_json_field=None,
@@ -110,7 +116,10 @@ def fake_binary(tmp_path):
     binary = tmp_path / "configured-executable"
     binary.write_text(f"#!{sys.executable}\n" + dedent("""
         import os
+        from pathlib import Path
+        import select
         import sys
+        import time
 
         action, *args = sys.argv[1:]
         assert os.environ["CLI_MODE"] == "managed"
@@ -130,6 +139,23 @@ def fake_binary(tmp_path):
             print("Fake Model|fake-model")
         elif action == "balance":
             print("21")
+        elif action in {"browser", "device", "untrusted"}:
+            if action == "untrusted":
+                print("https://example.invalid@untrusted.invalid/login", flush=True)
+                print("private PTY diagnostic")
+                sys.exit(1)
+            print("https://example.invalid/login", flush=True)
+            if action == "device":
+                print("User code: DEMO-123", flush=True)
+            finish = Path(os.environ["FAKE_HOME"]) / "finish"
+            while not finish.exists():
+                assert not select.select([sys.stdin], [], [], 0.01)[0]
+        elif action == "status":
+            home = Path(os.environ["FAKE_HOME"])
+            (home / "status-checked").touch()
+            while (home / "hold-status").exists():
+                time.sleep(0.01)
+            print('{"signed_in": false}' if (home / "reject").exists() else '{"signed_in": true}')
         elif action == "signin":
             print("https://example.invalid/login", flush=True)
             print("Enter demo value", flush=True)
@@ -263,3 +289,155 @@ def test_route_rejects_different_profile_for_same_provider(tmp_path, fake_profil
                 "connection": "fake", "model": "fake-model",
             }},
         )
+
+@pytest.fixture
+def login_setup(tmp_path, fake_profile, fake_binary):
+    def configure(profile):
+        home = tmp_path / "login"
+        home.mkdir()
+        conn = {"provider": profile.provider, "kind": "subscription", "profile": profile.id, "config_dir": home}
+        cfg = HarnessConfig(connections={"fake": conn, "alias": conn})
+        service = SimpleNamespace(config=SimpleNamespace(drivers={"cli.print": DriverInstall(
+            profile_binaries={profile.id: fake_binary},
+        )}))
+        return home, cfg, service
+
+    return configure
+
+
+@pytest.mark.parametrize(("flow", "action", "code", "outcome"), [
+    ("browser_wait", "browser", None, "completed"),
+    ("device_code", "device", "DEMO-123", "completed"),
+    ("device_code", "device", "DEMO-123", "failed"),
+    ("browser_wait", "browser", None, "expired"),
+    ("browser_wait", "browser", None, "cancelled"),
+    ("browser_wait", "untrusted", None, "startup_error"),
+])
+async def test_browser_login_flows(fake_profile, login_setup, monkeypatch, flow, action, code, outcome):
+    profile = replace(fake_profile, id=flow, login_flow=flow, login=replace(
+        fake_profile.login, command=(action,), url_pattern=r"https://\S+",
+        user_code_pattern=r"User code: ([A-Z0-9-]+)\n",
+        status_command=("status",), success_json_field="signed_in", success_json_value=True,
+    ))
+    print_cli_profiles.register_print_cli_profile(profile)
+    home, cfg, service = login_setup(profile)
+    kwargs = {"cfg": cfg, "execution_service": service}
+    try:
+        if outcome == "startup_error":
+            with pytest.raises(cli_login.CliLoginStartupError) as exc:
+                await cli_login.start_cli_login_session("fake", **kwargs)
+            assert "untrusted.invalid" not in str(exc.value)
+            assert "private PTY diagnostic" not in str(exc.value)
+            # Startup failure released the exclusive reservation.
+            await probe_connection("fake", store=ConnectionStateStore(), **kwargs)
+            return
+        started = await cli_login.start_cli_login_session(
+            "fake", **kwargs, ttl_seconds=1 if outcome == "expired" else 10,
+        )
+        sid = started["session_id"]
+        assert started["flow"] == flow
+        assert started["state"] == "waiting_for_browser"
+        assert started["url"] == "https://example.invalid/login"
+        assert started.get("user_code") == code
+        assert ("user_code" in started) == (code is not None)
+        assert await cli_login.get_cli_login_status("fake", sid) == started
+        app = FastAPI()
+        app.include_router(admin_settings.router)
+        app.dependency_overrides[admin_settings.require_basic_auth] = lambda: None
+        app.state.execution_service = service
+        monkeypatch.setattr(admin_settings, "get_config", lambda: cfg)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            sent = await client.post(f"/admin/connections/fake/cli-login/{sid}/code", json={"code": "fake-value"})
+            assert sent.status_code == 422
+            assert sent.json()["detail"] == "This login flow does not accept a code"
+            probe = await client.post("/admin/connections/alias/probe")
+            assert probe.status_code == 409
+            assert "login in progress" in probe.json()["detail"]
+        assert not (home / "status-checked").exists()
+        if outcome in {"completed", "failed"}:
+            if outcome == "failed":
+                (home / "reject").touch()
+            (home / "hold-status").touch()
+            (home / "finish").touch()
+            async with asyncio.timeout(3):
+                while not (home / "status-checked").exists():
+                    await asyncio.sleep(0.01)
+            with pytest.raises(PrintCliHomeBusyError, match="login in progress"):
+                await probe_connection("alias", store=ConnectionStateStore(), **kwargs)
+            (home / "hold-status").unlink()
+        if outcome == "cancelled":
+            await cli_login.cancel_cli_login_session("fake", sid)
+        async with asyncio.timeout(3):
+            while (status := await cli_login.get_cli_login_status("fake", sid))["state"] == "waiting_for_browser":
+                await asyncio.sleep(0.01)
+        assert status["state"] == outcome
+        assert status["url"] is None
+        assert "user_code" not in status
+        assert (home / "status-checked").exists() == (outcome in {"completed", "failed"})
+        await probe_connection("fake", store=ConnectionStateStore(), **kwargs)
+    finally:
+        await cli_login.shutdown_cli_login_sessions()
+
+
+@pytest.mark.parametrize("operation", ["host", "jail", "probe"])
+async def test_runs_and_probes_conflict_with_login_in_both_directions(
+    tmp_path, monkeypatch, fake_profile, fake_binary, login_setup, operation,
+):
+    home, cfg, service = login_setup(fake_profile)
+    kwargs = {"cfg": cfg, "execution_service": service}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await release.wait()
+
+    async def on_event(*args):
+        pass
+
+    async def run():
+        if operation == "probe":
+            return await probe_connection("alias", store=ConnectionStateStore(), **kwargs)
+        job = PrintCliJob(
+            profile_id=fake_profile.id, cli_binary=fake_binary, model="model", workspace=tmp_path,
+            login_home=home, surface="read", instructions="", prompt="hello", output_contract="text",
+            timeout_seconds=10, grace_seconds=0.2, output_limit_bytes=4096,
+            memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=1.0,
+            execution_environment="isolated" if operation == "jail" else "host",
+        )
+        worker = PrintCliWorker(container_runtime=(None, None, None))
+        return await worker.execute(job, asyncio.Event(), on_process_started=pause, on_event=on_event)
+
+    if operation == "jail":
+        monkeypatch.setattr(container_print, "execute_container_print", pause)
+    if operation == "probe":
+        original = connections_probe.probe_cli_version
+
+        async def paused_probe(*args, **kwargs):
+            await pause()
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(connections_probe, "probe_cli_version", paused_probe)
+
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        with pytest.raises(cli_login.CliLoginConflictError, match="runs or probes are active"):
+            await cli_login.start_cli_login_session("fake", **kwargs)
+        release.set()
+        await task
+
+        started = await cli_login.start_cli_login_session("fake", **kwargs)
+        with pytest.raises(cli_login.CliLoginConflictError, match="login in progress"):
+            await cli_login.start_cli_login_session("alias", **kwargs)
+        error = PrintCliHomeBusyError if operation == "probe" else AgentStartRejected
+        with pytest.raises(error, match="login in progress"):
+            await run()
+        await cli_login.cancel_cli_login_session("fake", started["session_id"])
+        await run()
+    finally:
+        release.set()
+        try:
+            await task
+        finally:
+            await cli_login.shutdown_cli_login_sessions()

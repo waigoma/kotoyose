@@ -31,6 +31,7 @@ from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .connections_probe import codex_home_and_auth_path
 from .print_cli_events import _values_from_payload
 from .print_cli_hooks import get_models_parser
+from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import (
     PrintCliProfile,
     build_print_cli_env,
@@ -149,9 +150,10 @@ async def _run_command(*command: str, env: dict[str, str] | None = None) -> tupl
             ),
             timeout=DISCOVERY_TIMEOUT_SECONDS,
         )
-    except TimeoutError:
-        # timeout 後の子 process を残すと、管理 API の反復利用で資源を浪費するため停止する。
-        process.kill()
+    except (TimeoutError, asyncio.CancelledError):
+        # 解放した login home を子プロセスが使い続けないようにする。
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
         await process.wait()
         raise
     return process.returncode, stdout, stderr
@@ -1036,12 +1038,15 @@ async def _discover_print_cli_models(
     try:
         if binary is None:
             raise FileNotFoundError(profile.binary)
-        command = (str(binary), *profile.models_command)
-        if conn.config_dir is None and not profile.fixed_env:
-            return_code, stdout, _stderr = await _run_command(*command)
-        else:
-            env = build_print_cli_env(profile, conn.config_dir or Path.home())
-            return_code, stdout, _stderr = await _run_command(*command, env=env)
+        with use_login_home(conn.config_dir or Path.home()):
+            command = (str(binary), *profile.models_command)
+            if conn.config_dir is None and not profile.fixed_env:
+                return_code, stdout, _stderr = await _run_command(*command)
+            else:
+                env = build_print_cli_env(profile, conn.config_dir or Path.home())
+                return_code, stdout, _stderr = await _run_command(*command, env=env)
+    except PrintCliHomeBusyError as exc:
+        return _bundled_fallback(provider, str(exc))
     except FileNotFoundError:
         log.warning(
             "admin.model_discovery.print_cli.failed",

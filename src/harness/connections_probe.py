@@ -25,6 +25,7 @@ from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
 from .print_cli_hooks import ParsedQuota, get_quota_parser
+from .print_cli_home import use_login_home
 from .print_cli_profiles import (
     PrintCliProfile,
     build_print_cli_env,
@@ -969,106 +970,107 @@ async def probe_print_cli_connection(
 
     resolved_cli = cli_binary or resolve_print_cli_binary(profile)
 
-    version_info = await probe_cli_version(resolved_cli, fixed_env=profile.fixed_env)
-    cli_version = version_info.get("version")
+    with use_login_home(conn.config_dir or Path.home()):
+        version_info = await probe_cli_version(resolved_cli, fixed_env=profile.fixed_env)
+        cli_version = version_info.get("version")
 
-    if not profile.quota_command or profile.parse_quota is None:
-        return await target_store.upsert(
-            conn_id, auth="unknown", quota=[], quota_source=None,
-            cli_version=cli_version, checked_at=ref_now, last_error=None,
-        )
-    parse_quota = get_quota_parser(profile.parse_quota)
-
-    if resolved_cli is None:
-        return await target_store.upsert(
-            conn_id,
-            auth="unknown",
-            quota=[],
-            quota_source=quota_source,
-            cli_version=cli_version,
-            checked_at=ref_now,
-            last_error=_cap_error(f"{label} CLI binary not found"),
-        )
-
-    if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
-        # Do not let the CLI auto-create an unlogged-in home (login flow creates it 0700).
-        return await target_store.upsert(
-            conn_id,
-            auth="logged_out",
-            quota=[],
-            quota_source=quota_source,
-            cli_version=cli_version,
-            checked_at=ref_now,
-            last_error=None,
-        )
-
-    login_home = conn.config_dir or Path.home()
-    probe_env = build_print_cli_env(profile, login_home)
-    if conn.config_dir is None and "TERM" not in profile.fixed_env:
-        probe_env.pop("TERM", None)
-    parsed: ParsedQuota
-    with tempfile.TemporaryDirectory(prefix=f"ahs-{profile.id}-usage-") as tmpdir:
-        try:
-            process = await asyncio.create_subprocess_exec(
-                str(resolved_cli),
-                *profile.quota_command,
-                cwd=tmpdir,
-                env=probe_env,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+        if not profile.quota_command or profile.parse_quota is None:
+            return await target_store.upsert(
+                conn_id, auth="unknown", quota=[], quota_source=None,
+                cli_version=cli_version, checked_at=ref_now, last_error=None,
             )
-        except OSError as exc:
-            parsed = {
-                "auth": "unknown",
-                "quota": [],
-                "last_error": _cap_error(f"Could not launch {label} CLI: {type(exc).__name__}"),
-            }
-        else:
+        parse_quota = get_quota_parser(profile.parse_quota)
+
+        if resolved_cli is None:
+            return await target_store.upsert(
+                conn_id,
+                auth="unknown",
+                quota=[],
+                quota_source=quota_source,
+                cli_version=cli_version,
+                checked_at=ref_now,
+                last_error=_cap_error(f"{label} CLI binary not found"),
+            )
+
+        if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
+            # Do not let the CLI auto-create an unlogged-in home (login flow creates it 0700).
+            return await target_store.upsert(
+                conn_id,
+                auth="logged_out",
+                quota=[],
+                quota_source=quota_source,
+                cli_version=cli_version,
+                checked_at=ref_now,
+                last_error=None,
+            )
+
+        login_home = conn.config_dir or Path.home()
+        probe_env = build_print_cli_env(profile, login_home)
+        if conn.config_dir is None and "TERM" not in profile.fixed_env:
+            probe_env.pop("TERM", None)
+        parsed: ParsedQuota
+        with tempfile.TemporaryDirectory(prefix=f"ahs-{profile.id}-usage-") as tmpdir:
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=timeout_seconds,
+                process = await asyncio.create_subprocess_exec(
+                    str(resolved_cli),
+                    *profile.quota_command,
+                    cwd=tmpdir,
+                    env=probe_env,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
                 )
-            except TimeoutError:
-                await _stop_probe_process(process)
-                parsed = {
-                    "auth": "unknown",
-                    "quota": [],
-                    "last_error": _cap_error(
-                        f"{label} usage probe timed out after {timeout_seconds:g}s"
-                    ),
-                }
-            except asyncio.CancelledError:
-                await _stop_probe_process(process)
-                raise
             except OSError as exc:
-                await _stop_probe_process(process)
                 parsed = {
                     "auth": "unknown",
                     "quota": [],
-                    "last_error": _cap_error(f"{label} usage probe failed: {type(exc).__name__}"),
+                    "last_error": _cap_error(f"Could not launch {label} CLI: {type(exc).__name__}"),
                 }
             else:
-                parsed = parse_quota(stdout or b"", stderr=stderr or b"")
-                if process.returncode != 0 and parsed["auth"] == "ok":
+                try:
+                    stdout, stderr = await asyncio.wait_for(
+                        process.communicate(),
+                        timeout=timeout_seconds,
+                    )
+                except TimeoutError:
+                    await _stop_probe_process(process)
                     parsed = {
                         "auth": "unknown",
                         "quota": [],
                         "last_error": _cap_error(
-                            f"{label} CLI exited with status {process.returncode}"
+                            f"{label} usage probe timed out after {timeout_seconds:g}s"
                         ),
                     }
+                except asyncio.CancelledError:
+                    await _stop_probe_process(process)
+                    raise
+                except OSError as exc:
+                    await _stop_probe_process(process)
+                    parsed = {
+                        "auth": "unknown",
+                        "quota": [],
+                        "last_error": _cap_error(f"{label} usage probe failed: {type(exc).__name__}"),
+                    }
+                else:
+                    parsed = parse_quota(stdout or b"", stderr=stderr or b"")
+                    if process.returncode != 0 and parsed["auth"] == "ok":
+                        parsed = {
+                            "auth": "unknown",
+                            "quota": [],
+                            "last_error": _cap_error(
+                                f"{label} CLI exited with status {process.returncode}"
+                            ),
+                        }
 
-    return await target_store.upsert(
-        conn_id,
-        auth=parsed["auth"],
-        quota=parsed["quota"],
-        quota_source=quota_source,
-        cli_version=cli_version,
-        checked_at=ref_now,
-        last_error=_cap_error(parsed["last_error"]),
-    )
+        return await target_store.upsert(
+            conn_id,
+            auth=parsed["auth"],
+            quota=parsed["quota"],
+            quota_source=quota_source,
+            cli_version=cli_version,
+            checked_at=ref_now,
+            last_error=_cap_error(parsed["last_error"]),
+        )
 
 
 def _sanitize_probe_error(text: str | None, *secrets: str | None) -> str | None:

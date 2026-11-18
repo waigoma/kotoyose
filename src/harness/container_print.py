@@ -139,7 +139,7 @@ def build_print_cli_container_plan(
         env=spec_env,
         ro_files=ro_files,
         ro_dirs=ro_dirs,
-        workspace_readonly=False,
+        workspace_readonly=job.surface == "read",
         memory_bytes=job.memory_bytes,
         cpus=job.cpus,
         pids_limit=job.pids_limit,

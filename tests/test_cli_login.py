@@ -806,6 +806,12 @@ globalThis.requestAnimationFrame = (cb) => cb();
 
 let pollCount = 0;
 let startCount = 0;
+let loginFlow = 'paste_code';
+let copied = null;
+Object.defineProperty(globalThis, 'navigator', {{
+  configurable: true,
+  value: {{ clipboard: {{ writeText: async (value) => {{ copied = value; }} }} }},
+}});
 const apiResponses = {{
   '/admin/config': {{ catalog: {{ drivers: {{}} }}, connections: {{}}, routes: {{}}, route_sanctions: {{}} }},
   '/admin/machine': {{ enabled: false, drivers: {{}} }},
@@ -834,6 +840,9 @@ globalThis.fetch = async (url, init = {{}}) => {{
       headers: {{ get: () => 'application/json' }},
       text: async () => JSON.stringify({{
         session_id: 'sid-' + startCount,
+        flow: loginFlow,
+        state: loginFlow === 'paste_code' ? 'waiting_for_code' : 'waiting_for_browser',
+        ...(loginFlow === 'device_code' ? {{ user_code: 'DEMO-123' }} : {{}}),
         url: {FAKE_GOOGLE_URL!r},
         expires_at: new Date(Date.now() + 60000).toISOString(),
       }}),
@@ -927,6 +936,27 @@ const cancelBtns = findAll(doc.body, (n) => n.tagName === 'BUTTON' && n.textCont
 assert.equal(cancelBtns.length, 1);
 cancelBtns[0].dispatch('click');
 await new Promise((r) => setTimeout(r, 20));
+
+for (const flow of ['browser_wait', 'device_code']) {{
+  loginFlow = flow;
+  peekLoginBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(doc.body.textContent, /Waiting for browser sign-in/);
+  assert.equal(findAll(doc.body, (n) => n.getAttribute?.('aria-label') === 'Authorization code').length, 0);
+  assert.equal(findAll(doc.body, (n) => n.tagName === 'A' && n.textContent === 'Open sign-in page').length, 1);
+  const copyBtns = findAll(doc.body, (n) => n.tagName === 'BUTTON' && n.textContent === 'Copy code');
+  if (flow === 'device_code') {{
+    assert.match(doc.body.textContent, /DEMO-123/);
+    assert.equal(copyBtns.length, 1);
+    copyBtns[0].dispatch('click');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(copied, 'DEMO-123');
+  }} else {{
+    assert.equal(copyBtns.length, 0);
+  }}
+  findAll(doc.body, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0].dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+}}
 """
     script_path = tmp_path / "verify_p1b_console.mjs"
     script_path.write_text(script, encoding="utf-8")

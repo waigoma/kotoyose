@@ -22,6 +22,7 @@ from .host_place import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
+from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
 
@@ -247,6 +248,24 @@ class PrintCliWorker:
         on_process_started: Callable[..., Awaitable[None]],
         on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
         on_runtime_stopped: Callable[[], None] | None = None,
+    ) -> NativeAgentResult:
+        try:
+            with use_login_home(job.login_home):
+                return await self._execute(
+                    job, cancel, on_process_started=on_process_started, on_event=on_event,
+                    on_runtime_stopped=on_runtime_stopped,
+                )
+        except PrintCliHomeBusyError as exc:
+            raise AgentStartRejected("login_in_progress", str(exc), 409) from exc
+
+    async def _execute(
+        self,
+        job: PrintCliJob,
+        cancel: asyncio.Event,
+        *,
+        on_process_started: Callable[..., Awaitable[None]],
+        on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
+        on_runtime_stopped: Callable[[], None] | None,
     ) -> NativeAgentResult:
         profile = get_print_cli_profile(job.profile_id)
         sem = _HOME_SEMAPHORES.get(profile.id, job.login_home, profile.max_concurrent_per_home)

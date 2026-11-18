@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -141,6 +142,20 @@ def test_launch_spec_binds_network_env_and_argv_parity(
     assert any(f"src={ws},dst=/workspace" in m and ",readonly" not in m for m in mounts)
     assert any(f"src={ws / '.codex'},dst=/workspace/.codex,readonly" in m for m in mounts)
     assert any(f"src={ws / '.agents'},dst=/workspace/.agents,readonly" in m for m in mounts)
+
+    read_spec, *_ = build_print_cli_container_plan(
+        replace(job, surface="read"),
+        AGY_PROFILE,
+        ac_cfg,
+        image_id=image_id,
+        egress_dir=egress_dir,
+        settings_dir=settings_dir,
+        print_timeout_seconds=17.0,
+        job_id="spec-read",
+    )
+    assert read_spec.workspace_readonly is True
+    read_argv = AgentContainer(instance="test")._create_argv(read_spec)
+    assert f"type=bind,src={ws},dst=/workspace,readonly" in read_argv
 
     # Env: allowlist + HOME=/home/agent + proxy vars only; sentinel secrets absent
     expected_allow = {k: os.environ[k] for k in AGY_PROFILE.env_allowlist if k in os.environ}
