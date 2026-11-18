@@ -102,6 +102,11 @@ def _register_builtins() -> None:
         parse_antigravity_usage_output,
     )
 
+    from .print_cli_cursor import CursorStreamJsonParser, parse_cursor_error, parse_cursor_models
+
+    register_parser("cursor_stream_json_v1", CursorStreamJsonParser)
+    register_stderr_classifier("cursor_error_v1", parse_cursor_error)
+    register_models_parser("cursor_models_v1", parse_cursor_models)
     register_parser("agy_stream_json_v1", AgyStreamJsonParser)
     register_stderr_classifier("agy_error_v1", parse_agy_error)
     register_models_parser("agy_models_v1", _antigravity_cli_model_details)

@@ -1288,10 +1288,10 @@ class HarnessConfig(BaseModel):
     def cursor_connection(self) -> Connection | None:
         """Cursor SDK が使う api_key connection を返す (`cursor` 優先)。"""
         direct = self.connections.get("cursor")
-        if direct is not None and direct.provider == "cursor":
+        if direct is not None and direct.provider == "cursor" and direct.kind != "subscription":
             return direct
         for conn in self.connections.values():
-            if conn.provider == "cursor":
+            if conn.provider == "cursor" and conn.kind != "subscription":
                 return conn
         return None
 
@@ -1387,7 +1387,7 @@ class HarnessConfig(BaseModel):
                 route_provider = manifest.provider
                 route = self.routes[preset.route]
                 conn = self.connections[route.connection]
-                if manifest.unmapped_backend == "print_cli" and conn.kind == "api_key":
+                if manifest.unmapped_backend == "print_cli":
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")
                     try:

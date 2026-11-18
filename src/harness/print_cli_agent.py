@@ -301,6 +301,8 @@ class PrintCliWorker:
         on_runtime_stopped: Callable[[], None] | None,
     ) -> NativeAgentResult:
         profile = get_print_cli_profile(job.profile_id)
+        if profile.host_only and job.execution_environment != "host":
+            raise AgentStartRejected("unsupported_capability", f"{profile.id} supports host placement only", 422)
         sem = _HOME_SEMAPHORES.get(profile.id, job.login_home or job.connection_id, profile.max_concurrent_per_home)
         if sem.locked():
             raise AgentStartRejected(

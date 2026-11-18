@@ -628,15 +628,8 @@ def _check_login_success(
     returncode: int | None,
     raw_output: str,
 ) -> bool:
-    if returncode != spec.success_exit_code:
-        return False
-    if spec.success_json_field is not None:
-        payload = _extract_json_dict(raw_output)
-        if payload is None:
-            return False
-        if payload.get(spec.success_json_field) != spec.success_json_value:
-            return False
-    return True
+    payload = _extract_json_dict(raw_output) if spec.success_json_field is not None else None
+    return spec.matches_status(returncode, payload)
 
 
 async def _check_cli_session_state(
@@ -713,6 +706,8 @@ async def _spawn_login_command(
     session: PtyLoginSession, profile: PrintCliProfile, command: tuple[str, ...],
 ) -> None:
     env = build_print_cli_env(profile, session.login_home)
+    if profile.login is not None and command == profile.login.command:
+        env.update(profile.login_env)
     env.setdefault("TERM", "xterm-256color")
     env["BROWSER"] = profile.fixed_env.get("BROWSER", "true")
     assert session.temp_cwd is not None

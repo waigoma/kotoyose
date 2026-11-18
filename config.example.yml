@@ -110,6 +110,13 @@ connections:
   #   profile: agy
   #   config_dir: /home/you/.local/share/agent-harness/agy-home
 
+  # cursor-cli-home:
+  #   provider: cursor
+  #   kind: subscription
+  #   data_policy: no_training  # アカウント設定で確認済みの場合
+  #   profile: cursor
+  #   config_dir: /home/you/.local/share/agent-harness/cursor-home
+
 # route は chat と agent の接続先を共通に定義する。
 routes:
   claude-sonnet:
@@ -131,6 +138,12 @@ routes:
   #   profile: agy
   #   model: gemini-4-hydrogen-high
   #   connection: agy-home
+
+  # cursor-cli:
+  #   driver: cli.print
+  #   profile: cursor
+  #   model: auto
+  #   connection: cursor-cli-home
 
 # CLI の実行ファイルを上書きする場合は execution.json の
 # drivers["cli.print"].profile_binaries にプロファイル ID とパスを設定する。
@@ -154,6 +167,12 @@ defaults:
 # models — キーがそのまま /v1/models で返るモデル名になる
 # ---------------------------------------------------------------------------
 models:
+  # cursor-cli-review:
+  #   route: cursor-cli
+  #   agent:
+  #     place: host
+  #     surface: read
+
   # free-chat:
   #   route: free-chat
   #   tools: []

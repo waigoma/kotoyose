@@ -24,7 +24,8 @@ from . import process_env
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
-from .print_cli_hooks import ParsedQuota, get_quota_parser
+from .print_cli_events import parse_json_text
+from .print_cli_hooks import ParsedQuota, classify_stderr, get_quota_parser
 from .print_cli_home import use_login_home
 from .print_cli_profiles import (
     PrintCliProfile,
@@ -955,7 +956,7 @@ async def probe_print_cli_connection(
     timeout_seconds: float = PRINT_CLI_QUOTA_PROBE_TIMEOUT_SECONDS,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Run read-only print-profile quota command with minimal env in a temp cwd."""
+    """Run the declared quota or auth status command with minimal env in a temp cwd."""
     if profile is None:
         profile = (
             get_print_cli_profile(conn.profile) if conn.profile is not None
@@ -964,7 +965,12 @@ async def probe_print_cli_connection(
     if profile is None:
         raise ValueError("Connection has no print CLI profile")
     label = profile.display_name or profile.id
-    quota_source = profile.quota_source or "print_cli_usage"
+    parse_quota = get_quota_parser(profile.parse_quota) if profile.quota_command and profile.parse_quota else None
+    status_spec = profile.login
+    status_command = status_spec.status_command if status_spec is not None else ()
+    command = profile.quota_command if parse_quota else status_command
+    quota_source = (profile.quota_source or "print_cli_usage") if parse_quota else None
+    probe_label = "usage probe" if parse_quota else "status probe"
     target_store = store or get_connection_state_store()
     ref_now = now or datetime.now(timezone.utc)
 
@@ -974,12 +980,11 @@ async def probe_print_cli_connection(
         version_info = await probe_cli_version(resolved_cli, fixed_env=profile.fixed_env)
         cli_version = version_info.get("version")
 
-        if not profile.quota_command or profile.parse_quota is None:
+        if not command:
             return await target_store.upsert(
                 conn_id, auth="unknown", quota=[], quota_source=None,
                 cli_version=cli_version, checked_at=ref_now, last_error=None,
             )
-        parse_quota = get_quota_parser(profile.parse_quota)
 
         if resolved_cli is None:
             return await target_store.upsert(
@@ -990,6 +995,13 @@ async def probe_print_cli_connection(
                 cli_version=cli_version,
                 checked_at=ref_now,
                 last_error=_cap_error(f"{label} CLI binary not found"),
+            )
+
+        if parse_quota is None and (not cli_version or not profile.supports_version(cli_version)):
+            return await target_store.upsert(
+                conn_id, auth="unknown", quota=[], quota_source=None,
+                cli_version=cli_version, checked_at=ref_now,
+                last_error=f"{label} CLI version is missing or below the supported minimum",
             )
 
         if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
@@ -1013,7 +1025,7 @@ async def probe_print_cli_connection(
             try:
                 process = await asyncio.create_subprocess_exec(
                     str(resolved_cli),
-                    *profile.quota_command,
+                    *command,
                     cwd=tmpdir,
                     env=probe_env,
                     stdin=asyncio.subprocess.DEVNULL,
@@ -1038,7 +1050,7 @@ async def probe_print_cli_connection(
                         "auth": "unknown",
                         "quota": [],
                         "last_error": _cap_error(
-                            f"{label} usage probe timed out after {timeout_seconds:g}s"
+                            f"{label} {probe_label} timed out after {timeout_seconds:g}s"
                         ),
                     }
                 except asyncio.CancelledError:
@@ -1049,11 +1061,31 @@ async def probe_print_cli_connection(
                     parsed = {
                         "auth": "unknown",
                         "quota": [],
-                        "last_error": _cap_error(f"{label} usage probe failed: {type(exc).__name__}"),
+                        "last_error": _cap_error(f"{label} {probe_label} failed: {type(exc).__name__}"),
                     }
                 else:
-                    parsed = parse_quota(stdout or b"", stderr=stderr or b"")
-                    if process.returncode != 0 and parsed["auth"] == "ok":
+                    if parse_quota is None:
+                        assert status_spec is not None
+                        output = stdout.decode("utf-8", errors="replace")
+                        payload = parse_json_text(_ANSI_ESCAPE_RE.sub("", output).strip())
+                        signed_in = status_spec.matches_status(process.returncode, payload)
+                        diagnostics = classify_stderr(
+                            profile.classify_stderr, stderr.decode("utf-8", errors="replace"),
+                        )
+                        if signed_in:
+                            auth = "ok"
+                        elif (process.returncode == status_spec.success_exit_code
+                              or diagnostics.get("status") == "UNAUTHENTICATED"):
+                            auth = "logged_out"
+                        else:
+                            auth = "unknown"
+                        parsed = {
+                            "auth": auth, "quota": [],
+                            "last_error": f"{label} CLI status check failed" if auth == "unknown" else None,
+                        }
+                    else:
+                        parsed = parse_quota(stdout or b"", stderr=stderr or b"")
+                    if parse_quota and process.returncode != 0 and parsed["auth"] == "ok":
                         parsed = {
                             "auth": "unknown",
                             "quota": [],

@@ -34,6 +34,8 @@ export function routeBody(base, values) {
   delete body.credential;
   delete body.endpoint;
   delete body.pool;
+  if (values.driver !== "cli.print") delete body.profile;
+  else if (values.profile) body.profile = values.profile;
   if (values.subscriptionOnly) body.subscription_only = true;
   else delete body.subscription_only;
   return body;
@@ -43,7 +45,7 @@ function sourceLabel(source, connection) {
   if (!source) return "";
   const label = source === "claude_cli_initialize"
     ? "Claude CLI"
-    : source === "agy_cli_models"
+    : source === "cursor_cli_models" ? "Cursor CLI" : source === "agy_cli_models"
       ? "Antigravity CLI"
       : source;
   return connection ? `from ${label} (${connection})` : `from ${label}`;
@@ -220,16 +222,23 @@ function routeForm(config, name, route, refresh, tracker, { onError = null } = {
   const subscriptionInput = el("input", { type: "checkbox", "aria-label": "Subscription only" });
   subscriptionInput.checked = Boolean(start.subscription_only);
 
+  const printCliProfile = (conn) => conn?.profile
+    || (conn?.kind === "subscription" && conn.provider === "antigravity" ? "agy" : null);
   const values = () => ({
     driver: driverSelect.value,
     model: modelInput.value,
     connection: connectionSelect.value,
+    profile: printCliProfile(connections[connectionSelect.value]),
     subscriptionOnly: subscriptionInput.checked,
   });
 
   const showProvider = () => {
-    const provider = ((config.catalog && config.catalog.drivers) || {})[driverSelect.value]?.provider;
-    providerHint.textContent = provider ? `provider: ${provider}` : "";
+    const conn = connections[connectionSelect.value];
+    const profile = driverSelect.value === "cli.print" ? printCliProfile(conn) : null;
+    const provider = driverSelect.value === "cli.print"
+      ? (profile ? conn.provider : null)
+      : ((config.catalog && config.catalog.drivers) || {})[driverSelect.value]?.provider;
+    providerHint.textContent = profile ? `profile: ${profile}` : provider ? `provider: ${provider}` : "";
     return provider;
   };
   showProvider();
@@ -258,7 +267,10 @@ function routeForm(config, name, route, refresh, tracker, { onError = null } = {
   driverSelect.addEventListener("change", () => {
     const provider = showProvider();
     const selectedConn = connections[connectionSelect.value];
-    if (provider && (!selectedConn || selectedConn.provider !== provider)) {
+    if (driverSelect.value === "cli.print" && !printCliProfile(selectedConn)) {
+      const match = connectionIds.find((connId) => printCliProfile(connections[connId]));
+      if (match) connectionSelect.value = match;
+    } else if (provider && (!selectedConn || selectedConn.provider !== provider)) {
       const match = connectionIds.find((connId) => connections[connId]?.provider === provider);
       if (match) connectionSelect.value = match;
     }

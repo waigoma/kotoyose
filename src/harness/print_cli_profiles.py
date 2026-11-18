@@ -101,6 +101,14 @@ class PrintCliLoginSpec:
     status_command: tuple[str, ...] = ()
     public_error_lines: tuple[str, ...] = ()
 
+    def matches_status(self, returncode: int | None, payload: dict[str, Any] | None) -> bool:
+        """Check the declared exit code and optional JSON status field."""
+        if returncode != self.success_exit_code:
+            return False
+        if self.success_json_field is None:
+            return True
+        return payload is not None and payload.get(self.success_json_field) == self.success_json_value
+
     def to_canonical_dict(self) -> dict[str, Any]:
         return {
             "command": list(self.command),
@@ -154,13 +162,21 @@ class PrintCliProfile:
     egress_hosts: tuple[str, ...] = ()
     egress_ports: tuple[int, ...] = (443,)
     api_key_env: str | None = None
+    host_only: bool = False
+    login_home_env_paths: Mapping[str, str] = field(default_factory=dict)
+    login_env: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.api_key_env is not None and (
             not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env)
-            or self.api_key_env in {*self.env_allowlist, *self.fixed_env, self.login_home_env}
+            or self.api_key_env in {
+                *self.env_allowlist, *self.fixed_env, *self.login_home_env_paths,
+                *self.login_env, self.login_home_env,
+            }
         ):
             raise ValueError("api_key_env must be a distinct environment variable name")
+        object.__setattr__(self, "login_home_env_paths", MappingProxyType(dict(self.login_home_env_paths)))
+        object.__setattr__(self, "login_env", MappingProxyType(dict(self.login_env)))
         object.__setattr__(self, "fixed_env", MappingProxyType(dict(self.fixed_env)))
         object.__setattr__(self, "surfaces", MappingProxyType(dict(self.surfaces)))
         object.__setattr__(self, "exit_codes", MappingProxyType(dict(self.exit_codes)))
@@ -185,6 +201,14 @@ class PrintCliProfile:
             return f"{max(100, int(clamped * 850))}ms"
         return f"{max(1, int(math.floor(clamped)))}s"
 
+    def supports_version(self, output: str) -> bool:
+        """Compare the numeric version components, ignoring a build suffix."""
+        match = re.search(r"(?<![\w.])v?(\d+(?:\.\d+)+)", output)
+        if match is None:
+            return False
+        version = tuple(int(part) for part in match[1].split("."))
+        return (version + (0,) * len(self.min_version))[:len(self.min_version)] >= self.min_version
+
     def render_argv(
         self,
         *,
@@ -203,8 +227,18 @@ class PrintCliProfile:
             "{model}": model,
             "{timeout}": timeout_str,
         }
+        extra_args = list(spec.extra_args)
+        if self.add_dir_flag:
+            for directory in add_dirs:
+                extra_args.extend([self.add_dir_flag, str(directory)])
+        if settings_path is not None and self.settings_flag:
+            extra_args.extend([self.settings_flag, str(settings_path)])
+
         argv: list[str] = []
         for token in self.argv_template:
+            if token == "{extra_args}":
+                argv.extend(extra_args)
+                continue
             if token in replacements:
                 argv.append(replacements[token])
                 continue
@@ -213,12 +247,8 @@ class PrintCliProfile:
                 if key in rendered:
                     rendered = rendered.replace(key, value)
             argv.append(rendered)
-        argv.extend(spec.extra_args)
-        if self.add_dir_flag:
-            for directory in add_dirs:
-                argv.extend([self.add_dir_flag, str(directory)])
-        if settings_path is not None and self.settings_flag:
-            argv.extend([self.settings_flag, str(settings_path)])
+        if "{extra_args}" not in self.argv_template:
+            argv.extend(extra_args)
         return argv
 
     def write_settings_file(self, surface: str, directory: Path) -> Path | None:
@@ -269,6 +299,9 @@ class PrintCliProfile:
             "egress_idle_seconds": self.egress_idle_seconds,
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
+            **({"host_only": True} if self.host_only else {}),
+            **({"login_home_env_paths": dict(self.login_home_env_paths)} if self.login_home_env_paths else {}),
+            **({"login_env": dict(self.login_env)} if self.login_env else {}),
             **({"api_key_env": self.api_key_env} if self.api_key_env is not None else {}),
         }
 
@@ -441,7 +474,14 @@ def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
     return None
 
 
-register_print_cli_profile(AGY_PROFILE)
+def _register_builtins() -> None:
+    from .print_cli_cursor_profile import cursor_profile
+
+    register_print_cli_profile(AGY_PROFILE)
+    register_print_cli_profile(cursor_profile())
+
+
+_register_builtins()
 
 
 def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str | None) -> dict[str, str]:
@@ -454,6 +494,7 @@ def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str | None)
     env.update(profile.fixed_env)
     if login_home is not None:
         env[profile.login_home_env] = str(login_home)
+        env.update({key: str(Path(login_home) / path) for key, path in profile.login_home_env_paths.items()})
     return env
 
 def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> Path | None:
@@ -478,6 +519,8 @@ def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> 
 
 def validate_print_cli_connection(profile, connection, *, placement: str = "host") -> None:
     label = f"cli.print profile '{profile.id}' with {connection.kind} connection"
+    if profile.host_only and placement != "host":
+        raise ValueError(f"{label} supports host placement only")
     if connection.provider != profile.provider:
         raise ValueError(f"{label} requires provider '{profile.provider}'")
     if connection.kind == "subscription":

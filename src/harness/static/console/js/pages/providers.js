@@ -18,8 +18,10 @@ const NEW_CONNECTION = "new";
 const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
-const PRINT_CLI_LOGIN_PROVIDERS = new Set(["antigravity"]);
-const DEFAULT_AGY_CONFIG_DIR = "~/.local/share/agent-harness/agy-home";
+const PRINT_CLI_CONNECTIONS = new Map([
+  ["antigravity", { profile: "agy", binary: "agy", loginHome: "~/.local/share/agent-harness/agy-home" }],
+  ["cursor", { profile: "cursor", binary: "agent", loginHome: "~/.local/share/agent-harness/cursor-home" }],
+]);
 const COLLAPSED_STORAGE_KEY = "ahs.console.providers.collapsed";
 
 export const PROVIDER_TO_FAMILY = {
@@ -58,7 +60,7 @@ function isClaudeSubscription(provider, kind) {
 }
 
 function isPrintCliLogin(provider, kind) {
-  return kind === "subscription" && PRINT_CLI_LOGIN_PROVIDERS.has(String(provider || "").trim().toLowerCase());
+  return kind === "subscription" && PRINT_CLI_CONNECTIONS.has(String(provider || "").trim().toLowerCase());
 }
 
 function filterQueryString(filter = {}) {
@@ -214,6 +216,10 @@ export function connectionBody(values) {
     } else if (isPrintCliLogin(body.provider, values.kind)) {
       const configDir = (values.configDir || "").trim();
       if (configDir) body.config_dir = configDir;
+      if (values.profile) body.profile = values.profile;
+      else if (body.provider.toLowerCase() === "cursor") {
+        body.profile = PRINT_CLI_CONNECTIONS.get("cursor").profile;
+      }
       const home = (values.home || "").trim();
       if (home) body.home = home;
     } else {
@@ -1035,6 +1041,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     "aria-label": "Auth file",
   });
   let configDirUserEdited = false;
+  let autoConfigDir = "";
   const configDirInput = el("input", {
     class: "input input-mono",
     type: "text",
@@ -1123,18 +1130,16 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     endpointField.hidden = k !== "endpoint";
     secretField.hidden = !(k === "api_key" || k === "endpoint" || (claudeSub && claudeAuthMode === "secret"));
 
-    if (isNew && !configDirUserEdited) {
-      if (printCliSub && !configDirInput.value) {
-        configDirInput.value = DEFAULT_AGY_CONFIG_DIR;
-      } else if (!printCliSub && configDirInput.value === DEFAULT_AGY_CONFIG_DIR) {
-        configDirInput.value = "";
-      }
+    const loginHome = PRINT_CLI_CONNECTIONS.get(p)?.loginHome;
+    if (isNew && !configDirUserEdited && configDirInput.value === autoConfigDir) {
+      autoConfigDir = printCliSub ? loginHome : "";
+      configDirInput.value = autoConfigDir;
     }
     configDirInput.placeholder = printCliSub
-      ? DEFAULT_AGY_CONFIG_DIR
+      ? loginHome
       : "/home/you/.local/share/agent-harness/claude-host";
 
-    configDirInput.required = Boolean(claudeSub && claudeAuthMode === "config_dir");
+    configDirInput.required = Boolean(printCliSub || (claudeSub && claudeAuthMode === "config_dir"));
     endpointInput.required = !endpointField.hidden;
     secretInput.required = !secretField.hidden;
 
@@ -1201,6 +1206,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     const body = connectionBody({
       provider: providerSelect.value,
       kind: kindSelect.value,
+      profile: providerSelect.value === start.provider && kindSelect.value === start.kind ? start.profile : null,
       claudeAuthMode: claudeSub ? claudeAuthMode : null,
       home: homeField.hidden ? "" : homeInput.value,
       authFile: authFileField.hidden ? "" : authFileInput.value,
@@ -1780,8 +1786,13 @@ function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
 }
 
 function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
-  const cmd = isPrintCli
-    ? `HOME=${conn.config_dir} agy`
+  const printCli = PRINT_CLI_CONNECTIONS.get(conn.provider.toLowerCase());
+  const cursor = isPrintCli && printCli?.profile === "cursor";
+  const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  const cmd = cursor
+    ? `HOME=${quote(conn.config_dir)} CURSOR_CONFIG_DIR=${quote(conn.config_dir + "/.cursor")} NO_OPEN_BROWSER=1 agent login`
+    : isPrintCli
+    ? `HOME=${conn.config_dir} ${printCli.binary}`
     : `CLAUDE_CONFIG_DIR=${conn.config_dir} claude`;
   const heading = isPrintCli ? "CLI login" : "Claude CLI login";
   const intro = isPrintCli
@@ -1789,7 +1800,7 @@ function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
     : "Click Log in above to sign in through the official Claude Code CLI.";
   const slashHint = isPrintCli ? "/usage" : "/login";
   const footer = isPrintCli
-    ? "The official CLI manages credentials inside its own login home; AHS only acts as a terminal for login and runs /usage."
+    ? "The official CLI stores credentials in its dedicated login home."
     : "The official Claude Code CLI manages credentials inside its own config directory; AHS only acts as a terminal for login and runs /usage.";
   const copyFeedback = el("span", { class: "hint mono", role: "status" });
   const copyBtn = el("button", {
@@ -1818,8 +1829,8 @@ function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
     el("p", { class: "hint" },
       "Fallback (terminal): ",
       el("code", { class: "mono" }, cmd),
-      " then ",
-      el("code", { class: "mono" }, slashHint),
+      cursor ? null : " then ",
+      cursor ? null : el("code", { class: "mono" }, slashHint),
       " ",
       copyBtn,
       " ",

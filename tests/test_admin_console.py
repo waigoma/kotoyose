@@ -1877,7 +1877,20 @@ globalThis.fetch = async (url, init = {{}}) => {{
   }};
 }};
 
-const {{ connectionAttention, renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+const {{ connectionAttention, connectionBody, renderProviders }} =
+  await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+const {{ routeBody }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
+const cursorConn = connectionBody({{
+  provider: 'cursor', kind: 'subscription', configDir: '/tmp/cursor-home', dataPolicy: 'no_training',
+}});
+assert.deepEqual(cursorConn, {{
+  provider: 'cursor', kind: 'subscription', profile: 'cursor', config_dir: '/tmp/cursor-home', data_policy: 'no_training',
+}});
+assert.deepEqual(routeBody({{}}, {{
+  driver: 'cli.print', profile: cursorConn.profile, model: 'auto', connection: 'cursor-cli',
+}}), {{
+  driver: 'cli.print', profile: 'cursor', model: 'auto', connection: 'cursor-cli',
+}});
 
 const findAll = (root, pred, acc = []) => {{
   if (pred(root)) acc.push(root);
