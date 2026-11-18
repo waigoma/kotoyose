@@ -26,11 +26,11 @@ from harness.connection_state_store import (
 )
 from harness.connections_probe import (
     _CLI_VERSION_CACHE,
-    parse_antigravity_usage_output,
     probe_all_connections,
-    probe_antigravity_connection,
+    probe_print_cli_connection,
 )
 from harness.model_discovery import clear_connection_discovery_cache, discover_models
+from harness.print_cli_agy import parse_antigravity_usage_output
 
 SAMPLE_AGY_USAGE_PAYLOAD = {
     "conversation_id": "",
@@ -372,7 +372,7 @@ async def test_probe_antigravity_connection_variants_and_driver_override(isolate
     ):
         _CLI_VERSION_CACHE.clear()
         cli_bin = _write_fake_agy(tmp_path / f"bin-{mode}", mode=mode)
-        st = await probe_antigravity_connection(f"agy-{mode}", conn, cli_binary=cli_bin, store=store)
+        st = await probe_print_cli_connection(f"agy-{mode}", conn, cli_binary=cli_bin, store=store)
         assert st["auth"] == expected_auth
         assert st["quota"] == []
         assert st["quota_source"] == "agy_cli_usage"
@@ -387,7 +387,7 @@ async def test_probe_antigravity_connection_variants_and_driver_override(isolate
     # Timeout variant
     _CLI_VERSION_CACHE.clear()
     hang_bin = _write_fake_agy(tmp_path / "bin-hang", mode="ok", sleep_seconds=5.0)
-    st_timeout = await probe_antigravity_connection(
+    st_timeout = await probe_print_cli_connection(
         "agy-timeout", conn, cli_binary=hang_bin, store=store, timeout_seconds=0.25
     )
     assert st_timeout["auth"] == "unknown"

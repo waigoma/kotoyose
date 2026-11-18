@@ -1,13 +1,14 @@
-"""Generic print-mode (`-p`) CLI profiles and immutable registry."""
+"""Standard-library-only print-mode CLI declarations and profile registry."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -124,10 +125,22 @@ class PrintCliProfile:
     add_dir_flag: str | None = "--add-dir"
     env_allowlist: tuple[str, ...] = ("PATH", "LANG", "TERM")
     login: PrintCliLoginSpec | None = None
+    login_flow: str | None = None
+    classify_stderr: str | None = None
+    parse_models: str | None = None
+    parse_quota: str | None = None
+    models_source: str | None = None
+    quota_source: str | None = None
+    display_name: str | None = None
+    legacy_connection_default: bool = False
+    legacy_binary_drivers: tuple[str, ...] = ()
+    fixed_env: Mapping[str, str] = field(default_factory=dict)
+    egress_idle_seconds: float = 300.0
     egress_hosts: tuple[str, ...] = ()
     egress_ports: tuple[int, ...] = (443,)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "fixed_env", MappingProxyType(dict(self.fixed_env)))
         object.__setattr__(self, "surfaces", MappingProxyType(dict(self.surfaces)))
         object.__setattr__(self, "exit_codes", MappingProxyType(dict(self.exit_codes)))
 
@@ -222,6 +235,17 @@ class PrintCliProfile:
             "add_dir_flag": self.add_dir_flag,
             "env_allowlist": list(self.env_allowlist),
             "login": self.login.to_canonical_dict() if self.login is not None else None,
+            "login_flow": self.login_flow,
+            "classify_stderr": self.classify_stderr,
+            "parse_models": self.parse_models,
+            "parse_quota": self.parse_quota,
+            "models_source": self.models_source,
+            "quota_source": self.quota_source,
+            "display_name": self.display_name,
+            "legacy_connection_default": self.legacy_connection_default,
+            "legacy_binary_drivers": list(self.legacy_binary_drivers),
+            "fixed_env": dict(self.fixed_env),
+            "egress_idle_seconds": self.egress_idle_seconds,
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
         }
@@ -327,6 +351,15 @@ AGY_PROFILE = PrintCliProfile(
     models_command=("models",),
     add_dir_flag="--add-dir",
     env_allowlist=("PATH", "LANG", "TERM"),
+    login_flow="paste_code",
+    classify_stderr="agy_error_v1",
+    parse_models="agy_models_v1",
+    parse_quota="agy_usage_v1",
+    models_source="agy_cli_models",
+    quota_source="agy_cli_usage",
+    display_name="Antigravity",
+    legacy_connection_default=True,
+    legacy_binary_drivers=("cli.print", "antigravity.agy"),
     login=PrintCliLoginSpec(
         command=("-p", "/usage", "--output-format", "json"),
         url_pattern=r"https://accounts\.google\.com/[^\s<>\"'\x00-\x1f\x7f]+",
@@ -349,10 +382,17 @@ AGY_PROFILE = PrintCliProfile(
 )
 
 
-_REGISTRY: dict[str, PrintCliProfile] = {
-    AGY_PROFILE.id: AGY_PROFILE,
-}
+_REGISTRY: dict[str, PrintCliProfile] = {}
 PRINT_CLI_PROFILES: Mapping[str, PrintCliProfile] = MappingProxyType(_REGISTRY)
+
+
+def register_print_cli_profile(profile: PrintCliProfile) -> None:
+    """Register a trusted print-CLI declaration by id."""
+    if profile.id in _REGISTRY:
+        raise ValueError(f"Print CLI profile already registered: {profile.id!r}")
+    if profile.legacy_connection_default and get_print_cli_profile_for_provider(profile.provider):
+        raise ValueError(f"Print CLI connection default already registered: {profile.provider!r}")
+    _REGISTRY[profile.id] = profile
 
 
 def get_print_cli_profile(profile_id: str) -> PrintCliProfile:
@@ -369,20 +409,44 @@ def list_print_cli_profiles() -> tuple[PrintCliProfile, ...]:
 
 
 def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
-    """Return the first registered print-CLI profile matching `provider`, or None."""
+    """Resolve the declared compatibility default for a legacy subscription."""
     target = provider.strip().lower()
     for profile in PRINT_CLI_PROFILES.values():
-        if profile.provider.lower() == target:
+        if profile.legacy_connection_default and profile.provider.lower() == target:
             return profile
     return None
 
 
-def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str) -> dict[str, str]:
-    """Build a strictly allowlisted child environment with only the profile login home added."""
+register_print_cli_profile(AGY_PROFILE)
+
+
+def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str | None) -> dict[str, str]:
+    """Build a child environment with allowlisted parent values, fixed values, and the login home."""
     env: dict[str, str] = {}
     for key in profile.env_allowlist:
         value = os.environ.get(key)
         if value is not None:
             env[key] = value
-    env[profile.login_home_env] = str(login_home)
+    env.update(profile.fixed_env)
+    if login_home is not None:
+        env[profile.login_home_env] = str(login_home)
     return env
+
+def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> Path | None:
+    """Resolve the machine override for this profile, falling back to PATH."""
+    drivers = getattr(settings, "drivers", None) or {}
+    install = drivers.get("cli.print")
+    if install is not None:
+        binaries = (
+            install.get("profile_binaries", {}) if isinstance(install, Mapping)
+            else getattr(install, "profile_binaries", {})
+        )
+        if profile.id in binaries:
+            return Path(binaries[profile.id])
+    for driver in profile.legacy_binary_drivers:
+        install = drivers.get(driver)
+        legacy = install.get("cli_binary") if isinstance(install, Mapping) else getattr(install, "cli_binary", None)
+        if legacy is not None:
+            return Path(legacy)
+    found = shutil.which(profile.binary)
+    return Path(found).resolve() if found else None

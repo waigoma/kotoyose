@@ -33,7 +33,7 @@ from harness.cli_login import (
 )
 from harness.config import Connection, HarnessConfig, reload_config, save_config
 from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import _CLI_VERSION_CACHE, probe_antigravity_connection
+from harness.connections_probe import _CLI_VERSION_CACHE, probe_print_cli_connection
 from harness.model_discovery import clear_connection_discovery_cache, discover_models
 from harness.print_cli_profiles import AGY_PROFILE
 from tests.test_s5e_agy_quota import SAMPLE_AGY_MODELS_TEXT, SAMPLE_AGY_USAGE_PAYLOAD
@@ -572,7 +572,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
     # Missing config_dir -> logged_out without running agy and without creating dir
     missing_dir = tmp_path / "never-logged-in-agy"
     missing_conn = Connection(provider="antigravity", kind="subscription", config_dir=missing_dir)
-    st_missing = await probe_antigravity_connection(
+    st_missing = await probe_print_cli_connection(
         "agy-missing",
         missing_conn,
         cli_binary=cli_bin,
@@ -604,7 +604,7 @@ async def test_agy_probe_and_discovery_use_config_dir_home_and_skip_missing_dir(
     (cfg_dir / ".agy-fake-logged-in").write_text("ok", encoding="utf-8")
 
     conn = Connection(provider="antigravity", kind="subscription", config_dir=cfg_dir)
-    st_ok = await probe_antigravity_connection(
+    st_ok = await probe_print_cli_connection(
         "agy-ok",
         conn,
         cli_binary=cli_bin,

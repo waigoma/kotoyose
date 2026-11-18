@@ -481,6 +481,7 @@ class DriverInstall(ContractModel):
     """
 
     cli_binary: Path | None = Field(default=None, exclude_if=lambda value: value is None)
+    profile_binaries: dict[str, Path] = Field(default_factory=dict, exclude_if=lambda value: not value)
     cells: dict[str, DriverCell] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="before")

@@ -91,6 +91,12 @@ connections:
     kind: api_key
     secret: "env:CURSOR_API_KEY"
 
+  # agy-home:
+  #   provider: antigravity
+  #   kind: subscription
+  #   profile: agy
+  #   config_dir: /home/you/.local/share/agent-harness/agy-home
+
 # route は chat と agent の接続先を共通に定義する。
 routes:
   claude-sonnet:
@@ -101,6 +107,16 @@ routes:
     driver: codex.app-server
     model: gpt-5.1-codex
     connection: codex-chatgpt
+
+  # agy-print:
+  #   driver: cli.print
+  #   profile: agy
+  #   model: gemini-4-hydrogen-high
+  #   connection: agy-home
+
+# CLI の実行ファイルを上書きする場合は execution.json の
+# drivers["cli.print"].profile_binaries にプロファイル ID とパスを設定する。
+# 例: {"drivers": {"cli.print": {"profile_binaries": {"agy": "/opt/ahs/bin/agy"}}}}
 
 # ---------------------------------------------------------------------------
 # defaults — models に "無い" モデル名が来たときの fallback preset

@@ -383,6 +383,7 @@ async def browse_files(path: str = Query(default="~")):
 
 @router.get("/providers/{provider}/models", summary="Provider のモデル候補取得")
 async def provider_models(
+    request: Request,
     provider: str,
     endpoint_base_url: str | None = None,
     endpoint_api_key_env: str | None = None,
@@ -424,9 +425,17 @@ async def provider_models(
             if model_id not in cfg.models:
                 raise ValueError("Unknown model alias")
             preset = cfg.preset_for(model_id)
-            if preset.provider != provider.lower():
+            route = cfg.routes.get(preset.route) if preset.route is not None else None
+            effective_provider = (
+                cfg.connections[route.connection].provider
+                if route is not None and route.profile is not None else preset.provider
+            )
+            if effective_provider.lower() != provider.lower():
                 raise ValueError("Model alias belongs to another provider")
             kwargs["preset"] = preset
+        service = getattr(request.app.state, "execution_service", None)
+        if service is not None and (connection is not None or model_id is not None):
+            kwargs["execution_service"] = service
         return await discover_models(
             provider.lower(),
             endpoint_base_url=endpoint_base_url,

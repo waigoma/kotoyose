@@ -231,7 +231,7 @@ async def execute_container_print(
             allowed_hosts=profile.egress_hosts,
             allowed_ports=profile.egress_ports,
             run_id=job.attempt_id,
-            idle_timeout_seconds=min(300.0, max(30.0, float(job.timeout_seconds))),
+            idle_timeout_seconds=profile.egress_idle_seconds,
         )
         await egress.start()
 

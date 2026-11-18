@@ -29,7 +29,15 @@ from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 from . import process_env
 from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .connections_probe import codex_home_and_auth_path
-from .print_cli_profiles import build_print_cli_env, get_print_cli_profile
+from .print_cli_events import _values_from_payload
+from .print_cli_hooks import get_models_parser
+from .print_cli_profiles import (
+    PrintCliProfile,
+    build_print_cli_env,
+    get_print_cli_profile_for_provider,
+    list_print_cli_profiles,
+    resolve_print_cli_binary,
+)
 from .secret_store import SecretStoreError, resolve_secret_async
 
 DISCOVERY_TIMEOUT_SECONDS = 10.0
@@ -56,9 +64,7 @@ _CLAUDE_LOGIN_REQUIRED_MARKERS = (
     "401",
     "403",
 )
-_AGY_PROFILE = get_print_cli_profile("agy")
 CLI_COMMANDS = {
-    "antigravity": (_AGY_PROFILE.binary, *_AGY_PROFILE.models_command),
 }
 BUNDLED_CATALOGS = {
     # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。gemini は
@@ -149,24 +155,6 @@ async def _run_command(*command: str, env: dict[str, str] | None = None) -> tupl
         await process.wait()
         raise
     return process.returncode, stdout, stderr
-
-
-def _values_from_payload(payload: Any) -> list[Any]:
-    """JSON payload (dict または list) から model 候補の生値一覧を取り出す。
-
-    dict の場合は "models" または "data" キー、list の場合はそれ自身を対象にする。
-
-    Args:
-        payload: json.loads 済みの値。
-
-    Returns:
-        model ID 抽出前の生値一覧 (文字列または dict の混在を許す)。
-    """
-    if isinstance(payload, dict):
-        return payload.get("models") or payload.get("data") or []
-    if isinstance(payload, list):
-        return payload
-    return []
 
 
 def _model_ids_from_values(values: list[Any]) -> list[str]:
@@ -1035,103 +1023,64 @@ async def _discover_cursor_models(conn: Connection | None = None) -> dict[str, A
     return result
 
 
-def _antigravity_cli_model_details(stdout: bytes) -> list[dict[str, Any]]:
-    """Parse `<id>\\t<name>` lines (or JSON fallback) from `agy models` into model details."""
-    text = stdout.decode(errors="replace").strip()
-    if not text:
-        return []
+async def _discover_print_cli_models(
+    provider: str, conn: Connection, profile: PrintCliProfile, binary: Path | None,
+) -> dict[str, Any]:
+    """Discover models using the command and output hook declared by the profile."""
+    if not profile.models_command or profile.parse_models is None:
+        return _bundled_fallback(provider, "モデル一覧コマンドがないため")
+    label = profile.display_name or profile.id
+    if conn.config_dir is not None and not conn.config_dir.is_dir():
+        log.warning("admin.model_discovery.print_cli.failed", error_code="not_logged_in")
+        return _bundled_fallback(provider, f"{label} CLI にログインしていないため")
     try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        parsed = None
-
-    details: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    if parsed is not None:
-        for item in _values_from_payload(parsed):
-            if isinstance(item, str):
-                model_id = item.strip()
-                display_name = model_id
-            elif isinstance(item, dict):
-                model_id = str(item.get("id") or item.get("model") or item.get("name") or "").strip()
-                display_name = str(
-                    item.get("name") or item.get("displayName") or item.get("label") or model_id
-                ).strip()
-            else:
-                continue
-            if model_id and model_id not in seen:
-                seen.add(model_id)
-                details.append({"id": model_id, "name": display_name or model_id, "label": display_name or model_id})
-        return details
-
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if "\t" in line:
-            raw_id, raw_name = line.split("\t", 1)
-            model_id = raw_id.strip()
-            display_name = raw_name.strip() or model_id
-        else:
-            model_id = line
-            display_name = line
-        if not model_id or model_id in seen:
-            continue
-        seen.add(model_id)
-        details.append({"id": model_id, "name": display_name, "label": display_name})
-    return details
-
-
-async def _discover_antigravity_subscription_models(conn: Connection) -> dict[str, Any]:
-    """Query `agy models` for an antigravity subscription connection, falling back on failure."""
-    profile = get_print_cli_profile("agy")
-    command = CLI_COMMANDS.get("antigravity") or (profile.binary, *profile.models_command)
-    if conn.config_dir is not None and not Path(conn.config_dir).is_dir():
-        log.warning("admin.model_discovery.antigravity_cli.failed", error_code="not_logged_in")
-        return _bundled_fallback("antigravity", "Antigravity CLI にログインしていないため")
-    try:
-        if conn.config_dir is not None:
-            env = build_print_cli_env(profile, conn.config_dir)
-            return_code, stdout, _stderr = await _run_command(*command, env=env)
-        else:
+        if binary is None:
+            raise FileNotFoundError(profile.binary)
+        command = (str(binary), *profile.models_command)
+        if conn.config_dir is None and not profile.fixed_env:
             return_code, stdout, _stderr = await _run_command(*command)
+        else:
+            env = build_print_cli_env(profile, conn.config_dir or Path.home())
+            return_code, stdout, _stderr = await _run_command(*command, env=env)
     except FileNotFoundError:
         log.warning(
-            "admin.model_discovery.antigravity_cli.failed",
+            "admin.model_discovery.print_cli.failed",
             error_code="command_not_found",
         )
-        return _bundled_fallback("antigravity", "Antigravity CLI が見つからないため")
+        return _bundled_fallback(provider, f"{label} CLI が見つからないため")
     except TimeoutError:
         log.warning(
-            "admin.model_discovery.antigravity_cli.failed",
+            "admin.model_discovery.print_cli.failed",
             error_code="timeout",
         )
-        return _bundled_fallback("antigravity", "モデル一覧の取得がタイムアウトしたため")
+        return _bundled_fallback(provider, "モデル一覧の取得がタイムアウトしたため")
     except OSError:
         log.warning(
-            "admin.model_discovery.antigravity_cli.failed",
+            "admin.model_discovery.print_cli.failed",
             error_code="spawn_failed",
         )
-        return _bundled_fallback("antigravity", "モデル一覧の取得に失敗したため")
+        return _bundled_fallback(provider, "モデル一覧の取得に失敗したため")
 
     if return_code != 0:
         log.warning(
-            "admin.model_discovery.antigravity_cli.failed",
+            "admin.model_discovery.print_cli.failed",
             exit_code=return_code,
             error_code="nonzero_exit",
         )
-        return _bundled_fallback("antigravity", "モデル一覧の取得に失敗したため")
+        return _bundled_fallback(provider, "モデル一覧の取得に失敗したため")
 
-    details = _antigravity_cli_model_details(stdout)
+    details = get_models_parser(profile.parse_models)(stdout)
     if not details:
-        return _bundled_fallback("antigravity", "取得結果が空だったため")
+        return _bundled_fallback(provider, "取得結果が空だったため")
 
-    result = _response("antigravity", [item["id"] for item in details], "agy_cli_models")
+    result = _response(provider, [item["id"] for item in details], profile.models_source or f"{profile.id}_cli_models")
     result["model_details"] = details
     return result
 
 
-async def _discover_connection_models_uncached(provider: str, conn: Connection) -> dict[str, Any]:
+async def _discover_connection_models_uncached(
+    provider: str, conn: Connection, profile: PrintCliProfile | None, binary: Path | None,
+) -> dict[str, Any]:
     """Dispatch model discovery for a validated Connection based on its kind and provider."""
     if conn.kind == "endpoint":
         token, reason = await _resolve_connection_secret(conn)
@@ -1157,6 +1106,8 @@ async def _discover_connection_models_uncached(provider: str, conn: Connection) 
         return await _discover_provider_default_models(provider)
 
     if conn.kind == "subscription":
+        if profile is not None:
+            return await _discover_print_cli_models(provider, conn, profile, binary)
         if provider == "claude":
             return await _discover_claude_subscription_models(conn)
         if provider == "codex":
@@ -1166,8 +1117,6 @@ async def _discover_connection_models_uncached(provider: str, conn: Connection) 
             with tempfile.TemporaryDirectory(prefix="ahs-codex-discovery-") as cwd:
                 preset = ModelPreset(provider="codex", codex_home=codex_home, cwd=cwd)
                 return await _discover_codex_models(preset)
-        if provider == "antigravity":
-            return await _discover_antigravity_subscription_models(conn)
         return await _discover_provider_default_models(provider)
 
     return await _discover_provider_default_models(provider)
@@ -1177,15 +1126,19 @@ async def _discover_connection_models(
     provider: str,
     connection_id: str,
     conn: Connection,
+    profile: PrintCliProfile | None,
+    binary: Path | None,
 ) -> dict[str, Any]:
     """Resolve model candidates for a Connection with a 10-minute success cache."""
     fingerprint = _connection_cache_fingerprint(provider, conn)
+    if profile is not None:
+        fingerprint += (profile.profile_digest(), binary)
     now = time.monotonic()
     cached = _CONNECTION_DISCOVERY_CACHE.get(connection_id)
     if cached is not None and cached.fingerprint == fingerprint and now < cached.expires_at:
         return copy.deepcopy(cached.result)
 
-    result = await _discover_connection_models_uncached(provider, conn)
+    result = await _discover_connection_models_uncached(provider, conn, profile, binary)
     if _is_cacheable_connection_result(result):
         _CONNECTION_DISCOVERY_CACHE[connection_id] = _CachedDiscovery(
             expires_at=time.monotonic() + CONNECTION_DISCOVERY_CACHE_TTL_SECONDS,
@@ -1197,7 +1150,11 @@ async def _discover_connection_models(
 
 async def _discover_provider_default_models(provider: str) -> dict[str, Any]:
     """Run CLI/bundled discovery for providers without connection-specific handling."""
-    command = CLI_COMMANDS.get(provider)
+    profile = get_print_cli_profile_for_provider(provider)
+    command = (
+        (profile.binary, *profile.models_command)
+        if profile is not None and profile.models_command else CLI_COMMANDS.get(provider)
+    )
     if command is None:
         return _response(
             provider,
@@ -1272,6 +1229,8 @@ async def discover_models(
     endpoint_api_key_env: str | None = None,
     preset: ModelPreset | None = None,
     connection: str | None = None,
+    *,
+    execution_service: Any = None,
 ) -> dict[str, Any]:
     """Provider の model 候補を返し、取得障害は警告へ変換する。
 
@@ -1288,8 +1247,17 @@ async def discover_models(
     Raises:
         ValueError: 未対応 Provider や不正な接続指定が渡された場合。
     """
-    if provider not in SUPPORTED_PROVIDERS:
+    if provider not in SUPPORTED_PROVIDERS and not any(p.provider == provider for p in list_print_cli_profiles()):
         raise ValueError(f"Unsupported provider: {provider}")
+
+    if preset is not None and preset.route is not None:
+        cfg = get_config()
+        route = cfg.routes.get(preset.route)
+        if route is not None and route.profile is not None:
+            if connection is not None or endpoint_base_url is not None or endpoint_api_key_env is not None:
+                raise ValueError("print CLI preset cannot be combined with endpoint overrides or connection")
+            connection = route.connection
+            preset = None
 
     if connection is not None:
         if endpoint_base_url is not None or endpoint_api_key_env is not None or preset is not None:
@@ -1300,7 +1268,10 @@ async def discover_models(
             raise ValueError(f"Unknown connection: {connection}")
         if conn.provider.lower() != provider:
             raise ValueError("Connection belongs to another provider")
-        return await _discover_connection_models(provider, connection, conn)
+        profile = cfg.print_cli_profile_for_connection(connection)
+        settings = getattr(execution_service, "config", None)
+        binary = resolve_print_cli_binary(profile, settings) if profile is not None else None
+        return await _discover_connection_models(provider, connection, conn, profile, binary)
 
     if provider == "claude":
         return await _discover_claude_models(endpoint_base_url, endpoint_api_key_env)

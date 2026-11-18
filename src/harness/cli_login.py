@@ -27,8 +27,15 @@ import structlog
 
 from .config import Connection, HarnessConfig, get_config
 from .connection_state_store import ConnectionStateStore, get_connection_state_store
-from .connections_probe import probe_connection, resolve_connection_cli_binary
-from .print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, get_print_cli_profile_for_provider
+from .connections_probe import probe_connection
+from .print_cli_hooks import LoginFlow, get_login_flow, register_login_flow
+from .print_cli_profiles import (
+    PrintCliLoginSpec,
+    PrintCliProfile,
+    build_print_cli_env,
+    get_print_cli_profile,
+    resolve_print_cli_binary,
+)
 
 log = structlog.get_logger()
 
@@ -490,31 +497,17 @@ async def watch_expiry(
 # ── Print-CLI login session management ───────────────────────────────────────
 
 
-def _resolve_print_cli_binary(
-    cfg: HarnessConfig,
-    conn_id: str,
-    conn: Connection,
-    profile: PrintCliProfile,
-    execution_service: Any = None,
-) -> Path | None:
-    cli_binary = resolve_connection_cli_binary(cfg, conn_id, conn, execution_service)
-    if cli_binary is not None:
-        return cli_binary
-    found = shutil.which(profile.binary)
-    return Path(found) if found else None
-
-
 def _validate_print_cli_connection(
     cfg: HarnessConfig,
     conn_id: str,
-) -> tuple[Connection, PrintCliProfile, PrintCliLoginSpec]:
+) -> tuple[Connection, PrintCliProfile, PrintCliLoginSpec, LoginFlow]:
     conn = cfg.connections.get(conn_id)
     if conn is None:
         raise KeyError(conn_id)
     if conn.kind != "subscription":
         raise CliLoginNotSupportedError("CLI login is only supported for subscription connections")
-    profile = get_print_cli_profile_for_provider(conn.provider)
-    if profile is None or profile.login is None:
+    profile = cfg.print_cli_profile_for_connection(conn_id)
+    if profile is None or profile.login is None or profile.login_flow is None:
         raise CliLoginNotSupportedError(
             f"CLI login is not supported for provider '{conn.provider}'"
         )
@@ -522,7 +515,10 @@ def _validate_print_cli_connection(
         raise CliLoginNotSupportedError(
             f"{profile.id} CLI login requires a connection with config_dir"
         )
-    return conn, profile, profile.login
+    flow = get_login_flow(profile.login_flow)
+    if flow.kind != "paste_code":
+        raise CliLoginNotSupportedError(f"CLI login flow {flow.kind!r} is not supported")
+    return conn, profile, profile.login, flow
 
 
 def _extract_json_dict(raw_output: str) -> dict[str, Any] | None:
@@ -598,7 +594,7 @@ async def _check_cli_session_state(
                 returncode = await asyncio.wait_for(proc.wait(), timeout=0.5)
         raw_output = strip_ansi(session._output_buf)
         lower_out = raw_output.lower()
-        profile = get_print_cli_profile_for_provider(session.profile_id or "")
+        profile = get_print_cli_profile(session.profile_id) if session.profile_id is not None else None
         is_timeout = (
             (profile is not None and profile.classify_exit_code(returncode) == "timeout")
             or "timed out" in lower_out
@@ -610,7 +606,7 @@ async def _check_cli_session_state(
             session.error = "Login session expired"
         else:
             session.state = "failed"
-            label = session.profile_id or "CLI"
+            label = profile.provider if profile is not None else "CLI"
             session.error = sanitize_error_line(
                 raw_output,
                 fallback=f"{label} CLI exited with status {returncode}",
@@ -664,6 +660,29 @@ async def _watch_cli_expiry_or_eof(session: PtyLoginSession) -> None:
         return
 
 
+async def _start_paste_code_flow(
+    session: PtyLoginSession,
+    profile: PrintCliProfile,
+    spec: PrintCliLoginSpec,
+    timeout: float,
+) -> str:
+    env = build_print_cli_env(profile, session.login_home)
+    env.setdefault("TERM", "xterm-256color")
+    env["BROWSER"] = profile.fixed_env.get("BROWSER", "true")
+    proc, master_fd = await spawn_pty_process(
+        session.cli_binary, spec.command, env=env, cwd=session.temp_cwd,
+    )
+    session._process = proc
+    attach_pty_reader(session, master_fd)
+    return await wait_for_pty_url(
+        session, spec.url_pattern, timeout_seconds=timeout, cli_label=profile.id,
+        code_prompt_pattern=spec.code_prompt_pattern,
+    )
+
+
+register_login_flow("paste_code", LoginFlow("paste_code", _start_paste_code_flow, _check_login_success))
+
+
 async def start_cli_login_session(
     conn_id: str,
     *,
@@ -674,10 +693,10 @@ async def start_cli_login_session(
 ) -> dict[str, Any]:
     """Start an interactive print-CLI PTY login session for a connection with `config_dir`."""
     active_cfg = cfg or get_config()
-    conn, profile, spec = _validate_print_cli_connection(active_cfg, conn_id)
+    conn, profile, spec, flow = _validate_print_cli_connection(active_cfg, conn_id)
     assert conn.config_dir is not None
 
-    cli_binary = _resolve_print_cli_binary(active_cfg, conn_id, conn, profile, execution_service)
+    cli_binary = resolve_print_cli_binary(profile, getattr(execution_service, "config", None))
     if cli_binary is None:
         raise CliLoginNotSupportedError(f"{profile.binary} CLI binary is not configured or on PATH")
 
@@ -707,29 +726,13 @@ async def start_cli_login_session(
             expires_at=datetime.now(timezone.utc) + timedelta(seconds=effective_ttl),
             cli_binary=cli_binary,
             login_home=conn.config_dir,
-            profile_id=profile.provider,
+            profile_id=profile.id,
             temp_cwd=temp_cwd,
             _max_output_buffer_chars=_CLI_OUTPUT_BUFFER_CHARS,
         )
 
-        env = build_pty_env(profile.login_home_env, conn.config_dir, allowlist=profile.env_allowlist)
         try:
-            proc, master_fd = await spawn_pty_process(
-                cli_binary,
-                spec.command,
-                env=env,
-                cwd=temp_cwd,
-            )
-            session._process = proc
-            attach_pty_reader(session, master_fd)
-            url = await wait_for_pty_url(
-                session,
-                spec.url_pattern,
-                timeout_seconds=effective_start_timeout,
-                cli_label=profile.id,
-                code_prompt_pattern=spec.code_prompt_pattern,
-            )
-            session.url = url
+            session.url = await flow.start(session, profile, spec, effective_start_timeout)
             # Wipe banner/OAuth URL (state/code_challenge) immediately after extracting URL.
             session.wipe_buffers()
         except BaseException:
@@ -768,7 +771,10 @@ async def submit_cli_login_code(
         raise CliLoginSessionNotFoundError(session_id)
 
     active_cfg = cfg or get_config()
-    _conn, profile, spec = _validate_print_cli_connection(active_cfg, conn_id)
+    _conn, profile, spec, flow = _validate_print_cli_connection(active_cfg, conn_id)
+
+    if session.profile_id != profile.id:
+        raise CliLoginConflictError("Connection profile changed during CLI login")
 
     async with session._lock:
         if await _check_cli_session_state(session):
@@ -820,7 +826,7 @@ async def submit_cli_login_code(
         session.wipe_buffers()
 
         try:
-            if not _check_login_success(spec, returncode, raw_output):
+            if not flow.succeeded(spec, returncode, raw_output):
                 sanitized = sanitize_error_line(
                     raw_output,
                     fallback=f"{profile.id} CLI exited with status {returncode}",

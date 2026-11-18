@@ -29,7 +29,12 @@ from .agent_spec import (
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
-from .print_cli_profiles import get_print_cli_profile, list_print_cli_profiles
+from .print_cli_profiles import (
+    PrintCliProfile,
+    get_print_cli_profile,
+    get_print_cli_profile_for_provider,
+    list_print_cli_profiles,
+)
 from .secret_store import (
     SecretStore,
     SecretStoreError,
@@ -189,6 +194,7 @@ class Connection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: str = Field(min_length=1)
     kind: Literal["subscription", "api_key", "endpoint"]
+    profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
     home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
     auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
     config_dir: Path | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -256,6 +262,13 @@ class Connection(BaseModel):
 
     @model_validator(mode="after")
     def _validate_kind_fields(self) -> "Connection":
+        if self.profile is not None:
+            try:
+                profile = get_print_cli_profile(self.profile)
+            except KeyError as exc:
+                raise ValueError(str(exc)) from exc
+            if self.kind != "subscription" or self.provider != profile.provider:
+                raise ValueError("connection profile requires a matching subscription provider")
         if self.kind == "subscription":
             if self.endpoint is not None:
                 raise ValueError("subscription connection cannot specify endpoint")
@@ -1256,6 +1269,23 @@ class HarnessConfig(BaseModel):
                 return conn
         return None
 
+    def print_cli_profile_for_connection(self, connection_id: str) -> PrintCliProfile | None:
+        """Resolve an explicit connection profile, its unique route profile, or a legacy default."""
+        conn = self.connections[connection_id]
+        if conn.kind != "subscription":
+            return None
+        if conn.profile is not None:
+            return get_print_cli_profile(conn.profile)
+        route_profiles = {
+            route.profile for route in self.routes.values()
+            if route.connection == connection_id and route.profile is not None
+        }
+        if len(route_profiles) > 1:
+            raise ValueError(f"Connection {connection_id!r} is shared by different print CLI profiles")
+        if route_profiles:
+            return get_print_cli_profile(route_profiles.pop())
+        return get_print_cli_profile_for_provider(conn.provider)
+
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
@@ -1268,7 +1298,11 @@ class HarnessConfig(BaseModel):
             if manifest.unmapped_backend == "print_cli":
                 assert route.profile is not None
                 cli_profile = get_print_cli_profile(route.profile)
-                if conn.kind != "subscription" or conn.provider != cli_profile.provider:
+                if (
+                    conn.kind != "subscription"
+                    or conn.provider != cli_profile.provider
+                    or self.print_cli_profile_for_connection(route.connection) != cli_profile
+                ):
                     raise ValueError(
                         f"routes.{route_name}: cli.print profile '{cli_profile.id}' と "
                         f"connection '{route.connection}' (provider={conn.provider}, kind={conn.kind}) が一致しません"

@@ -23,13 +23,13 @@ from typing import Any
 
 from ..activity import emit_runtime_event
 from ..logging_setup import log
+from ..print_cli_agy import parse_agy_error as _parse_agy_error
 from ..print_cli_events import (
     CANONICAL_STATUSES as _CANONICAL_STATUSES,
     TERMINAL_FAILURE_STATUSES as _TERMINAL_FAILURE_STATUSES,
     extract_session_id as _extract_session_id,
     extract_text_delta as _extract_text_delta,
     extract_usage as _extract_usage,
-    parse_agy_error as _parse_agy_error,
     parse_json_text as _parse_json_text,
     read_stderr_tail as _read_stderr_tail,
     runtime_event_from_step as _runtime_event_from_step,

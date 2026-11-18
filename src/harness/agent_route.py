@@ -7,13 +7,12 @@ agent の無い alias は chat 専用で、ここでは解かない。
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 
 from .agent_spec import (
     driver_manifest, external_execution_environment, native_bypass_error,
     resolved_sdk_sandbox, stores_sdk_sandbox,
 )
-from .print_cli_profiles import get_print_cli_profile
+from .print_cli_profiles import get_print_cli_profile, resolve_print_cli_binary
 
 
 def _bind_surface(resolved, surface: str):
@@ -152,7 +151,7 @@ def _resolve_print_cli(
     execution_environment: str = "host",
     image_id: str | None = None,
 ):
-    from .execution_resources import DriverInstall, PrintCliRuntimeProfile
+    from .execution_resources import PrintCliRuntimeProfile
 
     if not route.profile:
         raise ValueError(f"Route '{preset.route}' requires profile for cli.print")
@@ -167,16 +166,7 @@ def _resolve_print_cli(
     if conn.config_dir is None:
         raise ValueError(f"Connection '{route.connection}' requires config_dir (login home) for cli.print")
 
-    cli_binary: Path | None = None
-    drivers = getattr(settings, "drivers", None) or {}
-    if route.driver in drivers:
-        raw_install = drivers[route.driver]
-        install = raw_install if isinstance(raw_install, DriverInstall) else DriverInstall.model_validate(raw_install)
-        cli_binary = install.cli_binary
-    if cli_binary is None:
-        found = shutil.which(cli_profile.binary)
-        if found:
-            cli_binary = Path(found).resolve()
+    cli_binary = resolve_print_cli_binary(cli_profile, settings)
     if cli_binary is None:
         raise ValueError(f"print CLI binary '{cli_profile.binary}' is not installed on this machine")
 

@@ -9,7 +9,7 @@ import math
 from typing import Any
 
 VALID_AUTH_STATES = frozenset({"ok", "expiring", "expired", "logged_out", "login_required", "unknown"})
-VALID_QUOTA_SOURCES = frozenset({"official_rpc", "official_stream", "metered", "claude_cli_usage", "agy_cli_usage"})
+VALID_QUOTA_SOURCES = frozenset({"official_rpc", "official_stream", "metered", "claude_cli_usage", "agy_cli_usage", "print_cli_usage"})
 
 _UNSET = object()
 

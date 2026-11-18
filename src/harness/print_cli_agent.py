@@ -12,10 +12,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from .print_cli_events import PrintCliOutcome
+from typing import Any
 
 import structlog
 
@@ -23,7 +20,8 @@ from .agent_deadlines import AgentStartRejected
 from .execution_resources import ExecutionError
 from .host_place import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult, _extract_json_object
-from .print_cli_events import create_print_cli_parser, parse_agy_error, read_stderr_tail
+from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
+from .print_cli_hooks import classify_stderr
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
 
@@ -153,7 +151,7 @@ class PrintCliJob:
 def classify_print_cli_outcome(
     job: PrintCliJob,
     profile: PrintCliProfile,
-    outcome: PrintCliOutcome,
+    outcome: PrintCliStreamOutcome,
     stderr_tail: str,
     returncode: int,
     *,
@@ -170,10 +168,9 @@ def classify_print_cli_outcome(
         output_bytes = len(encoded)
 
     sanitized_tail = sanitize_stderr_tail(stderr_tail)
-    agy_diag = parse_agy_error(stderr_tail)
     evidence: dict[str, Any] = {
         **outcome.diagnostics,
-        **agy_diag,
+        **classify_stderr(profile.classify_stderr, stderr_tail),
         "profile": profile.id,
         "stderr_tail": sanitized_tail,
         "error_lines": outcome.raw_error_texts,
@@ -216,7 +213,7 @@ async def read_print_cli_stdout_events(
     job: PrintCliJob,
     *,
     on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
-) -> tuple[PrintCliOutcome, bool]:
+) -> tuple[PrintCliStreamOutcome, bool]:
     """Read newline-delimited stream events from stdout until EOF or line-limit overrun."""
     parser = create_print_cli_parser(profile.parser)
     streamed_bytes = 0
