@@ -67,6 +67,12 @@ print(json.dumps({"type": "assistant", "message": {
 }}), flush=True)
 if "keep-running" in sys.argv[-1]:
     time.sleep(30)
+if "leave-helper" in sys.argv[-1] and os.fork() == 0:
+    # Like Cursor's worker-server: leave the process group, stay in the session, keep stderr open.
+    os.setpgid(0, 0)
+    (home / "helper.pid").write_text(str(os.getpid()))
+    time.sleep(60)
+    os._exit(0)
 print(json.dumps({"type": "result", "subtype": "success", "result": "final answer",
                   "session_id": "print-session", "usage": {"input_tokens": 7, "output_tokens": 3}}))
 """)
@@ -252,3 +258,30 @@ async def test_print_cli_chat_respects_login_home_lock(print_chat):
         release()
     assert response.json()["error"]["code"] == "login_in_progress"
     assert not print_chat.observation.exists()
+
+
+@pytest.mark.asyncio
+async def test_print_cli_chat_does_not_wait_for_helpers_holding_stderr(print_chat):
+    """A helper the CLI leaves behind must neither stall the turn nor survive it."""
+    import os
+    import time
+
+    messages = [{"role": "user", "content": "leave-helper"}]
+    started = time.monotonic()
+    async with client() as http:
+        result = await http.post("/v1/chat/completions", json={"model": "print-chat", "messages": messages})
+    elapsed = time.monotonic() - started
+    assert result.status_code == 200, result.text
+    assert result.json()["choices"][0]["message"]["content"] == "final answer"
+    assert elapsed < 15
+    helper = int((print_chat.login_home / "helper.pid").read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(helper, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail("helper process outlived the turn")
+

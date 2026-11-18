@@ -83,6 +83,39 @@ async def watch_work_timeout(remaining: Callable[[], float]) -> None:
 _watch_work_timeout = watch_work_timeout
 
 
+def session_processes(session_id: int, *, proc_root: Path = Path("/proc")) -> list[int]:
+    """PIDs whose session id is `session_id` (the leader started with start_new_session).
+
+    CLIs such as Cursor's `agent` start helper daemons (worker-server, language servers) that leave
+    the leader's process group with setpgid but stay in its session; killpg alone misses them.
+    """
+    pids: list[int] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "stat").read_text()
+        except OSError:
+            continue
+        # The command name may contain spaces/parentheses; fields resume after the last ')'.
+        fields = raw[raw.rfind(")") + 2:].split()
+        if len(fields) > 3 and fields[3] == str(session_id):
+            pids.append(int(entry.name))
+    return pids
+
+
+def kill_session(session_id: int, sig: int = signal.SIGKILL) -> int:
+    """Signal every process left in the session; returns how many were signalled."""
+    count = 0
+    for pid in session_processes(session_id):
+        if pid == os.getpid():
+            continue
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, sig)
+            count += 1
+    return count
+
+
 async def shutdown_process_group(process: asyncio.subprocess.Process, grace: float) -> str:
     """Send TERM -> grace -> KILL to the process group and confirm exit."""
     try:
@@ -96,6 +129,8 @@ async def shutdown_process_group(process: asyncio.subprocess.Process, grace: flo
         # Kill surviving children in the same group even if the leader exited first.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
+        # Helpers that moved to their own process group but stayed in the session.
+        kill_session(process.pid)
         await asyncio.wait_for(process.wait(), 5)
         return "confirmed" if process.returncode is not None else "unconfirmed"
     except (OSError, TimeoutError):

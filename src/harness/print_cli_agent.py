@@ -18,7 +18,7 @@ import structlog
 
 from .agent_deadlines import AgentStartRejected
 from .execution_resources import ExecutionError
-from .host_place import _shutdown, _watch_limits, _watch_work_timeout
+from .host_place import _shutdown, _watch_limits, _watch_work_timeout, kill_session
 from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
@@ -266,6 +266,50 @@ async def read_print_cli_stdout_events(
     return outcome, line_overflow
 
 
+_STDERR_AFTER_EXIT_SECONDS = 2.0
+
+
+async def _reap_session_after_exit(process: asyncio.subprocess.Process) -> None:
+    """Once the CLI itself exits, kill helpers it left in its session so the pipes reach EOF.
+
+    Helpers that inherit stdout/stderr (Cursor's worker-server and language servers) otherwise keep
+    the pipes open and the turn waits for the full timeout.
+    """
+    # asyncio's Process.wait() only returns after every pipe closed, which is exactly what the
+    # helpers prevent, so watch the leader's own state instead.
+    while not _leader_exited(process.pid):
+        await asyncio.sleep(0.2)
+    await asyncio.sleep(_STDERR_AFTER_EXIT_SECONDS)
+    kill_session(process.pid)
+
+
+def _leader_exited(pid: int) -> bool:
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    state = raw[raw.rfind(")") + 2:].split()[0]
+    return state in {"Z", "X"}
+
+
+async def _collect_stderr_after_exit(stderr_task: asyncio.Task, session_id: int) -> str:
+    """Read the stderr tail once the CLI exited, without waiting on helpers that inherited it.
+
+    A helper daemon left in the CLI's session can hold the stderr pipe open forever (Cursor's
+    worker-server did, which made every chat wait for the full timeout). After a short grace the
+    session's leftovers are killed; if the pipe still does not close, the tail read so far is used.
+    """
+    try:
+        return await asyncio.wait_for(asyncio.shield(stderr_task), _STDERR_AFTER_EXIT_SECONDS)
+    except TimeoutError:
+        kill_session(session_id)
+    try:
+        return await asyncio.wait_for(asyncio.shield(stderr_task), _STDERR_AFTER_EXIT_SECONDS)
+    except TimeoutError:
+        stderr_task.cancel()
+        return ""
+
+
 class PrintCliWorker:
     """Run an official `-p` CLI in an isolated env and dedicated process group."""
 
@@ -460,13 +504,17 @@ class PrintCliWorker:
                         "provider_started",
                         {"backend": "print_cli", "profile": profile.id, "pid": process.pid},
                     )
-                    outcome, line_overflow = await read_print_cli_stdout_events(
-                        process.stdout,
-                        profile,
-                        job,
-                        on_event=on_event,
-                        secret=secret,
-                    )
+                    reaper = asyncio.create_task(_reap_session_after_exit(process))
+                    try:
+                        outcome, line_overflow = await read_print_cli_stdout_events(
+                            process.stdout,
+                            profile,
+                            job,
+                            on_event=on_event,
+                            secret=secret,
+                        )
+                    finally:
+                        reaper.cancel()
                     if self.chat:
                         session_id = outcome.session_id
                     if line_overflow:
@@ -478,7 +526,7 @@ class PrintCliWorker:
                         return "failed", "output_limit_exceeded"
 
                     returncode = await process.wait()
-                    stderr_tail = await stderr_task
+                    stderr_tail = await _collect_stderr_after_exit(stderr_task, process.pid)
                     if secret:
                         stderr_tail = stderr_tail.replace(secret, "[REDACTED]")
                     usage = dict(outcome.usage)
