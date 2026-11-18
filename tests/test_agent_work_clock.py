@@ -1,9 +1,13 @@
 from datetime import datetime, timezone
+import shutil
 
 import pytest
 
 from harness.agent_work_clock import AgentWorkClock
 from tests.fixtures.clients import clients, set_client
+
+_needs_bwrap = pytest.mark.skipif(
+    shutil.which("bwrap") is None, reason="Native execution restart needs bubblewrap on the host")
 
 
 class FakeTime:
@@ -192,6 +196,7 @@ async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_pat
         assert trackers[0]._task.done() and attempt['id'] not in service.agent_executor.work_clocks
 
 
+@_needs_bwrap
 async def test_restart_marks_unmeasured_tail(tmp_path, monkeypatch):
     import asyncio
     import os
@@ -550,6 +555,7 @@ async def test_poll_before_process_notice_preserves_unknown(tmp_path, monkeypatc
         assert (await service.describe_limits('caller-a', attempt['id']))['execution_time']['state'] == 'ended'
 
 
+@_needs_bwrap
 async def test_restart_recovers_previously_running_not_started_clock(tmp_path, monkeypatch):
     import os
     from unittest.mock import AsyncMock
