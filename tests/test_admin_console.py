@@ -2733,3 +2733,33 @@ def test_peek_settings_sections_start_expanded():
     for page in ("routes.js", "mcps.js", "providers.js"):
         text = (console_js / "pages" / page).read_text(encoding="utf-8")
         assert "open: isNew" not in text, page
+
+
+def test_suggested_connection_id_follows_provider_method_rule(tmp_path):
+    """新しい接続の ID の初期値は「provider-認証の方法」(cli / token / apikey / endpoint)。"""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/providers.js"
+    script = tmp_path / "suggest.mjs"
+    script.write_text(
+        "globalThis.document = { getElementById: () => null, createElement: () => ({}) };\n"
+        f"const {{ suggestConnectionId }} = await import({json.dumps(module.as_uri())});\n"
+        "console.log(JSON.stringify([\n"
+        "  suggestConnectionId('cursor', 'subscription', 'config_dir', []),\n"
+        "  suggestConnectionId('claude', 'subscription', 'secret', []),\n"
+        "  suggestConnectionId('claude', 'subscription', 'config_dir', [{ id: 'claude-cli' }]),\n"
+        "  suggestConnectionId('openai', 'api_key', 'config_dir', []),\n"
+        "  suggestConnectionId('My Provider', 'endpoint', 'config_dir', ['my-provider-endpoint', 'my-provider-endpoint-2']),\n"
+        "]));\n",
+        encoding="utf-8",
+    )
+    out = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [
+        "cursor-cli", "claude-token", "claude-cli-2", "openai-apikey", "my-provider-endpoint-3",
+    ]

@@ -982,6 +982,24 @@ function deleteConnectionControl(id, setBusy, status, onDeleted, afterDeleteHash
   return button;
 }
 
+/**
+ * Default connection id: "<provider>-<method>" where method is how it authenticates —
+ * cli (official CLI login), token (official long-lived token), apikey or endpoint.
+ * A numeric suffix avoids clashing with an existing connection.
+ */
+export function suggestConnectionId(provider, kind, claudeAuthMode, connections) {
+  const base = (provider || "connection").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "connection";
+  const method = kind === "api_key" ? "apikey"
+    : kind === "endpoint" ? "endpoint"
+      : base === "claude" && claudeAuthMode === "secret" ? "token" : "cli";
+  const taken = new Set((connections || []).map((item) => (typeof item === "string" ? item : item?.id)));
+  const id = `${base}-${method}`;
+  if (!taken.has(id)) return id;
+  let n = 2;
+  while (taken.has(`${id}-${n}`)) n += 1;
+  return `${id}-${n}`;
+}
+
 function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, {
   onError = null,
   defaultProvider = "",
@@ -995,10 +1013,16 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     class: "input input-mono",
     type: "text",
     value: isNew ? "" : start.id,
-    placeholder: "claude-oauth",
+    placeholder: "claude-cli",
     required: true,
     disabled: !isNew,
     "aria-label": "Connection ID",
+  });
+  // New connections get a "<provider>-<method>" id until the owner types their own.
+  let idUserEdited = false;
+  let autoId = "";
+  idInput.addEventListener("input", () => {
+    idUserEdited = true;
   });
 
   const providerOptions = [...new Set([...KNOWN_PROVIDERS, ...(start.provider ? [start.provider] : [])])];
@@ -1117,6 +1141,14 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
   const syncVisibility = () => {
     const p = providerSelect.value.trim().toLowerCase();
     const k = kindSelect.value;
+    if (isNew) {
+      const suggested = suggestConnectionId(p, k, claudeAuthMode, connections);
+      idInput.placeholder = suggested;
+      if (!idUserEdited && idInput.value === autoId) {
+        autoId = suggested;
+        idInput.value = autoId;
+      }
+    }
     telemetryHint.hidden = p !== "antigravity";
     const claudeSub = isClaudeSubscription(p, k);
     const codexSub = k === "subscription" && p === "codex";
