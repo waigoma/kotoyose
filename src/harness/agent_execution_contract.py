@@ -466,7 +466,12 @@ def parse_event_cursor(value: str) -> tuple[int, int]:
     return int(ordinal), int(sequence)
 
 
-class AgentExecutionEvent(AgentExecutionModel):
+class _AgentExecutionEventModel(BaseModel):
+    """event payload は digest 対象ではなく、小数を含む観測値も返す。"""
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+
+
+class AgentExecutionEvent(_AgentExecutionEventModel):
     cursor: Annotated[str, Field(pattern=r'^' + EVENT_CURSOR_PATTERN + r'$')]
     activation_ordinal: Positive
     attempt_id: Ref
@@ -476,7 +481,7 @@ class AgentExecutionEvent(AgentExecutionModel):
     created_at: Utc
 
 
-class AgentExecutionEvents(AgentExecutionModel):
+class AgentExecutionEvents(_AgentExecutionEventModel):
     schema_version: Literal['agent_execution_v1']
     idempotency_key: Key
     events: list[AgentExecutionEvent]
