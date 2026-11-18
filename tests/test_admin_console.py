@@ -1,6 +1,7 @@
 """新しい管理 console (/admin/ui)・旧 UI (/admin/legacy)・pool 状態 API の配信と認証。"""
 from datetime import datetime, timezone
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2709,3 +2710,13 @@ def test_console_shows_training_risk_and_saves_owner_acknowledgement():
     assert ack.acknowledged_by == AUTH[0]
     assert ack.note == "Public repository only"
     assert ack.capabilities == ["tools"]
+
+
+def test_peek_settings_sections_start_expanded():
+    """右の peek の Settings 欄は、新規でも既存でも最初から開いている (所有者の希望 2026-11-19)。"""
+    console_js = Path(__file__).resolve().parents[1] / "src" / "harness" / "static" / "console" / "js"
+    peek = (console_js / "peek.js").read_text(encoding="utf-8")
+    assert 'createSettingsDisclosure({ title = "Settings", open = true,' in peek
+    for page in ("routes.js", "mcps.js", "providers.js"):
+        text = (console_js / "pages" / page).read_text(encoding="utf-8")
+        assert "open: isNew" not in text, page

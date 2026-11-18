@@ -663,7 +663,7 @@ function buildPeek(config, selected, usageMap, refresh, main, secretNames = []) 
   });
   settingsDisclosure = createSettingsDisclosure({
     title: "Settings",
-    open: isNew,
+    open: true,
     content: form,
     form,
   });

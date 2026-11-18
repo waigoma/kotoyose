@@ -1857,7 +1857,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
   });
   settingsDisclosure = createSettingsDisclosure({
     title: "Settings",
-    open: isNew,
+    open: true,
     content: form,
     form,
   });

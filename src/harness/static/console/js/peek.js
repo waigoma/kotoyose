@@ -302,7 +302,7 @@ function applyBadge(badgeEl, badge) {
 }
 
 /** Collapsible <details> disclosure for edit forms inside a peek. Opens automatically on invalid input. */
-export function createSettingsDisclosure({ title = "Settings", open = false, content, form = null } = {}) {
+export function createSettingsDisclosure({ title = "Settings", open = true, content, form = null } = {}) {
   const summary = el("summary", { class: "peek-details-summary" },
     el("span", { class: "sub-title" }, title));
   const details = el("details", { class: "sub-section peek-details", open: Boolean(open) }, summary);

@@ -376,7 +376,7 @@ function openRoutePeek(config, selected, aliases, refresh) {
   });
   settingsDisclosure = createSettingsDisclosure({
     title: "Settings",
-    open: isNew,
+    open: true,
     content: form,
     form,
   });
