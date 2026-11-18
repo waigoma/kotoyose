@@ -75,6 +75,7 @@ def ledger(monkeypatch):
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_blocks_output_and_redacts_activity(monkeypatch, ledger, stream):
     value = fake_key()
     pieces = [value[:5], value[5:25], value[25:]]
@@ -270,6 +271,7 @@ async def test_native_chat_does_not_replay_a_previously_saved_credential(stream)
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_stream_keeps_streaming_with_only_a_bounded_holdback(monkeypatch, ledger):
     # Ordinary long answers must not be buffered until the end (chat clients stream them).
     pieces = [("word " * 400) for _ in range(12)]  # 24 000 chars in 12 deltas

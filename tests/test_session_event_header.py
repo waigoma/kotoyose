@@ -16,6 +16,8 @@ from harness.session import session_cache_identities, sessions
 
 _IDENTITY = ("claude", "harness-chat", "digest")
 
+pytestmark = pytest.mark.usefixtures("configured_chat_alias")
+
 
 async def _fake_stream(client, prompt: str):
     yield "はい"

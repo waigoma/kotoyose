@@ -18,6 +18,8 @@ from harness import activity
 from harness.runtime.base import RuntimeEvent
 from harness.runtime.claude import ClaudeRuntimeSession
 
+pytestmark = pytest.mark.usefixtures("configured_chat_alias")
+
 
 @pytest.mark.asyncio
 async def test_chat_records_interaction_on_completion():

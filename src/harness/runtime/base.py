@@ -144,3 +144,4 @@ class RuntimeProviderSpec:
 
     builder: RuntimeSessionBuilder
     session_provider: str
+    stateless: bool = False

@@ -71,7 +71,7 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
-from ..runtime.base import prompt_audit_text
+from ..runtime.base import RuntimeTurnError
 from ..session import (
     SDKConnectionError,
     _cache_identity,
@@ -161,7 +161,9 @@ async def stream_conversation_events(conversation_key: str, request: Request, af
         "**画像入力:**\n"
         "OpenAI 互換の `content` parts (`text` / `image_url`) を受理します。"
         "Claude / Codex / Cursor provider で利用でき、Codex / Cursor は base64 data URL "
-        "のみ対応します。runtime へ送るのは最新の user message です。\n\n"
+        "のみ対応します。\n\n"
+        "**cli.print:** 設定済みの login home を使い、各ターンで messages の履歴を送ります。"
+        "画像・添付とセッション再開は非対応です。\n\n"
         "**応答ヘッダ:**\n"
         "`X-Session-Event` にセッションの解決結果 "
         "(`cache_hit` / `resumed` / `created` / `first`) を返します。"
@@ -170,6 +172,7 @@ async def stream_conversation_events(conversation_key: str, request: Request, af
     ),
     response_model=ChatCompletionResponse,
     responses={
+        404: {"model": ErrorResponse, "description": "Model alias が未登録"},
         400: {"model": ErrorResponse, "description": "リクエスト不正 (messages 空など)"},
         401: {"description": "認証失敗"},
         500: {"model": ErrorResponse, "description": "Claude SDK 内部エラー"},
@@ -184,8 +187,14 @@ async def chat_completions(
 ):
     enforce_model_scope(request, req.model)
     resolved = None
-    if req.model in (getattr(get_config(), "pools", None) or {}):
+    cfg = get_config()
+    if req.model in cfg.pools:
         req, resolved = await _resolve_pool_model(request, req)
+    elif (req.model not in cfg.models
+          and not cfg.compatibility_config.has_model(req.model)
+          and not (req.model == "harness-chat" and not cfg.models)
+          and not (req.metadata and req.metadata.ahs and req.metadata.ahs.pm_saved_preset)):
+        raise ExecutionError("model_not_found", f"Model '{req.model}' does not exist", 404)
     result = await _chat_completions(req, request, response, x_conversation_key)
     if resolved is not None:
         if isinstance(result, ChatCompletionResponse):
@@ -271,6 +280,9 @@ async def _chat_completions(req, request, response, x_conversation_key):
         return _invalid_request_error(str(exc), request_id)
     provider = preset.provider
 
+    if provider == "print_cli" and "attachments" in request_capabilities(req):
+        return _invalid_request_error("cli.print does not support images or attachments", request_id)
+
     # Provider 接続前に受付 policy を適用し、設定ミスを silent ignore しない。
     try:
         validate_required_headers(preset, request.headers)
@@ -299,7 +311,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
     )
 
     secret_versions: dict[str, int] = {}
-    if selection is None:
+    if selection is None and provider != "print_cli":
         try:
             _, secret_versions = await resolve_preset_secrets_with_versions_async(cfg, preset)
         except ClaudeSubscriptionAuthError as exc:
@@ -364,7 +376,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
         provider=provider,
         model=req.model,
         source=request.headers.get("x-memory-source"),
-        prompt=prompt_audit_text(prepared.prompt),
+        prompt=prepared.audit_text,
         streamed=req.stream,
         api_key_name=getattr(request.state, "api_key_name", None),
     )
@@ -380,6 +392,10 @@ async def _chat_completions(req, request, response, x_conversation_key):
         # preset だけに接続設定の解決値を渡す。
         if preset.required_request_headers:
             client_kwargs["request_headers"] = dict(request.headers)
+        if provider == "print_cli":
+            client_kwargs["execution_settings"] = getattr(
+                getattr(request.app.state, "execution_service", None), "config", None,
+            )
         client, was_resumed = await get_or_resume_client(lookup_key, req.model, **client_kwargs)
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
@@ -487,6 +503,17 @@ async def _chat_completions(req, request, response, x_conversation_key):
         await record_turn_failure(record_failed, interaction_id, e)
         if lookup_key is None:
             await _safe_disconnect_client(client)
+        if provider == "print_cli" and isinstance(e, RuntimeTurnError):
+            code = str(e.terminal_reason or "provider_error")
+            status = {
+                "authentication_failed": 401,
+                "provider_usage_limit": 429,
+                "unsupported_input": 400,
+                "timeout": 504,
+                "capacity_exhausted": 409,
+                "login_in_progress": 409,
+            }.get(code, 502)
+            raise ExecutionError(code, message, status, safe_to_retry=False) from None
         return JSONResponse(
             status_code=502 if leak else 500,
             content=ErrorResponse(

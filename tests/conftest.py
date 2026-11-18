@@ -52,3 +52,12 @@ def _isolated_xdg_config_home(tmp_path_factory, monkeypatch):
     外した試験が既定パス経由でそれを読んでしまう。試験が自分で XDG を設定する場合はそちらが勝つ。
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))
+
+
+
+@pytest.fixture
+def configured_chat_alias(monkeypatch):
+    """Use an explicit model alias in tests that exercise the chat HTTP route."""
+    from harness.config import HarnessConfig
+
+    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"harness-chat": {}}))

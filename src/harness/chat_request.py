@@ -9,7 +9,7 @@ from .chat_policy import ChatPolicyViolation, validate_image_input
 from .config import ModelPreset
 from .conversation_key import derive_lookup_key
 from .models import ChatCompletionRequest
-from .runtime.base import RuntimePrompt, prompt_image_urls, prompt_text
+from .runtime.base import RuntimePrompt, prompt_audit_text, prompt_image_urls, prompt_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +29,7 @@ class PreparedChatRequest:
 
     prompt: RuntimePrompt
     latest_text: str
+    audit_text: str
     lookup_key: str | None
     effective_conversation_key: str | None
     session_identity: tuple[str, str, str]
@@ -64,13 +65,18 @@ def prepare_chat_request(
     if not user_messages:
         raise ChatPolicyViolation("no user message found in messages[]")
 
-    prompt = user_messages[-1].runtime_prompt()
+    latest_prompt = user_messages[-1].runtime_prompt()
+    prompt = latest_prompt
     image_urls = [
         url
         for message in request.messages
         for url in prompt_image_urls(message.runtime_prompt())
     ]
     validate_image_input(preset.provider, image_urls)
+    if preset.provider == "print_cli":
+        prompt = "\n\n".join(
+            f"{message.role}: {message.text_content()}" for message in request.messages
+        )
 
     lookup_key = (
         conversation_key
@@ -88,7 +94,8 @@ def prepare_chat_request(
     )
     return PreparedChatRequest(
         prompt=prompt,
-        latest_text=prompt_text(prompt),
+        latest_text=prompt_text(latest_prompt),
+        audit_text=prompt_audit_text(latest_prompt),
         lookup_key=lookup_key,
         effective_conversation_key=conversation_key or lookup_key,
         session_identity=session_identity,

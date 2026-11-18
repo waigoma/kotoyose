@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from claude_agent_sdk import ClaudeSDKClient
 
 from .data_policy import alias_data_policy, configured_capabilities, training_binding
-from .execution_resources import ExecutionError
+from .execution_resources import ExecutionError, NativeExecutionConfig
 from .config import (
     ClaudeSubscriptionAuthError,
     HarnessConfig,
@@ -39,6 +39,7 @@ from .logging_setup import log
 from .secret_store import SecretStoreError, use_resolved_secrets
 from .runtime.antigravity import build_antigravity_session
 from .plugins.registry import registry
+from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimeEvent, RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, RuntimeSessionBuilder, prompt_text,
 )
@@ -78,6 +79,9 @@ for _name, _builder in (
 ):
     registry.register_builtin_runtime(_name, RuntimeProviderSpec(_builder, _name))
 del _name, _builder
+registry.register_builtin_runtime(
+    "print_cli", RuntimeProviderSpec(build_print_cli_session, "print_cli", stateless=True),
+)
 
 
 # ── 共通ヘルパー ───────────────────────────────────────────────────
@@ -124,6 +128,7 @@ async def get_or_resume_client(
     cwd_override: str | None = None,
     request_headers: dict[str, str] | None = None,
     *, selection: "PinnedChatSelection | None" = None, config_snapshot: HarnessConfig | None = None,
+    execution_settings: NativeExecutionConfig | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -185,6 +190,21 @@ async def get_or_resume_client(
     except ValueError as exc:
         raise SDKConnectionError(str(exc)) from exc
     provider = preset.provider
+    spec = RUNTIME_PROVIDER_REGISTRY.get(provider)
+    if spec is not None and spec.stateless:
+        return await _build_registered_runtime_session(
+            provider=provider,
+            lookup_key=None,
+            model=model,
+            preset=preset,
+            cwd_override=cwd_override,
+            request_headers=request_headers,
+            allow_persisted_resume=False,
+            session_identity=None,
+            preloaded_secrets={},
+            **({"builder_options": {"config": config, "settings": execution_settings}}
+               if provider == "print_cli" else {}),
+        )
     preloaded_secrets: dict[str, str] = {}
     secret_versions: dict[str, int] = {}
     if selection is None:
@@ -388,6 +408,7 @@ async def _build_registered_runtime_session(
     allow_persisted_resume: bool,
     session_identity: str | None,
     preloaded_secrets: Mapping[str, str] | None = None,
+    builder_options: dict | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """registry に登録済みの subprocess provider session を構築する。"""
     spec = RUNTIME_PROVIDER_REGISTRY[provider]
@@ -406,7 +427,7 @@ async def _build_registered_runtime_session(
             else await resolve_preset_secrets_async(get_config(), preset)
         )
         with use_resolved_secrets(secrets_map):
-            client = spec.builder(preset, cwd_override, existing_session_id, request_headers)
+            client = spec.builder(preset, cwd_override, existing_session_id, request_headers, **(builder_options or {}))
     except SecretStoreError as exc:
         raise SDKConnectionError(str(exc)) from exc
     if preset.output_schema is not None:
@@ -445,7 +466,7 @@ async def stream_claude(client: RuntimeSession, prompt: RuntimePrompt):
     try:
         async for item in iterator:
             if isinstance(item, RuntimeResult):
-                yield (None, item.usage, item.runtime_session_id)
+                yield (item.text if item.provider == "print_cli" else None, item.usage, item.runtime_session_id)
             else:
                 yield item
     finally:

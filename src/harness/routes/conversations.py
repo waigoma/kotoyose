@@ -108,12 +108,14 @@ def check_training_policy(model: str, capabilities: set[str]) -> None:
 async def start(body: Start, request: Request):
     """新規実行だけを開始する。同一送信を自動再試行・再開しない。"""
     check_model(request, body.model)
+    value = service(request)
+    if body.model not in value.model_config:
+        raise ExecutionError("model_not_found", f"Model '{body.model}' does not exist", 404)
     capabilities = request_capabilities(body)
     check_training_policy(body.model, capabilities)
     if ("attachments" in capabilities or body.tool_choice is not None
             or any(not isinstance(item.content, str) for item in body.messages)):
         raise ExecutionError("invalid_request", "Attachments and tool_choice are unsupported in conversations", 422)
-    value = service(request)
     execution = value.start(owner(request), body)
     execution.training_binding = training_binding(get_config(), body.model)
     return stream(value, execution)

@@ -160,6 +160,7 @@ def classify_print_cli_outcome(
     returncode: int,
     *,
     overflowed: bool = False,
+    classify_auth: bool = False,
 ) -> tuple[str, str, bytes, int, Any]:
     """Classify print-CLI stdout/stderr/exit outcome uniformly for host and container runs."""
     encoded = outcome.content.encode("utf-8")
@@ -179,6 +180,13 @@ def classify_print_cli_outcome(
         "stderr_tail": sanitized_tail,
         "error_lines": outcome.raw_error_texts,
     }
+    if classify_auth and (returncode != 0 or outcome.result_status != "SUCCESS") and (
+        evidence.get("status") == "UNAUTHENTICATED"
+        or evidence.get("api_error_status") == 401
+        or evidence.get("http_status") == 401
+        or any(pattern.lower() in stderr_tail.lower() for pattern in profile.auth_error_patterns)
+    ):
+        return "failed", "authentication_failed", content, output_bytes, None
     detected_limit = classify_print_cli_usage_limit(
         profile,
         evidence,
@@ -261,8 +269,11 @@ async def read_print_cli_stdout_events(
 class PrintCliWorker:
     """Run an official `-p` CLI in an isolated env and dedicated process group."""
 
-    def __init__(self, *, container_runtime: tuple[Any, Any, str | None] | None = None) -> None:
+    def __init__(
+        self, *, container_runtime: tuple[Any, Any, str | None] | None = None, chat: bool = False,
+    ) -> None:
         self.container_runtime = container_runtime
+        self.chat = chat
 
     async def execute(
         self,
@@ -354,6 +365,7 @@ class PrintCliWorker:
         reason: str = "provider_error"
         stop = "confirmed"
         provider_limit = None
+        session_id = None
         deadline = asyncio.get_running_loop().time() + job.timeout_seconds
 
         try:
@@ -393,7 +405,7 @@ class PrintCliWorker:
             print_timeout_seconds = max(0.1, remaining_now * 0.85)
 
             with tempfile.TemporaryDirectory(prefix="ahs-print-cli-") as settings_dir:
-                env = build_print_cli_env(profile, job.login_home or settings_dir)
+                env = build_print_cli_env(profile, job.login_home or settings_dir, minimal=self.chat)
                 secret = None
                 if job.api_key_secret is not None:
                     if profile.api_key_env is None:
@@ -433,7 +445,7 @@ class PrintCliWorker:
                 stderr_task = asyncio.create_task(read_stderr_tail(process.stderr, max_bytes=32768))
 
                 async def run_stream() -> tuple[str, str]:
-                    nonlocal content, output_bytes, turns, usage, provider_limit
+                    nonlocal content, output_bytes, turns, usage, provider_limit, session_id
                     await on_process_started(process.pid)
                     if cancel.is_set():
                         raise asyncio.CancelledError
@@ -455,6 +467,8 @@ class PrintCliWorker:
                         on_event=on_event,
                         secret=secret,
                     )
+                    if self.chat:
+                        session_id = outcome.session_id
                     if line_overflow:
                         usage = dict(outcome.usage)
                         turns = outcome.turns
@@ -475,6 +489,7 @@ class PrintCliWorker:
                         outcome,
                         stderr_tail,
                         returncode,
+                        classify_auth=self.chat,
                     )
                     return status_out, reason_out
 
@@ -571,7 +586,7 @@ class PrintCliWorker:
             stop_confirmation=stop,
             usage=usage,
             provider_limit=provider_limit,
-            provider_session_id=None,
+            provider_session_id=session_id,
             output_bytes=output_bytes,
             turns=turns,
             launch_outcome=(

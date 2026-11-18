@@ -27,7 +27,9 @@ def create_conversations() -> Conversations | None:
 
     def provider(request: Start) -> Provider:
         model = config.models.get(request.model)
-        if model is None or request.max_output_tokens > model.max_output_tokens:
+        if model is None or request.model not in get_config().models:
+            raise ExecutionError("model_not_found", f"Model '{request.model}' does not exist", 404)
+        if request.max_output_tokens > model.max_output_tokens:
             raise ExecutionError("agent_contract_unsupported", "Conversation model or output budget is unsupported", 422)
         harness = get_config()
         preset = harness.preset_for(request.model)

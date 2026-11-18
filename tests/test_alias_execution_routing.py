@@ -105,8 +105,10 @@ def body(model="legacy-chat", **updates):
 
 @pytest.mark.parametrize("principal", ["a", "b"])
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("model", ["legacy-chat", "unknown-model", "inactive-native"])
-def test_legacy_alias_reaches_provider_with_native_enabled(routing, principal, stream, model):
+@pytest.mark.parametrize(("model", "status"), [
+    ("legacy-chat", 200), ("unknown-model", 404), ("inactive-native", 200),
+])
+def test_legacy_alias_routing_with_native_enabled(routing, principal, stream, model, status):
     h = routing
     cfg = get_config().model_copy(deep=True)
     client_cfg = cfg.clients["caller-" + principal]
@@ -118,7 +120,13 @@ def test_legacy_alias_reaches_provider_with_native_enabled(routing, principal, s
         "/v1/chat/completions", json=body(model, stream=stream),
         headers={"Authorization": "Bearer alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == status, response.text
+    if status == 404:
+        assert response.json()["error"]["code"] == "model_not_found"
+        h.legacy.assert_not_awaited()
+        h.answer.assert_not_awaited()
+        assert not h.dispatched
+        return
     assert "legacy provider output" in response.text
     h.legacy.assert_awaited_once_with("legacy-key", model, cwd_override=None)
     assert h.answer.await_count == (0 if stream else 1)
@@ -363,17 +371,20 @@ def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
     assert not app.state.compatibility_adapter.config.has_model("created-native")
 
 
-def test_native_disabled_preserves_legacy_chat_models_and_unknown_fallback(routing, monkeypatch):
+def test_native_disabled_preserves_configured_models_and_rejects_unknown(routing, monkeypatch):
     h = routing
     monkeypatch.setattr(app.state, "execution_service", None)
     save_config(get_config().model_copy(update={"clients": {}}))
     response = h.client.get("/v1/models")
     assert [item["id"] for item in response.json()["data"]] == list(get_config().models)
-    for model in ("legacy-chat", "native-chat", "unknown-model"):
+    for model in ("legacy-chat", "native-chat"):
         response = h.client.post("/v1/chat/completions", json=body(model))
         assert response.status_code == 200, response.text
         assert response.json()["choices"][0]["message"]["content"] == "legacy provider output"
-    assert h.legacy.await_count == 3
+    response = h.client.post("/v1/chat/completions", json=body("unknown-model"))
+    assert response.status_code == 404, response.text
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert h.legacy.await_count == 2
     assert not h.dispatched
     save_config(HarnessConfig())
     assert h.client.get("/v1/models").json()["data"][0]["id"] == "harness-chat"

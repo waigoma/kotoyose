@@ -13,6 +13,8 @@ from httpx import AsyncClient, ASGITransport
 
 from harness.app import app
 
+pytestmark = pytest.mark.usefixtures("configured_chat_alias")
+
 
 async def _fake_stream(client, prompt: str):
     for chunk in ["Hello", ", ", "world!"]:

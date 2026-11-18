@@ -187,6 +187,7 @@ async def test_execution_api_requires_bearer_auth(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_unsupported_ahs_requirements_are_rejected_before_side_effects():
     """未保証の sandbox / durable_attempts 要求は provider / DB 前に 501 とする。"""
     resume = AsyncMock()
@@ -259,6 +260,7 @@ def test_chat_request_keeps_legacy_parse_and_other_metadata():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_other_metadata_allows_normal_response_without_provider_or_db():
     """AHS 外 metadata は保存可能なまま通常 chat 応答を通過させる。"""
     resume = AsyncMock(return_value=(AsyncMock(), False))

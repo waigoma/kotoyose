@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from .conversation_key import derive_storage_key
 from .models import ChatMessage
 from .output_guard import guard_enabled, redact_event
 from .runtime.base import RuntimeSession, RuntimeTurnError
@@ -86,6 +87,13 @@ async def finalize_chat_turn(
         provider=context.provider,
         runtime_session_id=runtime_session_id,
     )
+
+    if context.provider == "print_cli":
+        if context.lookup_key is None and not context.conversation_key:
+            await ports.backfill_conversation_key(
+                context.interaction_id, derive_storage_key(context.messages, answer),
+            )
+        return CompletionResult(tokens_in=tokens_in, tokens_out=tokens_out, session_registered=False)
 
     session_registered = context.lookup_key is not None
     if context.conversation_key and runtime_session_id:

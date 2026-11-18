@@ -486,13 +486,15 @@ def _register_builtins() -> None:
 _register_builtins()
 
 
-def build_print_cli_env(profile: PrintCliProfile, login_home: Path | str | None) -> dict[str, str]:
+def build_print_cli_env(
+    profile: PrintCliProfile, login_home: Path | str | None, *, minimal: bool = False,
+) -> dict[str, str]:
     """Build a child environment with allowlisted parent values, fixed values, and the login home."""
-    env: dict[str, str] = {}
-    for key in profile.env_allowlist:
-        value = os.environ.get(key)
-        if value is not None:
-            env[key] = value
+    from .process_env import build_minimal_env
+
+    env = build_minimal_env() if minimal else {
+        key: os.environ[key] for key in profile.env_allowlist if key in os.environ
+    }
     env.update(profile.fixed_env)
     if login_home is not None:
         env[profile.login_home_env] = str(login_home)

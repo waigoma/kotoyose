@@ -1,6 +1,5 @@
 """OpenAI 互換の画像 content parts を runtime 入力へ変換するテスト。"""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,6 +8,7 @@ from openai_codex import ImageInput, TextInput
 from cursor_sdk import UserMessage
 
 from harness.app import app
+from harness.config import HarnessConfig
 from harness.conversation_key import derive_lookup_key, derive_storage_key
 from harness.models import ChatMessage
 from harness.runtime.base import RuntimeImageInput, RuntimeTextInput
@@ -169,6 +169,7 @@ def test_multimodal_history_keeps_hash_rotation_invariant():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
     """API は画像を runtime へ渡し、interaction prompt には本体を保存しない。"""
     captured: dict[str, object] = {}
@@ -207,13 +208,7 @@ async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
 @pytest.mark.asyncio
 async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
     """Gemini / Antigravity では画像を黙って捨てず、明示的な 400 を返す。"""
-    preset = SimpleNamespace(
-        provider="gemini",
-        required_request_headers=[],
-        allow_cwd_override=False,
-        fixed_conversation_key=None,
-    )
-    config = SimpleNamespace(preset_for=lambda _: preset)
+    config = HarnessConfig(models={"gemini-model": {"provider": "gemini"}})
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
@@ -239,13 +234,7 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
 @pytest.mark.asyncio
 async def test_chat_route_rejects_historical_image_for_unsupported_provider():
     """最新 turn が text-only でも履歴内画像を非対応 provider で見逃さない。"""
-    preset = SimpleNamespace(
-        provider="antigravity",
-        required_request_headers=[],
-        allow_cwd_override=False,
-        fixed_conversation_key=None,
-    )
-    config = SimpleNamespace(preset_for=lambda _: preset)
+    config = HarnessConfig(models={"antigravity-model": {"provider": "antigravity"}})
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
@@ -276,13 +265,7 @@ async def test_chat_route_rejects_historical_image_for_unsupported_provider():
 @pytest.mark.parametrize("scheme", ["http", "https"])
 async def test_chat_route_rejects_remote_image_url_for_local_provider(provider, scheme):
     """Codex が未対応の remote URL を SDK の不透明な 500 にせず 400 にする。"""
-    preset = SimpleNamespace(
-        provider=provider,
-        required_request_headers=[],
-        allow_cwd_override=False,
-        fixed_conversation_key=None,
-    )
-    config = SimpleNamespace(preset_for=lambda _: preset)
+    config = HarnessConfig(models={f"{provider}-model": {"provider": provider}})
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),

@@ -332,11 +332,12 @@ async def test_real_route_parser_rejects_relaxed_metadata_before_client(route_bo
     assert route_boundary == []
 
 
-async def test_omitted_flag_retains_unknown_alias_default_path(route_boundary, monkeypatch):
+async def test_omitted_flag_rejects_unknown_alias_before_runtime(route_boundary, monkeypatch):
     monkeypatch.setattr(chat, "get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
     response = await post(wire(model="ordinary-unknown", metadata=None))
-    assert response.status_code == 200
-    assert chat.get_or_resume_client.call_args.kwargs == {"cwd_override": None}
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    chat.get_or_resume_client.assert_not_awaited()
 
 
 async def test_native_only_alias_fails_as_transport_before_native_dispatch(route_boundary, owner, monkeypatch):

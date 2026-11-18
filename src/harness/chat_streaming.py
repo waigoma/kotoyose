@@ -144,12 +144,13 @@ def stream_chat_response(
         pending = ""
         usage: dict | None = None
         runtime_session_id: str | None = None
+        final_text: str | None = None
         runtime_error_emitted = False
         runtime_iterator = ports.stream_runtime(context.turn.client, context.prompt)
         try:
             async for item in runtime_iterator:
                 if isinstance(item, tuple):
-                    _, usage, runtime_session_id = item
+                    final_text, usage, runtime_session_id = item
                     continue
                 if isinstance(item, RuntimeEvent):
                     runtime_error_emitted = (
@@ -169,7 +170,7 @@ def stream_chat_response(
                         yield text_chunk(released)
                 else:
                     yield text_chunk(item)
-            answer = "".join(full)
+            answer = final_text if final_text is not None else "".join(full)
             if context.inspect_output:
                 check_answer(answer)
                 if pending:
@@ -194,6 +195,8 @@ def stream_chat_response(
                 if context.inspect_output:
                     code = redact_event(code)
                 error = {"error": {"message": message, "type": "provider_error", "code": code}}
+                if isinstance(exc, RuntimeTurnError) and exc.retryable is False:
+                    error["error"]["retryable"] = False
                 yield f"data: {json.dumps(error)}\n\n"
                 yield "data: [DONE]\n\n"
             else:
