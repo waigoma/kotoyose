@@ -232,7 +232,7 @@ def test_cursor_container_plan_mounts_versioned_bundle(tmp_path, surface, flags,
     assert env["NODE_USE_ENV_PROXY"] == "1"
     assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == "http://127.0.0.1:18080"
     assert profile.egress_hosts == (
-        "api2.cursor.sh", "authenticate.cursor.sh", "prod.authentication.cursor.sh", "authentication.cursor.sh",
+        "api2.cursor.sh", "agentn.global.api5.cursor.sh", "authenticate.cursor.sh", "prod.authentication.cursor.sh", "authentication.cursor.sh",
     )
     assert profile.egress_ports == (443,)
     assert cli_args == [

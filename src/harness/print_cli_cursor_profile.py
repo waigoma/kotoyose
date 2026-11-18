@@ -60,5 +60,6 @@ def cursor_profile() -> PrintCliProfile:
             success_json_field=None,
         ),
         # Re-measure this allowlist on a real isolated run.
-        egress_hosts=("api2.cursor.sh", *_AUTH_HOSTS[1:]),
+        # Measured on a real jail run 2026-11-19: api2 (control) and agentn.global.api5 (agent turns).
+        egress_hosts=("api2.cursor.sh", "agentn.global.api5.cursor.sh", *_AUTH_HOSTS[1:]),
     )
