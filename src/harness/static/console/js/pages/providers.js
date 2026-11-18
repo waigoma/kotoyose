@@ -15,11 +15,12 @@ import {
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
 const NEW_CONNECTION = "new";
-const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "gemini", "antigravity"];
+const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "grok", "gemini", "antigravity"];
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
 const PRINT_CLI_CONNECTIONS = new Map([
   ["antigravity", { profile: "agy", binary: "agy", loginHome: "~/.local/share/agent-harness/agy-home" }],
+  ["grok", { profile: "grok", binary: "grok", loginHome: "~/.local/share/agent-harness/grok-home" }],
   ["cursor", { profile: "cursor", binary: "agent", loginHome: "~/.local/share/agent-harness/cursor-home" }],
 ]);
 const COLLAPSED_STORAGE_KEY = "ahs.console.providers.collapsed";
@@ -32,6 +33,7 @@ export const PROVIDER_TO_FAMILY = {
   antigravity: "google",
   gemini: "google",
   cursor: "cursor",
+  grok: "grok",
 };
 
 export const PROVIDER_FAMILIES = [
@@ -39,6 +41,7 @@ export const PROVIDER_FAMILIES = [
   { key: "openai", label: "OpenAI", monogram: "O", defaultProvider: "codex" },
   { key: "google", label: "Google", monogram: "G", defaultProvider: "gemini" },
   { key: "cursor", label: "Cursor", monogram: "Cu", defaultProvider: "cursor" },
+  { key: "grok", label: "Grok Build", monogram: "Gk", defaultProvider: "grok" },
   { key: "other", label: "Other", monogram: "+", defaultProvider: "", optional: true },
 ];
 
@@ -791,6 +794,35 @@ function driverChip(driver, catalogEntry, install, routes, machineOk, selected, 
   parts.join(" · "));
 }
 
+function managedToolRow(tool) {
+  const label = (value) => value.installed
+    ? `Installed v${value.version}`
+    : `Not installed — Install v${value.version}`;
+  const status = el("span", { class: "small mono", role: "status" }, label(tool));
+  const error = el("span", { class: "error small", role: "alert" });
+  const button = el("button", {
+    class: "btn btn-sm", type: "button", hidden: tool.installed,
+  }, "Install");
+  status.title = tool.binary_version || "";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    error.textContent = "";
+    status.textContent = `Installing v${tool.version}…`;
+    try {
+      const result = await api.installTool(tool.profile);
+      status.textContent = label(result);
+      status.title = result.binary_version || "";
+      button.hidden = result.installed;
+    } catch (failure) {
+      status.textContent = label(tool);
+      error.textContent = failure.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return el("div", { class: "chips" }, status, button, error);
+}
+
 function familySection(family, familyConns, familyDrivers, config, machine, machineOk, {
   selectedConnId,
   selectedDriver,
@@ -798,6 +830,7 @@ function familySection(family, familyConns, familyDrivers, config, machine, mach
   setSecretNames,
   filterState,
   collapsedSet,
+  tools,
 }) {
   const bodyId = `family-body-${family.key}`;
   const isCollapsed = collapsedSet.has(family.key);
@@ -852,6 +885,8 @@ function familySection(family, familyConns, familyDrivers, config, machine, mach
     bodyEl.hidden = nextCollapsed;
     section.classList.toggle("is-collapsed", nextCollapsed);
   });
+
+  for (const tool of tools) bodyEl.append(managedToolRow(tool));
 
   if (familyConns.length > 0) {
     const seenQuotaOwner = new Map();
@@ -1820,6 +1855,7 @@ function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
 function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
   const printCli = PRINT_CLI_CONNECTIONS.get(conn.provider.toLowerCase());
   const cursor = isPrintCli && printCli?.profile === "cursor";
+  const grok = isPrintCli && printCli?.profile === "grok";
   const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
   const cmd = cursor
     ? `HOME=${quote(conn.config_dir)} CURSOR_CONFIG_DIR=${quote(conn.config_dir + "/.cursor")} NO_OPEN_BROWSER=1 agent login`
@@ -1858,7 +1894,7 @@ function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
         dot(authTone(state.auth)),
         authLabel(state))),
     el("p", { class: "small" }, intro),
-    el("p", { class: "hint" },
+    grok ? null : el("p", { class: "hint" },
       "Fallback (terminal): ",
       el("code", { class: "mono" }, cmd),
       cursor ? null : " then ",
@@ -2142,10 +2178,11 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   const selectedDriver = rest[0] && rest[0] !== "connection" ? rest[0] : null;
   const filterState = parseFilterFromQuery(query);
 
-  const [machineResult, connResult, secretResult] = await Promise.allSettled([
+  const [machineResult, connResult, secretResult, toolsResult] = await Promise.allSettled([
     api.machine(),
     api.connections(),
     api.secrets(),
+    api.tools(),
   ]);
   if (!main.isConnected) return;
 
@@ -2155,6 +2192,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   const secretsList = secretResult.status === "fulfilled"
     ? ((secretResult.value && secretResult.value.secrets) || [])
     : [];
+  const tools = toolsResult.status === "fulfilled" ? (toolsResult.value?.tools || []) : [];
   const secretNames = secretsList.map((s) => s.name);
   const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
 
@@ -2190,6 +2228,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
         setSecretNames,
         filterState,
         collapsedSet,
+        tools: tools.filter((tool) => familyForProvider(tool.provider) === entry.family.key),
       }),
     );
   }

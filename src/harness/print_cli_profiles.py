@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -13,6 +13,8 @@ import shutil
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
+
+from .cli_install_spec import CliInstallSpec, install_path, installed_binary_version
 
 
 def _freeze_value(value: Any) -> Any:
@@ -166,6 +168,7 @@ class PrintCliProfile:
     bundle_root: Literal["realpath_parent"] | None = None
     login_home_env_paths: Mapping[str, str] = field(default_factory=dict)
     login_env: Mapping[str, str] = field(default_factory=dict)
+    install: CliInstallSpec | None = None
 
     def __post_init__(self) -> None:
         if self.bundle_root not in (None, "realpath_parent"):
@@ -245,11 +248,7 @@ class PrintCliProfile:
             if token in replacements:
                 argv.append(replacements[token])
                 continue
-            rendered = token
-            for key, value in replacements.items():
-                if key in rendered:
-                    rendered = rendered.replace(key, value)
-            argv.append(rendered)
+            argv.append(re.sub(r"\{(?:model|prompt|timeout)\}", lambda match: replacements[match[0]], token))
         if "{extra_args}" not in self.argv_template:
             argv.extend(extra_args)
         return argv
@@ -302,6 +301,7 @@ class PrintCliProfile:
             "egress_idle_seconds": self.egress_idle_seconds,
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
+            **({"install": asdict(self.install)} if self.install else {}),
             **({"host_only": True} if self.host_only else {}),
             **({"bundle_root": self.bundle_root} if self.bundle_root else {}),
             **({"login_home_env_paths": dict(self.login_home_env_paths)} if self.login_home_env_paths else {}),
@@ -496,8 +496,11 @@ def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
 def _register_builtins() -> None:
     from .print_cli_cursor_profile import cursor_profile
 
+    from .print_cli_grok_profile import grok_profile
+
     register_print_cli_profile(AGY_PROFILE)
     register_print_cli_profile(cursor_profile())
+    register_print_cli_profile(grok_profile())
 
 
 _register_builtins()
@@ -519,7 +522,7 @@ def build_print_cli_env(
     return env
 
 def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> Path | None:
-    """Resolve the machine override for this profile, falling back to PATH."""
+    """Resolve the machine override, managed version, or legacy PATH binary."""
     drivers = getattr(settings, "drivers", None) or {}
     install = drivers.get("cli.print")
     if install is not None:
@@ -534,6 +537,9 @@ def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> 
         legacy = install.get("cli_binary") if isinstance(install, Mapping) else getattr(install, "cli_binary", None)
         if legacy is not None:
             return Path(legacy)
+    if profile.install is not None:
+        path = install_path(profile.id, profile.install.version, profile.binary)
+        return path if installed_binary_version(path) else None
     found = shutil.which(profile.binary)
     return Path(found).resolve() if found else None
 

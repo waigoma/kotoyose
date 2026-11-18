@@ -117,6 +117,13 @@ connections:
   #   profile: cursor
   #   config_dir: /home/you/.local/share/agent-harness/cursor-home
 
+  # grok-cli-home:
+  #   provider: grok
+  #   kind: subscription
+  #   data_policy: unknown
+  #   profile: grok
+  #   config_dir: /home/you/.local/share/agent-harness/grok-home
+
 # route は chat と agent の接続先を共通に定義する。
 routes:
   claude-sonnet:
@@ -145,6 +152,12 @@ routes:
   #   model: auto
   #   connection: cursor-cli-home
 
+  # grok-cli:
+  #   driver: cli.print
+  #   profile: grok
+  #   model: grok-build-0.1
+  #   connection: grok-cli-home
+
 # CLI の実行ファイルを上書きする場合は execution.json の
 # drivers["cli.print"].profile_binaries にプロファイル ID とパスを設定する。
 # 例: {"drivers": {"cli.print": {"profile_binaries": {"agy": "/opt/ahs/bin/agy"}}}}
@@ -167,6 +180,12 @@ defaults:
 # models — キーがそのまま /v1/models で返るモデル名になる
 # ---------------------------------------------------------------------------
 models:
+  # grok-cli-review:
+  #   route: grok-cli
+  #   agent:
+  #     place: host
+  #     surface: read
+
   # cursor-cli-review:
   #   route: cursor-cli
   #   agent:

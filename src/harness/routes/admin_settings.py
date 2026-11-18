@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ..data_policy import connection_data_policy
 from ..agent_sanction import route_digest, route_reasons
-from ..auth import admin_username, require_basic_auth
+from ..auth import admin_username, require_basic_auth, verify_admin_csrf
 from ..claude_login import (
     ClaudeLoginConflictError,
     ClaudeLoginInvalidCodeError,
@@ -33,6 +33,7 @@ from ..claude_login import (
     submit_claude_login_code,
     validate_claude_code,
 )
+from ..cli_installer import CliInstallConflict, CliInstallError, install_tool, tool_status
 from ..cli_login import (
     CliLoginConflictError,
     CliLoginInvalidCodeError,
@@ -61,6 +62,7 @@ from ..connections_probe import (
 )
 from ..plugins.registry import registry
 from ..print_cli_home import PrintCliHomeBusyError
+from ..print_cli_profiles import PRINT_CLI_PROFILES
 from .admin import _all_presets, _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
 from .admin_secrets import require_secret_store, write_secret_value
@@ -144,6 +146,28 @@ def _resolve_state_store(request: Request | None):
         if store is not None:
             return store
     return get_connection_state_store()
+
+
+@router.get("/tools", summary="管理対象の CLI と導入状態")
+def list_tools():
+    return {"tools": [tool_status(profile) for profile in PRINT_CLI_PROFILES.values() if profile.install]}
+
+
+@router.post("/tools/{profile}/install", summary="検証済みの CLI を導入する")
+def install_cli_tool(profile: str, request: Request):
+    if getattr(request.state, "admin_auth_scheme", None) not in {"basic", "cookie"}:
+        raise HTTPException(status_code=403, detail="Installing a CLI requires owner authentication")
+    if request.state.admin_auth_scheme == "basic":
+        verify_admin_csrf(request)
+    declaration = PRINT_CLI_PROFILES.get(profile)
+    if declaration is None or declaration.install is None:
+        raise HTTPException(status_code=404, detail="No managed distribution for this profile")
+    try:
+        return install_tool(declaration)
+    except CliInstallConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CliInstallError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/connections", summary="connection 一覧")

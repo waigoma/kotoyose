@@ -1099,10 +1099,20 @@ const apiResponses = {{
     ],
   }},
   '/admin/secrets': {{ secrets: [{{ name: 'my-secret', set: true }}] }},
+  '/admin/tools': {{ tools: [{{ profile: 'grok', provider: 'grok', version: '1.0.89', installed: false }}] }},
 }};
 
-globalThis.fetch = async (url) => {{
+let finishInstall;
+globalThis.fetch = async (url, init) => {{
   const key = new URL(String(url), 'http://localhost').pathname;
+  if (key === '/admin/tools/grok/install') {{
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['X-AHS-Admin'], '1');
+    await new Promise((resolve) => {{ finishInstall = resolve; }});
+    return {{ ok: true, status: 200, text: async () => JSON.stringify({{
+      profile: 'grok', version: '1.0.89', installed: true, binary_version: 'grok 1.0.89',
+    }}) }};
+  }}
   const payload = apiResponses[key] || {{}};
   return {{
     ok: true,
@@ -1145,7 +1155,7 @@ assert.equal(familyForProvider('gemini'), 'google');
 assert.equal(familyForProvider('cursor'), 'cursor');
 assert.equal(familyForProvider('custom-llm'), 'other');
 assert.equal(familyForProvider(''), 'other');
-assert.deepEqual(PROVIDER_FAMILIES.map((f) => f.key), ['claude', 'openai', 'google', 'cursor', 'other']);
+assert.deepEqual(PROVIDER_FAMILIES.map((f) => f.key), ['claude', 'openai', 'google', 'cursor', 'grok', 'other']);
 assert.equal(PROVIDER_TO_FAMILY.anthropic, 'claude');
 
 // 3. Attention rule covers all conditions
@@ -1172,7 +1182,17 @@ mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
 
 const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
-assert.deepEqual(sections.map((s) => s.getAttribute('aria-label')), ['Claude family', 'OpenAI family', 'Google family', 'Cursor family']);
+assert.deepEqual(sections.map((s) => s.getAttribute('aria-label')), ['Claude family', 'OpenAI family', 'Google family', 'Cursor family', 'Grok Build family']);
+const grokSection = sections.at(-1);
+const [install] = findAll(grokSection, (n) => n.tagName === 'BUTTON' && n.textContent === 'Install');
+assert.ok(grokSection.textContent.includes('Not installed — Install v1.0.89'));
+const installing = install.listeners.click[0]();
+assert.equal(install.disabled, true);
+assert.ok(grokSection.textContent.includes('Installing v1.0.89'));
+finishInstall();
+await installing;
+assert.equal(install.hidden, true);
+assert.ok(grokSection.textContent.includes('Installed v1.0.89'));
 
 for (const section of sections) {{
   const [toggle] = findAll(section, (n) => n.classList?.contains('family-toggle'));
@@ -2763,3 +2783,36 @@ def test_suggested_connection_id_follows_provider_method_rule(tmp_path):
     assert json.loads(out.stdout.strip().splitlines()[-1]) == [
         "cursor-cli", "claude-token", "claude-cli-2", "openai-apikey", "my-provider-endpoint-3",
     ]
+
+
+def test_managed_cli_admin_routes_require_owner_and_csrf(monkeypatch, tmp_path):
+    from harness.auth import ADMIN_SESSION_COOKIE, create_admin_session
+    from harness.cli_installer import CliInstallConflict, ToolStatus
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    endpoint = "/admin/tools/grok/install"
+    headers = {"Origin": "http://testserver", "X-AHS-Admin": "1"}
+    assert client.get("/admin/tools").status_code == 401
+    assert client.post(endpoint, headers=headers).status_code == 401
+    tools = client.get("/admin/tools", auth=AUTH).json()["tools"]
+    assert tools == [{
+        "profile": "grok", "provider": "grok", "version": "1.0.89", "installed": False,
+        "binary_version": None, "path": None,
+    }]
+    assert client.post(endpoint, auth=AUTH).status_code == 403
+    assert client.post("/admin/tools/cursor/install", auth=AUTH, headers=headers).status_code == 404
+
+    session = create_admin_session(AUTH[0])
+    cookie_client = TestClient(app, cookies={ADMIN_SESSION_COOKIE: session.session_id})
+    assert cookie_client.post(endpoint).status_code == 403
+    assert cookie_client.post(endpoint, headers={**headers, "Origin": "https://wrong.invalid"}).status_code == 403
+    installed = ToolStatus("grok", "grok", "1.0.89", True, "/fixture/grok", "grok 1.0.89")
+    with patch("harness.routes.admin_settings.install_tool", return_value=installed) as install:
+        response = cookie_client.post(endpoint, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["binary_version"] == "grok 1.0.89"
+        assert install.call_args.args[0].id == "grok"
+    with patch("harness.routes.admin_settings.install_tool", side_effect=CliInstallConflict("version in use")):
+        assert client.post(endpoint, auth=AUTH, headers=headers).status_code == 409
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    assert client.post(endpoint, headers=headers).status_code == 403
