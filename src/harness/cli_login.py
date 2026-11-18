@@ -748,6 +748,7 @@ async def _wait_for_login_command(session: PtyLoginSession) -> int:
 
 async def _finish_browser_login(
     session: PtyLoginSession, profile: PrintCliProfile, spec: PrintCliLoginSpec, flow: LoginFlow,
+    *, cfg: HarnessConfig | None = None, execution_service: Any = None,
 ) -> None:
     state: Literal["completed", "failed", "expired"] = "failed"
     error: str | None = None
@@ -780,6 +781,15 @@ async def _finish_browser_login(
     if session.state != "cancelled":
         session.state = state
         session.error = error
+    if session.state == "completed":
+        # Same as the paste_code path: refresh the connection state once the credential update
+        # is complete (after cleanup released the login-home lock), so the console stops
+        # showing the pre-login "unknown" until the next scheduled probe.
+        with contextlib.suppress(Exception):
+            await probe_connection(
+                session.connection_id, cfg=cfg or get_config(), execution_service=execution_service,
+                store=get_connection_state_store(),
+            )
     log.info("cli_login.finished", connection=session.connection_id, session_id=session.session_id, state=session.state)
 
 
@@ -854,7 +864,7 @@ async def start_cli_login_session(
     _SESSIONS[session.session_id] = session
     watcher = (
         _watch_cli_expiry_or_eof(session) if flow.kind == "paste_code"
-        else _finish_browser_login(session, profile, spec, flow)
+        else _finish_browser_login(session, profile, spec, flow, cfg=active_cfg, execution_service=execution_service)
     )
     session._expiry_task = asyncio.create_task(watcher)
     log.info("cli_login.started", connection=conn_id, session_id=session.session_id)

@@ -471,7 +471,9 @@ def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
     for profile in PRINT_CLI_PROFILES.values():
         if profile.legacy_connection_default and profile.provider.lower() == target:
             return profile
-    return None
+    # A provider with exactly one print CLI profile needs no explicit `profile:` on the connection.
+    candidates = [profile for profile in PRINT_CLI_PROFILES.values() if profile.provider.lower() == target]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _register_builtins() -> None:

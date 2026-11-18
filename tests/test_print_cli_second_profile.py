@@ -544,3 +544,36 @@ def test_agy_rejects_api_key_connections():
             connections={"api": {"provider": "antigravity", "kind": "api_key", "data_policy": "no_training", "secret": "fake-cli-key"}},
             routes={"api": {"driver": "cli.print", "profile": "agy", "connection": "api", "model": "fake-model"}},
         )
+
+
+async def test_browser_login_completion_refreshes_connection_state(fake_profile, login_setup, monkeypatch):
+    """ブラウザで完了する login が終わったら、次の定期確認を待たずに接続の状態を更新する。"""
+    profile = replace(fake_profile, id="browser_refresh", login_flow="browser_wait", login=replace(
+        fake_profile.login, command=("browser",), url_pattern=r"https://\S+",
+        status_command=("status",), success_json_field="signed_in", success_json_value=True,
+    ))
+    print_cli_profiles.register_print_cli_profile(profile)
+    home, cfg, service = login_setup(profile)
+    probed: list[str] = []
+
+    async def fake_probe(conn_id, **kwargs):
+        probed.append(conn_id)
+
+    monkeypatch.setattr(cli_login, "probe_connection", fake_probe)
+    try:
+        started = await cli_login.start_cli_login_session("fake", cfg=cfg, execution_service=service, ttl_seconds=10)
+        (home / "finish").touch()
+        async with asyncio.timeout(3):
+            while (await cli_login.get_cli_login_status("fake", started["session_id"]))["state"] == "waiting_for_browser":
+                await asyncio.sleep(0.01)
+        async with asyncio.timeout(3):
+            while not probed:
+                await asyncio.sleep(0.01)
+        assert probed == ["fake"]
+    finally:
+        await cli_login.shutdown_cli_login_sessions()
+
+
+def test_provider_with_a_single_profile_resolves_without_explicit_profile():
+    assert print_cli_profiles.get_print_cli_profile_for_provider("cursor").id == "cursor"
+    assert print_cli_profiles.get_print_cli_profile_for_provider("no-such-provider") is None
