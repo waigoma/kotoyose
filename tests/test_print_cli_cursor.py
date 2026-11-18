@@ -54,7 +54,7 @@ def cursor(tmp_path, monkeypatch):
 
         assert args[:5] == ["--print", "--output-format", "stream-json", "--model", "auto"]
         assert args[5:-2] in [
-            ["--mode", "ask", "--trust", "--sandbox", "enabled"], ["--force", "--trust"],
+            ["--mode", "ask", "--trust"], ["--force", "--trust"],
         ]
         assert args[-2] == "--"
         prompt = args[-1]
@@ -187,7 +187,7 @@ def test_cursor_profile_version_argv_and_placement(cursor):
     )
     assert rendered == [
         "--print", "--output-format", "stream-json", "--model", "auto",
-        "--mode", "ask", "--trust", "--sandbox", "enabled", "--add-dir", "/extra", "--", "--force {model}",
+        "--mode", "ask", "--trust", "--add-dir", "/extra", "--", "--force {model}",
     ]
     assert profile.render_argv(model="auto", prompt="hello", surface="write", timeout_seconds=3) == [
         "--print", "--output-format", "stream-json", "--model", "auto", "--force", "--trust", "--", "hello",
@@ -211,3 +211,36 @@ def test_cursor_stream_result_and_error_hooks():
     assert classify_stderr(profile.classify_stderr, "Usage limit reached") == {"status": "RESOURCE_EXHAUSTED"}
     assert classify_stderr(profile.classify_stderr, "Model sonnet-4 not available") == {"status": "NOT_FOUND"}
     assert classify_stderr(profile.classify_stderr, "Unknown error") == {}
+
+
+def test_parser_reads_the_measured_cursor_stream_shape():
+    """2026.11.13 の本物の出力の形 (id は偽): system/init、user、thinking、assistant、result (camelCase の usage)。"""
+    import json
+
+    from harness import print_cli_hooks
+    import harness.print_cli_cursor  # noqa: F401  (registers the hooks)
+
+    sid = "00000000-0000-4000-8000-000000000000"
+    lines = [
+        {"type": "system", "subtype": "init", "apiKeySource": "login", "cwd": "/tmp/x", "model": "Auto",
+         "permissionMode": "default", "session_id": sid},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]}, "session_id": sid},
+        {"type": "thinking", "subtype": "delta", "text": "...", "session_id": sid, "timestamp_ms": 1},
+        {"type": "thinking", "subtype": "completed", "session_id": sid, "timestamp_ms": 2},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+         "session_id": sid},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "ok", "session_id": sid,
+         "request_id": "req", "duration_ms": 10, "duration_api_ms": 9,
+         "usage": {"inputTokens": 6359, "outputTokens": 28, "cacheReadTokens": 3968, "cacheWriteTokens": 0,
+                   "reasoningTokens": 27}},
+    ]
+    parser = print_cli_hooks.get_parser("cursor_stream_json_v1")()
+    for line in lines:
+        parser.feed_line(json.dumps(line).encode() + b"\n")
+    outcome = parser.finalize()
+    assert outcome.result_status == "SUCCESS"
+    assert outcome.content == "ok"
+    assert outcome.session_id == sid
+    assert outcome.usage["input_tokens"] == 6359
+    assert outcome.usage["output_tokens"] == 28
+    assert outcome.malformed_lines == 0

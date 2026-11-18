@@ -30,7 +30,10 @@ def cursor_profile() -> PrintCliProfile:
             "{extra_args}", "--", "{prompt}",
         ),
         surfaces={
-            "read": SurfaceCliSpec(extra_args=("--mode", "ask", "--trust", "--sandbox", "enabled")),
+            # Cursor's own sandbox needs AppArmor support and fails to start on hosts without it
+            # ("Sandbox mode is enabled but not available on this system", measured 2026-11-19).
+            # `--mode ask` alone keeps the read surface from editing files.
+            "read": SurfaceCliSpec(extra_args=("--mode", "ask", "--trust")),
             "write": SurfaceCliSpec(extra_args=("--force", "--trust")),
         },
         settings_flag=None,

@@ -95,10 +95,26 @@ class CursorStreamJsonParser:
                 self.outcome.result_status = "ERROR"
                 if isinstance(result, str):
                     self.outcome.diagnostics.update(parse_cursor_error(result))
-            usage = extract_usage(event)
+            usage = extract_usage(event) or _cursor_usage(event.get("usage"))
             if usage:
                 self.outcome.usage.update(usage, source="cursor_stream_json")
         return []
 
     def finalize(self) -> PrintCliStreamOutcome:
         return self.outcome
+
+
+# Cursor's terminal `result.usage` is camelCase (measured 2026-11-19 on 2026.11.13):
+# {"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"}.
+_CURSOR_USAGE_KEYS = {"inputTokens": "input_tokens", "outputTokens": "output_tokens"}
+
+
+def _cursor_usage(usage: object) -> dict[str, int] | None:
+    if not isinstance(usage, dict):
+        return None
+    found = {
+        target: value for source, target in _CURSOR_USAGE_KEYS.items()
+        if isinstance(value := usage.get(source), int) and not isinstance(value, bool) and value >= 0
+    }
+    return found or None
+

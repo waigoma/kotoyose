@@ -148,7 +148,7 @@ async def test_print_cli_chat_stream_and_non_stream_use_fresh_read_turns(print_c
         assert observed["login_config"] == str(print_chat.login_home / ".cursor")
         assert observed["argv"] == [
             "--print", "--output-format", "stream-json", "--model", "cursor-test",
-            "--mode", "ask", "--trust", "--sandbox", "enabled", "--",
+            "--mode", "ask", "--trust", "--",
             "system: System instructions\n\nuser: Previous question\n\n"
             f"assistant: Previous answer\n\nuser: {PROMPT}",
         ]
