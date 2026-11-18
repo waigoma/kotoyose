@@ -814,8 +814,7 @@ class ExecutionAdmission:
                 )
             try:
                 binary = profile.cli_binary.resolve(strict=True)
-                with binary.open("rb") as stream:
-                    binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                binary_digest = cli_profile.launch_digest(binary, placement=profile.execution_environment)
             except OSError as exc:
                 raise ExecutionError("unsupported_capability", "Print CLI binary is unavailable", 501) from exc
             surface = "write" if HOST_CODING in request.tool_refs else "read"

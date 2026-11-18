@@ -17,7 +17,7 @@ from typing import Any
 
 import structlog
 
-from .agent_container import AgentContainerSpec
+from .agent_container import CONTAINER_RUNTIME_BUNDLE, AgentContainerSpec
 from .agent_deadlines import AgentStartRejected
 from .codex_coding_policy import protected_workspace_entries, validate_workspace
 from .execution_resources import ExecutionError
@@ -103,11 +103,15 @@ def build_print_cli_container_plan(
         output_schema=job.output_schema,
     )
 
-    container_cli = f"/opt/agent/bin/{profile.binary}"
-    ro_files: dict[str, Path] = {
-        container_cli: cli_binary,
-        _CONTAINER_RELAY: _RELAY_PATH,
-    }
+    ro_files = {_CONTAINER_RELAY: _RELAY_PATH}
+    ro_dirs = protected_ro_dirs(protected, job.workspace)
+    bundle = profile.isolated_bundle_root(cli_binary)
+    if bundle is None:
+        container_cli = f"/opt/agent/bin/{profile.binary}"
+        ro_files[container_cli] = cli_binary
+    else:
+        container_cli = f"{CONTAINER_RUNTIME_BUNDLE}/{cli_binary.name}"
+        ro_dirs[CONTAINER_RUNTIME_BUNDLE] = bundle
     host_settings = profile.write_settings_file(job.surface, settings_dir)
     container_settings: Path | None = None
     if host_settings is not None:
@@ -128,7 +132,6 @@ def build_print_cli_container_plan(
     # passing HOME in spec.env; exec_env carries the full child environment.
     spec_env = {k: v for k, v in exec_env.items() if k != "HOME"}
 
-    ro_dirs = protected_ro_dirs(protected, job.workspace)
     spec = JailPlace(None, settings, image_id).build_spec(
         job_id=job_id,
         workspace=job.workspace,

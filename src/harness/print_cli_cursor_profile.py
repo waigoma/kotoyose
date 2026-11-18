@@ -24,7 +24,7 @@ def cursor_profile() -> PrintCliProfile:
         display_name="Cursor",
         binary="agent",
         min_version=(2026, 11, 13),
-        host_only=True,
+        bundle_root="realpath_parent",
         argv_template=(
             "--print", "--output-format", "stream-json", "--model", "{model}",
             "{extra_args}", "--", "{prompt}",
@@ -59,5 +59,6 @@ def cursor_profile() -> PrintCliProfile:
             status_command=("status", "--format", "json"),
             success_json_field=None,
         ),
+        # Re-measure this allowlist on a real isolated run.
         egress_hosts=("api2.cursor.sh", *_AUTH_HOSTS[1:]),
     )

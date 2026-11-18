@@ -17,7 +17,7 @@ from harness.agent_deadlines import AgentStartRejected
 from harness.container_print import build_print_cli_container_plan
 from harness.execution_resources import AgentContainerConfig
 from harness.print_cli_agent import _HOME_SEMAPHORES, PrintCliJob, PrintCliWorker, compose_print_cli_prompt
-from harness.print_cli_profiles import AGY_PROFILE
+from harness.print_cli_profiles import AGY_PROFILE, get_print_cli_profile
 
 
 def _write_fake_cli(path: Path, body: str) -> Path:
@@ -195,6 +195,68 @@ def test_launch_spec_binds_network_env_and_argv_parity(
     )
 
 
+@pytest.mark.parametrize(("surface", "flags", "workspace_suffix"), [
+    ("read", ["--mode", "ask", "--trust"], ",readonly"),
+    ("write", ["--force", "--trust"], ""),
+])
+def test_cursor_container_plan_mounts_versioned_bundle(tmp_path, surface, flags, workspace_suffix):
+    workspace = tmp_path / "workspace"
+    home = tmp_path / "login-home"
+    egress = tmp_path / "egress"
+    for directory in (workspace, home, egress):
+        directory.mkdir()
+    binary = _write_fake_cli(tmp_path / "versions" / "v1" / "cursor-agent", "pass")
+    (binary.parent / "node").touch()
+    link = tmp_path / "agent"
+    link.symlink_to(binary)
+    image_id = "sha256:" + "c" * 64
+    profile = get_print_cli_profile("cursor")
+    job = PrintCliJob(
+        profile_id=profile.id, cli_binary=link, model="auto", workspace=workspace,
+        login_home=home, surface=surface, instructions="", prompt="--force {model}",
+        output_contract="text", timeout_seconds=10, grace_seconds=1, output_limit_bytes=32768,
+        memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=1,
+        execution_environment="isolated", image_id=image_id,
+    )
+    spec, argv, env, cli_args = build_print_cli_container_plan(
+        job, profile, _make_ac_config(tmp_path), image_id=image_id, egress_dir=egress,
+        settings_dir=tmp_path, print_timeout_seconds=8, job_id="cursor-plan",
+    )
+    create_argv = AgentContainer(instance="test")._create_argv(spec)
+    assert f"type=bind,src={binary.parent},dst=/opt/agent/runtime,readonly" in create_argv
+    assert f"type=bind,src={home},dst=/home/agent" in create_argv
+    assert f"type=bind,src={workspace},dst=/workspace{workspace_suffix}" in create_argv
+    assert set(spec.ro_files) == {"/opt/agent/egress_relay.py"}
+    assert env["HOME"] == "/home/agent"
+    assert env["CURSOR_CONFIG_DIR"] == "/home/agent/.cursor"
+    assert env["NODE_USE_ENV_PROXY"] == "1"
+    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == "http://127.0.0.1:18080"
+    assert profile.egress_hosts == (
+        "api2.cursor.sh", "authenticate.cursor.sh", "prod.authentication.cursor.sh", "authentication.cursor.sh",
+    )
+    assert profile.egress_ports == (443,)
+    assert cli_args == [
+        "--print", "--output-format", "stream-json", "--model", "auto", *flags, "--",
+        compose_print_cli_prompt("", job.prompt, output_contract="text"),
+    ]
+    assert argv[4:] == ["/opt/agent/runtime/cursor-agent", *cli_args]
+
+
+def test_bundle_version_changes_launch_digest_with_identical_executable(tmp_path):
+    v1 = _write_fake_cli(tmp_path / "versions" / "v1" / "cursor-agent", "pass")
+    v2 = _write_fake_cli(tmp_path / "versions" / "v2" / "cursor-agent", "pass")
+    link = tmp_path / "agent"
+    link.symlink_to(v1)
+    cursor = get_print_cli_profile("cursor")
+    pinned = link.resolve(strict=True)
+    digest = cursor.launch_digest(pinned, placement="isolated")
+    link.unlink()
+    link.symlink_to(v2)
+    assert cursor.launch_digest(link.resolve(strict=True), placement="isolated") != digest
+    assert cursor.launch_digest(pinned, placement="isolated") == digest
+    assert AGY_PROFILE.launch_digest(v1, placement="isolated") == AGY_PROFILE.launch_digest(v2, placement="isolated")
+
+
 class _FakeAgentContainer:
     """In-process fake container running egress_relay + CLI on the host with remapped container paths."""
 
@@ -225,7 +287,11 @@ class _FakeAgentContainer:
         # Map container paths back to host files created in spec
         host_relay = str(spec.ro_files["/opt/agent/egress_relay.py"])
         host_sock = str(spec.egress_dir / "egress.sock")
-        host_cli = str(spec.ro_files[argv[4]])
+        cli_path = Path(argv[4])
+        if argv[4] in spec.ro_files:
+            host_cli = str(spec.ro_files[argv[4]])
+        else:
+            host_cli = str(spec.ro_dirs[str(cli_path.parent)] / cli_path.name)
         remapped_cli_args = [
             str(spec.ro_files[arg]) if arg in spec.ro_files else arg
             for arg in argv[5:]
@@ -337,6 +403,42 @@ async def test_isolated_worker_executes_through_relay_and_preserves_login_home(
     assert login_home.exists()
     assert auth_marker.read_text(encoding="utf-8") == '{"marker": "do-not-delete"}\n'
     assert not fake_container.specs[0].egress_dir.exists()
+
+
+async def test_cursor_jail_finishes_after_leader_exit_with_helper_holding_pipes(tmp_path):
+    workspace = tmp_path / "workspace"
+    home = tmp_path / "login-home"
+    workspace.mkdir()
+    home.mkdir()
+    cli = _write_fake_cli(
+        tmp_path / "versions" / "v1" / "cursor-agent",
+        """
+        import json, os, subprocess, sys
+        # A separate process group models helpers that hold both pipes after the CLI exits.
+        helper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(6)"],
+            process_group=0,
+        )
+        assert os.getsid(helper.pid) == os.getsid(0)
+        print(json.dumps({"type": "result", "subtype": "success", "result": "cursor ok"}), flush=True)
+        """,
+    )
+    container = _FakeAgentContainer()
+    worker = PrintCliWorker(container_runtime=(container, _make_ac_config(tmp_path), None))
+    job = PrintCliJob(
+        profile_id="cursor", cli_binary=cli, model="auto", workspace=workspace, login_home=home,
+        surface="read", instructions="", prompt="Hello", output_contract="text",
+        timeout_seconds=3, grace_seconds=1, output_limit_bytes=32768,
+        memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=1,
+        execution_environment="isolated", image_id="sha256:" + "c" * 64, attempt_id="cursor-helper",
+    )
+
+    async def noop(*args, **kwargs):
+        pass
+
+    result = await worker.execute(job, asyncio.Event(), on_process_started=noop, on_event=noop)
+    assert (result.status, result.content, result.stop_confirmation) == ("succeeded", b"cursor ok", "confirmed")
+    assert len(container.removed) == 1
 
 
 async def test_semaphore_shared_across_host_and_isolated_runs(tmp_path: Path) -> None:

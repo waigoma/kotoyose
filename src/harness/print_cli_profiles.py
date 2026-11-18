@@ -12,7 +12,7 @@ import re
 import shutil
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 
 def _freeze_value(value: Any) -> Any:
@@ -163,10 +163,13 @@ class PrintCliProfile:
     egress_ports: tuple[int, ...] = (443,)
     api_key_env: str | None = None
     host_only: bool = False
+    bundle_root: Literal["realpath_parent"] | None = None
     login_home_env_paths: Mapping[str, str] = field(default_factory=dict)
     login_env: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.bundle_root not in (None, "realpath_parent"):
+            raise ValueError("Unsupported print CLI bundle root")
         if self.api_key_env is not None and (
             not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env)
             or self.api_key_env in {
@@ -300,10 +303,24 @@ class PrintCliProfile:
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
             **({"host_only": True} if self.host_only else {}),
+            **({"bundle_root": self.bundle_root} if self.bundle_root else {}),
             **({"login_home_env_paths": dict(self.login_home_env_paths)} if self.login_home_env_paths else {}),
             **({"login_env": dict(self.login_env)} if self.login_env else {}),
             **({"api_key_env": self.api_key_env} if self.api_key_env is not None else {}),
         }
+
+    def isolated_bundle_root(self, resolved_binary: Path) -> Path | None:
+        """Identify the versioned runtime directory for an already resolved binary."""
+        return resolved_binary.parent if self.bundle_root == "realpath_parent" else None
+
+    def launch_digest(self, resolved_binary: Path, *, placement: str) -> str:
+        """Digest the executable and, for isolated bundles, the pinned version directory."""
+        bundle = self.isolated_bundle_root(resolved_binary) if placement == "isolated" else None
+        digest = hashlib.sha256()
+        if bundle is not None:
+            digest.update(b"print-cli-bundle\0" + os.fsencode(bundle) + b"\0")
+        with resolved_binary.open("rb") as stream:
+            return hashlib.file_digest(stream, lambda: digest).hexdigest()
 
     def profile_digest(self) -> str:
         """Return a stable SHA-256 digest of the canonical profile definition."""

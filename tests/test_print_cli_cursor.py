@@ -194,8 +194,7 @@ def test_cursor_profile_version_argv_and_placement(cursor):
     ]
     raw = cfg.model_dump()
     raw["models"]["cursor"]["agent"]["place"] = "isolated"
-    with pytest.raises(ValueError, match="host placement only"):
-        HarnessConfig.model_validate(raw)
+    assert HarnessConfig.model_validate(raw).models["cursor"].agent.place == "isolated"
 
 
 def test_cursor_stream_result_and_error_hooks():

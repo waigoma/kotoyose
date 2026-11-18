@@ -55,6 +55,16 @@ async def _forward_stop(process, stop: asyncio.Event) -> None:
         process.send_signal(signal.SIGTERM)
 
 
+def _kill_session_helpers(session_id: int) -> None:
+    # Helpers can change process groups while retaining the attached stdout and stderr.
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            pid = int(name)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                if os.getsid(pid) == session_id:
+                    os.kill(pid, signal.SIGKILL)
+
+
 async def _run(socket_path: str, cli: list[str]) -> int:
     # CLI を起動する前に停止を受け取れるようにする。
     stop = asyncio.Event()
@@ -81,10 +91,12 @@ async def _run(socket_path: str, cli: list[str]) -> int:
     except OSError as exc:
         print(f"egress_relay: cannot bind {LISTEN_HOST}:{LISTEN_PORT}: {exc.strerror}", file=sys.stderr)
         return _BIND_FAILED
-    process = await asyncio.create_subprocess_exec(*cli, env=dict(os.environ))
+    process = await asyncio.create_subprocess_exec(*cli, env=dict(os.environ), start_new_session=True)
     forwarder = asyncio.create_task(_forward_stop(process, stop))
     try:
+        # The CLI inherits the relay's descriptors, so this wait tracks only the leader.
         code = await process.wait()
+        _kill_session_helpers(process.pid)
     finally:
         forwarder.cancel()
         # 残存する keep-alive 接続を待つと CLI 終了後も居残るため、listener だけ閉じる。

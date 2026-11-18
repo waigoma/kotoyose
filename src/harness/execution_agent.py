@@ -609,8 +609,9 @@ class AgentExecutor:
 
         try:
             binary = Path(snapshot["cli_binary"]).resolve(strict=True)
-            with binary.open("rb") as stream:
-                current_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            current_digest = cli_profile.launch_digest(
+                binary, placement=snapshot.get("execution_environment", "host"),
+            )
         except OSError as exc:
             raise ExecutionError("request_conflict", "Print CLI binary is unavailable after admission", 409) from exc
         if current_digest != snapshot.get("cli_digest"):
