@@ -15,18 +15,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import native_codex
+from harness import container_codex, native_codex
 from harness.codex_subscription import CAPABILITY_ENV
 from harness.container_codex import _container_job_id
 from harness.agent_container import JOB_ID_RE
-from harness.execution_resources import AgentContainerConfig, CodexEgressLimits
+from harness.execution_resources import AgentContainerConfig
 from harness.native_codex import NativeCodexWorker
 from tests.test_codex_host_coding import job
 
+PROXY_ENV = {"CODEX_HOME": "/home/agent/.codex", "HTTP_PROXY": "http://127.0.0.1:18080",
+             "HTTPS_PROXY": "http://127.0.0.1:18080", "NO_PROXY": ""}
 IMAGE_ID = "sha256:" + "b" * 64
 IMAGE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8",
              "LC_ALL": "C.UTF-8", "COREPACK_HOME": "/opt/corepack"}
-LIMITS = {"version": 1, "total_bytes": "disabled", "total_connections": "disabled",
+LIMITS = {"version": 1, "total_bytes": 2000000, "total_connections": "disabled",
           "request_bytes": 16777216, "response_bytes": 33554432}
 
 # 疑似 app-server。thread/start の params を mode 指定のファイルへ書き、turn を正常終了させる。
@@ -47,7 +49,7 @@ for line in sys.stdin:
             json.dump(message["params"], handle)
         emit({"id": message["id"], "result": {
             "thread": {"id": THREAD, "path": "/home/agent/.codex/sessions/" + THREAD + ".jsonl"},
-            "model": message["params"]["model"], "modelProvider": "ahs_native",
+            "model": message["params"]["model"], "modelProvider": message["params"]["modelProvider"],
             "cwd": "/workspace", "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False}}})
     elif method == "thread/settings/update":
         emit({"id": message["id"], "result": {}})
@@ -130,31 +132,27 @@ def env(tmp_path, monkeypatch):
     state = SimpleNamespace(broker_start=None, broker_close="confirmed", closed=[], egress_dir=egress_dir)
 
     class Broker:
-        def __init__(self, timeout, byte_limit, model, credential, tool_schema, **kwargs):
-            self.kwargs = kwargs
-            self.directory = SimpleNamespace(name=str(egress_dir))
-            self.failure_event = asyncio.Event()
-            self.failure_reason = None
-            self.failure_limit = None
-            self.failure_http_status = None
-            self.failure_diagnostic = None
-            self.image_requests_completed = 0
-            self.connections = 0
-            self.metrics = lambda: {"connections_started": 0}
+        def __init__(self, socket_path, **kwargs):
+            assert socket_path == egress_dir / "egress.sock"
+            state.broker_options = kwargs
 
         async def start(self):
             if state.broker_start is not None:
                 await state.broker_start(self)
-            return egress_dir / "egress.sock"
 
-        async def close(self, grace):
-            state.closed.append(grace)
-            return state.broker_close
+        async def close(self):
+            state.closed.append(True)
+            if state.broker_close != "confirmed":
+                raise OSError("close failed")
 
-        def redact(self, value):
-            return value
+    def unexpected_broker(*args, **kwargs):
+        pytest.fail("subscription jail must not start an HTTP-terminating broker")
 
-    monkeypatch.setattr(native_codex, "CodexEgress", Broker)
+    monkeypatch.setattr(native_codex, "CodexEgress", unexpected_broker)
+    monkeypatch.setattr(container_codex, "PrintCliEgress", Broker)
+    monkeypatch.setattr(container_codex, "create_egress_socket_dir", lambda root: egress_dir)
+    codex_home = tmp_path / "connection-codex-home"
+    codex_home.mkdir()
     container = FakeContainer(script, "ok", record)
     settings = AgentContainerConfig(agent_root=str(agent_root), home_root=str(homes))
     return SimpleNamespace(container=container, settings=settings, tmp_path=tmp_path, cli=cli,
@@ -167,7 +165,8 @@ def _worker(env, *, sessions: Path | None = None, settings="default") -> NativeC
 
 
 def _job(env, **overrides):
-    values = dict(cli_binary=env.cli, grace_seconds=.05, timeout_seconds=5)
+    values = dict(cli_binary=env.cli, grace_seconds=.05, timeout_seconds=5,
+                  codex_auth_file=env.tmp_path / "connection-codex-home" / "auth.json")
     values.update(overrides)
     return job(env.tmp_path, **values)
 
@@ -196,10 +195,12 @@ async def test_create_spec_binds_only_the_reviewed_mounts(env, tmp_path):
     assert set(spec.ro_files) == {"/opt/agent/bin/codex", "/opt/agent/egress_relay.py"}
     assert spec.ro_files["/opt/agent/bin/codex"] == env.cli.resolve()
     assert Path(spec.rw_dirs["/home/agent/.codex/sessions"]).resolve() == (sessions / scope).resolve()
+    assert spec.rw_dirs["/home/agent/.codex"] == tmp_path / "connection-codex-home"
+    assert set(spec.rw_dirs) == {"/home/agent/.codex", "/home/agent/.codex/sessions"}
     assert spec.workspace_readonly is False
     assert spec.ro_dirs == {"/workspace/.codex": env.workspace / ".codex",
                             "/workspace/.agents": env.workspace / ".agents"}
-    assert spec.env == {"CODEX_HOME": "/home/agent/.codex"}
+    assert spec.env == PROXY_ENV
     assert spec.wall_seconds == 66
     assert spec.memory_bytes == env.settings.workspace_memory_bytes
 
@@ -226,7 +227,7 @@ async def test_read_room_mounts_workspace_readonly_without_prepared_entries(env)
     assert params["cwd"] == "/workspace"
 
 
-async def test_exec_starts_the_relay_and_never_puts_the_capability_in_argv(env):
+async def test_exec_starts_connect_relay_without_credentials_in_env_argv_or_spec(env):
     result = await _run(_worker(env), _job(env))
     assert result.status == "succeeded"
     exec_call = env.container.execs[0]
@@ -234,11 +235,19 @@ async def test_exec_starts_the_relay_and_never_puts_the_capability_in_argv(env):
     assert argv[:4] == ["python3", "/opt/agent/egress_relay.py", "/run/egress/egress.sock", "--"]
     assert argv[4] == "/opt/agent/bin/codex" and argv[5:7] == ["app-server", "--listen"]
     assert "--config" in argv and 'model_catalog_json="/run/egress/models.json"' in argv
-    secret = exec_call["secret_env"]
-    assert set(secret) == {CAPABILITY_ENV} and secret[CAPABILITY_ENV]
-    assert CAPABILITY_ENV not in exec_call["env"] and secret[CAPABILITY_ENV] not in exec_call["env"].values()
-    assert all(secret[CAPABILITY_ENV] not in item for item in argv)
-    assert exec_call["env"] == {"CODEX_HOME": "/home/agent/.codex"}
+    assert 'model_provider="openai"' in argv
+    assert 'cli_auth_credentials_store="file"' in argv
+    assert 'sandbox_mode="read-only"' in argv
+    assert f'model="{_job(env).model}"' in argv
+    assert all(CAPABILITY_ENV not in arg and "auth.json" not in arg for arg in argv)
+    assert exec_call["secret_env"] == {}
+    assert exec_call["env"] == PROXY_ENV
+    assert env.container.created[0].env == PROXY_ENV
+    params = json.loads(env.record.read_text())
+    assert params["modelProvider"] == "openai"
+    assert "model_providers.ahs_native" not in params["config"]
+    assert env.state.broker_options["allowed_hosts"] == ("chatgpt.com", "auth.openai.com")
+    assert env.state.broker_options["allowed_ports"] == (443,)
 
 
 async def test_config_clears_inherited_env_and_uses_only_the_image_env(env):
@@ -251,8 +260,7 @@ async def test_config_clears_inherited_env_and_uses_only_the_image_env(env):
     assert config["sandbox_workspace_write.network_access"] is False
     assert params["cwd"] == "/workspace"
     assert env.container.image_calls == [IMAGE_ID]
-    secret = env.container.execs[0]["secret_env"][CAPABILITY_ENV]
-    assert secret not in json.dumps(params)
+    assert CAPABILITY_ENV not in json.dumps(params)
 
 
 async def test_success_is_confirmed_only_after_the_container_is_removed(env):
@@ -309,6 +317,25 @@ async def test_cancel_during_broker_start_never_creates_a_container(env):
     assert env.container.created == [] and env.container.removed == [] and env.container.execs == []
 
 
+async def test_api_key_is_still_rejected_by_subscription_only_room(env):
+    result = await _run(_worker(env), _job(
+        env, credential_name="OPENAI_API_KEY", credential_value="fake-api-key",
+        codex_auth_file=None, codex_auth_identity=None,
+    ))
+    assert (result.status, result.reason) == ("failed", "invalid_job")
+    assert env.container.created == [] and env.container.execs == []
+    assert not hasattr(env.state, "broker_options")
+
+
+async def test_everyday_codex_home_is_never_bound_into_the_jail(env, monkeypatch):
+    home = env.tmp_path / "user-home"
+    (home / ".codex").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    result = await _run(_worker(env), _job(env, codex_auth_file=home / ".codex" / "auth.json"))
+    assert result.status == "failed"
+    assert env.container.created == [] and env.container.execs == []
+
+
 async def test_missing_agent_container_config_fails_closed_before_docker(env):
     result = await _run(_worker(env, settings=None), _job(env))
     assert (result.status, result.reason) == ("failed", "invalid_job")
@@ -337,23 +364,21 @@ async def test_temp_home_is_removed_and_session_directory_is_kept(env, tmp_path)
     assert result.status == "succeeded"
     assert not any(env.homes.iterdir())
     assert (sessions.resolve() / scope).is_dir()
+    assert (tmp_path / "connection-codex-home").is_dir()
+    assert not env.egress_dir.exists()
 
 
-@pytest.mark.parametrize("limits", [None, LIMITS])
-async def test_pinned_egress_limits_reach_the_broker_and_metrics_only_when_opted_in(env, monkeypatch, limits):
-    captured = []
-    original = native_codex.CodexEgress
-
-    def broker(*args, **kwargs):
-        captured.append(kwargs["limits"])
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(native_codex, "CodexEgress", broker)
+@pytest.mark.parametrize("limits", [None, LIMITS, {**LIMITS, "total_bytes": "disabled"}])
+async def test_pinned_egress_totals_reach_connect_broker(env, limits):
     result = await _run(_worker(env), _job(env, codex_egress_limits=limits))
-    expected = None if limits is None else CodexEgressLimits.model_validate(limits)
-    assert captured == [expected]
-    assert result.codex_egress_metrics == (None if limits is None else {"connections_started": 0})
-
+    assert result.status == "succeeded"
+    options = env.state.broker_options
+    expected_bytes = (1048576 if limits is None else limits["total_bytes"])
+    assert options["max_total_bytes"] == (None if expected_bytes == "disabled" else expected_bytes)
+    assert options["max_total_tunnels"] == (32 if limits is None else None)
+    assert options["max_tunnels"] == 4
+    assert 0 < options["wall_timeout_seconds"] <= 5
+    assert result.codex_egress_metrics is None
 
 
 async def test_process_start_reports_container_identity(env):

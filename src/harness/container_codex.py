@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import json
 import math
-import secrets
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -34,7 +33,9 @@ from .jail_place import (
     RELAY_PATH,
     WALL_MARGIN_SECONDS,
     JailPlace,
+    build_connect_proxy_env,
     build_relay_exec_argv,
+    create_egress_socket_dir,
     container_identity,
     container_job_id_for,
     protected_ro_dirs,
@@ -42,6 +43,7 @@ from .jail_place import (
     remove_container_confirmed,
 )
 from .native_claude import NativeAgentJob, NativeAgentResult
+from .print_cli_egress import PrintCliEgress
 
 _CONTAINER_HOME = CONTAINER_HOME
 _CONTAINER_CODEX_HOME = "/home/agent/.codex"
@@ -49,11 +51,21 @@ _CONTAINER_SESSIONS = "/home/agent/.codex/sessions"
 _CONTAINER_CODEX = "/opt/agent/bin/codex"
 _CONTAINER_RELAY = CONTAINER_RELAY
 _CONTAINER_SOCKET = CONTAINER_SOCKET
+# Re-measure these exact hosts on a real run, including token refresh.
+_CODEX_CONNECT_HOSTS = ("chatgpt.com", "auth.openai.com")
 _CONTAINER_CATALOG = "/run/egress/models.json"
 # container 作成から終了までの余白。CLI の停止と container の回収に使う。
 _WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
 _RELAY_PATH = RELAY_PATH
 _remove_container = remove_container_confirmed
+
+
+def _is_personal_codex_home(path: Path) -> bool:
+    """The user's everyday Codex home (``~/.codex``), which must never be bound into a jail."""
+    try:
+        return path.resolve() == (Path.home() / ".codex").resolve()
+    except OSError:
+        return True
 _reap_late_process = reap_late_process
 
 
@@ -82,7 +94,8 @@ def _validate_job(worker, job: NativeAgentJob, settings) -> list[dict]:
     # 存在する entry だけを pin 検証して read-only にする。無い entry は mount せず job も失敗させない。
     protected = protected_workspace_entries(job.workspace, job.codex_protected_workspace, optional=True) if (
         job.codex_protected_workspace is not None) else protected_workspace_entries(job.workspace, optional=True)
-    if (job.credential_value or job.codex_auth_file is None or not job.codex_auth_identity
+    if (job.credential_value or job.codex_auth_file is None or not job.codex_auth_file.is_absolute()
+            or job.codex_auth_file.name != "auth.json" or not job.codex_auth_identity
             or job.base_url is not None or job.client_tool_specs or job.approval_bindings
             or (job.resume_mode == "native" or job.provider_session_ref is not None) and worker.sessions is None
             or not job.model or "\x00" in job.model or not job.cli_binary.is_absolute()
@@ -95,6 +108,10 @@ def _validate_job(worker, job: NativeAgentJob, settings) -> list[dict]:
                        for value in (job.timeout_seconds, job.grace_seconds))
             or job.timeout_seconds <= 0):
         raise ValueError("invalid_job")
+    if _is_personal_codex_home(job.codex_auth_file.parent):
+        # jail には CODEX_HOME ごと bind する。普段の ~/.codex には会話履歴・設定・AGENTS.md があり、
+        # モデルの道具から読めてしまう。AHS 専用の login home (別 login) だけを受け付ける。
+        raise ValueError("personal_codex_home")
     if job.reasoning_effort is not None:
         validate_reasoning_effort(job.model, job.reasoning_effort)
     return protected
@@ -119,9 +136,9 @@ async def execute_container_coding(
     content = b""
     messages = {}
     process = None
-    operation = stderr = cancellation = broker_failure = startup_cancel = launch_task = None
+    operation = stderr = cancellation = startup_cancel = launch_task = None
     egress = None
-    home = None
+    home = socket_dir = None
     rpc = None
     launch_attempted = False
     confirmation = "confirmed"
@@ -161,23 +178,30 @@ async def execute_container_coding(
 
         startup_cancel = asyncio.create_task(cancel_owner())
         image_uris = image_data_uris(job.image_inputs)
-        # 実 OAuth は broker が所有する。CLI は実行限定 capability だけを secret_env で受け取る。
-        credential = secrets.token_urlsafe(32)
-        config = _native._codex_config(job, subscription=True)
+        config = _native._codex_config(job, subscription=False)
+        config.pop("model_providers.ahs_native")
+        config["model_provider"] = "openai"
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise TimeoutError
-        egress = _native.CodexEgress(
-            remaining, max(1048576, job.output_limit_bytes * 8), job.model, credential, None,
-            auth_file=job.codex_auth_file, auth_identity=job.codex_auth_identity,
-            authorize=job.provider_authorize, image_uris=image_uris,
-            image_request_limit=min(32, job.max_turns + 1), reasoning_effort=job.reasoning_effort,
-            coding=True, limits=(CodexEgressLimits.model_validate(job.codex_egress_limits)
-                                 if job.codex_egress_limits is not None else None),
+        limits = (CodexEgressLimits.model_validate(job.codex_egress_limits)
+                  if job.codex_egress_limits is not None else None)
+        byte_limit = limits.total_bytes if limits else max(1048576, job.output_limit_bytes * 8)
+        connection_limit = limits.total_connections if limits else 32
+        socket_dir = create_egress_socket_dir(settings.egress_socket_root)
+        egress = PrintCliEgress(
+            socket_dir / "egress.sock",
+            allowed_hosts=_CODEX_CONNECT_HOSTS,
+            allowed_ports=(443,),
+            run_id=job.attempt_id,
+            max_tunnels=4,
+            max_total_tunnels=None if connection_limit == "disabled" else connection_limit,
+            max_total_bytes=None if byte_limit == "disabled" else byte_limit,
+            wall_timeout_seconds=remaining,
         )
         async with asyncio.timeout_at(deadline):
             await egress.start()
-        catalog = Path(egress.directory.name) / "models.json"
+        catalog = socket_dir / "models.json"
         catalog.write_text(json.dumps(model_catalog(
             job.model, images=bool(image_uris), reasoning_effort=job.reasoning_effort, coding=True)))
         catalog.chmod(0o600)
@@ -191,11 +215,10 @@ async def execute_container_coding(
                        "sandbox_workspace_write.network_access": False})
 
         home = Path(tempfile.mkdtemp(prefix="ahs-agent-home-", dir=settings.home_root))
-        (home / ".codex").mkdir()
-        rw_dirs = {}
+        rw_dirs = {_CONTAINER_CODEX_HOME: job.codex_auth_file.parent}
+        env = build_connect_proxy_env({"CODEX_HOME": _CONTAINER_CODEX_HOME})
         if worker.sessions is not None and job.session_scope is not None:
             session_dir = worker.sessions.directory(job.session_scope)
-            (home / ".codex" / "sessions").mkdir()
             rw_dirs[_CONTAINER_SESSIONS] = session_dir
         ro_dirs = protected_ro_dirs(protected, job.workspace)
         cell = admitted_execution_cell("codex", job.codex_execution_mode)
@@ -203,10 +226,10 @@ async def execute_container_coding(
             job_id=job_id,
             workspace=job.workspace,
             home=home,
-            egress_dir=Path(egress.directory.name),
+            egress_dir=socket_dir,
             timeout_seconds=job.timeout_seconds,
             grace_seconds=job.grace_seconds,
-            env={"CODEX_HOME": _CONTAINER_CODEX_HOME},
+            env=env,
             ro_files={_CONTAINER_CODEX: Path(job.cli_binary).resolve(strict=True), _CONTAINER_RELAY: _RELAY_PATH},
             rw_dirs=rw_dirs,
             ro_dirs=ro_dirs,
@@ -220,6 +243,11 @@ async def execute_container_coding(
                 "stdio://",
                 "--config",
                 f'model_catalog_json="{_CONTAINER_CATALOG}"',
+                "--config", 'model_provider="openai"',
+                "--config", 'cli_auth_credentials_store="file"',
+                "--config", f"model={json.dumps(job.model, ensure_ascii=False)}",
+                "--config", 'sandbox_mode="read-only"',
+                "--config", 'approval_policy="never"',
                 *_native._bool_config_args(config),
             ],
         )
@@ -240,8 +268,8 @@ async def execute_container_coding(
         async with asyncio.timeout_at(deadline):
             container_id = await place.start_container(spec)
             launch_task = asyncio.create_task(container.exec(
-                job_id, argv, env={"CODEX_HOME": _CONTAINER_CODEX_HOME},
-                secret_env={CAPABILITY_ENV: credential}, limit=stream_limit,
+                job_id, argv, env=env,
+                limit=stream_limit,
             ))
             process = await asyncio.shield(launch_task)
         if cancel.is_set():
@@ -258,13 +286,10 @@ async def execute_container_coding(
             operation = asyncio.create_task(worker._run(
                 rpc, run_job, cancel, tracked_tool if job.on_runtime_stopped else execute_tool, usage, messages, config))
             cancellation = asyncio.create_task(cancel.wait())
-            broker_failure = asyncio.create_task(egress.failure_event.wait())
-            done, _ = await asyncio.wait({operation, cancellation, stderr, broker_failure},
+            done, _ = await asyncio.wait({operation, cancellation, stderr},
                                          return_when=asyncio.FIRST_COMPLETED)
             if cancellation in done and cancel.is_set():
                 status, reason = "cancelled", "cancelled"
-            elif broker_failure in done:
-                status, reason = "failed", egress.failure_reason
             elif stderr in done:
                 stderr.result()
                 raise ValueError("missing_completion")
@@ -289,7 +314,7 @@ async def execute_container_coding(
             launch_task.add_done_callback(_reap_late_process)
         if launch_attempted:
             remove_task = asyncio.create_task(place.remove_container(job_id, 0))
-        tasks = [task for task in (operation, cancellation, stderr, broker_failure) if task is not None]
+        tasks = [task for task in (operation, cancellation, stderr) if task is not None]
         for task in tasks:
             task.cancel()
         pending = set()
@@ -301,10 +326,10 @@ async def execute_container_coding(
                         task.result()
         if egress is not None:
             try:
-                egress_confirmation = await egress.close(0)
+                await egress.close()
+                egress_closed = True
             except Exception:
                 egress_confirmation = "unconfirmed"
-            egress_closed = True
         if remove_task is not None:
             container_confirmation = await remove_task
         if process is not None:
@@ -322,11 +347,6 @@ async def execute_container_coding(
                 for drain in drains:
                     drain.cancel()
                 await asyncio.gather(*drains, return_exceptions=True)
-        if egress is not None and egress_closed and egress_confirmation != "confirmed":
-            try:
-                egress_confirmation = await egress.close(job.grace_seconds)
-            except Exception:
-                egress_confirmation = "unconfirmed"
         confirmation = "confirmed" if (
             container_confirmation == "confirmed" and egress_confirmation == "confirmed"
             and process_exited and not pending
@@ -339,10 +359,11 @@ async def execute_container_coding(
             container_confirmation=container_confirmation,
             egress_closed=egress_closed,
             temp_home=home,
+            socket_dir=socket_dir,
         )
     return await worker._finish(
         job, cancel, status=status, reason=reason, content=content, messages=messages,
-        confirmation=confirmation, usage=usage, egress=egress, rpc=rpc, diagnostic=diagnostic,
+        confirmation=confirmation, usage=usage, egress=None, rpc=rpc, diagnostic=diagnostic,
         provider_limit=provider_limit, prestart_rejection=prestart_rejection,
         launch_attempted=launch_attempted, started=process is not None,
     )

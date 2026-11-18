@@ -384,7 +384,7 @@ class NativeClaudeWorker:
                                     payload={"text": _truncate(redacted)},
                                 ))
                                 if job.activity_event is not None:
-                                    job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
+                                    job.activity_event(RuntimeEvent(kind="text", summary=_truncate(redacted)))
                                 encoded = redacted.encode("utf-8")
                                 output_bytes += len(encoded)
                                 content.extend(encoded)

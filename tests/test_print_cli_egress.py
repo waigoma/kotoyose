@@ -286,3 +286,48 @@ def test_constructor_rejects_wildcards_and_ip_literals() -> None:
             PrintCliEgress(sock, allowed_hosts=("127.0.0.1",), run_id="r1")
         with pytest.raises(ValueError):
             PrintCliEgress(sock, allowed_hosts=("aicode.googleapis.com",), allowed_ports=(0,), run_id="r1")
+
+
+@pytest.mark.parametrize(
+    ("limits", "first_payload", "expected_echo", "second_status"),
+    [
+        ({"max_total_bytes": 6}, b"abc", b"abc", b"403"),
+        ({"max_total_bytes": 5}, b"abc", b"", b"403"),
+        ({"max_total_tunnels": 1}, b"abc", b"abc", b"403"),
+        ({"wall_timeout_seconds": 0.2}, b"", b"", b"200"),
+    ],
+)
+async def test_connection_budgets(limits, first_payload, expected_echo, second_status):
+    server, port, _ = await _start_echo_server()
+
+    async def resolver(_host: str, _port: int) -> list[tuple[str, int]]:
+        return [("127.0.0.1", port)]
+
+    request = b"CONNECT chatgpt.com:443 HTTP/1.1\r\n\r\n"
+    with tempfile.TemporaryDirectory(prefix="pce-") as tmpdir:
+        socket_path = Path(tmpdir) / "egress.sock"
+        broker = PrintCliEgress(
+            socket_path, allowed_hosts=("chatgpt.com",), run_id="budgets",
+            allow_private=True, resolver=resolver, idle_timeout_seconds=10, **limits,
+        )
+        await broker.start()
+        try:
+            reader, writer = await _connect_unix_and_send(socket_path, request + first_payload)
+            try:
+                assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200 ")
+                if first_payload:
+                    writer.write_eof()
+                assert await asyncio.wait_for(reader.read(), 2) == expected_echo
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            reader, writer = await _connect_unix_and_send(socket_path, request)
+            try:
+                assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 " + second_status + b" ")
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await broker.close()
+            server.close()
+            await server.wait_closed()

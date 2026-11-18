@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..activity import bind_event_queue, start_event_writer, stream_activity
 from ..execution_http import authorize_execution, enforce_model_scope
+from ..output_guard import CredentialLeakSuspected, LEAK_REASON, check_answer, guard_enabled, redact_event
 from ..compatibility_http import native_chat_response, uses_native_execution
 from ..execution_resources import ExecutionError, _profile_within
 from ..capabilities import unsupported_capabilities
@@ -426,6 +427,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
                 StreamContext(
                     turn=turn_context,
                     prompt=latest_prompt,
+                    inspect_output=guard_enabled(),
                 ),
                 StreamingPorts(
                     stream_runtime=stream_claude,
@@ -445,8 +447,12 @@ async def _chat_completions(req, request, response, x_conversation_key):
     try:
         with bind_event_queue(event_queue):
             answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
+        if guard_enabled():
+            check_answer(answer)
     except Exception as e:
-        log.error("sdk.error", error=str(e))
+        message = redact_event(str(e)) if guard_enabled() else str(e)
+        leak = isinstance(e, CredentialLeakSuspected)
+        log.error("sdk.error", error=message)
         if is_auth_failure_error(e):
             await record_connection_auth_failure(
                 connection_for_model(get_config(), req.model),
@@ -456,11 +462,11 @@ async def _chat_completions(req, request, response, x_conversation_key):
         if lookup_key is None:
             await _safe_disconnect_client(client)
         return JSONResponse(
-            status_code=500,
+            status_code=502 if leak else 500,
             content=ErrorResponse(
                 error=ErrorDetail(
-                    message=f"Provider runtime error: {e}",
-                    type="internal_error",
+                    message=message if leak else f"Provider runtime error: {message}",
+                    type=LEAK_REASON if leak else "internal_error",
                     request_id=request_id,
                 )
             ).model_dump(),

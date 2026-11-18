@@ -657,12 +657,13 @@ class NativeCodexWorker:
         if resuming and (not job.session_scope or not job.provider_session_ref
                          or not await self.can_resume_session(job.session_scope, job.provider_session_ref)):
             raise ValueError('provider_session_unavailable')
+        model_provider = config.get("model_provider", _CONFIG["model_provider"])
         thread = await rpc.request("thread/resume" if resuming else "thread/start", {
             "model": job.model, "cwd": "/workspace" if coding else "/tmp",
             **({'threadId': job.provider_session_ref.split(':', 2)[1], 'excludeTurns': True} if resuming else
                {'ephemeral': self.sessions is None or job.session_scope is None}),
             "sandbox": sandbox,
-            "modelProvider": "ahs_native", **({} if coding or resuming else {"environments": []}),
+            "modelProvider": model_provider, **({} if coding or resuming else {"environments": []}),
             "approvalPolicy": "never", "developerInstructions": (
                 job.instructions + "\n\n" + _SANDBOX_EXEC_INSTRUCTIONS if _TOOL_REF in job.tool_refs else job.instructions
             ),
@@ -671,7 +672,7 @@ class NativeCodexWorker:
                 "inputSchema": _EXEC_SCHEMA,
             }] if _TOOL_REF in job.tool_refs else [])} if not resuming else {}),
         })
-        if (thread.get("model") != job.model or thread.get("modelProvider") != "ahs_native"
+        if (thread.get("model") != job.model or thread.get("modelProvider") != model_provider
                 or job.reasoning_effort is not None and thread.get("reasoningEffort") != job.reasoning_effort):
             raise NativeCodexProviderError("thread_start")
         if coding and (job.codex_sandbox is not None or external):

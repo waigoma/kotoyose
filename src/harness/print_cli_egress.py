@@ -144,6 +144,9 @@ class PrintCliEgress:
         run_id: str,
         max_header_bytes: int = DEFAULT_MAX_HEADER_BYTES,
         max_tunnels: int = DEFAULT_MAX_TUNNELS,
+        max_total_tunnels: int | None = None,
+        max_total_bytes: int | None = None,
+        wall_timeout_seconds: float | None = None,
         idle_timeout_seconds: float = DEFAULT_IDLE_TIMEOUT_SECONDS,
         connect_timeout_seconds: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
         allow_private: bool = False,
@@ -166,6 +169,15 @@ class PrintCliEgress:
         if max_header_bytes <= 0 or max_tunnels <= 0 or idle_timeout_seconds <= 0 or connect_timeout_seconds <= 0:
             raise ValueError("broker limits and timeouts must be positive")
 
+        if any(limit is not None and limit <= 0
+               for limit in (max_total_tunnels, max_total_bytes, wall_timeout_seconds)):
+            raise ValueError("optional broker limits and timeouts must be positive")
+
+        self._max_total_tunnels = max_total_tunnels
+        self._max_total_bytes = max_total_bytes
+        self._wall_timeout_seconds = wall_timeout_seconds
+        self._total_tunnels = 0
+        self._total_bytes = 0
         self._allowed_hosts = frozenset(normalized_hosts)
         self._allowed_ports = normalized_ports
         self._run_id = run_id
@@ -290,6 +302,15 @@ class PrintCliEgress:
             raise last_exc
         raise OSError("failed to connect upstream")
 
+    def _account_tunnel_bytes(self, count: int) -> None:
+        """Reserve bytes in either direction before forwarding them across any tunnel."""
+        if self._max_total_bytes is None:
+            return
+        if count > self._max_total_bytes - self._total_bytes:
+            self._total_bytes = self._max_total_bytes
+            raise ConnectionError("tunnel byte budget exhausted")
+        self._total_bytes += count
+
     async def _pipe_bidirectional(
         self,
         client_reader: asyncio.StreamReader,
@@ -299,8 +320,9 @@ class PrintCliEgress:
         trailing: bytes,
     ) -> None:
         if trailing:
+            self._account_tunnel_bytes(len(trailing))
             upstream_writer.write(trailing)
-            await upstream_writer.drain()
+            await asyncio.wait_for(upstream_writer.drain(), timeout=self._idle_timeout_seconds)
 
         loop = asyncio.get_running_loop()
         last_activity = loop.time()
@@ -323,8 +345,9 @@ class PrintCliEgress:
                             dst.write_eof()
                     return
                 last_activity = loop.time()
+                self._account_tunnel_bytes(len(chunk))
                 dst.write(chunk)
-                await dst.drain()
+                await asyncio.wait_for(dst.drain(), timeout=self._idle_timeout_seconds)
 
         c2u = asyncio.create_task(_pump(client_reader, upstream_writer))
         u2c = asyncio.create_task(_pump(upstream_reader, client_writer))
@@ -370,34 +393,41 @@ class PrintCliEgress:
                 await self._send_forbidden(client_writer)
                 return
 
-            if self._active_tunnels >= self._max_tunnels:
+            if (self._active_tunnels >= self._max_tunnels
+                    or self._max_total_tunnels is not None and self._total_tunnels >= self._max_total_tunnels
+                    or self._max_total_bytes is not None and self._total_bytes >= self._max_total_bytes):
                 log.info("print_cli_egress.denied", run_id=self._run_id, host=host, port=port)
                 await self._send_forbidden(client_writer)
                 return
 
+            self._total_tunnels += 1
             self._active_tunnels += 1
             tunnel_counted = True
 
-            try:
-                upstream_reader, upstream_writer = await self._open_upstream(host, port)
-            except Exception:
-                log.info("print_cli_egress.denied", run_id=self._run_id, host=host, port=port)
-                await self._send_forbidden(client_writer)
-                return
+            async with asyncio.timeout(self._wall_timeout_seconds):
+                try:
+                    upstream_reader, upstream_writer = await self._open_upstream(host, port)
+                except Exception:
+                    log.info("print_cli_egress.denied", run_id=self._run_id, host=host, port=port)
+                    await self._send_forbidden(client_writer)
+                    return
 
-            log.info("print_cli_egress.allowed", run_id=self._run_id, host=host, port=port)
-            client_writer.write(_CONNECT_ESTABLISHED)
-            await client_writer.drain()
+                log.info("print_cli_egress.allowed", run_id=self._run_id, host=host, port=port)
+                client_writer.write(_CONNECT_ESTABLISHED)
+                await client_writer.drain()
 
-            await self._pipe_bidirectional(
-                client_reader,
-                client_writer,
-                upstream_reader,
-                upstream_writer,
-                trailing,
-            )
-        except (asyncio.CancelledError, OSError, ConnectionError, TimeoutError):
-            pass
+                await self._pipe_bidirectional(
+                    client_reader,
+                    client_writer,
+                    upstream_reader,
+                    upstream_writer,
+                    trailing,
+                )
+        except (asyncio.CancelledError, OSError, TimeoutError):
+            # Drop queued data so an unresponsive peer cannot delay teardown.
+            client_writer.transport.abort()
+            if upstream_writer is not None:
+                upstream_writer.transport.abort()
         finally:
             if tunnel_counted:
                 self._active_tunnels = max(0, self._active_tunnels - 1)

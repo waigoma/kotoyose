@@ -9,6 +9,7 @@ import json
 from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
+from .output_guard import guard_enabled, redact_runtime_event
 from .interactions import get_interaction, list_interaction_events, record_event
 
 if TYPE_CHECKING:
@@ -53,12 +54,15 @@ def start_event_writer(
         Producer が RuntimeEvent を投入し、終了時に None を投入する queue。
     """
     queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
+    redact = guard_enabled()
 
     async def write_events() -> None:
         seq = 0
         truncated = False
         while (event := await queue.get()) is not None:
             if seq < _EVENT_LIMIT - 1:
+                if redact:
+                    event = redact_runtime_event(event)
                 await record_event(
                     interaction_id,
                     seq,

@@ -15,6 +15,7 @@ import structlog
 from .agent_work_clock import WorkClockTracker
 from . import process_env
 from .agent_deadlines import AgentStartRejected, validate_agent_start
+from .output_guard import guard_enabled, redact_event, redact_runtime_event
 from .execution_images import MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES, validate_image_artifact
 from .execution_resources import (ExecutionError, NativeExecutionConfig, canonical_json,
                                   codex_authentication_binding, codex_profile_authentication)
@@ -66,7 +67,7 @@ class _ProgressWriter:
         if self.closed or self.failed or self.emitted >= _PROGRESS_EVENT_LIMIT:
             return
         self.emitted += 1
-        self.queue.put_nowait(event)
+        self.queue.put_nowait(redact_runtime_event(event) if guard_enabled() else event)
 
     async def _write(self) -> None:
         from .connections_probe import record_claude_rate_limit, record_connection_auth_failure
@@ -484,7 +485,7 @@ class AgentExecutor:
                                                      deadline, cancel, approval_clock=tracker.clock if tracker else None)
 
         async def compression_event(kind: str, payload: dict) -> None:
-            await self.store.append_event(attempt['id'], kind, payload)
+            await self.store.append_event(attempt['id'], kind, redact_event(payload) if guard_enabled() else payload)
 
         external_specs = [
             {'resource_ref': item['tool_ref'], 'name': item['tool']['alias'], 'description': item['tool']['description'],
@@ -640,6 +641,8 @@ class AgentExecutor:
                 raise ExecutionError("permission_denied", "Attempt was fenced before provider query", 403)
 
         async def on_event(kind, payload):
+            if guard_enabled():
+                kind, payload = redact_event(kind), redact_event(payload)
             if interaction is not None:
                 interaction.legacy_progress(kind, payload)
             await self.store.append_event(attempt["id"], kind, payload)

@@ -14,6 +14,7 @@ import structlog
 from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn, record_turn_failure
 from .config import get_config
 from .connections_probe import connection_for_model, is_auth_failure_error, record_connection_auth_failure
+from .output_guard import CredentialLeakSuspected, LEAK_REASON, check_answer, redact_event
 from .models import (
     ChatCompletionChunk,
     ChatCompletionChunkChoice,
@@ -24,6 +25,9 @@ from .runtime.base import RuntimeEvent, RuntimePrompt, RuntimeSession, RuntimeTu
 
 log = structlog.get_logger()
 
+# Longer than any credential shape the guard detects, so a shape is always
+# complete inside the held-back tail before any of it is released.
+_HOLDBACK_CHARS = 8192
 STREAM_INTERRUPTED_SENTINEL = "\n[Error: stream interrupted]"
 _terminal_status_tasks: set[asyncio.Future] = set()
 
@@ -36,6 +40,7 @@ class StreamContext:
 
     turn: TurnContext
     prompt: RuntimePrompt
+    inspect_output: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +131,17 @@ def stream_chat_response(
         )
         yield f"data: {first.model_dump_json()}\n\n"
 
+        def text_chunk(text: str) -> str:
+            chunk = ChatCompletionChunk(
+                id=chunk_id,
+                created=created,
+                model=context.turn.model,
+                choices=[ChatCompletionChunkChoice(delta=ChatCompletionChunkDelta(content=text))],
+            )
+            return f"data: {chunk.model_dump_json()}\n\n"
+
         full: list[str] = []
+        pending = ""
         usage: dict | None = None
         runtime_session_id: str | None = None
         runtime_error_emitted = False
@@ -143,31 +158,42 @@ def stream_chat_response(
                     event_queue.put_nowait(item)
                     continue
                 full.append(item)
-                chunk = ChatCompletionChunk(
-                    id=chunk_id,
-                    created=created,
-                    model=context.turn.model,
-                    choices=[
-                        ChatCompletionChunkChoice(
-                            delta=ChatCompletionChunkDelta(content=item)
-                        )
-                    ],
-                )
-                yield f"data: {chunk.model_dump_json()}\n\n"
+                if context.inspect_output:
+                    # Hold back only the tail that could still be the start of a
+                    # credential shape; everything before it has been checked
+                    # together with what follows, so it can stream now.
+                    pending += item
+                    check_answer(pending)
+                    if len(pending) > _HOLDBACK_CHARS:
+                        released, pending = pending[:-_HOLDBACK_CHARS], pending[-_HOLDBACK_CHARS:]
+                        yield text_chunk(released)
+                else:
+                    yield text_chunk(item)
+            answer = "".join(full)
+            if context.inspect_output:
+                check_answer(answer)
+                if pending:
+                    yield text_chunk(pending)
         except Exception as exc:
-            log.error("sdk.error", error=str(exc))
+            message = redact_event(str(exc)) if context.inspect_output else str(exc)
+            log.error("sdk.error", error=message)
             if is_auth_failure_error(exc):
                 conn_id = connection_for_model(get_config(), context.turn.model)
                 await record_connection_auth_failure(conn_id, error="authentication_failed")
             if not runtime_error_emitted:
                 event_queue.put_nowait(
-                    RuntimeEvent(kind="error", summary=str(exc)[:500])
+                    RuntimeEvent(kind="error", summary=message[:500])
                 )
             await record_turn_failure(ports.record_failed, context.turn.interaction_id, exc)
             state.terminal = True
-            if isinstance(exc, RuntimeTurnError):
-                # Typed failure is an error envelope, never assistant JSON or a normal stop.
-                error = {"error": {"message": str(exc), "type": "provider_error", "code": exc.terminal_reason or "provider_failed"}}
+            if isinstance(exc, (CredentialLeakSuspected, RuntimeTurnError)):
+                if isinstance(exc, CredentialLeakSuspected):
+                    code = LEAK_REASON
+                else:
+                    code = exc.terminal_reason or "provider_failed"
+                if context.inspect_output:
+                    code = redact_event(code)
+                error = {"error": {"message": message, "type": "provider_error", "code": code}}
                 yield f"data: {json.dumps(error)}\n\n"
                 yield "data: [DONE]\n\n"
             else:
@@ -196,7 +222,6 @@ def stream_chat_response(
         yield f"data: {final.model_dump_json()}\n\n"
         yield "data: [DONE]\n\n"
 
-        answer = "".join(full)
         completion = await finalize_chat_turn(
             context.turn,
             ports.completion,

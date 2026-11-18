@@ -25,6 +25,7 @@ from ..connections_probe import record_claude_rate_limit, record_connection_auth
 from ..logging_setup import log
 from .claude_observations import OBSERVATION_MESSAGES, TASK_MESSAGES, claude_observation
 
+from ..output_guard import guard_enabled, redact_event
 from .base import (
     RuntimeEvent,
     RuntimeImageInput,
@@ -485,6 +486,8 @@ def _extract_usage(message) -> dict | None:
 
 def _truncate(value: str) -> str:
     """イベントへ保存する文字列を上限内へ切り詰める。"""
+    if guard_enabled():
+        value = redact_event(value)
     return value[:_SUMMARY_LIMIT]
 
 

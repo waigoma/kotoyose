@@ -9,6 +9,7 @@ from .compatibility_config import CompatibilityConfig, CompatibilityProfile
 from .compatibility_inputs import store_message_images, validate_chat_images
 from .compatibility_store import CompatibilityRequestStore
 from .execution_contract import AgentExecution, ExecutionInput, ExecutionRequirements
+from .output_guard import CredentialLeakSuspected, LEAK_MESSAGE, LEAK_REASON, check_answer, guard_enabled
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
     InputText, WorkspaceRegistration, agent_execution_mode, agent_profile_allowed, caller_allows_isolation,
@@ -179,6 +180,8 @@ class CompatibilityExecution:
     async def completion(self, principal: str, attempt_id: str, model: str) -> dict:
         """確定した成功と保存済み bytes を照合してから補完応答を作る。"""
         attempt = await self.service.describe(principal, attempt_id)
+        if attempt.get("reason") == LEAK_REASON:
+            raise ExecutionError(LEAK_REASON, LEAK_MESSAGE, 502, safe_to_retry=False)
         if attempt["status"] != "succeeded" or attempt["stop_confirmation"] != "confirmed" or attempt["side_effect_resolution"] != "resolved":
             raise ExecutionError(attempt.get("reason") or "execution_incomplete", "Chat execution did not complete with confirmed effects", 409, safe_to_retry=False)
         outputs = [item for item in attempt["artifacts"] if item["name"] == "output"]
@@ -192,6 +195,11 @@ class CompatibilityExecution:
             content = artifact["content"].decode("utf-8", errors="strict")
         except UnicodeDecodeError as error:
             raise ExecutionError("output_contract_error", "Chat output is not UTF-8", 502, safe_to_retry=False) from error
+        if guard_enabled():
+            try:
+                check_answer(content)
+            except CredentialLeakSuspected:
+                raise ExecutionError(LEAK_REASON, LEAK_MESSAGE, 502, safe_to_retry=False) from None
         usage = attempt["usage"]
         prompt, completion = usage.get("input_tokens"), usage.get("output_tokens")
         return {

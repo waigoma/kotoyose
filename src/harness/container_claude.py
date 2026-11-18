@@ -497,7 +497,7 @@ async def execute_container_claude(
                         _emit_progress(job, RuntimeEvent(kind="text", summary=_summarize(redacted),
                                                          payload={"text": _truncate(redacted)}))
                         if job.activity_event is not None:
-                            job.activity_event(RuntimeEvent(kind="text", summary=redacted[:500]))
+                            job.activity_event(RuntimeEvent(kind="text", summary=_truncate(redacted)))
                         encoded = redacted.encode("utf-8")
                         output_bytes += len(encoded)
                         content.extend(encoded)

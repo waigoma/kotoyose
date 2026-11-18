@@ -37,6 +37,9 @@ from .execution_resources import (
     codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
+from .execution_output_guard import check_artifacts, check_workspace, workspace_state
+from .output_guard import LEAK_MESSAGE, LEAK_REASON, guard_enabled
+from .agent_spec import HOST_CODING
 from .execution_jobs import CommandJob
 from .local_worker import DockerLocalWorker, _expected_container_identity
 from .process_identity import ProcessIdentity, stop_identified_process
@@ -785,6 +788,11 @@ class ExecutionService:
                     raise ExecutionError("request_conflict", "Shared workspace binding changed before start", 409)
             warning = asyncio.create_task(self._warn(attempt_id, timeout["soft_seconds"]))
             if snapshot["kind"] == "agent":
+                inspect_output = guard_enabled()
+                inspect_workspace = inspect_output and (
+                    snapshot.get("surface") == "write" or HOST_CODING in snapshot.get("tool_refs", ())
+                )
+                baseline = await asyncio.to_thread(workspace_state, path) if inspect_workspace else {}
                 interaction = AgentInteraction(attempt)
                 launched = True
                 result = await self.agent_executor.execute(attempt, cancel, worker=worker,
@@ -797,6 +805,14 @@ class ExecutionService:
                 observed_stop = stop
                 artifacts: dict[str, bytes | CapturedArtifact] = {"output": result.content}
                 artifacts, manifest, contract_valid = await self._capture_artifacts(snapshot, path, stop, artifacts)
+                if inspect_output:
+                    leaked = await asyncio.to_thread(check_artifacts, artifacts, snapshot.get("artifact_spec"))
+                    if not leaked and inspect_workspace and stop == "confirmed":
+                        leaked = await asyncio.to_thread(
+                            check_workspace, path, snapshot["workspace_device"], snapshot["workspace_inode"], baseline,
+                        )
+                    if leaked:
+                        raise ExecutionError(LEAK_REASON, LEAK_MESSAGE, 502, safe_to_retry=False)
                 status, reason = result.status, result.reason
                 if status == "succeeded" and stop == "confirmed" and not contract_valid:
                     status, reason = "failed", "output_contract_error"

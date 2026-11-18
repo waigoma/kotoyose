@@ -54,6 +54,7 @@ from openai_codex.models import (
 
 from ..activity import emit_runtime_event
 from ..logging_setup import log
+from ..output_guard import guard_enabled, redact_event
 from .base import RuntimeEvent, RuntimePrompt, RuntimeResult, RuntimeTextInput, RuntimeTurnError
 from .translation import RuntimeSkill, apply_common_timeout, translate_runtime_config
 
@@ -854,6 +855,8 @@ def _redact_json(value: Any) -> Any:
 
 def _truncate(value: str) -> str:
     """イベントへ保存する文字列を上限内へ切り詰める。"""
+    if guard_enabled():
+        value = redact_event(value)
     return _redact(value)[:500]
 
 

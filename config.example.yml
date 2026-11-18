@@ -1,4 +1,5 @@
 # Agent Harness Server 設定サンプル (最小スターター)
+# credential_leak_guard: true  # 実行成果物と Chat 応答に対する認証情報の形状検査
 #
 # このファイルをコピーして config.yml を作成してください (config.yml は gitignore 対象)。
 #   cp config.example.yml config.yml

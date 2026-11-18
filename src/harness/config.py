@@ -1110,6 +1110,7 @@ class Client(BaseModel):
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
+    credential_leak_guard: bool = Field(default=True, exclude_if=lambda value: value)
     defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
     # models に書いた pool alias。読込時に models から分け、保存時に models へ戻す。

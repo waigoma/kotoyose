@@ -12,6 +12,7 @@ from . import db
 from .activity import start_event_writer
 from .interactions import record_completed, record_failed, record_received
 from .runtime.base import RuntimeEvent
+from .output_guard import guard_enabled, redact_runtime_event
 
 
 log = structlog.get_logger()
@@ -73,6 +74,8 @@ class AgentInteraction:
     def emit(self, event: RuntimeEvent) -> None:
         if self._finished is not None or self._emitted >= _EVENT_LIMIT:
             return
+        if guard_enabled():
+            event = redact_runtime_event(event)
         self._emitted += 1
         self._events.append(RuntimeEvent(
             kind=str(event.kind)[:100],
