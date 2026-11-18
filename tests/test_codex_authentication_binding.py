@@ -13,12 +13,28 @@ from harness.app import execution_exception_handler
 from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
 from harness.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
 from harness.execution_resources import (
-    CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig,
+    CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig, codex_authentication_binding, content_digest,
 )
 from harness.execution_service import ExecutionService
 from harness.routes.executions import router
 from tests.codex_subscription_fixture import subscription_auth
 from tests.test_execution_contract import _agent_execution
+
+
+def test_api_key_binding_pins_the_configured_source():
+    bindings = [
+        ({"credential_mode": "environment", "credential_env": "FIXTURE_KEY"}, "env:FIXTURE_KEY"),
+        ({"credential_mode": "environment", "credential_env": "OTHER_KEY"}, "env:OTHER_KEY"),
+        ({"credential_mode": "secret", "credential_secret": "FIXTURE_KEY"}, "secret:FIXTURE_KEY"),
+        ({"credential_mode": "secret", "credential_secret": "OTHER_KEY"}, "secret:OTHER_KEY"),
+    ]
+    digests = set()
+    for source, label in bindings:
+        snapshot = {"credential_name": "OPENAI_API_KEY", **source}
+        binding = codex_authentication_binding(snapshot)
+        assert binding == {"mode": "api_key", "binding_digest": content_digest({"mode": "api_key", "source": label})}
+        digests.add(binding["binding_digest"])
+    assert len(digests) == len(bindings)
 
 
 @pytest.fixture
@@ -75,10 +91,17 @@ async def test_authenticated_resolution_is_hash_only_without_process_or_provider
     assert result["runtime_authentication"]["mode"] == "chatgpt_subscription"
     assert len(result["runtime_authentication"]["binding_digest"]) == 64
     assert all(value not in response.text for value in (token, str(path), "fixture-account", "false-refresh-secret"))
+    resolution = RuntimeAuthenticationResolution(schema_version="1", model="reviewed-alias")
     subscription_auth(path.parent, token_label="rotated")
-    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="reviewed-alias")) == result
-    subscription_auth(path.parent, account="changed-account")
-    assert service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="reviewed-alias")) != result
+    assert service.resolve_runtime_authentication(policy, resolution) == result
+    relocated = path.parent / "relocated"
+    relocated.mkdir()
+    new_path, _ = subscription_auth(relocated)
+    config = config_module.get_config()
+    monkeypatch.setattr(config.connections["codex-chatgpt"], "auth_file", new_path)
+    assert service.resolve_runtime_authentication(policy, resolution) == result
+    subscription_auth(relocated, account="changed-account")
+    assert service.resolve_runtime_authentication(policy, resolution) != result
     service.dispatch.assert_not_called()
 
 

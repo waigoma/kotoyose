@@ -411,9 +411,10 @@ class AgentExecutor:
                           "credential_env": current.credential_env,
                           **({"credential_secret": current.credential_secret}
                              if getattr(current, "credential_secret", None) is not None else {}),
-                          "codex_auth_file": str(current.codex_auth_file) if current.codex_auth_file is not None else None,
                           "codex_auth_identity": snapshot.get("codex_auth_identity")}
-                if codex_authentication_binding(source)["binding_digest"] != expected:
+                # The running broker still reads the file pinned at admission.
+                if (str(current.codex_auth_file) != str(snapshot.get("codex_auth_file"))
+                        or codex_authentication_binding(source)["binding_digest"] != expected):
                     raise ExecutionError("request_conflict", "Runtime authentication binding changed", 409,
                                          reason_code="authentication_binding_mismatch")
                 binding = codex_authentication_binding(codex_profile_authentication(current))

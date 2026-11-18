@@ -32,7 +32,7 @@ def test_subscription_snapshot_uses_identity_and_never_contains_secrets(tmp_path
 
 
 def test_safe_atomic_same_account_renewal_preserves_binding(tmp_path):
-    from harness.execution_resources import codex_authentication_binding
+    from harness.execution_resources import codex_authentication_binding, content_digest
     path, token = subscription_auth(tmp_path)
     identity = read_subscription(path).identity
     original = path.stat().st_ino
@@ -46,10 +46,12 @@ def test_safe_atomic_same_account_renewal_preserves_binding(tmp_path):
                "codex_auth_file": str(path), "codex_auth_identity": identity}
     public = codex_authentication_binding(binding)
     assert public["mode"] == "chatgpt_subscription" and len(public["binding_digest"]) == 64
+    assert public["binding_digest"] == content_digest({"mode": "chatgpt_subscription", "account": identity})
     assert str(path) not in str(public) and token not in str(public) and new_token not in str(public)
     assert codex_authentication_binding({**binding, "codex_auth_identity": read_subscription(path).identity}) == public
-    assert codex_authentication_binding({**binding, "codex_auth_file": "/different/auth.json"}) != public
-    assert codex_authentication_binding({**binding, "codex_auth_identity": "other-account"}) != public
+    assert codex_authentication_binding({**binding, "codex_auth_file": "/different/auth.json"}) == public
+    assert codex_authentication_binding({**binding, "credential_env": "DIFFERENT_ENV"}) == public
+    assert codex_authentication_binding({**binding, "codex_auth_identity": "b" * 64}) != public
 
 
 def test_parent_symlink_replacement_between_resolve_and_open_is_rejected(tmp_path, monkeypatch):

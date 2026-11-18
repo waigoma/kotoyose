@@ -191,11 +191,12 @@ class ExecutionService:
         from .provider_jail import build_jail_command
         from .config import get_clients, get_config
         clients = get_clients()
-        for alias in get_config().models:
-            if not any(agent_model_allowed(alias, policy) for policy in clients.values()):
+        config = get_config()
+        for alias, preset in config.models.items():
+            if preset.agent is None or not any(agent_model_allowed(alias, policy) for policy in clients.values()):
                 continue
             try:
-                resolved = resolve_agent_model(alias, self.config, resolve_prompts=False)
+                resolved = resolve_agent_model(alias, self.config, config=config, resolve_prompts=False)
             except (OSError, ValueError) as exc:
                 log.error("native.agent.unresolvable", alias=alias, reason=str(exc))
                 continue

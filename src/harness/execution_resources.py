@@ -609,8 +609,7 @@ class ResolvedCodexRuntimeProfile(NativeRuntimeProfile):
 def codex_authentication_binding(snapshot: dict) -> dict:
     """Codex の明示認証方式と source/account の digest だけを Caller に公開する。
 
-    token は snapshot に含めない。host path/env 名は digest 入力に限定するため、
-    binding の変更を検出でき、公開応答には内部配置を出さない。
+    サブスクは account の digest、API key は設定された source を固定する。
     """
     modes = {("chatgpt_subscription", "CODEX_CHATGPT_AUTH"): "chatgpt_subscription",
              ("environment", "OPENAI_API_KEY"): "api_key",
@@ -618,8 +617,12 @@ def codex_authentication_binding(snapshot: dict) -> dict:
     mode = modes.get((snapshot.get("credential_mode"), snapshot.get("credential_name")))
     if mode is None:
         raise ValueError("invalid_codex_authentication")
-    binding = {key: snapshot.get(key) for key in (
-        "credential_mode", "credential_name", "credential_env", "credential_secret", "codex_auth_file", "codex_auth_identity")}
+    if mode == "chatgpt_subscription":
+        binding = {"mode": mode, "account": snapshot.get("codex_auth_identity")}
+    elif snapshot["credential_mode"] == "environment":
+        binding = {"mode": mode, "source": f"env:{snapshot.get('credential_env')}"}
+    else:
+        binding = {"mode": mode, "source": f"secret:{snapshot.get('credential_secret')}"}
     return {"mode": mode, "binding_digest": content_digest(binding)}
 
 

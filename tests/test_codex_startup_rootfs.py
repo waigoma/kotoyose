@@ -9,7 +9,7 @@ import pytest
 from harness import config as config_module
 from harness import execution_service
 from harness.codex_rootfs import rootfs_digest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from harness.config import AgentRoute, AliasAgent, AliasAllow, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 
@@ -131,6 +131,21 @@ async def test_startup_accepts_rootfs_for_its_surface(tmp_path, startup, surface
     coding = surface == "write"
     root = _rootfs(tmp_path, "rootfs", coding=coding)
     await _assert_ready(startup(root, rootfs_digest(root, coding=coding), (surface,)))
+
+
+async def test_startup_logs_only_unresolvable_aliases_with_agent_bindings(tmp_path, startup, monkeypatch):
+    root = _rootfs(tmp_path, "rootfs", coding=False)
+    service = startup(root, rootfs_digest(root), ("exec",))
+    config = config_module.get_config()
+    config.models["chat-only"] = ModelPreset(route="codex-exec", place="host", allow=AliasAllow(workspace="none"))
+    config.models["broken-agent"] = config.models["codex-exec"].model_copy(update={"route": "missing"})
+    config.clients["caller"].models.extend(["chat-only", "broken-agent"])
+    logger = Mock()
+    monkeypatch.setattr(execution_service, "log", logger)
+
+    await _assert_ready(service)
+
+    logger.error.assert_called_once_with("native.agent.unresolvable", alias="broken-agent", reason="不明な route 'missing' です")
 
 
 async def test_startup_jail_rejects_coding_toolchain(tmp_path, startup):

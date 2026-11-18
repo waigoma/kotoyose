@@ -212,21 +212,16 @@ async def test_subscription_auth_source_and_account_drift_fence_snapshot(codex_s
         await service.agent_executor.execute({"snapshot": snapshot}, asyncio.Event())
 
 
-@pytest.mark.parametrize("change", ["account", "source", "mode"])
+@pytest.mark.parametrize("change", ["account", "mode"])
 async def test_agent_execution_pinned_authentication_rejects_drift_before_admission(codex_service, monkeypatch, change):
     service, policy, request, workspace = codex_service
     path, _ = subscription_auth(workspace.parent)
-    credential = _use_subscription(service, path)
+    _use_subscription(service, path)
     binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
     request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
         "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
     if change == "account":
         subscription_auth(workspace.parent, account="another-account")
-    elif change == "source":
-        replacement = workspace.parent / "replacement"
-        replacement.mkdir()
-        new_path, _ = subscription_auth(replacement)
-        monkeypatch.setattr(credential, "auth_file", new_path)
     else:
         _use_api(service)
     async with fake_api(monkeypatch, tool=False) as calls:
@@ -235,6 +230,26 @@ async def test_agent_execution_pinned_authentication_rejects_drift_before_admiss
     assert error.value.reason_code == ("authentication_mode_mismatch" if change == "mode" else "authentication_binding_mismatch")
     assert calls == [] and not (workspace / "marker").exists()
     assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+
+
+async def test_subscription_pin_accepts_same_account_at_new_path_before_admission(codex_service, monkeypatch):
+    service, policy, request, workspace = codex_service
+    path, _ = subscription_auth(workspace.parent)
+    credential = _use_subscription(service, path)
+    resolution = RuntimeAuthenticationResolution(schema_version="1", model="automatic")
+    binding = service.resolve_runtime_authentication(policy, resolution)
+    expected = binding["runtime_authentication"]["binding_digest"]
+    request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
+                                         "expected_authentication_binding_digest": expected})
+    replacement = workspace.parent / "replacement"
+    replacement.mkdir()
+    new_path, _ = subscription_auth(replacement)
+    monkeypatch.setattr(credential, "auth_file", new_path)
+
+    assert service.resolve_runtime_authentication(policy, resolution) == binding
+    snapshot = await service.admission.resolve("caller-a", policy, request)
+    assert snapshot["codex_auth_file"] == str(new_path)
+    assert snapshot["expected_authentication_binding_digest"] == expected
 
 
 @pytest.mark.parametrize("missing", ["required_authentication_mode", "expected_authentication_binding_digest"])
