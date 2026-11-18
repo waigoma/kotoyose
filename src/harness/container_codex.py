@@ -53,6 +53,10 @@ _CONTAINER_RELAY = CONTAINER_RELAY
 _CONTAINER_SOCKET = CONTAINER_SOCKET
 # Re-measure these exact hosts on a real run, including token refresh.
 _CODEX_CONNECT_HOSTS = ("chatgpt.com", "auth.openai.com")
+# The CLI opens several chatgpt.com connections at once at start-up (measured 2026-11-18:
+# with 4 the 5th was refused and the run failed in 14 s). Run-wide totals stay pinned by
+# the caller's egress limits.
+_CODEX_MAX_TUNNELS = 16
 _CONTAINER_CATALOG = "/run/egress/models.json"
 # container 作成から終了までの余白。CLI の停止と container の回収に使う。
 _WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
@@ -194,7 +198,7 @@ async def execute_container_coding(
             allowed_hosts=_CODEX_CONNECT_HOSTS,
             allowed_ports=(443,),
             run_id=job.attempt_id,
-            max_tunnels=4,
+            max_tunnels=_CODEX_MAX_TUNNELS,
             max_total_tunnels=None if connection_limit == "disabled" else connection_limit,
             max_total_bytes=None if byte_limit == "disabled" else byte_limit,
             wall_timeout_seconds=remaining,

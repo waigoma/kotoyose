@@ -376,7 +376,7 @@ async def test_pinned_egress_totals_reach_connect_broker(env, limits):
     expected_bytes = (1048576 if limits is None else limits["total_bytes"])
     assert options["max_total_bytes"] == (None if expected_bytes == "disabled" else expected_bytes)
     assert options["max_total_tunnels"] == (32 if limits is None else None)
-    assert options["max_tunnels"] == 4
+    assert options["max_tunnels"] == 16
     assert 0 < options["wall_timeout_seconds"] <= 5
     assert result.codex_egress_metrics is None
 
