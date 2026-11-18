@@ -16,13 +16,15 @@ import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Callable, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from ..auth import require_basic_auth
+from ..auth import admin_username, require_basic_auth
+from ..data_policy import TrainingCapability, alias_data_policy, connection_data_policy, training_digest
 from ..config import (
     AgentPreset,
     McpDefinition,
@@ -30,6 +32,7 @@ from ..config import (
     PromptFileDefinition,
     SECRET_SETTING_FIELDS,
     SkillDefinition,
+    TrainingAck,
     get_clients,
     get_config,
     reload_config,
@@ -102,6 +105,9 @@ def _config_to_dict() -> dict[str, Any]:
     def preset_dict(preset) -> dict[str, Any]:
         return {
             "execution": preset.execution,
+            **({"on": preset.on} if preset.on != "local" else {}),
+            **({"place": preset.place} if preset.place is not None else {}),
+            **({"allow": preset.allow.model_dump(mode="json")} if preset.allow is not None else {}),
             **({"execution_environment": preset.execution_environment}
                if preset.execution_environment is not None else {}),
             "native": preset.native.model_dump(mode="json") if preset.native is not None else None,
@@ -160,11 +166,13 @@ def _config_to_dict() -> dict[str, Any]:
         "prompt_root": str(_prompt_root()),
         "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
+        "alias_data_policies": {name: alias_data_policy(cfg, name).view() for name in cfg.models},
         "connections": {
             name: {
                 **conn.model_dump(mode="json"),
                 **({"home": conn.home or "default"} if conn.kind == "subscription" else {}),
                 "show_quota": conn.show_quota,
+                "effective_data_policy": connection_data_policy(conn),
             }
             for name, conn in cfg.connections.items()
         },
@@ -446,14 +454,49 @@ async def provider_models(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+class TrainingApproval(BaseModel):
+    capabilities: list[TrainingCapability] = Field(min_length=1)
+    note: str = Field(min_length=1)
+
+    @field_validator("note")
+    @classmethod
+    def nonempty_note(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Training acknowledgement requires a note")
+        return value.strip()
+
+
+class AdminModelPreset(ModelPreset):
+    training_acknowledgement: TrainingApproval | None = Field(default=None, exclude=True)
+
+
+def _set_model(cfg, alias: str, preset: ModelPreset, owner: str) -> None:
+    cfg.models[alias] = preset
+    approval = getattr(preset, "training_acknowledgement", None)
+    if approval is None:
+        return
+    try:
+        decision = alias_data_policy(cfg, alias)
+        if not decision.restricted:
+            raise ValueError("Training acknowledgement requires a restricted route")
+        digest = training_digest(cfg, alias, approval.capabilities)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    cfg.training_acks = [ack for ack in cfg.training_acks if ack.alias != alias]
+    cfg.training_acks.append(TrainingAck(
+        alias=alias, digest=digest, reasons=[decision.policy], capabilities=approval.capabilities,
+        acknowledged_by=owner, at=datetime.now(timezone.utc).isoformat(), note=approval.note,
+    ))
+
+
 class CreateModelRequest(BaseModel):
     model_id: str
-    preset: ModelPreset
+    preset: AdminModelPreset
 
 
 class RenameModelRequest(BaseModel):
     new_name: str = Field(min_length=1)
-    preset: ModelPreset
+    preset: AdminModelPreset
 
 
 def _prompt_root() -> Path:
@@ -584,31 +627,31 @@ def _open_managed_prompt_file(path: str, *, write: bool):
 
 
 @router.post("/models", summary="モデル追加")
-async def create_model(body: CreateModelRequest):
+async def create_model(body: CreateModelRequest, owner: str = Depends(admin_username)):
     cfg = get_config()
     if body.model_id in cfg.models or body.model_id in cfg.pools:
         raise HTTPException(status_code=409, detail=f"Model '{body.model_id}' already exists")
     new_cfg = cfg.model_copy(deep=True)
-    new_cfg.models[body.model_id] = body.preset
+    _set_model(new_cfg, body.model_id, body.preset, owner)
     await _validate_and_save_config_or_422(new_cfg)
     log.info("admin.model.created", model_id=body.model_id)
     return {"status": "ok", "model_id": body.model_id}
 
 
 @router.put("/models/{model_id}", summary="モデル更新")
-async def update_model(model_id: str, preset: ModelPreset):
+async def update_model(model_id: str, preset: AdminModelPreset, owner: str = Depends(admin_username)):
     cfg = get_config()
     if model_id not in cfg.models:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
     new_cfg = cfg.model_copy(deep=True)
-    new_cfg.models[model_id] = preset
+    _set_model(new_cfg, model_id, preset, owner)
     await _validate_and_save_config_or_422(new_cfg)
     log.info("admin.model.updated", model_id=model_id)
     return {"status": "ok", "model_id": model_id}
 
 
 @router.post("/models/{model_id}/rename", summary="モデル alias の名前変更")
-async def rename_model(model_id: str, body: RenameModelRequest):
+async def rename_model(model_id: str, body: RenameModelRequest, owner: str = Depends(admin_username)):
     cfg = get_config()
     if model_id not in cfg.models:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
@@ -617,10 +660,11 @@ async def rename_model(model_id: str, body: RenameModelRequest):
     new_cfg = cfg.model_copy(deep=True)
     if body.new_name != model_id:
         del new_cfg.models[model_id]
+        new_cfg.training_acks = [ack for ack in new_cfg.training_acks if ack.alias != model_id]
         # pool alias の候補は alias 名で参照している。名前だけ追従させる。
         for pool in new_cfg.pools.values():
             pool.candidates = [body.new_name if item == model_id else item for item in pool.candidates]
-    new_cfg.models[body.new_name] = body.preset
+    _set_model(new_cfg, body.new_name, body.preset, owner)
     _save_config_or_422(new_cfg)
     return {"status": "ok", "model_id": body.new_name}
 
@@ -635,6 +679,7 @@ async def delete_model(model_id: str):
             status_code=409, detail=f"Model '{model_id}' is referenced by pool: {', '.join(pools)}")
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.models[model_id]
+    new_cfg.training_acks = [ack for ack in new_cfg.training_acks if ack.alias != model_id]
     _save_config_or_422(new_cfg)
     log.info("admin.model.deleted", model_id=model_id)
     return {"status": "ok", "model_id": model_id}

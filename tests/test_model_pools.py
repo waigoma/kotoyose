@@ -28,8 +28,8 @@ NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
 
 def _config(**pool) -> HarnessConfig:
     connections = {
-        "a": {"provider": "claude", "kind": "api_key", "secret": "env:A"},
-        "shared": {"provider": "claude", "kind": "api_key", "secret": "env:B"},
+        "a": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "env:A"},
+        "shared": {"provider": "claude", "kind": "api_key", "data_policy": "no_training", "secret": "env:B"},
     }
     routes = {
         "a": {"driver": "claude.agent-sdk", "model": "claude-x", "connection": "a"},

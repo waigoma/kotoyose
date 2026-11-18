@@ -77,6 +77,7 @@ async def run_contract(wire: dict) -> dict:
             "routes": {"existing-owner-route": {
                 "driver": "claude.agent-sdk", "model": "synthetic/pm-model", "subscription_only": True,
                 "endpoint": "https://synthetic-router.invalid/v1",
+                "data_policy": "no_training",
                 "credential": "env:SYNTHETIC_PAIR_TOKEN",
             }},
             "mcps": {"memory-taskhub": {"server": {

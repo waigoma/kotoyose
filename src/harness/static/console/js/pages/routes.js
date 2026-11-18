@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { dot, el } from "../dom.js";
-import { sanctionOf } from "../format.js";
+import { sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
 // `new` is the create form's address, so no route can be opened under that name.
@@ -68,6 +68,7 @@ export function suggestionsFor(provider, connection) {
 
 function routeRow(name, route, sanction, aliases, selected) {
   const status = sanctionOf(sanction && sanction.sanction);
+  const risk = trainingRiskLabel(sanction && sanction.data_policy);
   return el("a", {
     class: "row route-row",
     href: routeHash(name),
@@ -76,6 +77,7 @@ function routeRow(name, route, sanction, aliases, selected) {
   el("div", { class: "row-main" },
     el("span", { class: "row-title mono" }, name),
     el("span", { class: "row-sub" }, `${route.driver} · ${route.model}`),
+    risk ? el("span", { class: "chip" }, risk) : null,
     aliases.length ? el("div", { class: "chips chips-top" }, aliases.map((alias) => el("span", { class: "chip" }, alias))) : null),
   el("span", { class: "row-status" }, dot(status.tone), status.label));
 }

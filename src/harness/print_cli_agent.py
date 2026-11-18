@@ -22,6 +22,7 @@ from .host_place import _shutdown, _watch_limits, _watch_work_timeout
 from .native_claude import NativeAgentResult, _extract_json_object
 from .print_cli_events import PrintCliStreamOutcome, create_print_cli_parser, read_stderr_tail
 from .print_cli_hooks import classify_stderr
+from .secret_store import SecretStoreError, resolve_secret_async
 from .print_cli_home import PrintCliHomeBusyError, use_login_home
 from .print_cli_profiles import PrintCliProfile, build_print_cli_env, get_print_cli_profile
 from .provider_usage_limits import classify_print_cli_usage_limit
@@ -126,7 +127,7 @@ class PrintCliJob:
     cli_binary: Path | str
     model: str
     workspace: Path
-    login_home: Path | str
+    login_home: Path | str | None
     surface: str
     instructions: str
     prompt: str
@@ -147,6 +148,8 @@ class PrintCliJob:
     workspace_inode: int | None = None
     generation: int = 0
     attempt_id: str = "print-cli"
+    connection_id: str = ""
+    api_key_secret: str | None = None
 
 
 def classify_print_cli_outcome(
@@ -208,30 +211,51 @@ def classify_print_cli_outcome(
     return "succeeded", "completed", content, output_bytes, None
 
 
+def _redact_cli_key(value: Any, key: str) -> Any:
+    if isinstance(value, str):
+        return value.replace(key, "[REDACTED]")
+    if isinstance(value, dict):
+        return {_redact_cli_key(name, key): _redact_cli_key(item, key) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_cli_key(item, key) for item in value]
+    return value
+
+
 async def read_print_cli_stdout_events(
     stdout: asyncio.StreamReader,
     profile: PrintCliProfile,
     job: PrintCliJob,
     *,
     on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
+    secret: str | None = None,
 ) -> tuple[PrintCliStreamOutcome, bool]:
     """Read newline-delimited stream events from stdout until EOF or line-limit overrun."""
     parser = create_print_cli_parser(profile.parser)
     streamed_bytes = 0
+    line_overflow = False
     while True:
         try:
             raw_line = await stdout.readline()
         except ValueError:
-            return parser.finalize(), True
+            line_overflow = True
+            break
         if not raw_line:
-            return parser.finalize(), False
+            break
         line = raw_line.decode("utf-8", errors="replace")
         for event in parser.feed_line(line):
             if streamed_bytes < job.output_limit_bytes:
                 payload = asdict(event)
+                if secret:
+                    payload = _redact_cli_key(payload, secret)
                 streamed_bytes += len(json.dumps(payload, default=str).encode("utf-8"))
                 if streamed_bytes <= job.output_limit_bytes:
                     await on_event("provider_progress", payload)
+    outcome = parser.finalize()
+    if secret:
+        outcome.content = outcome.content.replace(json.dumps(secret)[1:-1], "[REDACTED]").replace(secret, "[REDACTED]")
+        outcome.raw_error_texts = _redact_cli_key(outcome.raw_error_texts, secret)
+        outcome.diagnostics = _redact_cli_key(outcome.diagnostics, secret)
+    return outcome, line_overflow
 
 
 class PrintCliWorker:
@@ -249,6 +273,15 @@ class PrintCliWorker:
         on_event: Callable[[str, dict[str, Any]], Awaitable[None]],
         on_runtime_stopped: Callable[[], None] | None = None,
     ) -> NativeAgentResult:
+        if job.login_home is None:
+            if job.execution_environment != "host" or not job.api_key_secret:
+                raise AgentStartRejected("unsupported_capability", "cli.print API-key authentication requires host placement", 422)
+            return await self._execute(
+                job, cancel, on_process_started=on_process_started, on_event=on_event,
+                on_runtime_stopped=on_runtime_stopped,
+            )
+        if job.api_key_secret is not None:
+            raise AgentStartRejected("unsupported_capability", "cli.print cannot combine API key and login home", 422)
         try:
             with use_login_home(job.login_home):
                 return await self._execute(
@@ -268,7 +301,7 @@ class PrintCliWorker:
         on_runtime_stopped: Callable[[], None] | None,
     ) -> NativeAgentResult:
         profile = get_print_cli_profile(job.profile_id)
-        sem = _HOME_SEMAPHORES.get(profile.id, job.login_home, profile.max_concurrent_per_home)
+        sem = _HOME_SEMAPHORES.get(profile.id, job.login_home or job.connection_id, profile.max_concurrent_per_home)
         if sem.locked():
             raise AgentStartRejected(
                 "capacity_exhausted",
@@ -356,9 +389,18 @@ class PrintCliWorker:
             )
             # Keep --print-timeout strictly below AHS's own hard deadline.
             print_timeout_seconds = max(0.1, remaining_now * 0.85)
-            env = build_print_cli_env(profile, job.login_home)
 
             with tempfile.TemporaryDirectory(prefix="ahs-print-cli-") as settings_dir:
+                env = build_print_cli_env(profile, job.login_home or settings_dir)
+                secret = None
+                if job.api_key_secret is not None:
+                    if profile.api_key_env is None:
+                        raise AgentStartRejected("unsupported_capability", "cli.print profile does not declare api_key_env", 422)
+                    try:
+                        secret = await resolve_secret_async(job.api_key_secret)
+                    except SecretStoreError as exc:
+                        raise AgentStartRejected("authentication_failed", "cli.print API key is unavailable", 401) from exc
+                    env[profile.api_key_env] = secret
                 settings_path = profile.write_settings_file(job.surface, Path(settings_dir))
                 argv = profile.render_argv(
                     model=job.model,
@@ -409,6 +451,7 @@ class PrintCliWorker:
                         profile,
                         job,
                         on_event=on_event,
+                        secret=secret,
                     )
                     if line_overflow:
                         usage = dict(outcome.usage)
@@ -420,6 +463,8 @@ class PrintCliWorker:
 
                     returncode = await process.wait()
                     stderr_tail = await stderr_task
+                    if secret:
+                        stderr_tail = stderr_tail.replace(secret, "[REDACTED]")
                     usage = dict(outcome.usage)
                     turns = outcome.turns
                     status_out, reason_out, content, output_bytes, provider_limit = classify_print_cli_outcome(

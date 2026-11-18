@@ -2639,3 +2639,40 @@ assert.deepEqual(putRequests[0].body, {{
     res = subprocess.run(["node", str(script_path)], capture_output=True, text=True, timeout=10)
     assert res.returncode == 0, res.stdout + res.stderr
 
+
+
+def test_console_shows_training_risk_and_saves_owner_acknowledgement():
+    from tests.test_data_policy import config
+
+    save_config(config())
+    version = _version()
+    assets = {
+        name: client.get(f"/admin/ui/console/{version}/js/{name}.js", auth=AUTH).text
+        for name in ["format", "pages/aliases", "pages/providers", "pages/routes"]
+    }
+    assert "Trains on input" in assets["format"]
+    assert "Unknown — treated as training" in assets["format"]
+    assert "Not used for training" in assets["pages/providers"]
+    assert "Used for training" in assets["pages/providers"]
+    assert "data_policy" in assets["pages/routes"]
+    assert 'type: "checkbox"' in assets["pages/aliases"]
+    assert "Training risk acknowledgement" in assets["pages/aliases"]
+
+    path = "/admin/models/demo"
+    body = {"route": "gateway", "tools": ["WebSearch"]}
+    rejected = client.put(path, json=body, auth=AUTH)
+    assert rejected.status_code == 422
+    assert "Acknowledge tools" in rejected.json()["error"]["message"]
+    body["training_acknowledgement"] = {"capabilities": ["tools"], "note": " "}
+    assert client.put(path, json=body, auth=AUTH).status_code == 422
+    body["training_acknowledgement"]["note"] = "Public repository only"
+    assert client.put(path, json=body, auth=AUTH).status_code == 200
+
+    config_data = client.get("/admin/config", auth=AUTH).json()
+    assert config_data["connections"]["gateway"]["effective_data_policy"] == "unknown"
+    assert config_data["route_sanctions"]["gateway"]["data_policy"] == "unknown"
+    assert config_data["alias_data_policies"]["demo"] == {"data_policy": "unknown", "training_ack": True}
+    (ack,) = reload_config().training_acks
+    assert ack.acknowledged_by == AUTH[0]
+    assert ack.note == "Public repository only"
+    assert ack.capabilities == ["tools"]

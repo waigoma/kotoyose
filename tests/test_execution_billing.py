@@ -91,6 +91,7 @@ def admission_fixture(tmp_path, monkeypatch):
     config = HarnessConfig(
         connections={"pm-conn": Connection(
             provider="claude", kind="endpoint", endpoint="http://127.0.0.1:19999/v1", secret="env:NEVER_READ_FIXTURE_TOKEN",
+            data_policy="no_training",
         )},
         routes={"taskhub-pm": AgentRoute(
             driver="claude.agent-sdk", model="cc/claude-sonnet-5-5", connection="pm-conn",

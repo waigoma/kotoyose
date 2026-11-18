@@ -40,6 +40,7 @@ class Execution:
     task: asyncio.Task | None = None
     touched: float = field(default_factory=time.monotonic)
     output_bytes: int = 0
+    training_binding: str | None = None
 
 
 class Conversations:

@@ -7,6 +7,7 @@
 どちらのパスも get_or_resume_client(lookup_key, model) に統合されている。
 """
 
+import functools
 import time
 import uuid
 
@@ -32,6 +33,7 @@ from ..chat_policy import (
     validate_required_headers,
 )
 from ..chat_request import RequestPreparationPorts, prepare_chat_request
+from ..data_policy import alias_data_policy, configured_capabilities, request_capabilities, training_binding
 from ..chat_selection import pin_pm_saved_preset
 from ..config import (
     ClaudeSubscriptionAuthError,
@@ -61,6 +63,7 @@ from ..interactions import (
     record_received,
 )
 from ..models import (
+    FileContentPart,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -201,7 +204,11 @@ async def _resolve_pool_model(request: Request, req: ChatCompletionRequest):
     service = request.app.state.execution_service
     cfg = get_config()
     refuse = getattr(service.config, "sanction_enforcement", "off") == "all"
-    ordered = await store.model_pools.select(cfg, req.model, refuse_needs_ack=refuse)
+    capabilities = request_capabilities(req)
+    ordered = await store.model_pools.select(
+        cfg, req.model, refuse_needs_ack=refuse,
+        **({"training_capabilities": capabilities} if capabilities else {}),
+    )
     policy = getattr(getattr(request, "state", None), "execution_policy", None)
     if policy is not None:
         ordered = [candidate for candidate in ordered if _profile_within(candidate, policy, service.config, cfg)]
@@ -216,8 +223,23 @@ async def _chat_completions(req, request, response, x_conversation_key):
     if (refused := _sanction_gate(request, req.model, request_id)) is not None:
         return refused
 
+    cfg = get_config()
     pm_requirements = req.metadata.ahs.pm_saved_preset if req.metadata and req.metadata.ahs else None
-    if pm_requirements is None and uses_native_execution(request, req.model):
+    native_chat = pm_requirements is None and uses_native_execution(request, req.model)
+    decision = alias_data_policy(cfg, req.model)
+    if decision.restricted:
+        declared = cfg.models.get(req.model, cfg.defaults)
+        if message := decision.refusal(request_capabilities(req) | configured_capabilities(declared)):
+            raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
+    if any(isinstance(item.content, list) and any(isinstance(part, FileContentPart) for part in item.content)
+           for item in req.messages):
+        return _invalid_request_error("File content parts are unsupported", request_id)
+    if decision.restricted and native_chat:
+        raise ExecutionError(
+            "permission_denied", f"Alias '{req.model}' requires a chat runtime with enforceable data policy", 403,
+            reason_code="data_policy_restricted",
+        )
+    if native_chat:
         return await native_chat_response(request, req, x_conversation_key)
 
     if req.metadata is not None and req.metadata.ahs is not None:
@@ -230,7 +252,6 @@ async def _chat_completions(req, request, response, x_conversation_key):
     selection = None
     try:
         if pm_requirements is not None:
-            cfg = get_config()
             try:
                 preloaded_secrets = await resolve_preset_secrets_async(
                     cfg,
@@ -245,7 +266,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
                 ) from exc
             with use_resolved_secrets(preloaded_secrets):
                 selection = pin_pm_saved_preset(cfg, req, dict(request.headers))
-        preset = selection.preset if selection is not None else get_config().preset_for(req.model)
+        preset = selection.preset if selection is not None else cfg.preset_for(req.model)
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
     provider = preset.provider
@@ -280,7 +301,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
     secret_versions: dict[str, int] = {}
     if selection is None:
         try:
-            _, secret_versions = await resolve_preset_secrets_with_versions_async(get_config(), preset)
+            _, secret_versions = await resolve_preset_secrets_with_versions_async(cfg, preset)
         except ClaudeSubscriptionAuthError as exc:
             log.error("sdk.authentication_failed", error=str(exc))
             await record_connection_auth_failure(connection_for_model(get_config(), req.model), error=str(exc))
@@ -313,7 +334,10 @@ async def _chat_completions(req, request, response, x_conversation_key):
             request.headers,
             preset,
             RequestPreparationPorts(
-                resolve_session_identity=_cache_identity,
+                resolve_session_identity=(
+                    functools.partial(_cache_identity, training_binding=training_binding(cfg, req.model))
+                    if decision.restricted else _cache_identity
+                ),
                 is_cache_hit=is_session_cache_hit,
             ),
             conversation_key=x_conversation_key,
@@ -350,6 +374,8 @@ async def _chat_completions(req, request, response, x_conversation_key):
         client_kwargs: dict[str, object] = {"cwd_override": req.cwd}
         if selection is not None:
             client_kwargs["selection"] = selection
+        elif decision.restricted or preset.route is not None or cfg is not get_config():
+            client_kwargs["config_snapshot"] = cfg
         # 既存 preset の session 生成 API は変えず、MCP request header を宣言した
         # preset だけに接続設定の解決値を渡す。
         if preset.required_request_headers:

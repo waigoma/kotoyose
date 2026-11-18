@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 
 from ..config import get_config
+from ..data_policy import alias_data_policy, request_capabilities, training_binding
 from ..conversation.contracts import Continue, Limits, Start
 from ..conversation.service import Conversations
 from ..execution_http import authorize_native_execution, enforce_model_scope
@@ -98,19 +99,37 @@ async def models(request: Request):
         if policy is None or agent_profile_allowed(alias, policy, settings, config=cfg)]}
 
 
+def check_training_policy(model: str, capabilities: set[str]) -> None:
+    if message := alias_data_policy(get_config(), model).refusal(capabilities):
+        raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
+
+
 @router.post("/executions")
 async def start(body: Start, request: Request):
     """新規実行だけを開始する。同一送信を自動再試行・再開しない。"""
     check_model(request, body.model)
+    capabilities = request_capabilities(body)
+    check_training_policy(body.model, capabilities)
+    if ("attachments" in capabilities or body.tool_choice is not None
+            or any(not isinstance(item.content, str) for item in body.messages)):
+        raise ExecutionError("invalid_request", "Attachments and tool_choice are unsupported in conversations", 422)
     value = service(request)
-    return stream(value, value.start(owner(request), body))
+    execution = value.start(owner(request), body)
+    execution.training_binding = training_binding(get_config(), body.model)
+    return stream(value, execution)
 
 
 @router.post("/executions/{execution_id}/tool-results")
 async def continue_tools(execution_id: str, body: Continue, request: Request):
     """認証主体、実行状態、round、Call ID を照合して一度だけ継続する。"""
     value = service(request)
-    check_model(request, value.get(owner(request), execution_id).model)
+    execution = value.get(owner(request), execution_id)
+    model = execution.model
+    check_model(request, model)
+    check_training_policy(model, {"tools"})
+    if execution.training_binding != training_binding(get_config(), model):
+        raise ExecutionError("permission_denied", "Training policy changed since the conversation started", 403,
+                             reason_code="data_policy_restricted")
     return stream(value, value.continue_tools(owner(request), execution_id, body))
 
 

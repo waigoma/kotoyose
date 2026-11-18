@@ -448,3 +448,47 @@ async def test_native_callers_require_explicit_conversation_opt_in_and_existing_
         outside = await client.post("/v1/conversations/executions", json=start(model="outside").model_dump(),
                                     headers={"authorization": "Bearer tonari-fixture"})
         assert outside.status_code == 403 and service.executions == {}
+
+
+@pytest.mark.asyncio
+async def test_training_risk_tools_and_attachments_are_checked_before_conversation_provider(monkeypatch):
+    from tests.test_data_policy import approve, config
+
+    cfg = config()
+    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr(app.state, "execution_service", None, raising=False)
+    monkeypatch.setattr("harness.auth.API_KEY", None)
+    seen = []
+
+    def factory(req):
+        seen.append(req.tools)
+        return Scripted([[tool_round()], [Delta("done"), Round((), 2)]])
+
+    svc = Conversations(Limits(), factory, {"demo": Model(input_token_budget=1000, max_output_tokens=100)})
+    monkeypatch.setattr(app.state, "conversations", svc, raising=False)
+    request = with_tool().model_dump()
+    request["model"] = "demo"
+    path = "/v1/conversations/executions"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        denied = await client.post(path, json=request)
+        assert denied.status_code == 403
+        assert denied.json()["error"]["type"] == "permission_denied"
+        assert seen == []
+        approve(cfg, "tools")
+        attachment = await client.post(path, json={**request, "attachments": ["file"]})
+        assert attachment.status_code == 403
+        structured_image = await client.post(path, json={
+            **request, "messages": [{"role": "user", "content": [{"type": "image", "url": "https://demo.invalid"}]}],
+        })
+        assert structured_image.status_code == 403
+        assert seen == []
+        allowed = await client.post(path, json=request)
+        assert allowed.status_code == 200 and '"type": "tool_calls"' in allowed.text
+        assert seen[0][0].name == "avatar.set_expression"
+
+        cfg.routes["gateway"].model = "changed"
+        execution_id = allowed.headers["x-ahs-execution-id"]
+        continued = await client.post(f"{path}/{execution_id}/tool-results", json={
+            "schema_version": "1", "round": 1, "results": [{"call_id": "call-1", "output": {}}],
+        })
+        assert continued.status_code == 403

@@ -18,6 +18,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
+from ..data_policy import connection_data_policy
 from ..agent_sanction import route_digest, route_reasons
 from ..auth import admin_username, require_basic_auth
 from ..claude_login import (
@@ -117,6 +118,7 @@ def _connection_view(
     states: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     data = conn.model_dump(mode="json")
+    data["effective_data_policy"] = connection_data_policy(conn)
     if conn.kind == "subscription":
         data.setdefault("home", conn.home or "default")
     data.setdefault("show_quota", conn.show_quota)

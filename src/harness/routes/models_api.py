@@ -3,10 +3,11 @@ from fastapi import APIRouter, Depends, Request
 from ..execution_http import authorize_execution
 from ..compatibility_http import compatibility_adapter
 from ..config import get_config
+from ..data_policy import alias_data_policy
 from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
 from ..execution_resources import agent_profile_allowed
-from ..model_pools import published_pool
+from ..model_pools import pool_data_policy, published_pool
 from ..plugins.registry import registry
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
@@ -54,6 +55,7 @@ async def list_models(request: Request):
         model_ids = [alias for alias, preset in config.models.items() if service is None or preset.execution == "legacy"] or (["harness-chat"] if service is None else [])
     data = [
         {"id": m, "object": "model", "owned_by": "local",
+         **alias_data_policy(config, m).view(),
          "agent": _agent_with_sanction(m, policy, service, config)
          if service is not None and policy is not None and m in config.models else None}
         for m in model_ids
@@ -89,6 +91,7 @@ async def _pool_entries(request, service, policy, config) -> list[dict]:
         return []
     view = await pool_view(service, config)
     return [{"id": name, "object": "model", "owned_by": "local",
+             **pool_data_policy(config, name),
              **published_pool(config, name, (view or {}).get(name))} for name in names]
 
 

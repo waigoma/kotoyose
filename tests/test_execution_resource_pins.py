@@ -118,13 +118,13 @@ def _admission(resources, root: Path, *, grant_refs):
         skill_refs=["skill"],
     )
     policy = CallerPolicy(
-        token_env="TOKEN", workspace_roots=[Path("/tmp")], agent_models=["profile"],
+        token_env="TOKEN", workspace_roots=[root], agent_models=["profile"],
         places=["isolated"], provenance=["project", "agent_generated", "mixed"],
         max_seconds=30, max_memory_bytes=128 * 1024 * 1024, max_pids=16, max_cpus=1,
         max_concurrent=2,
     )
     config_module._config = HarnessConfig(
-        connections={"token-conn": Connection(provider="claude", kind="api_key", secret="env:TOKEN")},
+        connections={"token-conn": Connection(provider="claude", kind="api_key", secret="env:TOKEN", data_policy="no_training")},
         routes={"profile": AgentRoute(
             driver="claude.agent-sdk", model="claude-haiku-4-5-20251001", connection="token-conn",
         )},

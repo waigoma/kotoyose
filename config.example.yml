@@ -92,6 +92,13 @@ connections:
     kind: api_key
     secret: "env:CURSOR_API_KEY"
 
+  # free-endpoint:
+  #   provider: claude
+  #   kind: endpoint
+  #   endpoint: https://example.invalid/v1
+  #   secret: example-free-key
+  #   data_policy: trains
+
   # agy-home:
   #   provider: antigravity
   #   kind: subscription
@@ -108,6 +115,11 @@ routes:
     driver: codex.app-server
     model: gpt-5.1-codex
     connection: codex-chatgpt
+
+  # free-chat:
+  #   driver: claude.agent-sdk
+  #   model: example-model
+  #   connection: free-endpoint
 
   # agy-print:
   #   driver: cli.print
@@ -137,6 +149,9 @@ defaults:
 # models — キーがそのまま /v1/models で返るモデル名になる
 # ---------------------------------------------------------------------------
 models:
+  # free-chat:
+  #   route: free-chat
+  #   tools: []
 
   # --- claude: 最小構成 -----------------------------------------------------
   harness-chat:
@@ -287,6 +302,16 @@ models:
 # settings — provider 認証。Admin UI の Settings 画面が書き込む
 # 環境変数より settings が優先される (resolve_setting)
 # ---------------------------------------------------------------------------
+# Set the acknowledgement in the console alias editor so AHS computes the digest.
+# training_acks:
+#   - alias: free-chat
+#     digest: "<generated SHA-256 digest>"
+#     reasons: [trains]
+#     capabilities: [attachments]
+#     acknowledged_by: owner
+#     at: "2026-11-18T10:00:00Z"
+#     note: "Public repository only"
+
 settings:
   anthropic_auth_token: null       # ANTHROPIC_AUTH_TOKEN より優先
   anthropic_base_url: null

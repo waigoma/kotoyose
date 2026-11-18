@@ -146,7 +146,8 @@ def _setup_allow_full_app(tmp_path: Path, monkeypatch, *, with_execution_service
 
     cfg = HarnessConfig.model_validate({
         "connections": {
-            "claude-key": {"provider": "claude", "kind": "api_key", "secret": "env:ANTHROPIC_API_KEY"},
+            "claude-key": {"provider": "claude", "kind": "api_key", "data_policy": "no_training",
+                           "secret": "env:ANTHROPIC_API_KEY"},
         },
         "routes": {
             "claude-sonnet": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-5", "connection": "claude-key"},
@@ -258,7 +259,8 @@ async def test_allow_full_models_and_chat_enforcement(tmp_path, monkeypatch, wit
 def test_convert_execution_axes_inspect_and_convert(tmp_path: Path, capsys):
     legacy_raw = {
         "connections": {
-            "claude-key": {"provider": "claude", "kind": "api_key", "secret": "env:ANTHROPIC_API_KEY"},
+            "claude-key": {"provider": "claude", "kind": "api_key", "data_policy": "no_training",
+                           "secret": "env:ANTHROPIC_API_KEY"},
             "win-box": {"provider": "codex", "kind": "subscription", "on": "child:win1"},
         },
         "routes": {

@@ -29,6 +29,7 @@ def create_conversations() -> Conversations | None:
         model = config.models.get(request.model)
         if model is None or request.max_output_tokens > model.max_output_tokens:
             raise ExecutionError("agent_contract_unsupported", "Conversation model or output budget is unsupported", 422)
+        harness = get_config()
         preset = harness.preset_for(request.model)
         base_url = preset.anthropic_base_url or harness.resolve_setting("anthropic_base_url", "ANTHROPIC_BASE_URL")
         if preset.anthropic_auth_token_secret:

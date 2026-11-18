@@ -660,7 +660,8 @@ class PrintCliRuntimeProfile(ContractModel):
     model: str = Field(min_length=1)
     cli_binary: Path
     connection_id: str = Field(min_length=1)
-    login_home: Path
+    login_home: Path | None = None
+    api_key_secret: str | None = None
     execution_environment: Literal["host", "isolated"] = "host"
     image_id: str | None = Field(
         default=None,

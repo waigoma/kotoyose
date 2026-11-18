@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import structlog
 
+from .data_policy import alias_data_policy, configured_capabilities
 from .agent_sanction import alias_route_sanction
 from .agent_spec import driver_manifest
 from .execution_limits import ProviderUsageLimit
@@ -71,7 +72,9 @@ class ModelPools:
                 last_selected_at=last.get(alias)))
         return out
 
-    async def select(self, config, pool_alias: str, *, refuse_needs_ack: bool) -> list[str]:
+    async def select(self, config, pool_alias: str, *, refuse_needs_ack: bool,
+                     training_capabilities: set[str] | None = None,
+                     defer_data_policy: bool = False) -> list[str]:
         """戦略が並べた候補を返し、先頭を選択済みとして記録する。全て不可なら理由つきで断る。"""
         pool = config.pools[pool_alias]
         context = PoolContext(pool_alias, frozenset(pool.requires), self.clock())
@@ -80,6 +83,18 @@ class ModelPools:
         refused = {alias for alias in pool.candidates
                    if refuse_needs_ack and (found := alias_route_sanction(config, alias)) is not None
                    and found[1].status == "needs_ack"}
+        training_refused = {}
+        if not defer_data_policy:
+            required = set(training_capabilities or ())
+            if "images" in pool.requires:
+                required.add("attachments")
+            training_refused = {
+                alias: message for alias in pool.candidates
+                if (message := alias_data_policy(config, alias).refusal(
+                    required | configured_capabilities(config.models[alias])
+                ))
+            }
+        refused.update(training_refused)
         seen: list[PoolCandidate] = []
 
         def choose(states, last):
@@ -91,6 +106,9 @@ class ModelPools:
         if ordered:
             return ordered
         qualified = [item for item in seen if supports(item, context)]
+        if not qualified and training_refused:
+            raise ExecutionError("permission_denied", " ".join(training_refused.values()), 403,
+                                 reason_code="data_policy_restricted")
         waiting = [item.until for item in qualified if not usable(item, context) and item.until is not None]
         if waiting:
             earliest = min(waiting)
@@ -172,3 +190,13 @@ def published_pool(config, pool_alias: str, view: dict | None) -> dict:
                           for reason in found[1].reasons})
         agent.update({"sanction": worst, "sanction_reasons": reasons})
     return {"agent": agent, "candidates": list(pool.candidates), "policy": pool.policy}
+
+
+def pool_data_policy(config, pool_alias: str) -> dict:
+    decisions = [alias_data_policy(config, alias) for alias in config.pools[pool_alias].candidates]
+    order = {"no_training": 0, "unknown": 1, "trains": 2}
+    return {
+        "data_policy": max((item.policy for item in decisions), key=order.__getitem__),
+        "training_ack": any(item.restricted for item in decisions)
+        and all(item.unlocked for item in decisions if item.restricted),
+    }

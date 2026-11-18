@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 from pathlib import Path
 from types import MappingProxyType
@@ -152,8 +153,14 @@ class PrintCliProfile:
     egress_idle_seconds: float = 300.0
     egress_hosts: tuple[str, ...] = ()
     egress_ports: tuple[int, ...] = (443,)
+    api_key_env: str | None = None
 
     def __post_init__(self) -> None:
+        if self.api_key_env is not None and (
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env)
+            or self.api_key_env in {*self.env_allowlist, *self.fixed_env, self.login_home_env}
+        ):
+            raise ValueError("api_key_env must be a distinct environment variable name")
         object.__setattr__(self, "fixed_env", MappingProxyType(dict(self.fixed_env)))
         object.__setattr__(self, "surfaces", MappingProxyType(dict(self.surfaces)))
         object.__setattr__(self, "exit_codes", MappingProxyType(dict(self.exit_codes)))
@@ -262,6 +269,7 @@ class PrintCliProfile:
             "egress_idle_seconds": self.egress_idle_seconds,
             "egress_hosts": list(self.egress_hosts),
             "egress_ports": list(self.egress_ports),
+            **({"api_key_env": self.api_key_env} if self.api_key_env is not None else {}),
         }
 
     def profile_digest(self) -> str:
@@ -466,3 +474,21 @@ def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> 
             return Path(legacy)
     found = shutil.which(profile.binary)
     return Path(found).resolve() if found else None
+
+
+def validate_print_cli_connection(profile, connection, *, placement: str = "host") -> None:
+    label = f"cli.print profile '{profile.id}' with {connection.kind} connection"
+    if connection.provider != profile.provider:
+        raise ValueError(f"{label} requires provider '{profile.provider}'")
+    if connection.kind == "subscription":
+        if connection.config_dir is None:
+            raise ValueError(f"{label} requires config_dir (login home)")
+    elif connection.kind == "api_key":
+        if not profile.api_key_env:
+            raise ValueError(f"{label} requires a profile declaring api_key_env")
+        if not connection.secret_name:
+            raise ValueError(f"{label} requires a named secret-store reference")
+        if placement != "host":
+            raise ValueError(f"{label} supports host placement only; jail/isolated is unsupported")
+    else:
+        raise ValueError(f"{label} is unsupported")

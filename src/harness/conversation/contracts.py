@@ -3,6 +3,7 @@
 import json
 from typing import Any, Literal
 
+from pydantic.json_schema import SkipJsonSchema
 from pydantic import Field, field_validator, model_validator
 
 from ..execution_contract import ContractModel
@@ -12,7 +13,10 @@ class Message(ContractModel):
     """context はアプリケーション由来の注記。user / assistant の本文と区別する。"""
 
     role: Literal["user", "assistant", "context"]
-    content: str = Field(max_length=262144)
+    content: str | SkipJsonSchema[list[dict[str, Any]]] = Field(max_length=262144)
+    attachments: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    files: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    images: SkipJsonSchema[object] = Field(default=None, exclude=True)
 
 
 class Tool(ContractModel):
@@ -31,6 +35,10 @@ class Start(ContractModel):
     instructions: str = Field(max_length=65536)
     messages: list[Message] = Field(min_length=1, max_length=1024)
     tools: list[Tool] = Field(default_factory=list, max_length=64)
+    tool_choice: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    attachments: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    files: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    images: SkipJsonSchema[object] = Field(default=None, exclude=True)
     max_output_tokens: int = Field(gt=0, le=65536)
 
     @model_validator(mode="after")

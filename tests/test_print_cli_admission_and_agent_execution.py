@@ -1113,3 +1113,29 @@ async def test_executor_runs_isolated_print_cli_and_records_container_identity(
     assert ops[0]["result"]["agent_container"]["instance"] == "test-inst"
     assert ops[0]["result"]["agent_container"]["id"].startswith("cid-")
 
+
+
+@pytest.mark.asyncio
+async def test_training_policy_refuses_and_admits_print_cli_execution(tmp_path, monkeypatch):
+    from harness.config import TrainingAck
+    from harness.data_policy import training_digest
+
+    request, admission, _, _, cfg, _, _ = _setup_admission_Fixture(tmp_path, monkeypatch)
+    cfg.connections["agy-home-1"].data_policy = "trains"
+    caller = get_client("caller-a")
+    with pytest.raises(ExecutionError) as refused:
+        await admission.resolve("caller-a", caller, request)
+    assert (refused.value.status, refused.value.reason_code) == (403, "data_policy_restricted")
+    capabilities = ["tools", "workspace"]
+    cfg.training_acks.append(TrainingAck(
+        alias="agy-coder", digest=training_digest(cfg, "agy-coder", capabilities),
+        capabilities=capabilities, reasons=["trains"], note="Disposable workspace",
+        acknowledged_by="test-owner", at="2026-11-18T10:00:00Z",
+    ))
+    plan = await admission.resolve("caller-a", caller, request)
+    assert plan["backend"] == "print_cli"
+    assert plan["surface"] == "read"
+    cfg.routes[cfg.models["agy-coder"].route].model = "updated-model"
+    with pytest.raises(ExecutionError) as stale:
+        await admission.resolve("caller-a", caller, request)
+    assert stale.value.reason_code == "data_policy_restricted"

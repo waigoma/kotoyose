@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from harness.app import app
-from harness.config import ModelPreset, reload_config
+from harness.config import HarnessConfig, ModelPreset, reload_config
 from harness.session import session_cache_identities, session_last_used, sessions
 
 
@@ -50,8 +50,7 @@ def _patch_preset(
         memory_force=memory_force,
         fixed_conversation_key=fixed_conversation_key,
     )
-    fake_config = MagicMock()
-    fake_config.preset_for = MagicMock(return_value=fake_preset)
+    fake_config = HarnessConfig(defaults=fake_preset)
     return patch("harness.routes.chat.get_config", return_value=fake_config)
 
 

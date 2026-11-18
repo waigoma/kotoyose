@@ -12,7 +12,7 @@ from .agent_spec import (
     driver_manifest, external_execution_environment, native_bypass_error,
     resolved_sdk_sandbox, stores_sdk_sandbox,
 )
-from .print_cli_profiles import get_print_cli_profile, resolve_print_cli_binary
+from .print_cli_profiles import get_print_cli_profile, resolve_print_cli_binary, validate_print_cli_connection
 
 
 def _bind_surface(resolved, surface: str):
@@ -159,12 +159,7 @@ def _resolve_print_cli(
     conn = config.connections.get(route.connection)
     if conn is None:
         raise ValueError(f"Unknown connection '{route.connection}' on route '{preset.route}'")
-    if conn.kind != "subscription" or conn.provider != cli_profile.provider:
-        raise ValueError(
-            f"Route '{preset.route}' requires a subscription connection for provider '{cli_profile.provider}'"
-        )
-    if conn.config_dir is None:
-        raise ValueError(f"Connection '{route.connection}' requires config_dir (login home) for cli.print")
+    validate_print_cli_connection(cli_profile, conn, placement=execution_environment)
 
     cli_binary = resolve_print_cli_binary(cli_profile, settings)
     if cli_binary is None:
@@ -176,6 +171,7 @@ def _resolve_print_cli(
         cli_binary=cli_binary,
         connection_id=route.connection,
         login_home=conn.config_dir,
+        api_key_secret=conn.secret_name if conn.kind == "api_key" else None,
         execution_environment=execution_environment,
         image_id=image_id,
     )

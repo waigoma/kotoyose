@@ -158,3 +158,10 @@ export function tightestWindowIndex(quota) {
   }
   return bestIdx;
 }
+
+export function trainingRiskLabel(policy) {
+  return {
+    trains: "Trains on input",
+    unknown: "Unknown — treated as training",
+  }[policy] || "";
+}

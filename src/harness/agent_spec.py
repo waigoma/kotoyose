@@ -255,6 +255,19 @@ _CODEX_SURFACES = (
     ),
 )
 
+DataPolicy = Literal["no_training", "trains", "unknown"]
+# Defaults by (provider, connection kind). Paid API keys of Anthropic and OpenAI are not used
+# for training under their commercial terms. Cursor API keys depend on the account's privacy
+# mode, and generic endpoints / free tiers are unknown — both fall back to "unknown" (treated
+# as training) until the owner sets `data_policy` on the connection.
+PROVIDER_DATA_POLICIES: dict[tuple[str, str], DataPolicy] = {
+    **{(provider, "subscription"): "no_training"
+       for provider in ("claude", "codex", "antigravity", "cursor")},
+    ("claude", "api_key"): "no_training",
+    ("codex", "api_key"): "no_training",
+}
+
+
 DRIVERS: tuple[DriverManifest, ...] = (
     DriverManifest(
         driver="claude.agent-sdk", provider="claude",

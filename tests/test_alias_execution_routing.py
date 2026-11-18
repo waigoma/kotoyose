@@ -165,7 +165,8 @@ def test_models_union_filters_native_callers_and_runtime_policy(routing, princip
     response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
-        {"id": native_alias, "object": "model", "owned_by": "local", "agent": None}
+        {"id": native_alias, "object": "model", "owned_by": "local", "agent": None,
+         "data_policy": "unknown", "training_ack": False}
     ]
 
 

@@ -251,6 +251,13 @@ class AgentExecutor:
     async def _execute(self, attempt, cancel, *, worker, interaction, tracker, runtime_entry):
         """Credential を永続 snapshot に含めず、各実操作を intent の保存後に開始する。"""
         snapshot = attempt["snapshot"]
+        if alias := snapshot.get("alias"):
+            from .config import get_config
+            from .data_policy import training_binding
+
+            if snapshot.get("training_binding") != training_binding(get_config(), alias):
+                raise ExecutionError("permission_denied", "Training policy changed after admission", 403,
+                                     reason_code="data_policy_restricted")
         if ('provider_session_storage' in snapshot
                 and snapshot['provider_session_storage'] != retention_binding(self.config, snapshot.get('provider', 'claude'))):
             raise ExecutionError('request_conflict', 'Provider session storage changed after admission', 409)
@@ -592,7 +599,8 @@ class AgentExecutor:
             or resolved.profile != cli_profile.id
             or resolved.model != snapshot.get("model")
             or resolved.connection_id != snapshot.get("connection_id")
-            or str(resolved.login_home) != snapshot.get("login_home")
+            or (str(resolved.login_home) if resolved.login_home is not None else None) != snapshot.get("login_home")
+            or resolved.api_key_secret != snapshot.get("api_key_secret")
             or getattr(resolved, "execution_environment", "host") != snapshot.get("execution_environment", "host")
         ):
             raise ExecutionError("request_conflict", "Print CLI route binding changed after admission", 409)
@@ -653,7 +661,9 @@ class AgentExecutor:
             cli_binary=binary,
             model=snapshot["model"],
             workspace=Path(snapshot["workspace_path"]),
-            login_home=Path(snapshot["login_home"]),
+            login_home=Path(snapshot["login_home"]) if snapshot["login_home"] is not None else None,
+            connection_id=snapshot["connection_id"],
+            api_key_secret=snapshot.get("api_key_secret"),
             surface=snapshot.get("surface", "read"),
             instructions=instructions,
             prompt=prompt,

@@ -46,7 +46,7 @@ def owner(tmp_path, monkeypatch):
     memory.write_text("Synthetic Memory Gateway discipline.")
     config = HarnessConfig.model_validate({
         "connections": {"pm-conn": {
-            "provider": "claude", "kind": "endpoint",
+            "provider": "claude", "kind": "endpoint", "data_policy": "no_training",
             "endpoint": "https://router.invalid/v1", "secret": "env:SYNTHETIC_PM_TOKEN",
         }},
         "routes": {"existing-route": {

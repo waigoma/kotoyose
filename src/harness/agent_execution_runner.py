@@ -173,7 +173,8 @@ class AgentExecutionRunner:
                 snapshot = await resume_snapshot(self.service.execution, row['principal'], request, snapshot, previous)
             if snapshot.get('backend') == 'print_cli':
                 from .print_cli_agent import has_print_cli_home_capacity
-                if not has_print_cli_home_capacity(snapshot['print_cli_profile'], snapshot['login_home']):
+                if not has_print_cli_home_capacity(snapshot['print_cli_profile'],
+                                                       snapshot['login_home'] or snapshot['connection_id']):
                     raise AgentStartRejected('capacity_exhausted', 'Print CLI login home concurrency limit reached', 409)
             from .config import get_clients
 

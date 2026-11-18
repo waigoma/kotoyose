@@ -23,9 +23,10 @@ import yaml
 
 from . import process_env
 from .agent_spec import (
-    DriverName, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
+    DataPolicy, DriverName, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
     host_sandbox_default, native_execution_error, output_schema_error,
 )
+from .data_policy import TrainingCapability, alias_data_policy, configured_capabilities
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 from .plugins.registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
@@ -34,6 +35,7 @@ from .print_cli_profiles import (
     get_print_cli_profile,
     get_print_cli_profile_for_provider,
     list_print_cli_profiles,
+    validate_print_cli_connection,
 )
 from .secret_store import (
     SecretStore,
@@ -194,6 +196,7 @@ class Connection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: str = Field(min_length=1)
     kind: Literal["subscription", "api_key", "endpoint"]
+    data_policy: DataPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
     home: str | None = Field(default=None, exclude_if=lambda value: value is None or value == "default")
     auth_file: Path | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -267,8 +270,10 @@ class Connection(BaseModel):
                 profile = get_print_cli_profile(self.profile)
             except KeyError as exc:
                 raise ValueError(str(exc)) from exc
-            if self.kind != "subscription" or self.provider != profile.provider:
-                raise ValueError("connection profile requires a matching subscription provider")
+            if self.kind != "subscription":
+                validate_print_cli_connection(profile, self)
+            elif self.provider != profile.provider:
+                raise ValueError(f"cli.print profile '{profile.id}' requires provider '{profile.provider}'")
         if self.kind == "subscription":
             if self.endpoint is not None:
                 raise ValueError("subscription connection cannot specify endpoint")
@@ -909,11 +914,8 @@ SANCTION_REASONS = frozenset({
 })
 
 
-class RiskAck(BaseModel):
-    """route を公式の口の外で使うという、owner の記録済みの承諾。digest が route の姿に縛る。"""
-
+class OwnerAcknowledgement(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    route: str = Field(min_length=1)
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     reasons: list[str] = Field(min_length=1)
     acknowledged_by: str = Field(min_length=1)
@@ -933,6 +935,10 @@ class RiskAck(BaseModel):
                 raise ValueError("at は ISO 8601 の日時にしてください") from exc
         return value
 
+
+class RiskAck(OwnerAcknowledgement):
+    route: str = Field(min_length=1)
+
     @field_validator("reasons")
     @classmethod
     def _known_reasons(cls, value: list[str]) -> list[str]:
@@ -940,6 +946,11 @@ class RiskAck(BaseModel):
         if unknown:
             raise ValueError(f"不明な reason: {', '.join(unknown)}")
         return value
+
+
+class TrainingAck(OwnerAcknowledgement):
+    alias: str = Field(min_length=1)
+    capabilities: list[TrainingCapability] = Field(min_length=1)
 
 
 class HarnessSettings(BaseModel):
@@ -1121,6 +1132,7 @@ class HarnessConfig(BaseModel):
     routes: dict[str, AgentRoute] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # route を公式の口の外で使う承諾。空なら保存しない。
     risk_acks: list[RiskAck] = Field(default_factory=list, exclude_if=lambda value: not value)
+    training_acks: list[TrainingAck] = Field(default_factory=list, exclude_if=lambda value: not value)
     # API clients and their authorization / execution boundaries. Empty is omitted on save.
     clients: dict[str, Client] = Field(default_factory=dict, exclude_if=lambda value: not value)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
@@ -1273,8 +1285,6 @@ class HarnessConfig(BaseModel):
     def print_cli_profile_for_connection(self, connection_id: str) -> PrintCliProfile | None:
         """Resolve an explicit connection profile, its unique route profile, or a legacy default."""
         conn = self.connections[connection_id]
-        if conn.kind != "subscription":
-            return None
         if conn.profile is not None:
             return get_print_cli_profile(conn.profile)
         route_profiles = {
@@ -1285,7 +1295,7 @@ class HarnessConfig(BaseModel):
             raise ValueError(f"Connection {connection_id!r} is shared by different print CLI profiles")
         if route_profiles:
             return get_print_cli_profile(route_profiles.pop())
-        return get_print_cli_profile_for_provider(conn.provider)
+        return get_print_cli_profile_for_provider(conn.provider) if conn.kind == "subscription" else None
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
@@ -1299,19 +1309,12 @@ class HarnessConfig(BaseModel):
             if manifest.unmapped_backend == "print_cli":
                 assert route.profile is not None
                 cli_profile = get_print_cli_profile(route.profile)
-                if (
-                    conn.kind != "subscription"
-                    or conn.provider != cli_profile.provider
-                    or self.print_cli_profile_for_connection(route.connection) != cli_profile
-                ):
-                    raise ValueError(
-                        f"routes.{route_name}: cli.print profile '{cli_profile.id}' と "
-                        f"connection '{route.connection}' (provider={conn.provider}, kind={conn.kind}) が一致しません"
-                    )
-                if conn.config_dir is None:
-                    raise ValueError(
-                        f"routes.{route_name}: connection '{route.connection}' requires config_dir (login home) for cli.print"
-                    )
+                try:
+                    validate_print_cli_connection(cli_profile, conn)
+                    if self.print_cli_profile_for_connection(route.connection) != cli_profile:
+                        raise ValueError(f"connection does not select cli.print profile '{cli_profile.id}'")
+                except ValueError as exc:
+                    raise ValueError(f"routes.{route_name}: connection '{route.connection}': {exc}") from exc
             elif conn.provider != driver_provider:
                 raise ValueError(
                     f"routes.{route_name}: driver '{route.driver}' と connection '{route.connection}' "
@@ -1341,6 +1344,9 @@ class HarnessConfig(BaseModel):
         for ack in self.risk_acks:
             if ack.route not in self.routes:
                 raise ValueError(f"risk_acks: 不明な route '{ack.route}' です")
+        ack_aliases = [ack.alias for ack in self.training_acks]
+        if len(set(ack_aliases)) != len(ack_aliases):
+            raise ValueError("training_acks must contain at most one acknowledgement per alias")
         for pool_name, pool in self.pools.items():
             self._validate_pool(pool_name, pool)
         for conn_id, conn in self.connections.items():
@@ -1366,6 +1372,15 @@ class HarnessConfig(BaseModel):
             if preset.route is not None:
                 manifest = driver_manifest(self.routes[preset.route].driver)
                 route_provider = manifest.provider
+                route = self.routes[preset.route]
+                conn = self.connections[route.connection]
+                if manifest.unmapped_backend == "print_cli" and conn.kind == "api_key":
+                    placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
+                                 else preset.agent.place if preset.agent is not None else "host")
+                    try:
+                        validate_print_cli_connection(get_print_cli_profile(route.profile), conn, placement=placement)
+                    except ValueError as exc:
+                        raise ValueError(f"{preset_name}: {exc}") from exc
                 if preset.agent is not None and preset.agent.place not in manifest.places:
                     raise ValueError(
                         f"{preset_name}.agent.place={preset.agent.place!r} は {manifest.driver} では使えません"
@@ -1402,6 +1417,9 @@ class HarnessConfig(BaseModel):
             # 個別リソース / inline の優先順位を反映した後の MCP 設定を検査する。
             # 実行時にはここで見つかる template だけが request header を参照する。
             _, _, mcp_servers = self.resolve_resources(preset)
+            decision = alias_data_policy(self, preset_name)
+            if message := decision.refusal(configured_capabilities(preset)):
+                raise ValueError(message)
             declared_headers = {
                 header_name.lower() for header_name in preset.required_request_headers
             }
@@ -1468,6 +1486,19 @@ class HarnessConfig(BaseModel):
         """モデル名に対応する preset と route を解決する。"""
         resolved = self._apply_route(self.models.get(model, self.defaults))
         resolved._validate_output_schema()
+        decision = alias_data_policy(self, model)
+        if decision.restricted and resolved.provider == "claude":
+            update = {"strict_mcp_config": True}
+            explicit_tools = resolved.tools is not None or (resolved.allow is not None and resolved.allow.full)
+            if "tools" not in decision.unlocked or not explicit_tools:
+                update["tools"] = []
+            if "workspace" not in decision.unlocked or "tools" not in decision.unlocked:
+                update["bare"] = True
+            if "workspace" not in decision.unlocked:
+                update["cwd"] = os.path.abspath(os.sep)
+            if resolved.setting_sources is None or "workspace" not in decision.unlocked:
+                update["setting_sources"] = []
+            resolved = resolved.model_copy(update=update)
         return resolved.with_execution_environment() if resolve_execution_environment else resolved
 
     def resolve_resources(
@@ -1945,6 +1976,7 @@ def _build_auth_env(
     preset: ModelPreset | None = None,
     *,
     resolved_secrets: Mapping[str, str] | None = None,
+    config: HarnessConfig | None = None,
 ) -> dict[str, str]:
     """Claude 認証 adapter の既存 import / patch path を維持する facade。
 
@@ -1953,11 +1985,12 @@ def _build_auth_env(
     """
     from .runtime.claude_auth import build_auth_env
 
-    token_ctx = _ACTIVE_OAUTH_CONTEXT.set((_config, preset, resolved_secrets))
+    active = _config if config is None else config
+    token_ctx = _ACTIVE_OAUTH_CONTEXT.set((active, preset, resolved_secrets))
     try:
         return build_auth_env(
             preset,
-            _config,
+            active,
             _get_oauth_token,
             resolved_secrets=resolved_secrets,
         )
@@ -1970,6 +2003,7 @@ def build_options(
     cwd_override: str | None = None,
     request_headers: dict[str, str] | None = None,
     resolved_secrets: Mapping[str, str] | None = None,
+    *, config: HarnessConfig | None = None,
 ) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
@@ -1982,19 +2016,21 @@ def build_options(
     from .runtime.claude_options import build_claude_options
     from .session_store import get_default_store
 
-    p = _config.preset_for(model)
+    active = _config if config is None else config
+    p = active.preset_for(model)
     if p.provider != "claude":
         raise ValueError(
             f"preset '{model}' は provider='{p.provider}' のため ClaudeAgentOptions を生成できません"
         )
 
     return build_claude_options(
-        _config,
+        active,
         p,
         model_name=model,
         cwd_override=cwd_override,
         request_headers=request_headers,
-        env=_build_auth_env(p, resolved_secrets=resolved_secrets),
+        env=_build_auth_env(p, resolved_secrets=resolved_secrets,
+                            **({"config": active} if config is not None else {})),
         session_store=get_default_store(),
         resolved_secrets=resolved_secrets,
     )

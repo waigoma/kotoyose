@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..data_policy import connection_data_policy
 from ..agent_sanction import route_digest, route_reasons, route_sanction
 from ..agent_spec import SURFACE_RANK
 from ..plugins.registry import registry
@@ -45,6 +46,7 @@ def route_sanction_view(cfg, name: str) -> dict[str, Any]:
     current = next((ack for ack in mine if ack.digest == digest), None)
     shown = current or (mine[-1] if mine else None)
     return {
+        "data_policy": connection_data_policy(connection) if connection is not None else "unknown",
         "sanction": sanction.status,
         "sanction_reasons": list(sanction.reasons),
         "digest": digest,

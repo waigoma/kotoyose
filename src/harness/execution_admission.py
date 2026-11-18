@@ -9,6 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TypeVar
 
+from .data_policy import alias_data_policy, configured_capabilities, training_digest
 from .capabilities import CapabilityManifest
 from .execution_contract import AgentExecution, CommandExecution, ExecutionRequest, WorkerRequirements, ResumeRequest
 from .execution_resume import build_resume_manifest, check_predecessor, operations_digest, unsafe
@@ -44,6 +45,18 @@ from .print_cli_profiles import get_print_cli_profile
 
 ResourceType = TypeVar("ResourceType", bound=ResourceBase)
 PINNED_CLOSURE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def execution_training_capabilities(request: AgentExecution) -> set[str]:
+    # Even the read surface can read workspace files using built-in tools.
+    capabilities = {"workspace", "tools"}
+    if request.mcp_refs:
+        capabilities.add("mcp")
+    if request.skill_refs:
+        capabilities.add("skills")
+    if any(item.kind in {"image", "repository_context", "memory_snapshot"} for item in request.inputs):
+        capabilities.add("attachments")
+    return capabilities
 
 
 def validate_print_request(
@@ -161,7 +174,10 @@ class ExecutionAdmission:
             ordered = [pinned_model]
         else:
             refuse = getattr(self.settings, "sanction_enforcement", "off") in {"agent", "all"}
-            ordered = await pools.select(config, pool_alias, refuse_needs_ack=refuse)
+            defer_policy = ({"defer_data_policy": True}
+                            if any(alias_data_policy(config, alias).restricted
+                                   for alias in config.pools[pool_alias].candidates) else {})
+            ordered = await pools.select(config, pool_alias, refuse_needs_ack=refuse, **defer_policy)
         failure: ExecutionError | None = None
         for index, alias in enumerate(ordered):
             if index:
@@ -190,11 +206,24 @@ class ExecutionAdmission:
 
         requested_model は、呼び手が名指した pool alias。権限はそれに対して見る。
         """
+        training_refusal = training_pin = None
         if isinstance(request, AgentExecution):
             if request.model is None:
                 raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
             if not self._model_allowed(requested_model or request.model, policy):
                 raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
+            from .config import get_config
+            config = get_config()
+            decision = alias_data_policy(config, request.model)
+            if decision.restricted:
+                preset = config.models.get(request.model, config.defaults)
+                capabilities = configured_capabilities(preset) | execution_training_capabilities(request)
+                pool = (getattr(config, "pools", None) or {}).get(requested_model)
+                if pool is not None and "images" in pool.requires:
+                    capabilities.add("attachments")
+                training_refusal = decision.refusal(capabilities)
+                if training_refusal is None:
+                    training_pin = training_digest(config, request.model, decision.unlocked)
         sanction = self._route_sanction(request, policy)
         legacy = profile is not None and profile.backend == "legacy"
         print_cli = profile is not None and profile.backend == "print_cli"
@@ -280,6 +309,10 @@ class ExecutionAdmission:
         deadline = min(budget.deadline, grant.expires_at)
         if deadline <= now:
             raise ExecutionError("permission_denied", "Execution deadline has passed", 403)
+        if training_refusal is not None:
+            raise ExecutionError("permission_denied", training_refusal, 403, reason_code="data_policy_restricted")
+        if training_pin is not None:
+            plan["training_binding"] = training_pin
         return {
             "schema_version": "1",
             "worker_id": worker.worker_id,
@@ -328,8 +361,10 @@ class ExecutionAdmission:
             return request, None
         if request.model is None:
             raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
+        from .config import get_config
+        config = get_config()
         try:
-            profile = resolve_agent_model(request.model, self.settings, resolve_prompts=resolve_prompts)
+            profile = resolve_agent_model(request.model, self.settings, config=config, resolve_prompts=resolve_prompts)
         except (OSError, ValueError) as exc:
             raise ExecutionError("unsupported_capability", f"Agent model '{request.model}' is unavailable: {exc}", 422) from exc
         isolation = admission_isolation(profile.backend, getattr(profile, "execution_environment", None))
@@ -401,6 +436,8 @@ class ExecutionAdmission:
         try:
             snapshot = await self._resolve(principal, policy, effective, profile, requested_model=requested_model)
         except (OSError, ExecutionError) as exc:
+            if isinstance(exc, ExecutionError) and exc.reason_code == "data_policy_restricted":
+                raise
             raise unsafe("admission_rejected") from exc
         if requested_model is not None:
             snapshot["resolved_model"], snapshot["requested_model"] = execution.model, requested_model
@@ -791,7 +828,8 @@ class ExecutionAdmission:
                 "cli_binary": str(binary),
                 "cli_digest": binary_digest,
                 "connection_id": profile.connection_id,
-                "login_home": str(profile.login_home),
+                "login_home": str(profile.login_home) if profile.login_home is not None else None,
+                **({"api_key_secret": profile.api_key_secret} if profile.api_key_secret else {}),
                 "surface": surface,
                 "execution_environment": profile.execution_environment,
             }

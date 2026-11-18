@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { dot, el } from "../dom.js";
-import { sanctionOf } from "../format.js";
+import { sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, openPeek } from "../peek.js";
 
 const NEW = "new";
@@ -70,6 +70,8 @@ function aliasRow(name, preset, config, selected) {
     : `${preset.provider || "direct"}${preset.model ? ` · ${preset.model}` : ""}`;
   const shape = preset.agent ? `${preset.agent.place} · ${preset.agent.surface}` : "chat only";
   const status = aliasStatus(config, preset);
+  const policy = (config.alias_data_policies || {})[name];
+  const risk = preset.route && trainingRiskLabel(policy && policy.data_policy);
   return el("a", {
     class: "row route-row",
     href: aliasHash(name),
@@ -77,7 +79,8 @@ function aliasRow(name, preset, config, selected) {
   },
   el("div", { class: "row-main" },
     el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, `${target} · ${shape}`)),
+    el("span", { class: "row-sub" }, `${target} · ${shape}`),
+    risk ? el("span", { class: "chip" }, risk) : null),
   el("span", { class: "row-status" }, dot(status.tone), status.label));
 }
 
@@ -326,6 +329,36 @@ function aliasForm(config, name, preset, refresh, tracker) {
   const skills = attachmentPicker("Skills", config.skill_definitions, start.skill_refs);
   const mcps = attachmentPicker("MCPs", config.mcps, start.mcp_refs);
 
+  const unlocks = {
+    tools: "Tools",
+    mcp: "MCP servers",
+    skills: "Skills",
+    workspace: "Workspace",
+    attachments: "File and image attachments",
+  };
+  const riskText = el("span", { class: "hint" });
+  const checks = Object.entries(unlocks).map(([value, label]) => {
+    const input = el("input", { type: "checkbox", value });
+    return { input, node: el("label", { class: "check-row" }, input, label) };
+  });
+  const note = el("input", { class: "input", placeholder: "Public repository only" });
+  const acknowledgement = el("fieldset", { class: "field wide" },
+    el("legend", {}, "Training risk acknowledgement"), riskText,
+    ...checks.map(({ node }) => node), field("Required note when unlocking capabilities", note));
+  function syncAcknowledgement() {
+    const route = (config.route_sanctions || {})[routeSelect.value];
+    const risk = trainingRiskLabel(route && route.data_policy);
+    const current = (config.alias_data_policies || {})[name];
+    const active = !isNew && routeSelect.value === start.route && current && current.training_ack;
+    riskText.textContent = active ? `${risk} · Acknowledgement active` : risk;
+    acknowledgement.hidden = !risk;
+    acknowledgement.disabled = !risk;
+    for (const { input } of checks) input.checked = false;
+    note.value = "";
+  }
+  routeSelect.addEventListener("change", syncAcknowledgement);
+  syncAcknowledgement();
+
   const save = el("button", {
     class: "btn btn-primary",
     type: "submit",
@@ -357,6 +390,16 @@ function aliasForm(config, name, preset, refresh, tracker) {
       skillRefs: skills.value(),
       mcpRefs: mcps.value(),
     });
+    const capabilities = acknowledgement.disabled ? [] : checks
+      .filter(({ input }) => input.checked)
+      .map(({ input }) => input.value);
+    if (capabilities.length) {
+      if (!note.value.trim()) {
+        status.textContent = "Enter a note to acknowledge training risk.";
+        return;
+      }
+      body.training_acknowledgement = { capabilities, note: note.value.trim() };
+    }
     setBusy(true);
     try {
       if (isNew) {
@@ -390,7 +433,8 @@ function aliasForm(config, name, preset, refresh, tracker) {
       field("Effort", effortSelect, { wide: true }),
       promptFiles.node,
       skills.node,
-      mcps.node),
+      mcps.node,
+      acknowledgement),
     status,
     el("div", { class: "form-actions" },
       el("div", { class: "form-actions-end" }, remove, save)));

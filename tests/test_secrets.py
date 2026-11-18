@@ -392,6 +392,7 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
                     "kind": "endpoint",
                     "endpoint": "https://gateway.example.invalid",
                     "secret": "route-token",
+                    "data_policy": "no_training",
                 },
             },
             "routes": {
@@ -677,6 +678,7 @@ async def test_cached_session_rebuilds_when_secret_version_changes(isolated_harn
                     "kind": "endpoint",
                     "endpoint": "https://gateway.example.invalid",
                     "secret": "route-token",
+                    "data_policy": "no_training",
                 }
             },
             "routes": {

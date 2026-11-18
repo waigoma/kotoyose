@@ -22,8 +22,11 @@ from typing import TYPE_CHECKING
 
 from claude_agent_sdk import ClaudeSDKClient
 
+from .data_policy import alias_data_policy, configured_capabilities, training_binding
+from .execution_resources import ExecutionError
 from .config import (
     ClaudeSubscriptionAuthError,
+    HarnessConfig,
     ModelPreset,
     build_options,
     get_config,
@@ -120,7 +123,7 @@ async def get_or_resume_client(
     model: str,
     cwd_override: str | None = None,
     request_headers: dict[str, str] | None = None,
-    *, selection: "PinnedChatSelection | None" = None,
+    *, selection: "PinnedChatSelection | None" = None, config_snapshot: HarnessConfig | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -158,8 +161,21 @@ async def get_or_resume_client(
     """
     if selection is not None and selection.preset_key != model:
         raise SDKConnectionError("Pinned PM preset does not match the requested alias")
-    config = None if selection is not None else get_config()
+    config = None if selection is not None else (config_snapshot or get_config())
     preset = selection.preset if selection is not None else config.preset_for(model)
+    binding = None
+    if config is not None:
+        decision = alias_data_policy(config, model)
+        if decision.restricted:
+            declared = config.models.get(model, config.defaults)
+            if message := decision.refusal(configured_capabilities(declared)):
+                raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
+            if preset.provider != "claude":
+                raise ExecutionError(
+                    "permission_denied", f"Alias '{model}' requires a chat runtime with enforceable data policy", 403,
+                    reason_code="data_policy_restricted",
+                )
+            binding = training_binding(config, model)
     # This session path has no admitted outer jail. Reject before cache lookup,
     # database resume, auth construction, or any provider launch; never fall back.
     if preset.execution_environment == "isolated":
@@ -174,7 +190,7 @@ async def get_or_resume_client(
     if selection is None:
         try:
             preloaded_secrets, secret_versions = await resolve_preset_secrets_with_versions_async(
-                get_config(), preset
+                config, preset
             )
         except ClaudeSubscriptionAuthError as exc:
             raise SDKConnectionError(str(exc), code="authentication_failed") from exc
@@ -186,6 +202,7 @@ async def get_or_resume_client(
         execution_environment=preset.execution_environment,
         codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
         **({"secret_versions": secret_versions} if secret_versions else {}),
+        training_binding=binding,
     )
     identity_mismatch = False
 
@@ -274,6 +291,8 @@ async def get_or_resume_client(
             }
             if preloaded_secrets:
                 kwargs["resolved_secrets"] = preloaded_secrets
+            if config_snapshot is not None or preset.route is not None:
+                kwargs["config"] = config
             with use_resolved_secrets(preloaded_secrets):
                 return build_options(model, **kwargs)
 
@@ -332,6 +351,7 @@ def _cache_identity(
     execution_environment: str | None = None,
     codex_sandbox: object = None,
     secret_versions: Mapping[str, int] | None = None,
+    training_binding: str | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -340,6 +360,7 @@ def _cache_identity(
             "provider": provider,
             "preset_key": preset_key,
             "runtime_model": runtime_model or "",
+            **({"training_binding": training_binding} if training_binding else {}),
             **({"output_schema": output_schema} if output_schema is not None else {}),
             **({"execution_environment": execution_environment,
                 "codex_sandbox": codex_sandbox} if execution_environment is not None else {}),

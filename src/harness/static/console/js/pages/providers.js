@@ -8,6 +8,7 @@ import {
   bytesLabel,
   resetLabel,
   sanctionOf,
+  trainingRiskLabel,
   tightestWindowIndex,
   timeLabel,
 } from "../format.js";
@@ -229,6 +230,7 @@ export function connectionBody(values) {
     body.endpoint = (values.endpoint || "").trim();
     body.secret = (values.secret || "").trim();
   }
+  if (values.dataPolicy) body.data_policy = values.dataPolicy;
   const quotaFrom = (values.quotaFrom || "").trim();
   if (quotaFrom) body.quota_from = quotaFrom;
   if (values.showQuota !== undefined) {
@@ -736,7 +738,9 @@ function connectionCard(conn, selected, refresh, setSecretNames, filterState, { 
         el("a", { class: "conn-card-id mono", href: peekHref }, conn.id),
         el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` },
           dot(tone),
-          chipLabel)),
+          chipLabel),
+        trainingRiskLabel(conn.effective_data_policy)
+          ? el("span", { class: "chip" }, trainingRiskLabel(conn.effective_data_policy)) : null),
       metaParts.length ? el("span", { class: "conn-card-meta small muted" }, metaParts.join(" · ")) : null),
     el("div", { class: "conn-card-actions" },
       probeConnectionControl(conn.id, refresh, actionError, { iconOnly: true }),
@@ -1144,6 +1148,13 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     tracker.markDirty();
   });
 
+  const dataPolicySelect = el("select", { class: "input", name: "data_policy" },
+    el("option", { value: "" }, "Provider default"),
+    el("option", { value: "no_training" }, "Not used for training"),
+    el("option", { value: "trains" }, "Used for training"),
+    el("option", { value: "unknown" }, "Unknown — treated as training"));
+  dataPolicySelect.value = start.data_policy || "";
+
   const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
   const remove = isNew ? null : deleteConnectionControl(
     start.id,
@@ -1191,6 +1202,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       endpoint: endpointField.hidden ? "" : endpointInput.value,
       secret: secretField.hidden ? "" : secretInput.value,
       quotaFrom: quotaFromSelect.value,
+      dataPolicy: dataPolicySelect.value,
       showQuota: showQuotaInput.checked,
     });
     setBusy(true);
@@ -1216,6 +1228,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       field("Connection ID", idInput, { wide: true }),
       field("Provider", providerSelect),
       field("Kind", kindSelect),
+      field("Data policy", dataPolicySelect),
       authModeField,
       homeField,
       authFileField,

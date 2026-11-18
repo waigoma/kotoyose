@@ -441,3 +441,106 @@ async def test_runs_and_probes_conflict_with_login_in_both_directions(
             await task
         finally:
             await cli_login.shutdown_cli_login_sessions()
+
+
+@pytest.mark.asyncio
+async def test_api_key_fakecli_uses_only_declared_host_environment(tmp_path, fake_profile, monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+    from harness.secret_store import SecretStore
+
+    profile = replace(fake_profile, api_key_env="FAKECLI_API_KEY")
+    monkeypatch.setitem(print_cli_profiles._REGISTRY, profile.id, profile)
+    fake_secret = "synthetic-fakecli-secret"
+    store = SecretStore(master_key=b"x" * 32)
+    await store.set("fake-cli-key", fake_secret)
+    monkeypatch.setattr("harness.secret_store._ACTIVE_STORE", store)
+    monkeypatch.setenv("PARENT_ONLY", fake_secret)
+    binary = tmp_path / "fakecli"
+    binary.write_text(f"#!{sys.executable}\n" + dedent(f"""
+        import os
+        import sys
+
+        key = os.environ["FAKECLI_API_KEY"]
+        assert key == {fake_secret!r}
+        assert [name for name, value in os.environ.items() if value == key] == ["FAKECLI_API_KEY"]
+        assert all(key not in arg for arg in sys.argv)
+        assert sys.argv[1:3] == ["ask", "fake-model"]
+        assert "hello" in sys.argv[3]
+        assert os.path.isdir(os.environ["FAKE_HOME"])
+        print("DONE: ran with " + key)
+        print(key, file=sys.stderr)
+        """))
+    binary.chmod(0o700)
+    cfg = HarnessConfig(
+        connections={"api": {
+            "provider": profile.provider, "kind": "api_key", "profile": profile.id, "secret": "fake-cli-key",
+        }},
+        routes={"api": {"driver": "cli.print", "profile": profile.id, "connection": "api", "model": "fake-model"}},
+        models={"fake": {"route": "api", "agent": {"place": "host", "surface": "read"}}},
+    )
+    raw = cfg.model_dump()
+    raw["models"]["fake"]["agent"]["place"] = "isolated"
+    with pytest.raises(ValueError, match="api_key.*host placement only"):
+        HarnessConfig.model_validate(raw)
+    raw["models"]["fake"]["agent"]["place"] = "host"
+    raw["connections"]["api"]["secret"] = "env:FAKECLI_API_KEY"
+    with pytest.raises(ValueError, match="secret-store reference"):
+        HarnessConfig.model_validate(raw)
+
+    settings = SimpleNamespace(drivers={"cli.print": DriverInstall(profile_binaries={profile.id: binary})})
+    resolved = resolve_declared_agent(
+        "fake", cfg.preset_for("fake"), settings, cfg, resolve_preferences=False, resolve_prompts=False,
+    )
+    assert resolved.login_home is None
+    job = PrintCliJob(
+        profile_id=resolved.profile, cli_binary=resolved.cli_binary, model=resolved.model,
+        workspace=tmp_path, login_home=resolved.login_home, surface="read", instructions="",
+        prompt="hello", output_contract="text", timeout_seconds=3, grace_seconds=0.2,
+        output_limit_bytes=4096, memory_bytes=128 * 1024 * 1024, pids_limit=32, cpus=1.0,
+        api_key_secret=resolved.api_key_secret, connection_id=resolved.connection_id,
+    )
+    events = AsyncMock()
+    worker = PrintCliWorker()
+    result = await worker.execute(job, asyncio.Event(), on_process_started=AsyncMock(), on_event=events)
+    assert result.status == "succeeded"
+    assert result.content == b" ran with [REDACTED]"
+    assert fake_secret not in repr(events.call_args_list) + repr(job) + caplog.text
+    with pytest.raises(AgentStartRejected, match="host placement"):
+        await worker.execute(replace(job, execution_environment="isolated"), asyncio.Event(),
+                             on_process_started=AsyncMock(), on_event=events)
+
+    from harness.config import get_client
+    from harness.execution_agent import AgentExecutor
+    from tests.test_data_policy import approve
+    from tests.test_print_cli_admission_and_agent_execution import _setup_admission_Fixture
+
+    request, admission, memory, native_cfg, harness_cfg, _, _ = _setup_admission_Fixture(
+        tmp_path, monkeypatch, prompt_text="hello",
+    )
+    route_name = harness_cfg.models["agy-coder"].route
+    harness_cfg.routes[route_name] = cfg.routes["api"]
+    harness_cfg.connections["api"] = cfg.connections["api"]
+    native_cfg.drivers["cli.print"].profile_binaries[profile.id] = binary
+    approve(harness_cfg, "tools", "workspace", alias="agy-coder")
+    plan = await admission.resolve("caller-a", get_client("caller-a"), request)
+    assert plan["api_key_secret"] == "fake-cli-key"
+    assert plan["login_home"] is None
+    assert fake_secret not in repr(plan)
+    attempt = {
+        "id": "att-api-key", "principal": "caller-a", "status": "running", "generation": 0,
+        "request": request.model_dump(mode="json"), "snapshot": plan,
+    }
+    memory.attempts[attempt["id"]] = attempt
+    executor = AgentExecutor(native_cfg, memory, object())
+    dispatched = await executor.execute(attempt, asyncio.Event())
+    assert dispatched.status == "succeeded"
+    assert dispatched.content == b" ran with [REDACTED]"
+    assert fake_secret not in caplog.text
+
+
+def test_agy_rejects_api_key_connections():
+    with pytest.raises(ValueError, match="agy.*api_key.*api_key_env"):
+        HarnessConfig(
+            connections={"api": {"provider": "antigravity", "kind": "api_key", "secret": "fake-cli-key"}},
+            routes={"api": {"driver": "cli.print", "profile": "agy", "connection": "api", "model": "fake-model"}},
+        )

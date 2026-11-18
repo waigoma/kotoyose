@@ -10,6 +10,7 @@ import binascii
 import re
 from typing import Annotated, Literal
 
+from pydantic.json_schema import SkipJsonSchema
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .capabilities import ChatMetadata
@@ -66,8 +67,12 @@ class ImageURLContentPart(BaseModel):
     image_url: ImageURL
 
 
+class FileContentPart(BaseModel):
+    type: Literal["file", "input_file", "input_image", "image", "image_file", "attachment"]
+
+
 ChatContentPart = Annotated[
-    TextContentPart | ImageURLContentPart,
+    TextContentPart | ImageURLContentPart | FileContentPart,
     Field(discriminator="type"),
 ]
 
@@ -77,6 +82,10 @@ class ChatMessage(BaseModel):
 
     role: str       # "user" / "assistant" / "system"
     content: str | list[ChatContentPart]
+    attachments: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    files: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    images: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    tool_calls: SkipJsonSchema[object] = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def validate_image_count(self) -> "ChatMessage":
@@ -105,7 +114,7 @@ class ChatMessage(BaseModel):
         for part in self.content:
             if isinstance(part, TextContentPart):
                 result.append(RuntimeTextInput(text=part.text))
-            else:
+            elif isinstance(part, ImageURLContentPart):
                 result.append(
                     RuntimeImageInput(
                         url=part.image_url.url,
@@ -129,6 +138,11 @@ class ChatCompletionRequest(BaseModel):
     model: str                  # ← これを会話キーに流用する
     messages: list[ChatMessage]
     stream: bool = False
+    tools: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    tool_choice: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    attachments: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    files: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    images: SkipJsonSchema[object] = Field(default=None, exclude=True)
     # per-request cwd 上書き。preset の allow_cwd_override=True の場合のみ有効。
     # OpenAI 互換クライアントはこのフィールドを送らないだけで、既存動作は変わらない。
     cwd: str | None = None
