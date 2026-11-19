@@ -1620,6 +1620,9 @@ globalThis.fetch = async (url) => {{
   }};
 }};
 
+const {{ providerMark }} = await import({repr((console_dir / "js/provider-ui.js").as_uri())});
+const {{ renderRoutes }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
+const {{ renderAliases }} = await import({repr((console_dir / "js/pages/aliases.js").as_uri())});
 const {{ renderDashboard }} = await import({repr((console_dir / "js/pages/dashboard.js").as_uri())});
 const {{ renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
 
@@ -1638,7 +1641,22 @@ assert.equal(findAll(mainEl, (n) => n.getAttribute?.('data-provider') === 'antig
   .textContent.includes('2 connections'), true);
 
 mainEl.replaceChildren();
-await renderDashboard(mainEl, {{ config, counts: {{}} }});
+const orderedConfig = {{ ...config, settings: {{ provider_order: ['other', 'antigravity', 'claude'] }} }};
+await renderDashboard(mainEl, {{ config: orderedConfig, counts: {{}} }});
+const byClass = (root, name) => findAll(root, (n) => n.classList?.contains(name));
+const panels = () => byClass(mainEl, 'grouped-provider');
+const panelIds = () => panels().map((n) => n.getAttribute('data-provider'));
+assert.deepEqual(panelIds(), ['antigravity', 'claude']);
+assert.deepEqual(byClass(panels()[0], 'family-name').map((n) => n.textContent), ['Google']);
+assert.equal(byClass(panels()[0], 'provider-product')[0].textContent, 'Antigravity');
+assert.equal(byClass(panels()[0], 'family-counts')[0].textContent, '2 connections');
+const attention = byClass(mainEl, 'attention-item');
+assert.equal(attention.length, 1);
+assert.equal(attention[0].textContent, 'Nothing needs attention');
+assert.equal(byClass(attention[0], 'positive').length, 1);
+const mark = providerMark('antigravity', 'warning', 'Needs attention');
+assert.ok(mark.classList.contains('is-google'));
+assert.equal(byClass(mark, 'provider-mark-status')[0].getAttribute('aria-label'), 'Needs attention');
 const quotaRows = findAll(mainEl, (n) => n.classList?.contains('quota-row'));
 const quotaById = (id) => quotaRows.find((row) => findAll(row, (n) => n.classList?.contains('row-title'))[0].textContent === id);
 const hostCard = quotaById('claude-host');
@@ -1674,6 +1692,60 @@ assert.ok(betaCompact.classList.contains('is-negative'), '93.4% tightest window 
 assert.match(betaCompact.textContent, /^Same quota as agy-alpha · tightest 93% · resets in /);
 betaCompact.dispatch('click');
 assert.equal(findAll(googleCards[1], (n) => n.classList && n.classList.contains('quota-win')).length, 2);
+
+// Grouped route and alias rows keep their links and quiet official status under filtering.
+const groupedConfig = {{
+  ...orderedConfig,
+  connections: {{ 'agy-link': {{ provider: 'antigravity' }} }},
+  routes: {{
+    fallback: {{ driver: 'claude.agent-sdk', model: 'sonnet' }},
+    official: {{ driver: 'cli.print', connection: 'agy-link', model: 'gemini' }},
+    unknown: {{ driver: 'plugin.custom', model: 'custom' }},
+  }},
+  route_sanctions: {{
+    fallback: {{ sanction: 'acknowledged' }},
+    official: {{ sanction: 'official' }},
+    unknown: {{ sanction: 'needs_ack' }},
+  }},
+  models: Object.fromEntries([
+    ...Array.from({{ length: 6 }}, (_, i) => [
+      `agy-${{i}}`, {{ route: 'official', prompt_file_refs: ['p1', 'p2', 'p3'], mcp_refs: ['m1', 'm2'] }},
+    ]),
+    ['claude', {{ route: 'fallback' }}],
+    ['orphan', {{ route: 'missing' }}],
+  ]),
+}};
+const namedRow = (name) => byClass(mainEl, 'row-title').find((n) => n.textContent === name).parentNode.parentNode;
+const tags = (row) => byClass(row, 'place-tag').map((n) => n.textContent);
+const assertQuietIdentifiers = () => {{
+  for (const title of byClass(mainEl, 'row-title')) assert.ok(!title.classList.contains('mono'));
+}};
+const ctx = {{ config: groupedConfig, rest: [], refresh: async () => {{}} }};
+mainEl.replaceChildren();
+await renderRoutes(mainEl, ctx);
+assert.deepEqual(panelIds(), ['antigravity', 'claude', 'other']);
+assert.equal(byClass(panels()[2], 'family-name')[0].textContent, 'Other');
+assert.equal(namedRow('official').getAttribute('href'), '#/routes/official');
+assert.deepEqual(tags(namedRow('official')), ['agy-0', 'agy-1', 'agy-2', 'agy-3', '+2']);
+assert.equal(byClass(namedRow('official'), 'state-chip').length, 0);
+assert.equal(byClass(namedRow('fallback'), 'is-warning')[0].textContent, 'Acknowledged');
+assert.equal(byClass(namedRow('unknown'), 'is-warning')[0].textContent, 'Needs acknowledgement');
+assert.deepEqual(byClass(namedRow('official'), 'row-sub')[0].children.map((n) => n.textContent), ['cli.print', 'gemini']);
+assertQuietIdentifiers();
+
+mainEl.replaceChildren();
+await renderAliases(mainEl, ctx);
+assert.deepEqual(panelIds(), ['antigravity', 'claude', 'other']);
+assert.equal(namedRow('agy-0').getAttribute('href'), '#/aliases/agy-0');
+assert.deepEqual(tags(namedRow('agy-0')), ['p1', 'p2', 'p3', 'm1', '+1']);
+assert.equal(byClass(namedRow('agy-0'), 'state-chip').length, 0);
+assert.equal(byClass(namedRow('claude'), 'is-warning')[0].textContent, 'Acknowledged');
+assertQuietIdentifiers();
+const search = findAll(mainEl, (n) => n.getAttribute?.('aria-label') === 'Search aliases')[0];
+search.value = 'orphan';
+search.dispatch('input');
+assert.deepEqual(panelIds(), ['other']);
+assert.deepEqual(byClass(mainEl, 'row-title').map((n) => n.textContent), ['orphan']);
 
 // 4. Peek still shows full rows for quota_from connection
 mainEl.replaceChildren();
@@ -2903,3 +2975,45 @@ def test_managed_cli_admin_routes_require_owner_and_csrf(monkeypatch, tmp_path):
         assert client.post(endpoint, auth=AUTH, headers=headers).status_code == 409
     monkeypatch.setattr("harness.auth.API_KEY", None)
     assert client.post(endpoint, headers=headers).status_code == 403
+
+def test_console_provider_resolution_and_order_in_node(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+
+    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/provider-ui.js"
+    script = tmp_path / "verify_provider_ui.mjs"
+    script.write_text(
+        f"""
+import assert from 'node:assert/strict';
+import {{ groupProviderItems, orderedProviderIds, providerOf }} from {module.as_uri()!r};
+
+const config = {{
+  settings: {{ provider_order: ['other', 'codex', 'claude', 'codex', 'unused'] }},
+  connections: {{ org: {{ provider: 'codex' }}, custom: {{ provider: 'unknown-provider' }} }},
+  catalog: {{ drivers: {{ 'sdk.default': {{ provider: 'claude' }} }} }},
+}};
+const routes = [
+  {{ connection: 'org', driver: 'sdk.default' }},
+  {{ connection: 'missing', driver: 'sdk.default' }},
+  {{ driver: 'gemini.cli' }},
+  {{ connection: 'custom', driver: 'sdk.default' }},
+  {{ driver: 'unknown.driver' }},
+];
+const resolve = (item) => providerOf(item, config);
+assert.deepEqual(routes.map(resolve), ['codex', 'claude', 'gemini', 'other', 'other']);
+assert.equal(resolve({{ provider: 'openai' }}), 'openai');
+assert.equal(resolve(undefined), 'other');
+assert.deepEqual(orderedProviderIds(['claude', 'gemini'], config), ['other', 'codex', 'claude', 'unused', 'gemini']);
+assert.deepEqual(groupProviderItems(routes, resolve, config), [
+  ['codex', [routes[0]]], ['claude', [routes[1]]], ['gemini', [routes[2]]], ['other', routes.slice(3)],
+]);
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stdout + result.stderr

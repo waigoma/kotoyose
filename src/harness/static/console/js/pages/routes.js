@@ -1,7 +1,8 @@
 // Routes: the list, and a detail/edit panel for the selected route. Uses the existing /admin/routes endpoints.
 
+import { providerOf, providerPanels } from "../provider-ui.js";
 import { api } from "../api.js";
-import { dot, el } from "../dom.js";
+import { el, rowMeta, attachmentTags } from "../dom.js";
 import { sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
@@ -77,24 +78,22 @@ function routeRow(name, route, sanction, aliases, selected) {
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, `${route.driver} · ${route.model}`),
-    risk ? el("span", { class: "chip" }, risk) : null,
-    aliases.length ? el("div", { class: "chips chips-top" }, aliases.map((alias) => el("span", { class: "chip" }, alias))) : null),
-  el("span", { class: "row-status" }, dot(status.tone), status.label));
+    el("span", { class: "row-title" }, name),
+    rowMeta(route.driver, route.model),
+    risk ? el("span", { class: "place-tag" }, risk) : null,
+    attachmentTags(aliases)),
+  sanction?.sanction === "official" ? null
+    : el("span", { class: "state-chip is-warning" }, status.label));
 }
 
 function listCard(config, selected, aliases) {
   const names = Object.keys(config.routes || {}).sort();
   const sanctions = config.route_sanctions || {};
-  return el("section", { class: "card", "aria-label": "Route list" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "All routes"),
-      el("span", { class: "mono small muted" }, String(names.length))),
+  return el("section", { class: "families-list", "aria-label": "Route list" },
     names.length === 0
-      ? el("p", { class: "card-body muted" }, "No routes yet. Create one to connect an alias to a model.")
-      : el("div", { class: "rows" }, names.map((name) => routeRow(
-        name, config.routes[name], sanctions[name], aliases.get(name) || [], name === selected))));
+      ? el("p", { class: "card empty-line" }, "No routes yet. Create one to connect an alias to a model.")
+      : providerPanels(names, (name) => providerOf(config.routes[name], config), config, ["route", "routes"],
+        (name) => routeRow(name, config.routes[name], sanctions[name], aliases.get(name) || [], name === selected)));
 }
 
 function field(label, control, { wide = false, hint = null } = {}) {
@@ -105,7 +104,7 @@ function field(label, control, { wide = false, hint = null } = {}) {
 }
 
 function textInput(value, props = {}) {
-  return el("input", { class: "input input-mono", type: "text", value: value || "", ...props });
+  return el("input", { class: "input", type: "text", value: value || "", ...props });
 }
 
 function ackBox(name, sanction, refresh) {
@@ -156,7 +155,7 @@ function ackBox(name, sanction, refresh) {
 
 function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
-  const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete route");
+  const button = el("button", { class: "btn btn-quiet-danger", type: "button" }, "Delete route");
   button.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
@@ -349,15 +348,14 @@ function routeSummarySection(selected, route, sanction, refresh) {
     el("h3", { class: "sub-title" }, "Summary"),
     el("dl", { class: "kv" },
       el("dt", {}, "Driver"),
-      el("dd", { class: "mono" }, route.driver || "—"),
+      el("dd", {}, route.driver || ""),
       el("dt", {}, "Model"),
-      el("dd", { class: "mono" }, route.model || "—"),
-      el("dt", {}, "Connection"),
-      el("dd", { class: "mono" }, route.connection
-        ? el("a", { href: `#/providers/connection/${encodeURIComponent(route.connection)}` }, route.connection)
-        : "—"),
-      el("dt", {}, "Subscription only"),
-      el("dd", { class: "mono" }, route.subscription_only ? "Yes" : "No")),
+      el("dd", {}, route.model || ""),
+      route.connection ? [
+        el("dt", {}, "Connection"),
+        el("dd", {}, el("a", { href: `#/providers/connection/${encodeURIComponent(route.connection)}` }, route.connection)),
+      ] : null,
+      route.subscription_only ? [el("dt", {}, "Subscription only"), el("dd", {}, "Yes")] : null),
     ackBox(selected, sanction, refresh));
 }
 
@@ -400,21 +398,18 @@ function openRoutePeek(config, selected, aliases, refresh) {
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Used by"),
         el("span", { class: "mono small muted" }, String(usedBy.length))),
-      usedBy.length
-        ? el("div", { class: "chips" }, usedBy.map((alias) => (
-          alias === "defaults"
-            ? el("span", { class: "chip" }, alias)
-            : el("a", { class: "chip", href: `#/aliases/${encodeURIComponent(alias)}` }, alias))))
-        : el("span", { class: "hint" }, "No alias points at this route.")));
+      attachmentTags(usedBy, (alias) => alias === "defaults" ? null : `#/aliases/${encodeURIComponent(alias)}`)
+        || el("span", { class: "hint" }, "No alias points at this route.")));
   }
   sections.push(settingsDisclosure.details);
 
-  const statusBadge = isNew ? null : sanctionOf(sanction && sanction.sanction);
+  const statusBadge = isNew || sanction?.sanction === "official" ? null
+    : { label: sanctionOf(sanction?.sanction).label, tone: "warning" };
   openPeek({
     title: isNew ? "New route" : selected,
     subtitle: isNew
       ? "A route names a driver, a model, and a connection."
-      : `${route.driver} · ${route.model}`,
+      : rowMeta(route.driver, route.model),
     badge: statusBadge,
     body: sections,
     onClose,

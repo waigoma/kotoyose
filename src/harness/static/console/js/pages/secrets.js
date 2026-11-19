@@ -1,7 +1,7 @@
 // Secrets: encrypted secret management, usage tracking, and migration hints.
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, rowMeta, responsiveTable } from "../dom.js";
 
 function suggestSecretName(raw) {
   return String(raw || "")
@@ -58,13 +58,13 @@ function formatMasked(entry) {
   return entry.last4 ? `••••${entry.last4}` : "••••";
 }
 
-function formatUpdated(entry) {
-  if (!entry.set) return "—";
+function updatedMeta(entry) {
+  if (!entry.set) return null;
   const parts = [];
-  if (entry.updated_at) parts.push(String(entry.updated_at).replace("T", " ").slice(0, 19));
+  if (entry.updated_at) parts.push(el("span", { class: "mono" }, String(entry.updated_at).replace("T", " ").slice(0, 19)));
   if (entry.updated_by) parts.push(`by ${entry.updated_by}`);
-  if (entry.version) parts.push(`v${entry.version}`);
-  return parts.join(" · ") || "—";
+  if (entry.version) parts.push(el("span", { class: "mono" }, `v${entry.version}`));
+  return rowMeta(parts);
 }
 
 export async function renderSecrets(main, { config, refresh }) {
@@ -90,7 +90,7 @@ export async function renderSecrets(main, { config, refresh }) {
 
   const formCard = el("section", { class: "card", "aria-label": "Set or replace secret" });
   const nameInput = el("input", {
-    class: "input input-mono",
+    class: "input",
     type: "text",
     placeholder: "provider-api-key",
     autocomplete: "off",
@@ -203,7 +203,7 @@ export async function renderSecrets(main, { config, refresh }) {
 
       let armed = false;
       const delBtn = el("button", {
-        class: "btn btn-sm btn-danger",
+        class: "btn btn-sm btn-quiet-danger",
         type: "button",
         disabled: usedBy.length > 0 || !entry.set,
         title: usedBy.length > 0 ? `In use by: ${usedBy.join(", ")}` : "Delete secret",
@@ -229,23 +229,21 @@ export async function renderSecrets(main, { config, refresh }) {
       });
 
       return el("tr", {},
-        el("td", { class: "mono small" }, entry.name),
-        el("td", { class: "small secondary" }, entry.purpose || "—"),
+        el("td", { class: "item-name" }, entry.name),
+        el("td", { class: "small secondary" }, entry.purpose || ""),
         el("td", { class: "small" },
           el("span", { class: "row-status" },
             dot(entry.set ? "positive" : "warning"),
             entry.set ? "Set" : "Not set")),
         el("td", { class: "mono small" }, formatMasked(entry)),
-        el("td", { class: "small muted" }, formatUpdated(entry)),
-        el("td", {}, usedBy.length === 0
-          ? el("span", { class: "muted small" }, "Unused")
-          : el("div", { class: "chips" }, usedBy.map((u) => el("span", { class: "chip" }, u)))),
+        el("td", { class: "small muted" }, updatedMeta(entry)),
+        el("td", {}, el("div", { class: "attachment-tags" },
+          usedBy.map((u) => el("span", { class: "place-tag" }, u)))),
         el("td", {}, el("div", { class: "row-actions" }, setBtn, delBtn)));
     });
     listBody.push(
       listStatus,
-      el("div", { class: "table-scroll" },
-        el("table", { class: "table" },
+      responsiveTable(el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Name"),
             el("th", {}, "Purpose"),
@@ -286,7 +284,7 @@ export async function renderSecrets(main, { config, refresh }) {
         );
       });
       return el("tr", {},
-        el("td", { class: "mono small" }, item.label),
+        el("td", { class: "item-name" }, item.label),
         el("td", { class: "mono small secondary" }, item.current),
         el("td", { class: "mono small muted" }, `secret:${item.suggested_name}`),
         el("td", {}, moveBtn));
@@ -295,8 +293,7 @@ export async function renderSecrets(main, { config, refresh }) {
       el("div", { class: "card-body" },
         el("p", { class: "hint" },
           "These references still use env:NAME or literal values. Pre-fill a secret here, paste the value yourself, then point the route or MCP at the new secret reference.")),
-      el("div", { class: "table-scroll" },
-        el("table", { class: "table" },
+      responsiveTable(el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Reference"),
             el("th", {}, "Current source"),

@@ -321,15 +321,17 @@ export function createSettingsDisclosure({ title = "Settings", open = true, cont
  * Open (or update in place) the right-anchored side peek dialog.
  * @param {object} options
  * @param {string} options.title
- * @param {string|null} [options.subtitle]
+ * @param {string|Node|null} [options.subtitle]
+ * @param {boolean} [options.titleMono]
  * @param {{tone?: string, label?: string}|Node|null} [options.badge]
  * @param {Node|Node[]|string} options.body
  * @param {Function} [options.onClose]
  * @param {Function|null} [options.isDirty]
  */
-export function openPeek({ title, subtitle = null, badge = null, body, onClose = null, isDirty = null }) {
+export function openPeek({ title, subtitle = null, titleMono = false, badge = null, body, onClose = null, isDirty = null }) {
   peekReusedInRender = true;
-  const subtitleText = subtitle || "";
+  const subtitleContent = subtitle || "";
+  const peekTitleClass = `card-title peek-title${titleMono ? " mono" : ""}`;
 
   if (active) {
     if (active.closeTimer !== null) {
@@ -343,8 +345,9 @@ export function openPeek({ title, subtitle = null, badge = null, body, onClose =
       pendingRestoreHref = null;
     }
     active.titleEl.textContent = title || "";
-    active.subtitleEl.textContent = subtitleText;
-    active.subtitleEl.hidden = !subtitleText;
+    active.titleEl.className = peekTitleClass;
+    active.subtitleEl.replaceChildren(subtitleContent);
+    active.subtitleEl.hidden = !subtitleContent;
     applyBadge(active.badgeEl, badge);
     active.bodyEl.replaceChildren();
     appendBody(active.bodyEl, body);
@@ -363,13 +366,13 @@ export function openPeek({ title, subtitle = null, badge = null, body, onClose =
   pendingRestoreHref = null;
 
   const titleId = "peek-dialog-title";
-  const titleEl = el("h2", { class: "card-title mono peek-title", id: titleId }, title || "");
+  const titleEl = el("h2", { class: peekTitleClass, id: titleId }, title || "");
   const badgeEl = el("span", { class: "row-status mono small peek-badge", hidden: true });
   applyBadge(badgeEl, badge);
   const subtitleEl = el("span", {
     class: "small muted peek-subtitle",
-    hidden: !subtitleText,
-  }, subtitleText);
+    hidden: !subtitleContent,
+  }, subtitleContent);
   const closeBtn = el("button", {
     class: "btn btn-sm peek-close",
     type: "button",

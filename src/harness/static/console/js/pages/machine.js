@@ -1,7 +1,7 @@
 // Machine: read-only snapshot of host execution settings (drivers, cells, clients, rooms capacity, plugins, policy).
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, pathText, rowMeta, responsiveTable } from "../dom.js";
 import { bytesLabel, count } from "../format.js";
 
 function statCard(label, value, sub) {
@@ -17,7 +17,7 @@ function summaryGrid(machine) {
   const legacyText = machine.legacy_bearer ? "On" : "Off";
   const roomsText = container ? `${count(container.max_containers)} max` : "Off";
   const roomsSub = container
-    ? `${bytesLabel(container.workspace_memory_bytes)} · ${container.cpus} CPUs · ${count(container.pids_limit)} PIDs`
+    ? rowMeta(bytesLabel(container.workspace_memory_bytes), `${container.cpus} CPUs`, `${count(container.pids_limit)} PIDs`)
     : "No agent_container configured";
   return el("div", { class: "stat-grid" },
     statCard("Execution config", machine.enabled ? "Active" : "Legacy mode",
@@ -49,48 +49,52 @@ function roomsCard(machine) {
           el("dt", {}, "Min free disk"),
           el("dd", { class: "mono" }, bytesLabel(c.min_free_disk_bytes)),
           el("dt", {}, "Agent root"),
-          el("dd", { class: "mono" }, c.agent_root),
+          el("dd", {}, pathText(c.agent_root)),
           el("dt", {}, "Home root"),
-          el("dd", { class: "mono" }, c.home_root),
+          el("dd", {}, pathText(c.home_root)),
           el("dt", {}, "Socket root"),
-          el("dd", { class: "mono" }, c.egress_socket_root))));
+          el("dd", {}, pathText(c.egress_socket_root)))));
+}
+
+function driverPanel(name, install) {
+  const cells = Object.entries(install.cells || {});
+  const href = `#/providers/${encodeURIComponent(name)}`;
+  return el("section", { class: "family-section machine-driver" },
+    el("div", { class: "family-head" },
+      el("div", { class: "row-main" },
+        el("a", { class: "row-title", href }, name),
+        rowMeta(install.cli_version
+          ? el("span", { class: "mono" }, install.cli_version) : install.cli_version_note),
+        pathText(install.cli_binary))),
+    cells.length ? el("details", { class: "machine-cells family-drivers" },
+      el("summary", { class: "family-drivers-summary" },
+        el("span", { class: "family-drivers-chevron", "aria-hidden": "true" }, "⌄"), "Cells",
+        el("span", { class: "family-drivers-count mono" }, String(cells.length))),
+      el("ul", { class: "driver-list" }, cells.map(([cellName, cell]) => {
+        const egress = cell.codex_egress_limits;
+        const limits = egress
+          ? rowMeta(`Egress: ${bytesLabel(egress.total_bytes)} total`,
+            `${egress.total_connections} connections`, `${bytesLabel(egress.request_bytes)} request`,
+            `${bytesLabel(egress.response_bytes)} response`)
+          : null;
+        return el("li", { class: "driver-item" },
+          el("span", { class: "driver-item-name" }, cellName),
+          pathText(cell.rootfs),
+          cell.rootfs_digest_prefix
+            ? el("span", { class: "mono" }, `${cell.rootfs_digest_prefix}…`) : null,
+          limits);
+      }))) : null);
 }
 
 function driversCard(machine) {
   const entries = Object.entries(machine.drivers || {}).sort(([a], [b]) => a.localeCompare(b));
-  return el("section", { class: "card", "aria-label": "Machine drivers" },
-    el("div", { class: "card-head" },
+  return el("section", { class: "families-list", "aria-label": "Machine drivers" },
+    el("div", { class: "section-heading" },
       el("h2", { class: "card-title" }, "Drivers and rootfs cells"),
-      el("span", { class: "mono small muted" }, String(entries.length))),
-    el("div", { class: "card-body" },
-      entries.length === 0
-        ? el("p", { class: "muted" }, "No drivers declared in machine settings.")
-        : el("div", { class: "driver-list" }, entries.map(([name, install]) => {
-          const cellEntries = Object.entries(install.cells || {});
-          const versionText = install.cli_version || install.cli_version_note || "—";
-          return el("div", { class: "sub-card" },
-            el("div", { class: "sub-card-head" },
-              el("a", { class: "mono", href: `#/providers/${encodeURIComponent(name)}` }, name),
-              el("span", { class: "mono small muted" }, install.cli_version || "—")),
-            el("dl", { class: "kv" },
-              el("dt", {}, "CLI binary"),
-              el("dd", { class: "mono" }, install.cli_binary || "None"),
-              el("dt", {}, "CLI version"),
-              el("dd", { class: install.cli_version ? "mono" : "muted" }, versionText),
-              el("dt", {}, "Cells"),
-              el("dd", {}, cellEntries.length === 0
-                ? el("span", { class: "muted" }, "None")
-                : el("div", { class: "driver-list" }, cellEntries.map(([cellName, cell]) => {
-                  const egress = cell.codex_egress_limits;
-                  const egressText = egress
-                    ? `egress: total ${bytesLabel(egress.total_bytes)}, conns ${egress.total_connections}, req ${bytesLabel(egress.request_bytes)}, resp ${bytesLabel(egress.response_bytes)}`
-                    : null;
-                  return el("div", { class: "stack" },
-                    el("span", { class: "mono small" },
-                      `${cellName} · ${cell.rootfs} · ${cell.rootfs_digest_prefix}…`),
-                    egressText ? el("span", { class: "mono small muted" }, egressText) : null);
-                })))));
-        }))));
+      el("span", { class: "small muted mono" }, String(entries.length))),
+    entries.length
+      ? entries.map(([name, install]) => driverPanel(name, install))
+      : el("p", { class: "card empty-line" }, "No drivers declared in machine settings."));
 }
 
 function clientsCard(machine) {
@@ -101,8 +105,7 @@ function clientsCard(machine) {
       el("span", { class: "mono small muted" }, String(clients.length))),
     clients.length === 0
       ? el("p", { class: "card-body muted" }, "No clients configured.")
-      : el("div", { class: "table-scroll" },
-        el("table", { class: "table" },
+      : responsiveTable(el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Client"),
             el("th", {}, "Places"),
@@ -118,14 +121,14 @@ function clientsCard(machine) {
               client.max_processes !== null && client.max_processes !== undefined ? `${client.max_processes} PIDs` : null,
             ].filter(Boolean);
             return el("tr", {},
-              el("td", { class: "mono small" }, client.name),
-              el("td", { class: "mono small" }, (client.places || []).join(", ") || "—"),
-              el("td", { class: "mono small" }, client.max_surface || "—"),
+              el("td", { class: "item-name" }, client.name),
+              el("td", {}, (client.places || []).join(", ")),
+              el("td", {}, client.max_surface || ""),
               el("td", { class: "mono small num" }, count(client.max_concurrent_runs)),
               el("td", {}, (client.models || []).length === 0
                 ? el("span", { class: "muted small" }, "None")
                 : el("div", { class: "chips" }, client.models.map((m) => el("span", { class: "chip" }, m)))),
-              el("td", { class: "mono small muted" }, limits.join(" · ") || "—"));
+              el("td", {}, rowMeta(limits)));
           })))));
 }
 
@@ -133,7 +136,7 @@ function pluginsCard(machine) {
   const plugins = machine.plugins || [];
   const warnings = machine.plugin_warnings || [];
   const rows = plugins.map((plugin) => el("tr", {},
-    el("td", { class: "mono small" }, plugin.name),
+    el("td", { class: "item-name" }, plugin.name),
     el("td", { class: "mono small" }, plugin.version),
     el("td", { class: "small" },
       el("span", { class: "row-status" },
@@ -145,8 +148,8 @@ function pluginsCard(machine) {
     el("td", {}, (plugin.routers || []).length === 0
       ? el("span", { class: "muted small" }, "—")
       : el("div", { class: "chips" }, plugin.routers.map((r) => el("span", { class: "chip" }, r)))),
-    el("td", { class: "mono small" },
-      `${(plugin.places || []).join(", ") || "—"} · max ${plugin.max_surface || "—"}`)));
+    el("td", {}, rowMeta((plugin.places || []).join(", "),
+      plugin.max_surface ? `Max ${plugin.max_surface}` : null))));
 
   return el("section", { class: "card", "aria-label": "Plugins" },
     el("div", { class: "card-head" },
@@ -154,8 +157,7 @@ function pluginsCard(machine) {
       el("span", { class: "mono small muted" }, String(plugins.length))),
     plugins.length === 0
       ? el("p", { class: "card-body muted" }, "No external plugins configured. Built-in drivers (ahs-builtin) are active.")
-      : el("div", { class: "table-scroll" },
-        el("table", { class: "table" },
+      : responsiveTable(el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Plugin"),
             el("th", {}, "Version"),

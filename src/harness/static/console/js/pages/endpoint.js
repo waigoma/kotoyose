@@ -1,7 +1,7 @@
 // Endpoint: inbound OpenAI-compatible base URL, client API keys, editable clients, and legacy token usage.
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, attachmentTags, rowMeta, responsiveTable } from "../dom.js";
 import { count, timeLabel } from "../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
@@ -49,9 +49,9 @@ function showCreatedKeyDialog(result, onClose) {
       el("p", { class: "secondary" }, "Copy this key now. You will not see this key again."),
       el("dl", { class: "kv" },
         el("dt", {}, "Name"),
-        el("dd", { class: "mono" }, result.name || "—"),
+        el("dd", { class: "item-name" }, result.name || "—"),
         el("dt", {}, "Client"),
-        el("dd", { class: "mono" }, result.client || "—")),
+        el("dd", { class: "item-name" }, result.client || "—")),
       secretInput,
       el("div", { class: "modal-actions" }, copyBtn, closeBtn)));
 
@@ -113,7 +113,7 @@ function keyActionButton(keyRow, statusError, reload) {
   let armed = false;
 
   const button = el("button", {
-    class: `btn btn-sm${isRevoked ? " btn-danger" : ""}`,
+    class: `btn btn-sm${isRevoked ? " btn-quiet-danger" : ""}`,
     type: "button",
   }, idleLabel);
 
@@ -152,7 +152,7 @@ function keysCard(data, clientsList, reload) {
   const actionError = errorLine("");
 
   const nameInput = el("input", {
-    class: "input input-mono",
+    class: "input",
     type: "text",
     required: true,
     pattern: "^[A-Za-z0-9_.-]+$",
@@ -202,8 +202,7 @@ function keysCard(data, clientsList, reload) {
 
   const table = keys.length === 0
     ? el("p", { class: "muted" }, "No client API keys yet.")
-    : el("div", { class: "table-scroll" },
-      el("table", { class: "table" },
+    : responsiveTable(el("table", {},
         el("thead", {}, el("tr", {},
           el("th", {}, "Name"),
           el("th", {}, "Client"),
@@ -211,20 +210,20 @@ function keysCard(data, clientsList, reload) {
           el("th", {}, "Created"),
           el("th", {}, "Last used"),
           el("th", {}, "Status"),
-          el("th", { class: "num" }, "Action"))),
+          el("th", { class: "action-cell" }, "Action"))),
         el("tbody", {}, keys.map((row) => {
           const isRevoked = Boolean(row.revoked_at);
           return el("tr", {},
-            el("td", { class: "mono small" }, row.name),
-            el("td", { class: "mono small" }, row.client || "Unbound (re-issue)"),
+            el("td", { class: "item-name" }, row.name),
+            el("td", { class: "item-name" }, row.client || "Unbound (re-issue)"),
             el("td", { class: "mono small" }, `${row.prefix}…${row.last4}`),
             el("td", { class: "mono small" }, timeLabel(row.created_at)),
             el("td", { class: "mono small" }, row.last_used_at ? timeLabel(row.last_used_at) : "Never"),
             el("td", { class: "small" },
               el("span", { class: "row-status" },
                 dot(isRevoked ? "negative" : "positive"),
-                isRevoked ? `Revoked · ${timeLabel(row.revoked_at)}` : "Active")),
-            el("td", { class: "num" }, keyActionButton(row, actionError, reload)));
+                isRevoked ? rowMeta("Revoked", el("span", { class: "mono" }, timeLabel(row.revoked_at))) : "Active")),
+            el("td", { class: "action-cell" }, keyActionButton(row, actionError, reload)));
         }))));
 
   return el("section", { class: "card", "aria-label": "API keys" },
@@ -237,7 +236,7 @@ function keysCard(data, clientsList, reload) {
       table));
 }
 
-function clientSummaryText(client) {
+function clientSummaryParts(client) {
   const models = (client.models || []).includes("*")
     ? "All models"
     : ((client.models || []).join(", ") || "no models");
@@ -245,7 +244,7 @@ function clientSummaryText(client) {
   const surface = client.max_surface ? (SURFACE_LABEL_MAP[client.max_surface] || client.max_surface) : "Unrestricted";
   const roots = client.workspace_roots || [];
   const wsText = roots.length === 0 ? "chat only" : `${count(roots.length)} workspace${roots.length === 1 ? "" : "s"}`;
-  return `Models: ${models} · Places: ${places} · Max permission: ${surface} · ${wsText}`;
+  return [`Models: ${models}`, `Places: ${places}`, `Max permission: ${surface}`, wsText];
 }
 
 function clientsCard(clientsList, selectedName) {
@@ -253,20 +252,17 @@ function clientsCard(clientsList, selectedName) {
   const body = clientsList.length === 0
     ? el("p", { class: "card-body muted" }, "No clients configured yet. Create one to scope API keys and workspace access.")
     : el("div", { class: "rows" }, clientsList.map((client) => {
-      const activeCount = (client.active_keys || []).length;
-      const legacyTag = client.token_env ? el("span", { class: "chip" }, "legacy token") : null;
-      const keysTag = activeCount > 0
-        ? el("span", { class: "chip" }, `${count(activeCount)} active key${activeCount === 1 ? "" : "s"}`)
-        : null;
+      const legacyTag = client.token_env ? el("span", { class: "place-tag" }, "legacy token") : null;
       return el("a", {
         class: "row",
         href: clientHash(client.name),
         "aria-current": client.name === selectedName ? "true" : null,
       },
       el("div", { class: "row-main" },
-        el("span", { class: "row-title mono" }, client.name),
-        el("span", { class: "row-sub" }, clientSummaryText(client)),
-        (keysTag || legacyTag) ? el("div", { class: "chips chips-top" }, keysTag, legacyTag) : null),
+        el("span", { class: "row-title" }, client.name),
+        rowMeta(clientSummaryParts(client)),
+        attachmentTags(client.active_keys || []),
+        legacyTag),
       el("span", { class: "row-status small muted" }, "Edit"));
     }));
 
@@ -333,8 +329,7 @@ function boundKeysSection(client) {
     el("h3", { class: "sub-title" }, "Bound API keys"),
     keys.length === 0
       ? el("p", { class: "muted small" }, "No API keys belong to this client.")
-      : el("div", { class: "table-scroll" },
-        el("table", { class: "table" },
+      : responsiveTable(el("table", {},
           el("thead", {}, el("tr", {},
             el("th", {}, "Name"),
             el("th", {}, "Key"),
@@ -342,12 +337,12 @@ function boundKeysSection(client) {
           el("tbody", {}, keys.map((key) => {
             const revoked = Boolean(key.revoked_at);
             return el("tr", {},
-              el("td", { class: "mono small" }, key.name),
+              el("td", { class: "item-name" }, key.name),
               el("td", { class: "mono small" }, `${key.prefix || "ahs_"}…${key.last4 || ""}`),
               el("td", { class: "small" },
                 el("span", { class: "row-status" },
                   dot(revoked ? "negative" : "positive"),
-                  revoked ? `Revoked · ${timeLabel(key.revoked_at)}` : "Active")));
+                  revoked ? rowMeta("Revoked", el("span", { class: "mono" }, timeLabel(key.revoked_at))) : "Active")));
           })))));
 }
 
@@ -365,7 +360,7 @@ function clientForm(config, existing, refresh, tracker) {
   const status = errorLine("");
 
   const nameInput = el("input", {
-    class: "input input-mono",
+    class: "input",
     type: "text",
     required: true,
     pattern: "^[a-z0-9][a-z0-9-]{0,63}$",
@@ -418,7 +413,7 @@ function clientForm(config, existing, refresh, tracker) {
       ? el("span", { class: "hint" }, "No aliases configured yet.")
       : el("div", { class: "check-box" }, aliasBoxes.map(({ alias, box }) => el("label", { class: "check-row" },
         box,
-        el("span", { class: "mono small" }, alias)))));
+        el("span", { class: "item-name" }, alias)))));
 
   const placeBoxes = PLACE_LABELS.map(([value, label]) => {
     const box = el("input", {
@@ -471,7 +466,7 @@ function clientForm(config, existing, refresh, tracker) {
   if (!isNew) {
     if (activeKeys.length > 0) {
       deleteControl = el("button", {
-        class: "btn btn-danger",
+        class: "btn btn-quiet-danger",
         type: "button",
         disabled: true,
         title: `Bound to active API keys: ${activeKeys.join(", ")}`,
@@ -480,7 +475,7 @@ function clientForm(config, existing, refresh, tracker) {
         `Delete disabled: bound to active API key${activeKeys.length === 1 ? "" : "s"} (${activeKeys.join(", ")}).`);
     } else {
       let armed = false;
-      const removeBtn = el("button", { class: "btn btn-danger", type: "button" }, "Delete client");
+      const removeBtn = el("button", { class: "btn btn-quiet-danger", type: "button" }, "Delete client");
       removeBtn.addEventListener("click", async () => {
         if (!armed) {
           armed = true;
@@ -618,7 +613,7 @@ function openClientPeek(config, selectedName, clientsList, refresh) {
     title: isNew ? "New client" : existing.name,
     subtitle: isNew
       ? "Define allowed models, places, permission ceiling, and workspace directories."
-      : clientSummaryText(existing),
+      : rowMeta(clientSummaryParts(existing)),
     body: sections,
     onClose,
     isDirty: tracker.isDirty,
@@ -648,7 +643,7 @@ function legacyCard(data) {
         el("dt", {}, "Uses since restart"),
         el("dd", { class: "mono" }, count(legacy.use_count ?? 0)),
         el("dt", {}, "Aliases used"),
-        el("dd", { class: "mono" }, aliasText),
+        el("dd", { class: "item-name" }, aliasText),
         el("dt", {}, "Last used"),
         el("dd", { class: "mono" }, legacy.last_used_at ? timeLabel(legacy.last_used_at) : "Never")),
       el("p", { class: "hint" },

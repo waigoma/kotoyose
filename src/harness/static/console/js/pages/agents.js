@@ -1,7 +1,7 @@
 // Agents: subagent definitions (description, prompt, tools, model). Uses /admin/agents endpoints.
 
 import { api } from "../api.js";
-import { el } from "../dom.js";
+import { el, rowMeta } from "../dom.js";
 import {
   NEW,
   deleteControl,
@@ -12,7 +12,7 @@ import {
   renderLibraryPage,
   textInput,
   usageByRef,
-  usageSummaryChips,
+  usageSummaryTags,
   usedBySection,
   validateName,
 } from "../library.js";
@@ -35,10 +35,10 @@ function agentRow(name, agent, usage, selected) {
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, (agent && agent.description) || "—"),
-    usageSummaryChips(usage)),
-  el("span", { class: "row-status mono small muted" }, `${modelLabel} · ${toolsSummary}`));
+    el("span", { class: "row-title" }, name),
+    rowMeta(agent?.description),
+    rowMeta(modelLabel, toolsSummary),
+    usageSummaryTags(usage)));
 }
 
 function parseToolsList(raw) {
@@ -58,7 +58,7 @@ function agentForm(name, agent, refresh, tracker) {
   const nameInput = textInput(isNew ? "" : name, {
     placeholder: "agent-name",
     "aria-label": "Agent name",
-  });
+  }, { mono: false });
   const descInput = textInput(start.description || "", {
     placeholder: "When to delegate to this subagent",
     required: true,
@@ -192,7 +192,7 @@ function buildPeek(config, selected, usageMap, refresh) {
     title: isNew ? "New agent" : selected,
     subtitle: isNew
       ? "A named subagent definition with prompt, tools, and model."
-      : `${agent.model || "inherit"} · ${agent.description || "Agent"}`,
+      : rowMeta(agent.model || "inherit", agent.description),
     body: sections,
     onClose,
     isDirty: tracker.isDirty,

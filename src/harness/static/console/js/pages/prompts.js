@@ -1,7 +1,7 @@
 // Prompts: prompt file definitions and managed content preview/edit. Uses /admin/prompt-files endpoints.
 
 import { api } from "../api.js";
-import { el } from "../dom.js";
+import { el, rowMeta, pathText } from "../dom.js";
 import {
   NEW,
   deleteControl,
@@ -12,7 +12,7 @@ import {
   renderLibraryPage,
   textInput,
   usageByRef,
-  usageSummaryChips,
+  usageSummaryTags,
   usedBySection,
   validateName,
 } from "../library.js";
@@ -26,11 +26,10 @@ function byteStats(text) {
   const value = String(text || "");
   const bytes = new TextEncoder().encode(value).length;
   const lines = value === "" ? 0 : value.split(/\r?\n/).length;
-  return `${bytes.toLocaleString("en-US")} bytes · ${lines} ${lines === 1 ? "line" : "lines"}`;
+  return [`${bytes.toLocaleString("en-US")} bytes`, `${lines} ${lines === 1 ? "line" : "lines"}`];
 }
 
 function promptRow(name, prompt, usage, selected) {
-  const sub = prompt.description ? `${prompt.description} · ${prompt.path}` : prompt.path;
   const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
   return el("a", {
     class: "row route-row",
@@ -38,16 +37,17 @@ function promptRow(name, prompt, usage, selected) {
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, sub || "—"),
-    usageSummaryChips(usage)),
-  el("span", { class: "row-status mono small muted" },
+    el("span", { class: "row-title" }, name),
+    rowMeta(prompt.description),
+    pathText(prompt.path),
+    usageSummaryTags(usage)),
+  el("span", { class: "row-sub" },
     `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`));
 }
 
 function contentSection(name, main, contentTracker) {
-  const meta = el("span", { class: "mono small muted" }, "Loading…");
-  const pathHint = el("span", { class: "hint mono" });
+  const meta = el("div", { class: "small muted" }, "Loading…");
+  const pathHint = el("span", { class: "file-path mono" });
   const status = el("p", { class: "error", role: "alert" });
   const savedNote = el("p", { class: "success-note", role: "status" });
   const textarea = el("textarea", {
@@ -67,7 +67,7 @@ function contentSection(name, main, contentTracker) {
 
   const updateMeta = () => {
     const mode = loadedWritable ? "Writable" : "Read-only";
-    meta.textContent = `${byteStats(textarea.value)} · ${mode}`;
+    meta.replaceChildren(rowMeta(byteStats(textarea.value), mode));
   };
 
   textarea.addEventListener("input", () => {
@@ -85,7 +85,10 @@ function contentSection(name, main, contentTracker) {
     try {
       const result = await api.updatePromptFileContent(name, textarea.value);
       if (!main.isConnected) return;
-      if (result && result.path) pathHint.textContent = result.path;
+      if (result?.path) {
+        pathHint.textContent = result.path;
+        pathHint.setAttribute("title", result.path);
+      }
       contentTracker.markClean();
       updateMeta();
       savedNote.textContent = "Content saved.";
@@ -106,7 +109,8 @@ function contentSection(name, main, contentTracker) {
       textarea.disabled = false;
       textarea.readOnly = !loadedWritable;
       saveButton.disabled = !loadedWritable;
-      pathHint.textContent = (data && data.path) || "";
+      pathHint.textContent = data?.path || "";
+      pathHint.setAttribute("title", pathHint.textContent);
       modeHint.textContent = loadedWritable
         ? "Stored under the managed prompt root."
         : "External path outside the managed prompt root: preview is read-only.";
@@ -142,7 +146,7 @@ function promptForm(config, name, prompt, refresh, defTracker, contentTracker) {
   const nameInput = textInput(isNew ? "" : name, {
     placeholder: "prompt-name",
     "aria-label": "Prompt name",
-  });
+  }, { mono: false });
   const descInput = textInput(start.description || "", {
     placeholder: "Short description (optional)",
     "aria-label": "Description",
@@ -280,7 +284,7 @@ function buildPeek(config, selected, usageMap, refresh, main) {
     title: isNew ? "New prompt" : selected,
     subtitle: isNew
       ? "A named system prompt file referenced by aliases."
-      : (prompt.description || prompt.path || "Prompt file"),
+      : (prompt.description || "Prompt file"),
     body: sections,
     onClose,
     isDirty: () => defTracker.isDirty() || contentTracker.isDirty(),

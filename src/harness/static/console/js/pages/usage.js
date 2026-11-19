@@ -1,7 +1,7 @@
 // Usage: overview stat cards, 24h hourly SVG chart, and auto-refreshing recent requests feed.
 
 import { api } from "../api.js";
-import { dot, el, errorLine, svgEl } from "../dom.js";
+import { dot, el, errorLine, svgEl, responsiveTable } from "../dom.js";
 import {
   clockLabel,
   count,
@@ -25,7 +25,7 @@ function statCard(label, value, secondary) {
   return el("section", { class: "card stat-card" },
     el("span", { class: "stat-label" }, label),
     el("span", { class: "stat-value" }, value),
-    el("span", { class: "stat-sub" }, secondary));
+    secondary ? el("span", { class: "stat-sub" }, secondary) : null);
 }
 
 function fmtAvgDuration(bucket) {
@@ -55,7 +55,7 @@ function renderStatsRow(stats) {
     statCard(
       "Average duration (24h)",
       fmtAvgDuration(p24),
-      `7d: ${fmtAvgDuration(p7)}`,
+      p7.total_requests ? `7d: ${fmtAvgDuration(p7)}` : null,
     ),
   ];
 }
@@ -196,8 +196,7 @@ function renderRecentTable(items) {
   if (!items || items.length === 0) {
     return el("p", { class: "card-body muted" }, "No requests yet.");
   }
-  return el("div", { class: "table-scroll" },
-    el("table", { class: "table" },
+  return responsiveTable(el("table", {},
       el("thead", {},
         el("tr", {},
           el("th", {}, "Time"),
@@ -215,7 +214,7 @@ function renderRecentTable(items) {
             el("a", { class: "table-link", href }, timeLabel(row.received_at))),
           el("td", { class: "small" },
             row.source ? el("span", { class: "chip" }, row.source) : el("span", { class: "muted" }, "—")),
-          el("td", { class: "mono small" }, row.model || "—"),
+          el("td", { class: "item-name" }, row.model || ""),
           el("td", { class: "small" },
             el("span", { class: "row-status" }, dot(statusTone(row.status)), row.status || "—")),
           el("td", { class: "mono small num" }, tokenPair(row.tokens_in, row.tokens_out, row.tokens_source)),

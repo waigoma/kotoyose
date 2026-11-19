@@ -1,7 +1,8 @@
 // Aliases: model presets that bind a route, agent placement, effort, and library attachments. Uses /admin/models endpoints.
 
+import { providerOf, providerPanels } from "../provider-ui.js";
 import { api } from "../api.js";
-import { dot, el } from "../dom.js";
+import { el, rowMeta, attachmentTags } from "../dom.js";
 import { sanctionOf, trainingRiskLabel } from "../format.js";
 import { createDirtyTracker, openPeek } from "../peek.js";
 
@@ -65,11 +66,11 @@ function aliasStatus(config, preset) {
 }
 
 function aliasRow(name, preset, config, selected) {
-  const target = preset.route
-    ? preset.route
-    : `${preset.provider || "direct"}${preset.model ? ` · ${preset.model}` : ""}`;
-  const shape = preset.agent ? `${preset.agent.place} · ${preset.agent.surface}` : "chat only";
+  const target = preset.route ? [preset.route] : [preset.provider || "direct", preset.model];
+  const shape = preset.agent ? [preset.agent.place, preset.agent.surface] : ["chat only"];
   const status = aliasStatus(config, preset);
+  const official = config.route_sanctions?.[preset.route]?.sanction === "official";
+  const attachments = [preset.prompt_file_refs, preset.mcp_refs].flat().filter(Boolean);
   const policy = (config.alias_data_policies || {})[name];
   const risk = preset.route && trainingRiskLabel(policy && policy.data_policy);
   return el("a", {
@@ -78,10 +79,11 @@ function aliasRow(name, preset, config, selected) {
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, `${target} · ${shape}`),
-    risk ? el("span", { class: "chip" }, risk) : null),
-  el("span", { class: "row-status" }, dot(status.tone), status.label));
+    el("span", { class: "row-title" }, name),
+    rowMeta(target, shape),
+    attachmentTags(attachments),
+    risk ? el("span", { class: "place-tag" }, risk) : null),
+  official ? null : el("span", { class: "state-chip is-warning" }, status.label));
 }
 
 function matchesSearch(name, preset, config, needle) {
@@ -106,8 +108,8 @@ function listCard(config, selected) {
   const models = config.models || {};
   const names = Object.keys(models).sort();
   const countNode = el("span", { class: "mono small muted" }, "");
-  const rowsWrap = el("div", { class: "rows" });
-  const emptyNode = el("p", { class: "card-body muted" }, "");
+  const rowsWrap = el("div", { class: "families-list" });
+  const emptyNode = el("p", { class: "card empty-line" }, "");
   const searchInput = el("input", {
     class: "input",
     type: "search",
@@ -130,7 +132,9 @@ function listCard(config, selected) {
       rowsWrap.replaceChildren(emptyNode);
       return;
     }
-    rowsWrap.replaceChildren(...filtered.map((name) => aliasRow(name, models[name], config, name === selected)));
+    rowsWrap.replaceChildren(...providerPanels(filtered,
+      (name) => providerOf(config.routes?.[models[name].route], config),
+      config, ["alias", "aliases"], (name) => aliasRow(name, models[name], config, name === selected)));
   }
 
   searchInput.addEventListener("input", () => {
@@ -139,11 +143,8 @@ function listCard(config, selected) {
   });
   renderFiltered();
 
-  return el("section", { class: "card", "aria-label": "Alias list" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "All aliases"),
-      countNode),
-    names.length > 0 ? el("div", { class: "list-filter" }, searchInput) : null,
+  return el("section", { class: "families-list", "aria-label": "Alias list" },
+    names.length > 0 ? el("div", { class: "alias-filter" }, searchInput, countNode) : null,
     rowsWrap);
 }
 
@@ -170,7 +171,7 @@ function attachmentPicker(label, collection, existingRefs) {
         const desc = def && def.description ? el("span", { class: "small muted" }, def.description) : null;
         return el("label", { class: "check-row" },
           input,
-          el("span", { class: "mono small" }, itemName),
+          el("span", { class: "item-name" }, itemName),
           desc);
       }));
 
@@ -190,7 +191,7 @@ function attachmentPicker(label, collection, existingRefs) {
 
 function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
-  const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete alias");
+  const button = el("button", { class: "btn btn-quiet-danger", type: "button" }, "Delete alias");
   button.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
@@ -223,7 +224,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
   const status = el("p", { class: "error", role: "alert" });
 
   const nameInput = el("input", {
-    class: "input input-mono",
+    class: "input",
     type: "text",
     value: isNew ? "" : name,
     placeholder: "alias-name",
@@ -237,7 +238,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
   for (const routeName of routeNames) {
     routeOptions.push(el("option", { value: routeName }, routeName));
   }
-  const routeSelect = el("select", { class: "input input-mono", "aria-label": "Route" }, routeOptions);
+  const routeSelect = el("select", { class: "input", "aria-label": "Route" }, routeOptions);
   routeSelect.value = isNew ? (routeNames[0] || "") : (start.route || "");
   if (isNew && routeNames.length === 0) {
     routeSelect.replaceChildren(el("option", { value: "" }, "No routes available"));
@@ -260,8 +261,9 @@ function aliasForm(config, name, preset, refresh, tracker) {
         : `Legacy direct (${start.provider || "unknown"}${start.model ? ` · ${start.model}` : ""}). Assign a route to switch.`;
       return {};
     }
-    const sanction = sanctionOf(((config.route_sanctions || {})[routeName] || {}).sanction);
-    routeHint.textContent = `${route.driver} · ${route.model} · ${sanction.label}`;
+    const sanction = config.route_sanctions?.[routeName]?.sanction;
+    routeHint.replaceChildren(rowMeta(route.driver, route.model,
+      sanction === "official" ? null : sanctionOf(sanction).label));
     return (driversCatalog[route.driver] && driversCatalog[route.driver].places) || {};
   }
 
@@ -495,10 +497,13 @@ function openAliasPeek(config, selected, nativeOptions, refresh) {
   }
   const sub = isNew
     ? "An alias binds a route, optional agent limits, effort, and attachments."
-    : aliasStatus(config, preset).label;
+    : null;
+  const badge = isNew || config.route_sanctions?.[preset.route]?.sanction === "official"
+    ? null : { label: aliasStatus(config, preset).label, tone: "warning" };
   openPeek({
     title: isNew ? "New alias" : selected,
     subtitle: sub,
+    badge,
     body: sections,
     onClose,
     isDirty: tracker.isDirty,

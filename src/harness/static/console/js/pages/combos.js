@@ -1,7 +1,7 @@
 // Combos: pool aliases that group agent aliases under a selection policy. Uses /admin/pools endpoints and /admin/pools/state.
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, rowMeta } from "../dom.js";
 import { timeLabel } from "../format.js";
 import { createDirtyTracker, openPeek } from "../peek.js";
 
@@ -44,15 +44,14 @@ function candidateStateMap(poolState, poolName) {
 function comboRow(name, pool, stateMap, selected) {
   const candidates = pool.candidates || [];
   const requires = pool.requires || [];
-  const sub = requires.length ? `${pool.policy} · requires: ${requires.join(", ")}` : pool.policy;
   return el("a", {
     class: "row route-row",
     href: comboHash(name),
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, sub),
+    el("span", { class: "row-title" }, name),
+    rowMeta(pool.policy, requires.length ? `requires: ${requires.join(", ")}` : null),
     candidates.length
       ? el("div", { class: "chips chips-top" }, candidates.map((alias) => {
           const state = describeCandidateState(stateMap.get(alias));
@@ -62,7 +61,7 @@ function comboRow(name, pool, stateMap, selected) {
             state.label !== "unknown" ? el("span", { class: "small muted" }, state.label) : null);
         }))
       : null),
-  el("span", { class: "row-status mono small muted" },
+  el("span", { class: "row-sub" },
     `${candidates.length} ${candidates.length === 1 ? "candidate" : "candidates"}`));
 }
 
@@ -92,7 +91,7 @@ function field(label, control, { wide = false, hint = null } = {}) {
 
 function deleteControl(name, setBusy, status, onDeleted) {
   let armed = false;
-  const button = el("button", { class: "btn btn-danger", type: "button" }, "Delete combo");
+  const button = el("button", { class: "btn btn-quiet-danger", type: "button" }, "Delete combo");
   button.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
@@ -126,7 +125,7 @@ function comboForm(config, poolState, name, pool, refresh, tracker) {
 
   const status = el("p", { class: "error", role: "alert" });
   const nameInput = el("input", {
-    class: "input input-mono",
+    class: "input",
     type: "text",
     value: isNew ? "" : name,
     placeholder: "combo-name",
@@ -148,13 +147,13 @@ function comboForm(config, poolState, name, pool, refresh, tracker) {
           if (input.checked) selectedRequires.add(req);
           else selectedRequires.delete(req);
         });
-        return el("label", { class: "check-row" }, input, el("span", { class: "mono small" }, req));
+        return el("label", { class: "check-row" }, input, el("span", { class: "small" }, req));
       }));
 
   const candidates = [...(start.candidates || [])];
   const stateMap = isNew ? new Map() : candidateStateMap(poolState, name);
   const candidateList = el("div", { class: "candidate-list" });
-  const addSelect = el("select", { class: "input input-mono", "aria-label": "Add candidate" });
+  const addSelect = el("select", { class: "input", "aria-label": "Add candidate" });
   const addButton = el("button", { class: "btn", type: "button" }, "Add");
   const candidateHint = el("span", { class: "hint" });
 
@@ -187,7 +186,7 @@ function comboForm(config, poolState, name, pool, refresh, tracker) {
           disabled: index === candidates.length - 1,
         }, "↓");
         const remove = el("button", {
-          class: "btn btn-sm btn-danger",
+          class: "btn btn-sm btn-quiet-danger",
           type: "button",
           "aria-label": `Remove ${alias}`,
         }, "Remove");
@@ -208,15 +207,15 @@ function comboForm(config, poolState, name, pool, refresh, tracker) {
           renderCandidates();
         });
 
-        const subParts = [shape ? `${shape.place} · ${shape.surface}` : "missing agent"];
+        const subParts = shape ? [shape.place, shape.surface] : ["missing agent"];
         if (state.label !== "unknown") subParts.push(state.label);
         return el("div", { class: "candidate-item" },
           el("div", { class: "candidate-info" },
             el("div", { class: "candidate-title" },
               el("span", { class: "mono small muted" }, `${index + 1}.`),
               dot(state.tone),
-              el("span", { class: "mono" }, alias)),
-            el("span", { class: "small muted" }, subParts.join(" · "))),
+              el("span", { class: "item-name" }, alias)),
+            rowMeta(subParts)),
           el("div", { class: "candidate-actions" }, up, down, remove));
       }));
     }
@@ -331,7 +330,7 @@ function openComboPeek(config, poolState, selected, refresh) {
   }
   const sub = isNew
     ? "A combo groups aliases behind a selection policy."
-    : `${(pool.candidates || []).length} ${(pool.candidates || []).length === 1 ? "candidate" : "candidates"} · ${pool.policy}`;
+    : rowMeta(`${(pool.candidates || []).length} ${(pool.candidates || []).length === 1 ? "candidate" : "candidates"}`, pool.policy);
   const tracker = createDirtyTracker();
   openPeek({
     title: isNew ? "New combo" : selected,

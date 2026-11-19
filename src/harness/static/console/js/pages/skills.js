@@ -1,7 +1,7 @@
 // Skills: skill definitions referencing a plugin and skill name. Uses /admin/skills endpoints.
 
 import { api } from "../api.js";
-import { el } from "../dom.js";
+import { el, rowMeta } from "../dom.js";
 import {
   NEW,
   deleteControl,
@@ -12,7 +12,7 @@ import {
   renderLibraryPage,
   textInput,
   usageByRef,
-  usageSummaryChips,
+  usageSummaryTags,
   usedBySection,
   validateName,
 } from "../library.js";
@@ -23,7 +23,7 @@ export function skillHash(name) {
 }
 
 function skillRow(name, skill, usage, selected) {
-  const parts = [skill.description, `${skill.skill} · ${skill.plugin}`].filter(Boolean);
+  const parts = [skill.description, skill.skill, skill.plugin];
   const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
   return el("a", {
     class: "row route-row",
@@ -31,10 +31,10 @@ function skillRow(name, skill, usage, selected) {
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, parts.join(" · ")),
-    usageSummaryChips(usage)),
-  el("span", { class: "row-status mono small muted" },
+    el("span", { class: "row-title" }, name),
+    rowMeta(parts),
+    usageSummaryTags(usage)),
+  el("span", { class: "row-sub" },
     `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`));
 }
 
@@ -61,7 +61,7 @@ function skillForm(name, skill, refresh, tracker) {
     placeholder: "skill-folder-name",
     required: true,
     "aria-label": "Skill name",
-  });
+  }, { mono: false });
   const fallbackInput = textInput(start.fallback_prompt || "", {
     placeholder: "{plugin}/skills/{skill}/SKILL.md (optional)",
     "aria-label": "Fallback prompt path",

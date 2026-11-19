@@ -1,7 +1,7 @@
 // MCPs: MCP server definitions, masked secret display, and inline connection probes. Uses /admin/mcps and /admin/mcp-probe.
 
 import { api } from "../api.js";
-import { dot, el } from "../dom.js";
+import { dot, el, rowMeta } from "../dom.js";
 import {
   NEW,
   deleteControl,
@@ -14,7 +14,7 @@ import {
   renderLibraryPage,
   textInput,
   usageByRef,
-  usageSummaryChips,
+  usageSummaryTags,
   usedBySection,
   validateName,
 } from "../library.js";
@@ -38,19 +38,17 @@ export function mcpTransport(server) {
 function mcpRow(name, mcp, usage, selected) {
   const transport = mcpTransport(mcp && mcp.server);
   const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
-  const statusText = aliasCount > 0
-    ? `${transport} · ${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}`
-    : transport;
+  const aliasLabel = aliasCount > 0 ? `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}` : null;
   return el("a", {
     class: "row route-row",
     href: mcpHash(name),
     "aria-current": selected ? "true" : null,
   },
   el("div", { class: "row-main" },
-    el("span", { class: "row-title mono" }, name),
-    el("span", { class: "row-sub" }, (mcp && mcp.description) || `${transport} server`),
-    usageSummaryChips(usage)),
-  el("span", { class: "row-status mono small muted" }, statusText));
+    el("span", { class: "row-title" }, name),
+    rowMeta(mcp?.description),
+    rowMeta(transport, aliasLabel),
+    usageSummaryTags(usage)));
 }
 
 function sanitizeUrlForReadOnly(rawUrl) {
@@ -83,7 +81,7 @@ function readOnlySummary(server) {
   const transport = mcpTransport(server);
   const rows = [
     el("dt", {}, "Transport"),
-    el("dd", { class: "mono" }, transport),
+    el("dd", {}, transport),
   ];
 
   if (transport === "stdio") {
@@ -120,7 +118,7 @@ function readOnlySummary(server) {
       const display = typeof val === "object" && val !== null
         ? Object.entries(val).map(([k, v]) => `${k}: ${maskSecret(v)}`).join(", ")
         : maskSecret(val);
-      rows.push(el("dt", { class: "mono" }, key), el("dd", { class: "mono" }, display || "—"));
+      rows.push(el("dt", {}, key), el("dd", { class: "mono" }, display || "—"));
     }
   }
 
@@ -148,7 +146,7 @@ function argsEditor(initialArgs, onChange) {
         onChange();
       });
       const remove = el("button", {
-        class: "btn btn-sm btn-danger",
+        class: "btn btn-sm btn-quiet-danger",
         type: "button",
         "aria-label": `Remove argument ${idx + 1}`,
       }, "Remove");
@@ -237,7 +235,7 @@ function secretKvEditor(label, keyPlaceholder, valuePlaceholder, initialObj, emp
         onChange();
       });
       const remove = el("button", {
-        class: "btn btn-sm btn-danger",
+        class: "btn btn-sm btn-quiet-danger",
         type: "button",
         "aria-label": `Remove ${label} entry ${idx + 1}`,
       }, "Remove");
@@ -320,7 +318,7 @@ function renderProbeResult(container, result, sourceLabel) {
 
   const children = [
     el("div", { class: "probe-head" }, dot(view.tone), view.label),
-    el("span", { class: "small muted mono" }, metaParts.join(" · ")),
+    rowMeta(metaParts),
   ];
   if (typeof result.message === "string" && result.message) {
     children.push(el("p", { class: "small secondary" }, result.message));
@@ -344,7 +342,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError 
   const nameInput = textInput(isNew ? "" : name, {
     placeholder: "mcp-name",
     "aria-label": "MCP name",
-  });
+  }, { mono: false });
   const descInput = textInput(start.description || "", {
     placeholder: "Short description (optional)",
     "aria-label": "Description",
@@ -678,7 +676,7 @@ function buildPeek(config, selected, usageMap, refresh, main, secretNames = []) 
     title: isNew ? "New MCP" : selected,
     subtitle: isNew
       ? "A named MCP server definition (stdio, http, or sse)."
-      : `${transport}${mcp.description ? ` · ${mcp.description}` : ""}`,
+      : rowMeta(transport, mcp.description),
     body: sections,
     onClose: () => {
       clearProbe();

@@ -13,21 +13,9 @@ import {
 } from "../format.js";
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
+import { KNOWN_PROVIDERS, orderedProviderIds, providerPanelHead, cliVersionLabel } from "../provider-ui.js";
+
 const NEW_CONNECTION = "new";
-const PROVIDER_NAMES = new Map([
-  ["claude", ["Anthropic", "Claude"]],
-  ["codex", ["OpenAI", "Codex"]],
-  ["antigravity", ["Google", "Antigravity"]],
-  ["gemini", ["Google", "Gemini"]],
-  ["cursor", ["Cursor", "Cursor"]],
-  ["grok", ["xAI", "Grok Build"]],
-]);
-const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
-// One colour per company: the monogram tile is the only colour on a provider panel.
-const PROVIDER_TONES = new Map([
-  ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"], ["gemini", "google"],
-  ["cursor", "cursor"], ["grok", "xai"],
-]);
 const DRIVERS_OPEN_KEY = "ahs.console.providers.drivers-open";
 
 function loadDriversOpen() {
@@ -536,10 +524,6 @@ function driverChip(driver, catalogEntry, install, routes, machineOk, selected, 
     el("span", { class: "driver-item-routes mono" }, routeLabel)));
 }
 
-function cliVersionLabel(raw) {
-  const version = raw?.match(/\d+(?:\.\d+)+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?/i)?.[0];
-  return version ? el("span", { class: "small mono muted", title: raw }, `CLI ${version}`) : null;
-}
 
 function managedToolRow(tool, cliVersion) {
   const label = (value) => cliVersionLabel(value.binary_version)
@@ -577,8 +561,6 @@ function providerSection(entry, config, machine, machineOk, {
   reorder,
 }) {
   const { id, connections, drivers, tools } = entry;
-  const [company, product] = PROVIDER_NAMES.get(id) || [id, ""];
-  const name = product && product !== company ? `${company} ${product}` : company;
   const bodyId = `family-body-${id}`;
   const isCollapsed = collapsedProviders.get(id) ?? (connections.length === 0);
   const connLabel = `${connections.length} ${connections.length === 1 ? "connection" : "connections"}`;
@@ -630,32 +612,23 @@ function providerSection(entry, config, machine, machineOk, {
 
   const handle = el("button", {
     class: "provider-handle", type: "button",
-    "aria-label": `Reorder ${name}`,
     "aria-keyshortcuts": "ArrowUp ArrowDown",
     title: "Drag or use ↑ and ↓ to reorder",
   }, "⠿");
-  const tone = PROVIDER_TONES.get(id) || "other";
-  const toggle = el("button", {
-    type: "button",
-    class: "family-toggle",
-    "aria-expanded": String(!isCollapsed),
-    "aria-controls": bodyId,
-  },
-  el("span", { class: "family-chevron", "aria-hidden": "true" }, chevronIcon()),
-  el("span", { class: `provider-mark is-${tone}` },
-    el("span", { "aria-hidden": "true" }, (company || id).slice(0, 1).toUpperCase()),
-    el("span", { class: "provider-mark-status", role: "img", "aria-label": statusLabel, title: statusLabel }, dot(status))),
-  el("span", { class: "provider-title" },
-    el("span", { class: "family-name" }, company),
-    product && product !== company ? el("span", { class: "provider-product" }, product) : null),
-  el("span", { class: "family-counts" }, connLabel));
-
+  const { head, label, toggle } = providerPanelHead(id, connLabel, {
+    toggleProps: { "aria-expanded": String(!isCollapsed), "aria-controls": bodyId },
+    chevron: el("span", { class: "family-chevron", "aria-hidden": "true" }, chevronIcon()),
+    statusTone: status,
+    statusLabel,
+    before: handle,
+    after: tools.length ? tools.map((tool) => managedToolRow(tool, cliVersion)) : cliVersionLabel(cliVersion),
+  });
+  handle.setAttribute("aria-label", `Reorder ${label}`);
   const section = el("section", {
     class: `family-section${isCollapsed ? " is-collapsed" : ""}`,
-    "aria-label": name,
+    "aria-label": label,
     "data-provider": id,
-  }, el("div", { class: "family-head" }, handle, toggle,
-    tools.length ? tools.map((tool) => managedToolRow(tool, cliVersion)) : cliVersionLabel(cliVersion)), body);
+  }, head, body);
 
   toggle.addEventListener("click", () => {
     body.hidden = !body.hidden;
@@ -1683,6 +1656,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
   const conn = isNew ? null : connections.find((c) => c.id === selectedConnId);
   if (!isNew && !conn) {
     openPeek({
+      titleMono: true,
       title: selectedConnId,
       subtitle: "Not found",
       body: el("div", { class: "stack" },
@@ -1797,6 +1771,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
   }
   sections.push(settingsDisclosure.details);
   openPeek({
+    titleMono: true,
     title: isNew ? "New connection" : conn.id,
     subtitle: isNew ? "Account login, API key secret, or custom endpoint" : `${conn.provider} · ${conn.kind}`,
     badge: headerBadge,
@@ -1880,6 +1855,7 @@ function openDriverPeek(drivers, selected, config, machine, machineError, filter
   const onClose = () => { location.hash = backHash; };
   if (!drivers.includes(selected)) {
     openPeek({
+      titleMono: true,
       title: selected,
       subtitle: "Not found",
       body: el("div", { class: "stack" },
@@ -1898,6 +1874,7 @@ function openDriverPeek(drivers, selected, config, machine, machineError, filter
   if (places !== "—") subtitleParts.push(`places: ${places}`);
 
   openPeek({
+    titleMono: true,
     title: selected,
     subtitle: subtitleParts.join(" · ") || "Driver",
     body: [
@@ -1976,7 +1953,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   const connections = normalizeConnections(config, connResponse);
   const drivers = collectDrivers(config, machine);
   const entries = groupByProvider(connections, drivers, tools, config, setSecretNames);
-  const orderedIds = [...new Set([...(config.settings?.provider_order || []), ...entries.keys()])]
+  const orderedIds = orderedProviderIds(entries.keys(), config)
     .filter((id) => id !== "print_cli" && !drivers.includes(id));
   const totalAttention = [...entries.values()].reduce((total, entry) =>
     total + entry.connections.filter((conn) => conn.attention.needsAttention).length, 0);

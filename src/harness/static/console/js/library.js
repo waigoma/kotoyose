@@ -1,6 +1,6 @@
 // Shared helpers for the Library pages (Prompts, Skills, MCPs, Agents).
 
-import { el } from "./dom.js";
+import { attachmentTags, el } from "./dom.js";
 import { openPeek } from "./peek.js";
 
 export const NEW = "new";
@@ -35,7 +35,7 @@ export function validateName(raw, isNew) {
 
 export function deleteControl({ label, onDelete, setBusy, status, backHash, onDeleted = null }) {
   let armed = false;
-  const button = el("button", { class: "btn btn-danger", type: "button" }, label);
+  const button = el("button", { class: "btn btn-quiet-danger", type: "button" }, label);
   button.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
@@ -82,32 +82,17 @@ export function usageByRef(config, refsField) {
   return map;
 }
 
-export function usageSummaryChips(usage) {
+export function usageSummaryTags(usage) {
   if (!usage) return null;
-  const nodes = [];
-  if (usage.hasDefaults) nodes.push(el("span", { class: "chip" }, "defaults"));
-  for (const alias of usage.models) {
-    nodes.push(el("span", { class: "chip" }, alias));
-  }
-  return nodes.length ? el("div", { class: "chips chips-top" }, nodes) : null;
+  return attachmentTags(usage.hasDefaults ? ["defaults", ...usage.models] : usage.models);
 }
 
 export function usedBySection(usage, emptyText) {
-  const chips = [];
-  if (usage && usage.hasDefaults) {
-    chips.push(el("span", { class: "chip" }, "defaults"));
-  }
-  for (const alias of (usage && usage.models) || []) {
-    chips.push(el("a", {
-      class: "chip",
-      href: `#/aliases/${encodeURIComponent(alias)}`,
-    }, alias));
-  }
+  const names = usage?.hasDefaults ? ["defaults", ...usage.models] : usage?.models || [];
   return el("div", { class: "field-stack" },
     el("span", { class: "field-label" }, "Used by"),
-    chips.length
-      ? el("div", { class: "chips" }, chips)
-      : el("span", { class: "hint" }, emptyText));
+    attachmentTags(names, (alias) => alias === "defaults" && usage.hasDefaults
+      ? null : `#/aliases/${encodeURIComponent(alias)}`) || el("span", { class: "hint" }, emptyText));
 }
 
 export function maskSecret(value) {

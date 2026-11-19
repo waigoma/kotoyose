@@ -1,7 +1,7 @@
 // Executions: conversation/session list on the left, ordered turns with resume lineage and live SSE events on the right.
 
 import { api } from "../api.js";
-import { dot, el, errorLine } from "../dom.js";
+import { dot, el, errorLine, rowMeta } from "../dom.js";
 import { openPeek } from "../peek.js";
 import {
   clockLabel,
@@ -77,8 +77,8 @@ function isSelectedSession(session, target) {
 
 function sessionRow(session, selected) {
   const metaParts = [
-    session.model || "—",
-    timeLabel(session.last_seen_at),
+    session.model,
+    session.last_seen_at ? el("span", { class: "mono" }, timeLabel(session.last_seen_at)) : null,
   ];
   if (session.provider) metaParts.push(session.provider);
   return el("a", {
@@ -88,8 +88,8 @@ function sessionRow(session, selected) {
   },
   el("div", { class: "row-main" },
     el("span", { class: "row-title mono" }, session.conversation_key || "—"),
-    el("span", { class: "row-sub" }, metaParts.join(" · "))),
-  el("span", { class: "row-status mono small muted" },
+    rowMeta(metaParts)),
+  el("span", { class: "row-sub" },
     session.is_active ? dot("positive") : null,
     `${count(session.turn_count)} ${session.turn_count === 1 ? "turn" : "turns"}`));
 }
@@ -206,8 +206,8 @@ function computeResumeNotes(turns) {
 }
 
 function eventRowNode(ev) {
-  return el("div", { class: "event-row mono" },
-    el("span", { class: "muted" }, ev.ts ? clockLabel(ev.ts) : "—"),
+  return el("div", { class: "event-row" },
+    el("span", { class: "mono muted" }, ev.ts ? clockLabel(ev.ts) : "—"),
     el("span", { class: "event-kind" }, ev.tool_name || ev.kind || "event"),
     el("span", { class: "event-summary" }, ev.summary || ""));
 }
@@ -220,23 +220,22 @@ function turnDurationText(turn) {
   return durationLabel(turn.duration_ms);
 }
 
-function buildTurnMetaText(turn) {
-  const parts = [
+function turnMeta(turn) {
+  return rowMeta(
     `started ${timeLabel(turn.received_at)}`,
     turn.completed_at ? `completed ${timeLabel(turn.completed_at)}` : null,
     `duration ${turnDurationText(turn)}`,
     `tokens ${tokenPair(turn.tokens_in, turn.tokens_out, turn.tokens_source)}`,
     turn.output_tokens_per_second != null ? throughputLabel(turn) : null,
     turn.source ? `source ${turn.source}` : null,
-  ].filter(Boolean);
-  return parts.join(" · ");
+  );
 }
 
 function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAlive) {
   const statusNode = el("span", { class: "row-status small" },
     dot(statusTone(turn.status)),
     turn.status || "—");
-  const metaNode = el("div", { class: "turn-meta mono small muted" }, buildTurnMetaText(turn));
+  const metaNode = el("div", { class: "turn-meta" }, turnMeta(turn));
   const outputBody = el("div", { class: "turn-block" },
     el("span", { class: "field-label" }, turn.error_message && !turn.response ? "Error" : "Output"),
     turn.status === "in_progress" && !turn.response
@@ -255,7 +254,7 @@ function renderTurnCard(turn, index, resumeNote, isTarget, registerStream, isAli
       el("span", { class: "mono small muted" }, `#${turn.id}`),
       statusNode,
       resumeNote ? el("span", { class: "resume-note mono" }, resumeNote) : null),
-    el("span", { class: "mono small muted" }, turn.model || "—")),
+    el("span", { class: "item-name" }, turn.model || "")),
   metaNode,
   el("div", { class: "turn-block" },
     el("span", { class: "field-label" }, "Prompt"),
@@ -376,6 +375,7 @@ function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registe
   if (turns.length === 0) {
     return openPeek({
       title,
+      titleMono: true,
       subtitle,
       body: el("p", { class: "muted" }, "No turns found for this conversation."),
       onClose,
@@ -385,6 +385,7 @@ function openExecutionPeek({ title, subtitle, turns, targetId, errorMsg, registe
   const resumeNotes = computeResumeNotes(turns);
   return openPeek({
     title,
+    titleMono: true,
     subtitle,
     body: el("div", { class: "turns-list" },
       turns.map((turn, idx) =>
@@ -449,14 +450,15 @@ export async function renderExecutions(main, { rest }) {
           }
           detailProps = {
             title: interaction.conversation_key,
-            subtitle: `${turns.length} ${turns.length === 1 ? "turn" : "turns"}${sid ? ` · session ${shortId(sid)}` : ""}`,
+            subtitle: rowMeta(`${turns.length} ${turns.length === 1 ? "turn" : "turns"}`,
+              sid ? `session ${shortId(sid)}` : null),
             turns,
             targetId: interaction.id,
           };
         } else {
           detailProps = {
             title: `Interaction #${interaction.id}`,
-            subtitle: `${interaction.model || "—"} · ${interaction.status || "—"}`,
+            subtitle: rowMeta(interaction.model, interaction.status),
             turns: [interaction],
             targetId: interaction.id,
           };
@@ -482,7 +484,8 @@ export async function renderExecutions(main, { rest }) {
         const totalOut = turns.reduce((sum, t) => sum + (t.tokens_out || 0), 0);
         detailProps = {
           title: route.conversationKey,
-          subtitle: `${turns.length} ${turns.length === 1 ? "turn" : "turns"}${sid ? ` · session ${shortId(sid)}` : ""} · ${count(totalIn)} → ${count(totalOut)} tokens`,
+          subtitle: rowMeta(`${turns.length} ${turns.length === 1 ? "turn" : "turns"}`,
+            sid ? `session ${shortId(sid)}` : null, `${count(totalIn)} → ${count(totalOut)} tokens`),
           turns,
           targetId: null,
         };
