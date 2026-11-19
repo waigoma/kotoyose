@@ -228,3 +228,32 @@ def test_grok_status_treats_not_authenticated_as_signed_out():
     assert spec.matches_status(0, None, signed_out) is False
     assert spec.matches_status(0, None, "Available models:\n  * grok-4.6 (default)\n") is True
     assert spec.matches_status(1, None, "Available models:\n") is False
+
+
+def test_parser_reads_the_measured_grok_stream_shape():
+    """1.0.89 の本物の出力の形 (id は偽): available_commands、text (data)、usage、end。"""
+    import json
+
+    from harness import print_cli_hooks
+    import harness.print_cli_grok  # noqa: F401  (registers the hooks)
+
+    lines = [
+        {"type": "available_commands", "commands": [], "tools": []},
+        {"type": "text", "data": "ok"},
+        {"type": "usage", "signature": "sig", "usage": {"input_tokens": 4254, "output_tokens": 20,
+         "cache_read_input_tokens": 7808, "cache_creation_input_tokens": 0, "reasoning_tokens": 19}},
+        {"type": "end", "stopReason": "end_turn", "sessionId": "00000000-0000-4000-8000-000000000000",
+         "requestId": "req", "cwd": "/tmp/x", "num_turns": 1, "total_cost_usd": 0.012532,
+         "total_cost_usd_ticks": 125320000, "usage": {"input_tokens": 4254, "output_tokens": 20,
+         "total_tokens": 12082}, "modelUsage": {}},
+    ]
+    parser = print_cli_hooks.get_parser("grok_streaming_json_v1")()
+    for line in lines:
+        parser.feed_line(json.dumps(line).encode() + b"\n")
+    outcome = parser.finalize()
+    assert outcome.result_status == "SUCCESS"
+    assert outcome.content == "ok"
+    assert outcome.session_id == "00000000-0000-4000-8000-000000000000"
+    assert outcome.usage["input_tokens"] == 4254
+    assert outcome.usage["output_tokens"] == 20
+    assert outcome.usage["cost"] == 0.012532

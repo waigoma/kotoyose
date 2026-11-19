@@ -89,7 +89,8 @@ class GrokStreamingJsonParser:
         return []
 
     def _delta(self, event: dict) -> list[RuntimeEvent]:
-        text = _text(event, ("text", "delta", "content"))
+        # Measured on 1.0.89 (2026-11-19): {"type": "text", "data": "<text>"}.
+        text = _text(event, ("data", "text", "delta", "content"))
         if not text:
             return []
         self._chunks.append(text)
@@ -133,6 +134,9 @@ class GrokStreamingJsonParser:
         self.outcome.content = _text(event, ("text", "answer", "result", "content")) or "".join(self._chunks)
         if "usage" in event:
             self._usage(event)
+        cost = event.get("total_cost_usd")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+            self.outcome.usage["cost"] = float(cost)
         return []
 
     def finalize(self) -> PrintCliStreamOutcome:
