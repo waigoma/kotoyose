@@ -23,6 +23,28 @@ const PROVIDER_NAMES = new Map([
   ["grok", ["xAI", "Grok Build"]],
 ]);
 const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
+// One colour per company: the monogram tile is the only colour on a provider panel.
+const PROVIDER_TONES = new Map([
+  ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"], ["gemini", "google"],
+  ["cursor", "cursor"], ["grok", "xai"],
+]);
+const DRIVERS_OPEN_KEY = "ahs.console.providers.drivers-open";
+
+function loadDriversOpen() {
+  try {
+    return new Set(JSON.parse(window.localStorage.getItem(DRIVERS_OPEN_KEY) || "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDriversOpen(open) {
+  try {
+    window.localStorage.setItem(DRIVERS_OPEN_KEY, JSON.stringify([...open]));
+  } catch {
+    // Remembering is a convenience; the page works without storage.
+  }
+}
 const CONNECTION_KIND_LABELS = { subscription: "subscription", api_key: "api key", endpoint: "endpoint" };
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
@@ -491,7 +513,7 @@ function connectionRow(conn, selected, filterState) {
     "aria-current": selected ? "true" : null,
   },
   el("span", { class: "connection-kind small muted" }, CONNECTION_KIND_LABELS[conn.kind] || conn.kind),
-  el("span", { class: "connection-name mono" }, conn.id),
+  el("span", { class: "connection-name" }, conn.id),
   el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` }, dot(tone), label),
   el("span", { class: "connection-chevron", "aria-hidden": "true" }, "›"));
 }
@@ -582,7 +604,8 @@ function providerSection(entry, config, machine, machineOk, {
   const body = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed }, connectionList);
   if (drivers.size) {
     // Level 1 disclosure whose content is a level-2 list.
-    body.append(el("details", { class: "family-drivers", open: true },
+    const driversOpen = loadDriversOpen();
+    const details = el("details", { class: "family-drivers", open: driversOpen.has(id) },
       el("summary", { class: "family-drivers-summary" },
         el("span", { class: "family-drivers-chevron", "aria-hidden": "true" }, chevronIcon()),
         "Drivers",
@@ -596,15 +619,22 @@ function providerSection(entry, config, machine, machineOk, {
           machineOk,
           driver === selectedDriver,
           filterState,
-        )))));
+        ))));
+    details.addEventListener("toggle", () => {
+      const current = loadDriversOpen();
+      if (details.open) current.add(id); else current.delete(id);
+      saveDriversOpen(current);
+    });
+    body.append(details);
   }
 
   const handle = el("button", {
-    class: "provider-handle btn btn-sm", type: "button",
+    class: "provider-handle", type: "button",
     "aria-label": `Reorder ${name}`,
     "aria-keyshortcuts": "ArrowUp ArrowDown",
     title: "Drag or use ↑ and ↓ to reorder",
   }, "⠿");
+  const tone = PROVIDER_TONES.get(id) || "other";
   const toggle = el("button", {
     type: "button",
     class: "family-toggle",
@@ -612,10 +642,13 @@ function providerSection(entry, config, machine, machineOk, {
     "aria-controls": bodyId,
   },
   el("span", { class: "family-chevron", "aria-hidden": "true" }, chevronIcon()),
-  el("span", { role: "img", "aria-label": statusLabel, title: statusLabel }, dot(status)),
-  el("span", { class: "family-name" }, company),
-  product ? el("span", { class: "provider-product muted" }, product) : null,
-  el("span", { class: "family-counts mono small muted" }, connLabel));
+  el("span", { class: `provider-mark is-${tone}` },
+    el("span", { "aria-hidden": "true" }, (company || id).slice(0, 1).toUpperCase()),
+    el("span", { class: "provider-mark-status", role: "img", "aria-label": statusLabel, title: statusLabel }, dot(status))),
+  el("span", { class: "provider-title" },
+    el("span", { class: "family-name" }, company),
+    product && product !== company ? el("span", { class: "provider-product" }, product) : null),
+  el("span", { class: "family-counts" }, connLabel));
 
   const section = el("section", {
     class: `family-section${isCollapsed ? " is-collapsed" : ""}`,

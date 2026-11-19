@@ -23,6 +23,8 @@
   --family-google-fg: #93c5fd;
   --family-cursor-bg: rgba(167, 139, 250, 0.16);
   --family-cursor-fg: #c4b5fd;
+  --family-xai-bg: rgba(226, 232, 240, 0.12);
+  --family-xai-fg: #e2e8f0;
   --family-other-bg: rgba(163, 169, 184, 0.14);
   --family-other-fg: #a3a9b8;
 }
@@ -1050,23 +1052,29 @@ a:hover { color: #6fd3c3; }
   color: var(--text);
 }
 
+/*
+ * Each provider is one panel: the panel edge groups it, the monogram tile is
+ * its only colour, and type weight carries the rest (name > product > meta).
+ */
 .families-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .family-section {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--hairline-soft);
+  border-radius: 12px;
 }
 .family-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 2px;
-  border-bottom: 1px solid var(--hairline);
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
 }
 .family-toggle {
   flex: 1 1 auto;
@@ -1074,8 +1082,7 @@ a:hover { color: #6fd3c3; }
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
-  padding: 4px 6px 4px 2px;
+  padding: 2px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -1083,9 +1090,6 @@ a:hover { color: #6fd3c3; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-.family-toggle:hover {
-  background: rgba(238, 240, 245, 0.03);
 }
 .family-chevron {
   display: inline-flex;
@@ -1097,25 +1101,103 @@ a:hover { color: #6fd3c3; }
   transition: transform 140ms ease;
   flex: none;
 }
+.family-toggle:hover .family-chevron {
+  color: var(--text);
+}
 .family-section.is-collapsed .family-chevron {
   transform: rotate(-90deg);
 }
+.provider-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--family-other-bg);
+  color: var(--family-other-fg);
+}
+.provider-mark.is-claude { background: var(--family-claude-bg); color: var(--family-claude-fg); }
+.provider-mark.is-openai { background: var(--family-openai-bg); color: var(--family-openai-fg); }
+.provider-mark.is-google { background: var(--family-google-bg); color: var(--family-google-fg); }
+.provider-mark.is-cursor { background: var(--family-cursor-bg); color: var(--family-cursor-fg); }
+.provider-mark.is-xai { background: var(--family-xai-bg); color: var(--family-xai-fg); }
+.provider-mark-status {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--card);
+}
+.provider-mark-status > * {
+  margin: 0;
+}
+.provider-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
 .family-name {
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
+.provider-product {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.family-counts {
+  margin-inline-start: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.family-section.is-collapsed .provider-mark {
+  opacity: 0.85;
+}
+.family-head > .small.mono,
+.family-head .chips .small.mono {
+  font-size: 11.5px;
+}
+/* reorder grip: quiet until the panel is hovered or the grip is focused */
 .provider-handle {
+  order: 3;
   flex: none;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
   cursor: grab;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.family-section:hover .provider-handle,
+.provider-handle:focus-visible,
+.provider-handle.is-dragging {
+  opacity: 1;
+}
+@media (hover: none) {
+  .provider-handle { opacity: 0.7; }
+}
+.provider-handle:hover {
+  color: var(--text);
 }
 .provider-handle.is-dragging {
   cursor: grabbing;
   color: var(--accent);
 }
-.family-section.is-drop-target > .family-head {
-  border-bottom-color: var(--accent);
+.family-section.is-drop-target {
+  border-color: var(--accent);
 }
 .provider-order-error:empty {
   display: none;
@@ -1127,7 +1209,7 @@ a:hover { color: #6fd3c3; }
  * smaller type size, so depth reads from position, rule and size together.
  */
 .family-section {
-  --rail-x: 48px;          /* under the head chevron: handle 30 + gap 8 + toggle pad 2 + chevron 8 */
+  --rail-x: 56px;          /* under the monogram centre: pad 12 + 2 + chevron 16 + gap 10 + half tile 16 */
   --tick: 10px;
 }
 .family-body {
@@ -1137,7 +1219,8 @@ a:hover { color: #6fd3c3; }
   gap: 6px;
   min-width: 0;
   margin-inline-start: var(--rail-x);
-  padding: 6px 0 12px calc(var(--tick) + 6px);
+  margin-block-end: 14px;
+  padding: 2px 12px 0 calc(var(--tick) + 6px);
   border-inline-start: 1px solid var(--hairline);
 }
 .family-body[hidden] {
@@ -1194,6 +1277,8 @@ a:hover { color: #6fd3c3; }
 .connection-name {
   flex: 1 1 140px;
   min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .connection-chevron {
@@ -1314,7 +1399,7 @@ a:hover { color: #6fd3c3; }
 
 @media (max-width: 520px) {
   .family-section {
-    --rail-x: 14px;
+    --rail-x: 28px;
     --tick: 6px;
   }
   .family-toggle {
@@ -1581,4 +1666,10 @@ html.peek-resizing * {
   .peek-panel {
     transition: none;
   }
+}
+
+/* Connection status reads as words, not code. */
+.connection-row .state-chip {
+  font-family: var(--font-ui);
+  font-size: 12px;
 }

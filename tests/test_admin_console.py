@@ -1267,7 +1267,15 @@ assert.deepEqual(claudeRows.map((row) => byClass(row, 'connection-name')[0].text
 assert.equal(claudeRows[0].getAttribute('href'), '#/providers/connection/c-hot');
 assert.equal(byClass(claudeRows[1], 'connection-kind')[0].textContent, 'subscription');
 assert.deepEqual(byClass(gemini, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['gemini.cli, host, 0 routes']);
-assert.equal(byClass(gemini, 'family-drivers')[0].getAttribute('open'), '');
+// Drivers start closed (secondary detail); opening one is remembered per browser.
+const [geminiDrivers] = byClass(gemini, 'family-drivers');
+assert.equal(geminiDrivers.getAttribute('open'), null);
+geminiDrivers.open = true;
+geminiDrivers.dispatch('toggle');
+assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), ['gemini']);
+geminiDrivers.open = false;
+geminiDrivers.dispatch('toggle');
+assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), []);
 assert.equal(byClass(mainEl, 'quota-win').length, 0);
 
 const [handle] = byClass(claude, 'provider-handle');
