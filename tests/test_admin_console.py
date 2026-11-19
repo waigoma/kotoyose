@@ -17,7 +17,6 @@ from harness.execution_resources import (
     DriverInstall,
     NativeExecutionConfig,
 )
-from harness.plugins.manifest import GrantScope, PluginGrant
 
 client = TestClient(app)
 AUTH = ("harness-service", "secret-token")
@@ -291,7 +290,6 @@ def test_machine_endpoint_returns_empty_without_execution_service():
     assert body["enabled"] is False
     assert body["drivers"] == {}
     assert body["clients"] == []
-    assert body["plugins"] == []
     assert body["sanction_enforcement"] == "off"
 
 
@@ -351,18 +349,6 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
             home_root=str(tmp_path / "home"),
             max_containers=4,
         ),
-        plugins={
-            "demo-plugin": PluginGrant(
-                version="1.0.0",
-                manifest_digest="b" * 64,
-                grant=GrantScope(
-                    places=["host"],
-                    max_surface="read",
-                    drivers=["demo.driver"],
-                    routers=["demo-router"],
-                ),
-            ),
-        },
     )
     monkeypatch.setattr(app.state, "execution_service", SimpleNamespace(config=exec_config), raising=False)
 
@@ -397,17 +383,6 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
         },
     ]
     assert body["agent_container"]["max_containers"] == 4
-    assert body["plugins"] == [
-        {
-            "name": "demo-plugin",
-            "version": "1.0.0",
-            "loaded": False,
-            "drivers": ["demo.driver"],
-            "routers": ["demo-router"],
-            "places": ["host"],
-            "max_surface": "read",
-        },
-    ]
 
 
 def test_console_side_peek_centered_main_and_vertical_quota_assets():
@@ -1040,7 +1015,6 @@ const config = {{
       'codex.app-server': {{ provider: 'codex', places: {{ isolated: ['write'] }} }},
       'plugin.driver': {{ provider: 'plugin-provider' }},
       'cli.print': {{ provider: 'print_cli', places: {{ isolated: ['write'], host: ['write'] }} }},
-      'gemini.cli': {{ provider: 'gemini', places: {{ host: ['read'] }} }},
     }},
   }},
   connections: {{}},
@@ -1058,7 +1032,7 @@ const config = {{
 const apiResponses = {{
   '/admin/config': config,
   '/admin/session': {{ user: 'admin' }},
-  '/admin/machine': {{ enabled: false, drivers: {{ 'gemini.cli': {{ cli_version: 'CLI 2026.11.17-f532c45' }} }} }},
+  '/admin/machine': {{ enabled: false, drivers: {{}} }},
   '/admin/connections': {{
     connections: [
       {{
@@ -1163,7 +1137,6 @@ assert.equal(familyForProvider('anthropic'), 'claude');
 assert.equal(familyForProvider('codex'), 'openai');
 assert.equal(familyForProvider('openai'), 'openai');
 assert.equal(familyForProvider('antigravity'), 'google');
-assert.equal(familyForProvider('gemini'), 'google');
 assert.equal(familyForProvider('cursor'), 'cursor');
 assert.equal(familyForProvider('custom-llm'), 'other');
 assert.equal(familyForProvider(''), 'other');
@@ -1195,8 +1168,8 @@ await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''
 
 const sections = () => findAll(mainEl, (n) => n.classList?.contains('family-section'));
 const ids = () => sections().map((s) => s.getAttribute('data-provider'));
-assert.deepEqual(ids(), ['codex', 'claude', 'antigravity', 'gemini', 'cursor', 'grok', 'openai', 'plugin-provider']);
-const [codex, claude, antigravity, gemini, cursor, grok, openai, plugin] = sections();
+assert.deepEqual(ids(), ['codex', 'claude', 'antigravity', 'cursor', 'grok', 'openai', 'plugin-provider']);
+const [codex, claude, antigravity, cursor, grok, openai, plugin] = sections();
 const byClass = (root, cls) => findAll(root, (n) => n.classList?.contains(cls));
 const assertVersion = (section, raw, version) => {{
   const [label] = findAll(byClass(section, 'family-head')[0], (n) => n.getAttribute('title') === raw);
@@ -1206,7 +1179,6 @@ const assertVersion = (section, raw, version) => {{
 }};
 assertVersion(claude, 'CLI 2.1.325 (Claude Code)', '2.1.325');
 assertVersion(codex, 'CLI codex-cli 0.170.0', '0.170.0');
-assertVersion(gemini, 'CLI 2026.11.17-f532c45', '2026.11.17-f532c45');
 assert.deepEqual(byClass(antigravity, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['cli.print, host, isolated, 2 routes']);
 // Drivers are a level-2 list: each item carries name, place tags and the route count as separate parts.
 const [agyDriver] = byClass(antigravity, 'driver-chip');
@@ -1231,7 +1203,6 @@ assert.match(claude.textContent, /AnthropicClaude2 connections/);
 assert.ok(byClass(byClass(claude, 'family-toggle')[0], 'dot')[0].classList.contains('negative'));
 assert.ok(byClass(byClass(openai, 'family-toggle')[0], 'dot')[0].classList.contains('negative'));
 assert.match(antigravity.textContent, /GoogleAntigravity/);
-assert.match(gemini.textContent, /GoogleGemini0 connections/);
 assert.match(plugin.textContent, /plugin-provider0 connections/);
 
 const [install] = findAll(byClass(grok, 'family-head')[0], (n) => n.tagName === 'BUTTON' && n.textContent === 'Install');
@@ -1245,7 +1216,7 @@ assert.equal(install.hidden, true);
 assertVersion(grok, 'grok 1.0.89 (28be5bb1bf65)', '1.0.89');
 
 for (const section of sections()) {{
-  const empty = [gemini, grok, plugin].includes(section);
+  const empty = [grok, plugin].includes(section);
   assert.equal(byClass(section, 'family-toggle')[0].getAttribute('aria-expanded'), String(!empty));
   assert.equal(byClass(section, 'family-body')[0].hidden, empty);
 }}
@@ -1253,15 +1224,14 @@ const claudeRows = byClass(byClass(claude, 'family-body')[0], 'connection-row');
 assert.deepEqual(claudeRows.map((row) => byClass(row, 'connection-name')[0].textContent), ['c-hot', 'c-ok']);
 assert.equal(claudeRows[0].getAttribute('href'), '#/providers/connection/c-hot');
 assert.equal(byClass(claudeRows[1], 'connection-kind')[0].textContent, 'subscription');
-assert.deepEqual(byClass(gemini, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['gemini.cli, host, 0 routes']);
 // Drivers start closed (secondary detail); opening one is remembered per browser.
-const [geminiDrivers] = byClass(gemini, 'family-drivers');
-assert.equal(geminiDrivers.getAttribute('open'), null);
-geminiDrivers.open = true;
-geminiDrivers.dispatch('toggle');
-assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), ['gemini']);
-geminiDrivers.open = false;
-geminiDrivers.dispatch('toggle');
+const [agyDrivers] = byClass(antigravity, 'family-drivers');
+assert.equal(agyDrivers.getAttribute('open'), null);
+agyDrivers.open = true;
+agyDrivers.dispatch('toggle');
+assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), ['antigravity']);
+agyDrivers.open = false;
+agyDrivers.dispatch('toggle');
 assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), []);
 assert.equal(byClass(mainEl, 'quota-win').length, 0);
 
@@ -1269,23 +1239,23 @@ const [handle] = byClass(claude, 'provider-handle');
 handle.focus();
 handle.dispatch('keydown', {{ key: 'ArrowUp' }});
 await new Promise((r) => setTimeout(r, 0));
-assert.deepEqual(savedOrders, [['claude', 'codex', 'antigravity', 'gemini', 'cursor', 'grok', 'openai', 'plugin-provider']]);
+assert.deepEqual(savedOrders, [['claude', 'codex', 'antigravity', 'cursor', 'grok', 'openai', 'plugin-provider']]);
 assert.deepEqual(ids(), savedOrders[0]);
 assert.equal(doc.activeElement, handle);
 
-doc.elementFromPoint = () => byClass(gemini, 'family-toggle')[0];
+doc.elementFromPoint = () => byClass(antigravity, 'family-toggle')[0];
 handle.dispatch('pointerdown', {{ pointerId: 1, button: 0 }});
 assert.equal(handle.capturedPointer, 1);
 handle.dispatch('pointermove', {{ pointerId: 1 }});
-assert.ok(gemini.classList.contains('is-drop-target'));
+assert.ok(antigravity.classList.contains('is-drop-target'));
 handle.dispatch('pointercancel', {{ pointerId: 1 }});
-assert.ok(!gemini.classList.contains('is-drop-target'));
+assert.ok(!antigravity.classList.contains('is-drop-target'));
 assert.equal(savedOrders.length, 1);
 
 handle.dispatch('pointerdown', {{ pointerId: 2, button: 0 }});
 handle.dispatch('pointerup', {{ pointerId: 2 }});
 await new Promise((r) => setTimeout(r, 0));
-assert.deepEqual(savedOrders[1], ['codex', 'antigravity', 'gemini', 'claude', 'cursor', 'grok', 'openai', 'plugin-provider']);
+assert.deepEqual(savedOrders[1], ['codex', 'antigravity', 'claude', 'cursor', 'grok', 'openai', 'plugin-provider']);
 assert.deepEqual(ids(), savedOrders[1]);
 
 rejectOrder = true;
@@ -1315,7 +1285,7 @@ const newRoute = parseHash(add.getAttribute('href'));
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, ...newRoute, refresh: async () => {{}} }});
 assert.deepEqual(ids(), savedOrders[1]);
-assert.equal(byClass(sections()[3], 'family-toggle')[0].getAttribute('aria-expanded'), 'false');
+assert.equal(byClass(sections().find((section) => section.getAttribute('data-provider') === 'claude'), 'family-toggle')[0].getAttribute('aria-expanded'), 'false');
 assert.equal(byClass(sections().at(-1), 'family-toggle')[0].getAttribute('aria-expanded'), 'true');
 const [providerSelect] = findAll(doc.body, (n) => n.tagName === 'SELECT' && n.getAttribute('aria-label') === 'Provider');
 assert.equal(providerSelect.value, 'plugin-provider');
@@ -2976,17 +2946,17 @@ const config = {{
 const routes = [
   {{ connection: 'org', driver: 'sdk.default' }},
   {{ connection: 'missing', driver: 'sdk.default' }},
-  {{ driver: 'gemini.cli' }},
+  {{ driver: 'antigravity.agy' }},
   {{ connection: 'custom', driver: 'sdk.default' }},
   {{ driver: 'unknown.driver' }},
 ];
 const resolve = (item) => providerOf(item, config);
-assert.deepEqual(routes.map(resolve), ['codex', 'claude', 'gemini', 'other', 'other']);
+assert.deepEqual(routes.map(resolve), ['codex', 'claude', 'antigravity', 'other', 'other']);
 assert.equal(resolve({{ provider: 'openai' }}), 'openai');
 assert.equal(resolve(undefined), 'other');
-assert.deepEqual(orderedProviderIds(['claude', 'gemini'], config), ['other', 'codex', 'claude', 'unused', 'gemini']);
+assert.deepEqual(orderedProviderIds(['claude', 'antigravity'], config), ['other', 'codex', 'claude', 'unused', 'antigravity']);
 assert.deepEqual(groupProviderItems(routes, resolve, config), [
-  ['codex', [routes[0]]], ['claude', [routes[1]]], ['gemini', [routes[2]]], ['other', routes.slice(3)],
+  ['codex', [routes[0]]], ['claude', [routes[1]]], ['antigravity', [routes[2]]], ['other', routes.slice(3)],
 ]);
 """,
         encoding="utf-8",

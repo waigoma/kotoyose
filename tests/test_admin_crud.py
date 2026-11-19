@@ -222,7 +222,6 @@ def test_create_model_with_provider_configs(isolated_config):
             "cwd": "/tmp",
             "codex": {"sandbox": "workspace-write", "reasoning_effort": "high"},
             "cursor": {"runtime": "local"},
-            "gemini": {"mode": "cli"},
             "antigravity": {"command": "agy"},
         },
     })
@@ -232,7 +231,6 @@ def test_create_model_with_provider_configs(isolated_config):
     assert saved["provider"] == "codex"
     assert saved["codex"]["sandbox"] == "workspace-write"
     assert saved["cursor"]["runtime"] == "local"
-    assert saved["gemini"]["mode"] == "cli"
     assert saved["antigravity"]["command"] == "agy"
 
 

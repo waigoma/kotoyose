@@ -4,14 +4,13 @@ export const PROVIDER_NAMES = new Map([
   ["claude", ["Anthropic", "Claude"]],
   ["codex", ["OpenAI", "Codex"]],
   ["antigravity", ["Google", "Antigravity"]],
-  ["gemini", ["Google", "Gemini"]],
   ["cursor", ["Cursor", "Cursor"]],
   ["grok", ["xAI", "Grok Build"]],
 ]);
 export const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
 // One colour per company: the monogram tile is the only colour on a provider panel.
 export const PROVIDER_TONES = new Map([
-  ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"], ["gemini", "google"],
+  ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"],
   ["cursor", "cursor"], ["grok", "xai"],
 ]);
 

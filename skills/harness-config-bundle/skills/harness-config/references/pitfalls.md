@@ -30,7 +30,7 @@ Pydantic v2 は **既定値をバリデータに通さない**。`Field(..., val
 Working directory does not exist: ~/harness-workspace
 ```
 
-で失敗する。CLI provider (codex / cursor / gemini / antigravity) は各 adapter が
+で失敗する。CLI provider (codex / cursor / antigravity) は各 adapter が
 `Path(cwd).expanduser()` を自前で施していたため、claude 経路だけが露出していた。
 
 現在は `cwd` に `validate_default=True` を付けて修正済み
@@ -50,7 +50,7 @@ _IGNORED_CLI_KEYS = {"command", "args", "output_format", "stream_partial_output"
 
 これらを書いても debug ログが 1 行出るだけで、**エラーにも警告にもならない**。
 
-より一般に、`codex` / `cursor` / `gemini` / `antigravity` の provider 固有ブロックは
+より一般に、`codex` / `cursor` / `antigravity` の provider 固有ブロックは
 自由形式の `dict` でスキーマ検証が無い。**キーを綴り間違えても loud には落ちない。**
 
 **対処**: provider 固有キーを足すときは、対応する adapter (`src/harness/runtime/<provider>.py`)

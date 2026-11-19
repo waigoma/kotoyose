@@ -24,7 +24,7 @@ from harness.runtime.claude_options import build_claude_options
 def test_host_place_validate_driver_allows_only_conformant_without_host_tools() -> None:
     HostPlace.validate_driver("claude.agent-sdk")
 
-    for driver in ("codex.app-server", "cli.print:agy", "cursor.sdk", "gemini.cli"):
+    for driver in ("codex.app-server", "cli.print:agy", "cursor.sdk"):
         with pytest.raises(ValueError, match="place='jail'"):
             HostPlace.validate_driver(driver)
         HostPlace.validate_driver(driver, allow_host_tools=True)

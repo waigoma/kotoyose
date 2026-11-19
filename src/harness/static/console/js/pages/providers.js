@@ -50,7 +50,6 @@ export const PROVIDER_TO_FAMILY = {
   codex: "openai",
   openai: "openai",
   antigravity: "google",
-  gemini: "google",
   cursor: "cursor",
   grok: "grok",
 };
@@ -58,7 +57,7 @@ export const PROVIDER_TO_FAMILY = {
 export const PROVIDER_FAMILIES = [
   { key: "claude", label: "Claude", monogram: "C", defaultProvider: "claude" },
   { key: "openai", label: "OpenAI", monogram: "O", defaultProvider: "codex" },
-  { key: "google", label: "Google", monogram: "G", defaultProvider: "gemini" },
+  { key: "google", label: "Google", monogram: "G", defaultProvider: "antigravity" },
   { key: "cursor", label: "Cursor", monogram: "Cu", defaultProvider: "cursor" },
   { key: "grok", label: "Grok Build", monogram: "Gk", defaultProvider: "grok" },
   { key: "other", label: "Other", monogram: "+", defaultProvider: "", optional: true },

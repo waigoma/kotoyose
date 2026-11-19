@@ -50,7 +50,7 @@ def test_choice_round_trip_and_historical_omission(choice):
     assert saved.execution == "direct"
 
 
-@pytest.mark.parametrize("provider", ["codex", "cursor", "gemini", "antigravity", "claude"])
+@pytest.mark.parametrize("provider", ["codex", "cursor", "antigravity", "claude"])
 @pytest.mark.parametrize("choice", ["host", "isolated"])
 def test_new_provider_matrix(provider, choice):
     allowed = provider == "codex" or (choice == "host" and provider != "claude")
@@ -177,7 +177,7 @@ def test_host_environment_stays_on_the_direct_chat_path():
     assert config.preset_for("coding").codex["sandbox"] == "workspace-write"
 
 
-@pytest.mark.parametrize("provider", ["cursor", "gemini", "antigravity"])
+@pytest.mark.parametrize("provider", ["cursor", "antigravity"])
 def test_other_explicit_host_providers_use_existing_legacy_adapter(provider):
     config = HarnessConfig(models={"coding": ModelPreset(provider=provider, execution_environment="host", cwd="/fixture")})
     assert config.preset_for("coding").provider == provider

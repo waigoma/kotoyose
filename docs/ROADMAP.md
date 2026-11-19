@@ -106,7 +106,7 @@ vision: |
 ## Phase 5: クライアント互換性
 - [x] Open WebUI の画像付き Chat Completions 入力対応 ✅ 2026-08-06
   - OpenAI 互換 `text` / `image_url` content parts を Claude / Codex / Cursor の native 画像入力へ変換
-  - Gemini / Antigravity と Codex remote URL は画像を破棄せず `400` で明示拒否
+  - Antigravity と Codex remote URL は画像を破棄せず `400` で明示拒否
   - base64 / URL は interaction ログへ保存せず `[image]` marker のみ記録
 - [x] preset 単位の固定 conversation_key + セッション clear API ✅ 2026-05-04
   - related: docs/features/fixed-conversation-key.md
@@ -159,6 +159,7 @@ vision: |
   - spec: docs/superpowers/specs/2026-06-29-multi-runtime-provider-design.md
   - 方針: OpenAI 互換 API と control plane は維持し、実行層だけ RuntimeProvider adapter 化する
   - 成果: Claude adapter / Codex CLI adapter / Cursor Agent CLI adapter / Gemini CLI adapter / Antigravity CLI adapter を実装
+  - 2026-11-20 に個人ログインに依存する Gemini CLI adapter を削除。Google モデルは Antigravity で利用する
 - [x] Claude Sonnet 5 対応確認と設定例更新 ✅ 2026-07-01
   - related: docs/features/claude-sonnet-5-update.md
   - 成果: `claude-agent-sdk 0.2.110` と Claude Code `2.1.197` が最新要件を満たすことを確認し、設定例を `claude-sonnet-5` へ更新
@@ -270,7 +271,7 @@ vision: |
 - [x] Gemini の `prompt_file_refs` と全非 Claude provider の `timeout_seconds` を適用 ✅ 2026-08-12
 - [x] Admin UI で Codex の Skill / agent / effort と Gemini の Prompt Files を選択可能化 ✅ 2026-08-12
 - [x] `codex-luna` / `codex-sol` / `codex-terra` を 9router custom endpoint から Codex 直接認証へ移行 ✅ 2026-08-12
-- [ ] Cursor / Gemini / Antigravity の Skill / agent native API が公開された時点で warning fallback を置換
+- [ ] Cursor / Antigravity の Skill / agent native API が公開された時点で warning fallback を置換
 
 ## Phase 17: Observability throughput と Timeline 修復
 

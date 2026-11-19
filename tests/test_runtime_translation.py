@@ -104,7 +104,7 @@ def test_apply_common_timeout_keeps_provider_override():
 def test_translate_runtime_config_reports_non_equivalent_explicit_fields():
     """未対応の権限・思考設定を適用済みと見せず capability 情報へ残す。"""
     preset = ModelPreset(
-        provider="gemini",
+        provider="antigravity",
         tools=["Read"],
         deny=["Bash"],
         thinking="adaptive",
@@ -121,7 +121,6 @@ def test_translate_runtime_config_reports_non_equivalent_explicit_fields():
         "tools",
         "deny",
         "thinking",
-        "effort",
         "permission_mode",
         "bare",
         "setting_sources",

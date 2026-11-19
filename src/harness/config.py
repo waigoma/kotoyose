@@ -28,7 +28,7 @@ from .agent_spec import (
 )
 from .data_policy import TrainingCapability, alias_data_policy, configured_capabilities
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
-from .plugins.registry import registry
+from .registry import registry
 from .pool_strategies import KNOWN_REQUIRES, get_strategy
 from .print_cli_profiles import (
     PrintCliProfile,
@@ -319,7 +319,7 @@ class AgentRoute(BaseModel):
     """名前の意味。接続先と model はここだけに書き、alias は route を指す。"""
 
     model_config = ConfigDict(extra="forbid")
-    # builtin の driver 名か、起動時に読み込まれた plugin の driver 名。registry が唯一の根拠。
+    # 組み込み driver 名。registry が唯一の根拠。
     driver: str
     model: str = Field(min_length=1)
     connection: str = Field(min_length=1)
@@ -434,7 +434,7 @@ class ModelPreset(BaseModel):
     allow: AliasAllow | None = Field(default=None, exclude_if=lambda value: value is None)
     # direct でも検証・保存し、Native への切替時に設定値を復元できるようにする。
     native: NativeAliasSettings | None = None
-    provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
+    provider: Literal["claude", "codex", "cursor", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None
@@ -578,10 +578,9 @@ class ModelPreset(BaseModel):
             validate_output_schema(self.output_schema)
         return self
 
-    # provider 固有設定。codex / cursor / gemini / antigravity の CLI adapter が参照する。
+    # provider 固有設定。codex / cursor / antigravity の CLI adapter が参照する。
     codex: dict[str, object] = Field(default_factory=dict)
     cursor: dict[str, object] = Field(default_factory=dict)
-    gemini: dict[str, object] = Field(default_factory=dict)
     antigravity: dict[str, object] = Field(default_factory=dict)
 
     def validate_execution_environment(self, provider: str) -> None:
@@ -830,7 +829,7 @@ class SkillDefinition(BaseModel):
     description: str = ""
     plugin: str
     skill: str
-    # skills 非対応 provider (cursor / gemini) へ前置する凝縮版の path。
+    # skills 非対応 provider (cursor) へ前置する凝縮版の path。
     # 未指定なら SKILL.md 本文が使われる。SKILL.md は「条件が合ったら読む」体裁で
     # 書かれており frontmatter に trigger 条件を持つため、常時前置に向く短い版を
     # 別に用意したい skill だけがここを設定する。
@@ -896,7 +895,7 @@ class PromptFileDefinition(BaseModel):
 
 
 SANCTION_REASONS = frozenset({
-    "unofficial_endpoint", "cross_provider_model", "custom_model_provider", "unofficial_plugin_driver",
+    "unofficial_endpoint", "cross_provider_model", "custom_model_provider",
 })
 
 

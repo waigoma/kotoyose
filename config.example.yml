@@ -27,7 +27,7 @@ skill_definitions:
     description: skills 配線の動作確認用サンプル
     plugin: ./skills/example-bundle
     skill: hello-harness
-    # skills を native 注入できるのは claude / codex のみ。cursor / gemini /
+    # skills を native 注入できるのは claude / codex のみ。cursor /
     # antigravity では本文を system prompt へ前置する (frontmatter は除去)。
     # 前置に使う凝縮版を別に持ちたいときだけ fallback_prompt を指す。
     # 未指定なら {plugin}/skills/{skill}/SKILL.md がそのまま使われる。
@@ -300,20 +300,6 @@ models:
       model_params: {}
     # Task Hub coding preset では skill_refs の代替として以下を追加できます。
     # prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]
-
-  # --- gemini --------------------------------------------------------------
-  # `gemini` CLI を subprocess で呼ぶ。headless 実行には workspace trust が要るため
-  # skip_trust: true を明示する。
-  gemini-coding:
-    provider: gemini
-    model: gemini-2.5-flash
-    cwd: ~/harness-workspace
-    allow_cwd_override: true
-    cwd_allowed_roots: [~/harness-workspace]
-    gemini:
-      output_format: stream-json
-      skip_trust: true
-      approval_mode: plan
 
   # --- antigravity ---------------------------------------------------------
   # `agy` CLI を subprocess で呼ぶ。plain text 出力のため streaming では

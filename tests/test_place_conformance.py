@@ -66,7 +66,7 @@ def test_place_conformance_matrix_restricts_host_to_claude_sdk() -> None:
     """Only claude.agent-sdk has verified host tool disablement; others require jail."""
     assert HOST_CONFORMANT_DRIVERS == frozenset({"claude.agent-sdk"})
     assert can_claim_host_place("claude.agent-sdk") is True
-    for driver in ("codex.app-server", "cli.print:agy", "antigravity.agy", "cursor.sdk", "gemini.cli", "unknown"):
+    for driver in ("codex.app-server", "cli.print:agy", "antigravity.agy", "cursor.sdk", "unknown"):
         assert can_claim_host_place(driver) is False
 
     assert ADAPTER_PLACE_MATRIX["claude.agent-sdk"].places == frozenset({"host", "jail"})
@@ -74,7 +74,6 @@ def test_place_conformance_matrix_restricts_host_to_claude_sdk() -> None:
     assert ADAPTER_PLACE_MATRIX["cli.print:agy"].places == frozenset({"jail"})
     assert ADAPTER_PLACE_MATRIX["antigravity.agy"].places == frozenset({"jail"})
     assert ADAPTER_PLACE_MATRIX["cursor.sdk"].places == frozenset()
-    assert ADAPTER_PLACE_MATRIX["gemini.cli"].places == frozenset()
 
 
 def test_conformance_probe_env_dump_scrubs_secrets_across_adapters_and_places(

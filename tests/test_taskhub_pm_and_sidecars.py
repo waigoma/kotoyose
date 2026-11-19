@@ -165,7 +165,7 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
     config_path.write_text(textwrap.dedent("""
         models:
           research:
-            provider: gemini
+            provider: antigravity
             allow_cwd_override: true
             cwd_allowed_roots: [/workspace]
           consult:

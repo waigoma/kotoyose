@@ -38,7 +38,7 @@ from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .secret_store import SecretStoreError, use_resolved_secrets
 from .runtime.antigravity import build_antigravity_session
-from .plugins.registry import registry
+from .registry import registry
 from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
@@ -47,7 +47,6 @@ from .runtime.claude import ClaudeRuntimeSession
 from .runtime.claude_auth import validate_auth_options
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
-from .runtime.gemini import build_gemini_session
 
 if TYPE_CHECKING:
     from .chat_selection import PinnedChatSelection
@@ -71,11 +70,11 @@ class SDKConnectionError(Exception):
         self.code = code
 
 
-# host runtime の provider 表は plugin registry が持つ。builtin はここで同じ registry に登録する。
+# host runtime の provider 表は registry が持つ。組み込み runtime はここで登録する。
 RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = registry.runtime_providers
 for _name, _builder in (
     ("codex", build_codex_session), ("cursor", build_cursor_session),
-    ("gemini", build_gemini_session), ("antigravity", build_antigravity_session),
+    ("antigravity", build_antigravity_session),
 ):
     registry.register_builtin_runtime(_name, RuntimeProviderSpec(_builder, _name))
 del _name, _builder

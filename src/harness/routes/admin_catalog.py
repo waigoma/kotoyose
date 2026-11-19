@@ -10,7 +10,7 @@ from typing import Any
 from ..data_policy import connection_data_policy
 from ..agent_sanction import route_digest, route_reasons, route_sanction
 from ..agent_spec import SURFACE_RANK
-from ..plugins.registry import registry
+from ..registry import registry
 from ..pool_strategies import KNOWN_REQUIRES, strategy_names
 
 ALL_SURFACES = tuple(sorted(SURFACE_RANK, key=SURFACE_RANK.__getitem__))

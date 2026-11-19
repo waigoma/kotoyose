@@ -76,12 +76,12 @@ def test_route_validation_and_unreferenced_preset_behavior():
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         HarnessConfig(defaults={"route": "missing"})
     default_config = HarnessConfig(
-        connections={"host": Connection(provider="gemini", kind="subscription", data_policy="no_training")},
-        routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "connection": "host"}},
+        connections={"host": Connection(provider="antigravity", kind="subscription", data_policy="no_training")},
+        routes={"daily": {"driver": "antigravity.agy", "model": "gemini-4-hydrogen-high", "connection": "host"}},
         models={"daily-alias": {"route": "daily"}},
     )
-    assert default_config.preset_for("daily-alias").provider == "gemini"
-    assert default_config.preset_for("daily-alias").model == "gemini-runtime"
+    assert default_config.preset_for("daily-alias").provider == "antigravity"
+    assert default_config.preset_for("daily-alias").model == "gemini-4-hydrogen-high"
     config = HarnessConfig(models={"direct": {"provider": "cursor", "model": "cursor-model"}})
     assert config.preset_for("direct") is config.models["direct"]
     config.models["direct"].route = "missing"
@@ -1637,7 +1637,7 @@ def test_config_example_loads_and_validates():
 
     # provider ごとの最小形が 1 つずつ揃っていること (README がここへ導いている)
     assert {preset.provider for preset in config.models.values()} == {
-        "claude", "codex", "cursor", "gemini", "antigravity",
+        "claude", "codex", "cursor", "antigravity",
     }
 
     # 参照機構の実演 preset が 4 種の *_refs すべてを実際に解決できること
@@ -1733,8 +1733,6 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
               reasoning_effort: high
             cursor:
               runtime: local
-            gemini:
-              mode: cli
             antigravity:
               command: agy
               print_timeout: 30s
@@ -1747,12 +1745,11 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
     assert preset.provider == "codex"
     assert preset.codex["sandbox"] == "workspace-write"
     assert preset.cursor["runtime"] == "local"
-    assert preset.gemini["mode"] == "cli"
     assert preset.antigravity["command"] == "agy"
     assert preset.antigravity["print_timeout"] == "30s"
 
 
-@pytest.mark.parametrize("provider", ["codex", "cursor", "gemini", "antigravity"])
+@pytest.mark.parametrize("provider", ["codex", "cursor", "antigravity"])
 def test_build_options_rejects_non_claude_provider(tmp_path, provider):
     """ClaudeAgentOptions factory は Claude provider 専用。"""
     yaml_content = textwrap.dedent("""

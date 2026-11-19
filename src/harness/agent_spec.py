@@ -1,4 +1,4 @@
-"""今日の driver を plugin manifest と同じ宣言データで持つ。
+"""組み込み driver の実行契約を宣言する。
 
 判断は行の参照で行う。provider 名の分岐をここに増やさない。
 Claude の read と exec は表に置くが admitted ではない。Codex の read は閲覧部屋。
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .plugins.registry import registry
+from .registry import registry
 from .codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST,
     TOOL_POLICY_DIGEST,
@@ -50,7 +50,7 @@ _NATIVE_CALLER = "Native caller isolation requires an explicitly configured nati
 SurfaceName = Literal["none", "read", "exec", "write"]
 PlaceName = Literal["host", "isolated"]
 DriverName = Literal[
-    "claude.agent-sdk", "codex.app-server", "cursor.sdk", "gemini.cli", "antigravity.agy", "antigravity.sdk",
+    "claude.agent-sdk", "codex.app-server", "cursor.sdk", "antigravity.agy", "antigravity.sdk",
     "cli.print",
 ]
 # alias の surface は上限。要求の道具はこの順で下に収まる。
@@ -59,7 +59,7 @@ SURFACE_RANK = {"none": 0, "read": 1, "exec": 2, "write": 3}
 
 @dataclass(frozen=True, slots=True)
 class SurfaceCell:
-    """isolated の 1 surface。plugin が宣言する道具と、動かすための条件。"""
+    """isolated の 1 surface。driver が使う道具と、動かすための条件。"""
 
     surface: SurfaceName
     admitted: bool
@@ -137,7 +137,7 @@ class IsolatedExplicit:
 
 @dataclass(frozen=True, slots=True)
 class DriverManifest:
-    """plugin manifest が後で足す行と同じ項目。今日の 6 driver。"""
+    """組み込み driver の実行契約。"""
 
     driver: str
     provider: str
@@ -278,13 +278,6 @@ DRIVERS: tuple[DriverManifest, ...] = (
         allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
-        driver="gemini.cli", provider="gemini", official_interfaces=("gemini-cli",),
-        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend=None, allows_execution_native=False,
-        allows_direct_output_schema=False, surface_selector="none",
-    ),
-    DriverManifest(
         driver="antigravity.agy", provider="antigravity", official_interfaces=("agy", "google-login"),
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
         surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
@@ -333,23 +326,11 @@ def _check_table() -> None:
 
 
 _check_table()
-# builtin の 6 driver も外部 plugin と同じ registry を通る (plugin 名 ahs-builtin、grant なしで信頼)。
 registry.register_builtin_drivers(DRIVERS)
 
 
-def manifest_from_decl(decl, places: frozenset[str]) -> DriverManifest:
-    """plugin の宣言から DriverManifest を作る。host の closed surface だけで、isolated の道具は持たない。"""
-    return DriverManifest(
-        driver=decl.driver, provider=decl.provider, official_interfaces=tuple(decl.official_interfaces),
-        places=frozenset(places), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend=None, allows_execution_native=False,
-        allows_direct_output_schema=decl.capabilities.structured_output, surface_selector="none",
-    )
-
-
 def driver_manifest(driver: str) -> DriverManifest:
-    """driver 名の行。builtin も plugin も registry を引く。未知の名前は KeyError。"""
+    """driver 名で登録表を引く。未知の名前は KeyError。"""
     return registry.driver(driver)
 
 
@@ -801,7 +782,7 @@ def agent_workspace_tool_error(*, backend: str | None, provider: str | None, exe
     try:
         manifest = _behavior(provider)
     except KeyError:
-        # 表に無い native provider は断る。plugin が行を足し忘れても、黙って広げない。
+        # 表に無い native provider は断る。
         return UNDECLARED_DRIVER_REJECTION
     tools = set(tool_refs)
     if manifest.surface_selector == "request":

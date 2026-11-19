@@ -60,7 +60,6 @@ from ..connections_probe import (
     probe_cli_version as _probe_cli_version,
     probe_connection,
 )
-from ..plugins.registry import registry
 from ..print_cli_home import PrintCliHomeBusyError
 from ..print_cli_profiles import PRINT_CLI_PROFILES
 from .admin import _save_config_or_422, _save_resource
@@ -772,35 +771,9 @@ def _machine_container_view(container: Any) -> dict[str, Any] | None:
     }
 
 
-def _machine_plugins_view(config: Any) -> list[dict[str, Any]]:
-    loaded_plugins = getattr(registry, "plugins", {}) or {}
-    items: list[dict[str, Any]] = []
-    for name, grant in sorted((getattr(config, "plugins", None) or {}).items()):
-        loaded_info = loaded_plugins.get(name)
-        scope = grant.grant
-        items.append({
-            "name": name,
-            "version": grant.version,
-            "loaded": loaded_info is not None,
-            "drivers": list(
-                loaded_info.get("drivers")
-                if isinstance(loaded_info, dict) and "drivers" in loaded_info
-                else (scope.drivers or [])
-            ),
-            "routers": list(
-                loaded_info.get("routers")
-                if isinstance(loaded_info, dict) and "routers" in loaded_info
-                else (scope.routers or [])
-            ),
-            "places": list(scope.places),
-            "max_surface": scope.max_surface,
-        })
-    return items
-
-
 @router.get("/machine", summary="ホスト実行設定の安全な読み取りビュー")
 async def get_machine(request: Request):
-    """Return a read-only, secret-free summary of NativeExecutionConfig and plugin grants."""
+    """Return a read-only, secret-free summary of NativeExecutionConfig and client policies."""
     service = getattr(request.app.state, "execution_service", None)
     clients_view = [
         _machine_client_view(name, policy)
@@ -814,8 +787,6 @@ async def get_machine(request: Request):
             "drivers": {},
             "clients": clients_view,
             "agent_container": None,
-            "plugins": [],
-            "plugin_warnings": list(getattr(registry, "warnings", [])),
         }
 
     config = service.config
@@ -836,6 +807,4 @@ async def get_machine(request: Request):
         "drivers": drivers_view,
         "clients": clients_view,
         "agent_container": _machine_container_view(getattr(config, "agent_container", None)),
-        "plugins": _machine_plugins_view(config),
-        "plugin_warnings": list(getattr(registry, "warnings", [])),
     }

@@ -1,6 +1,6 @@
 # Agent Harness Server
 
-Claude Agent SDK / Codex SDK / Cursor SDK / Gemini CLI / Antigravity CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
+Claude Agent SDK / Codex SDK / Cursor SDK / Antigravity CLI などの runtime を OpenAI 互換 API でラップした個人用 AI 実行ハーネス。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ## エンドポイント一覧
@@ -80,7 +80,6 @@ config と鍵・証明書は group/world-readable にせず、`workspace_root` �
   (SDK は CLI の認証情報をそのまま使うので API キーは不要)
 - `provider: codex` を使う場合は ChatGPT 認証済みであること。既定では Python SDK 同梱の互換 Codex CLI を使う
 - `provider: cursor` を使う場合は Cursor SDK の local agent 用 API key を設定すること。bridge は SDK に同梱され、旧 `cursor-agent` CLI / PATH login は不要
-- `provider: gemini` を使う場合は `gemini` CLI が PATH 上にあり、Google / Gemini CLI 認証済みであること
 - `provider: antigravity` を使う場合は `agy` CLI が PATH 上にあり、Antigravity 認証済みであること
 
 ## セットアップ
@@ -230,7 +229,7 @@ models:
       # codex_bin: ~/.local/bin/codex  # SDK 同梱版以外を意図して使う場合だけ指定
 ```
 
-provider 別の最小形 (`claude` / `codex` / `cursor` / `gemini` / `antigravity`) と参照機構の
+provider 別の最小形 (`claude` / `codex` / `cursor` / `antigravity`) と参照機構の
 実演は [config.example.yml](./config.example.yml) にあります。
 
 Task Hub / secretary / memory 系のように隔離・deny・認証ヘッダを作り込んだ実戦的な preset の形は
@@ -265,8 +264,7 @@ HARNESS_CONFIG=config.yml .venv/bin/python -c "import harness.config as c; c.get
 
 - `provider: codex` — ローカルの Codex を SDK 経由で呼びます。認証は `codex login` と共有 (`~/.codex/auth.json`)
 - `provider: cursor` — Cursor SDK の local agent を呼びます。**SDK 移行済み (2026-07-14) のため、CLI 時代の `output_format` / `stream_partial_output` / `force` / `command` / `args` / `resume_flag` は黙って無視されます**
-- `provider: gemini` — `gemini --output-format stream-json` を subprocess で呼びます。headless 実行には workspace trust が要るため `gemini.skip_trust: true` を明示してください
-- `provider: antigravity` — `agy --print` を subprocess で呼びます。Google AI Pro / Ultra など個人サブスク枠では Gemini CLI よりこちらを推奨します。plain text 出力のため、streaming API では最終応答を 1 chunk として返します
+- `provider: antigravity` — `agy --print` を subprocess で呼びます。Google AI Pro / Ultra などの個人サブスク枠を利用できます。plain text 出力のため、streaming API では最終応答を 1 chunk として返します
 
 Provider の認証情報は Admin UI の `Settings > Provider Credentials` からも保存できます。優先順位は `config.yml` の `settings`、環境変数、Claude の OAuth (`~/.claude/.credentials.json`) の順です。secret は取得 API で設定有無と末尾 4 文字だけを返し、UI からは write-only です。
 

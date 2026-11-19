@@ -70,7 +70,6 @@ def test_save_config_preserves_provider_nested_configs(tmp_path, monkeypatch):
                 cwd="/tmp",
                 codex={"sandbox": "workspace-write"},
                 cursor={"runtime": "local"},
-                gemini={"mode": "cli"},
                 antigravity={"command": "agy"},
             )
         }
@@ -82,5 +81,4 @@ def test_save_config_preserves_provider_nested_configs(tmp_path, monkeypatch):
     assert preset.provider == "codex"
     assert preset.codex["sandbox"] == "workspace-write"
     assert preset.cursor["runtime"] == "local"
-    assert preset.gemini["mode"] == "cli"
     assert preset.antigravity["command"] == "agy"

@@ -11,7 +11,6 @@ from harness.runtime.base import RuntimeResult, RuntimeSession
 from harness.runtime.claude import ClaudeRuntimeSession
 from harness.runtime.codex import CodexRuntimeSession
 from harness.runtime.cursor import CursorRuntimeSession
-from harness.runtime.gemini import GeminiRuntimeSession
 from harness.session import (
     RUNTIME_PROVIDER_REGISTRY,
     RuntimeProviderSpec,
@@ -137,40 +136,6 @@ async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
         )
     ]
     assert sessions["conv:registry"] is client
-
-
-@pytest.mark.asyncio
-async def test_get_or_resume_client_builds_gemini_runtime_session(tmp_path):
-    """provider=gemini は runtime_session_id を GeminiRuntimeSession に resume する。"""
-    config = HarnessConfig(
-        models={
-            "gemini-coding": ModelPreset(
-                provider="gemini",
-                model="gemini-2.5-flash",
-                cwd=str(tmp_path),
-                gemini={"output_format": "stream-json"},
-            )
-        }
-    )
-
-    lookup = AsyncMock(return_value="sess_abc")
-    with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
-    ):
-        client, was_resumed = await get_or_resume_client("conv:gemini", "gemini-coding")
-
-    assert isinstance(client, GeminiRuntimeSession)
-    assert client.provider == "gemini"
-    assert client.session_id == "sess_abc"
-    assert was_resumed is True
-    lookup.assert_awaited_once_with(
-        "conv:gemini",
-        provider="gemini",
-        model="gemini-coding",
-        session_identity=_cache_identity("gemini", "gemini-coding", "gemini-2.5-flash", [], None)[2],
-    )
-    assert sessions["conv:gemini"] is client
 
 
 @pytest.mark.asyncio

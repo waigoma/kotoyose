@@ -8,7 +8,6 @@ from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
 from ..execution_resources import agent_profile_allowed
 from ..model_pools import pool_data_policy, published_pool
-from ..plugins.registry import registry
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
 
@@ -57,15 +56,6 @@ async def list_models(request: Request):
     if service is not None and policy is not None:
         data.extend(await _pool_entries(request, service, policy, config))
     return {"object": "list", "data": data}
-
-
-@router.get(
-    "/v1/capabilities/extensions",
-    summary="driver と router の一覧",
-    description="builtin と起動時に読み込まれた plugin の driver / router を、plugin 名・version・builtin かどうかと共に返します。",
-)
-async def list_extensions():
-    return registry.listing()
 
 
 async def pool_view(service, config) -> dict | None:

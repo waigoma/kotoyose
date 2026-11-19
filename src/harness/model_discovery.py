@@ -68,8 +68,7 @@ _CLAUDE_LOGIN_REQUIRED_MARKERS = (
 CLI_COMMANDS = {
 }
 BUNDLED_CATALOGS = {
-    # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。gemini は
-    # 一覧コマンドが存在しないため常にこの catalog を返す。利用可否は未検証。
+    # claude / codex は実データ源への照会に失敗した場合のみ使う fallback。利用可否は未検証。
     "claude": [
         "claude-fable-5",
         "claude-opus-5",
@@ -85,14 +84,6 @@ BUNDLED_CATALOGS = {
         "gpt-5.6-luna",
         "gpt-5.4",
         "gpt-5.4-mini",
-    ],
-    "gemini": [
-        "gemini-3.5-flash",
-        "gemini-3.1-pro-preview",
-        "gemini-3-pro-preview",
-        "gemini-3-flash-preview",
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
     ],
 }
 SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS) | {"cursor"}

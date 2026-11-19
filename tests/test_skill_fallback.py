@@ -83,11 +83,10 @@ def test_capable_providers_keep_native_injection(plugin: Path, provider: str):
     assert translated.plugin_paths == (str(plugin),)
 
 
-@pytest.mark.parametrize("provider", ["cursor", "gemini"])
-def test_incapable_providers_receive_the_text_as_prompt(plugin: Path, provider: str):
+def test_cursor_receives_the_skill_text_as_prompt(plugin: Path):
     cfg = _config(plugin)
     translated = translate_runtime_config(
-        cfg, ModelPreset(provider=provider, skill_refs=["demo"])
+        cfg, ModelPreset(provider="cursor", skill_refs=["demo"])
     )
     assert translated.instructions is not None
     assert "# Demo" in translated.instructions

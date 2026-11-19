@@ -36,7 +36,7 @@
 ### skills 非対応 provider への fallback — `translation.py`
 
 `skill_refs` を native 注入できるのは **`claude` / `codex` だけ**。
-`cursor` / `gemini` / `antigravity` では、各 `SkillDefinition` の本文を
+`cursor` / `antigravity` では、各 `SkillDefinition` の本文を
 system prompt へ**前置する** (`prompt_file_refs` の後ろに記載順で連結)。
 
 本文の出どころは `SkillDefinition.fallback_prompt` があればその path、
@@ -85,7 +85,7 @@ preset が `null` のときだけ definition の値が使われる。
 
 | キー | 型 | 既定 | provider | 備考 |
 |---|---|---|---|---|
-| `provider` | `claude` \| `codex` \| `cursor` \| `gemini` \| `antigravity` | `claude` | 全 | |
+| `provider` | `claude` \| `codex` \| `cursor` \| `antigravity` | `claude` | 全 | |
 | `model` | `str \| null` | `null` | 全 | provider ごとのモデル ID |
 | `runtime_ref` | `str \| null` | `null` | 全 | §3 参照 |
 | `cwd` | `str` | `~/harness-workspace` | 全 | 明示・省略いずれも `expanduser` される |
@@ -133,7 +133,7 @@ hook 自体は commit `d1e51c5` で撤去済み。YAML の round-trip 維持の�
 
 ### provider 固有ブロック
 
-`codex` / `cursor` / `gemini` / `antigravity` はいずれも自由形式の `dict`。
+`codex` / `cursor` / `antigravity` はいずれも自由形式の `dict`。
 **スキーマ検証が無いため、綴りを誤っても loud には落ちない。**
 正本は各 adapter:
 
@@ -141,7 +141,6 @@ hook 自体は commit `d1e51c5` で撤去済み。YAML の round-trip 維持の�
 |---|---|---|
 | `codex` | `runtime/codex.py` | `sandbox`, `approval_mode`, `codex_bin`, `config`, `profile`, `model_provider`, `dangerously_bypass_approvals_and_sandbox`, `timeout` |
 | `cursor` | `runtime/cursor.py` | SDK 移行済み。§5 の `_IGNORED_CLI_KEYS` に注意 |
-| `gemini` | `runtime/gemini.py` | `output_format`, `skip_trust`, `approval_mode`, `yolo`, `resume_flag`, `command`, `args`, `timeout` |
 | `antigravity` | `runtime/antigravity.py` | `print_timeout`, `dangerously_skip_permissions`, `sandbox`, `add_dir(s)`, `project`, `new_project`, `command`, `args`, `timeout` |
 
 ## 5. サブ定義のスキーマ

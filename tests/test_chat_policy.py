@@ -92,7 +92,7 @@ def test_cwd_rejects_symlink_escape(tmp_path):
         validate_cwd(preset, "example", str(link))
 
 
-@pytest.mark.parametrize("provider", ["gemini", "antigravity"])
+@pytest.mark.parametrize("provider", ["antigravity"])
 def test_image_input_rejects_provider_without_image_path(provider):
     """画像を安全に運べない provider は黙って破棄せず拒否する。"""
     with pytest.raises(ChatPolicyViolation, match="does not support image input"):

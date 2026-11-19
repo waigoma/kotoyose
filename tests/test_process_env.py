@@ -37,7 +37,6 @@ from harness.runtime.claude_auth import build_auth_env
 from harness.runtime.claude_options import build_claude_options
 from harness.runtime.codex import CodexRuntimeSession
 from harness.runtime.cursor import CursorRunError, CursorRuntimeSession
-from harness.runtime.gemini import GeminiRuntimeSession
 from harness.s3_artifact_store import S3ArtifactStore
 from harness.secret_store import SecretStore, create_master_key_file
 
@@ -474,34 +473,6 @@ async def test_agy_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_p
     run_env = json.loads(run_dump.read_text(encoding="utf-8"))
     assert "AHS_TEST_SENTINEL_TOKEN" not in run_env
     assert "INNOCENT_CONFIG_REF_VAR" not in run_env
-
-
-async def test_gemini_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_path):
-    dump_path = tmp_path / "gemini_env.json"
-    fake_gemini = _write_env_dump_cli(
-        tmp_path / "fake-gemini",
-        dump_path,
-        body="print('hello-from-gemini')\nsys.exit(0)",
-    )
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-gemini-secret")
-    monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
-
-    cfg = HarnessConfig(
-        connections={"ext": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR")}
-    )
-    process_env.scrub(process_env.collect_config_env_names(cfg))
-
-    session = GeminiRuntimeSession(
-        model="gemini-2.5-pro",
-        cwd=str(tmp_path),
-        config={"command": str(fake_gemini), "output_format": "text"},
-    )
-    items = [item async for item in session.stream("hello")]
-    assert any(isinstance(item, str) and "hello-from-gemini" in item for item in items)
-
-    child_env = json.loads(dump_path.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in child_env
-    assert "INNOCENT_CONFIG_REF_VAR" not in child_env
 
 
 async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path):

@@ -26,7 +26,7 @@ def test_invalid_or_network_schema_rejected(schema):
         validate_output_schema(schema)
 
 
-@pytest.mark.parametrize("provider", ["cursor", "gemini", "antigravity"])
+@pytest.mark.parametrize("provider", ["cursor", "antigravity"])
 def test_unsupported_provider_schema_fails_closed(provider):
     with pytest.raises(ValueError):
         ModelPreset(provider=provider, output_schema=SCHEMA)

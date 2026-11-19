@@ -14,7 +14,7 @@ from harness.codex_coding_policy import CODEX_SANDBOXES, HOST_MODE, HOST_TOOL_RE
 
 def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert [row.driver for row in DRIVERS] == [
-        "claude.agent-sdk", "codex.app-server", "cursor.sdk", "gemini.cli", "antigravity.agy", "antigravity.sdk",
+        "claude.agent-sdk", "codex.app-server", "cursor.sdk", "antigravity.agy", "antigravity.sdk",
         "cli.print",
     ]
     admitted = {
@@ -24,7 +24,6 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert admitted["claude.agent-sdk"] == ("none", "write")
     assert admitted["codex.app-server"] == ("read", "exec", "write")
     assert admitted["cursor.sdk"] == ()
-    assert admitted["gemini.cli"] == ()
     assert admitted["antigravity.agy"] == ()
     assert admitted["antigravity.sdk"] == ()
     assert admitted["cli.print"] == ("write",)
@@ -47,7 +46,7 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
 
 
 @pytest.mark.parametrize("provider,isolated", [
-    ("claude", True), ("codex", True), ("cursor", False), ("gemini", False), ("antigravity", False),
+    ("claude", True), ("codex", True), ("cursor", False), ("antigravity", False),
     ("print_cli", True),
 ])
 def test_isolation_follows_places(provider, isolated):

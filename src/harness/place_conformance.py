@@ -60,14 +60,6 @@ ADAPTER_PLACE_MATRIX: dict[str, AdapterPlaceCapabilities] = {
         jail_network_none=False,
         jail_readonly_root=False,
     ),
-    "gemini.cli": AdapterPlaceCapabilities(
-        driver="gemini.cli",
-        places=frozenset(),
-        can_disable_host_tools=False,
-        scrubs_process_env=True,
-        jail_network_none=False,
-        jail_readonly_root=False,
-    ),
 }
 
 HOST_CONFORMANT_DRIVERS: frozenset[str] = frozenset(

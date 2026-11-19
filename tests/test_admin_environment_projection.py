@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 
 _OMITTED = object()
-_PROVIDERS = ("claude", "codex", "cursor", "gemini", "antigravity")
+_PROVIDERS = ("claude", "codex", "cursor", "antigravity")
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def _seed(admin_client, *, environment=_OMITTED, provider="codex", sandbox="read
     }
     if runtime_provider is not None:
         driver = {"claude": "claude.agent-sdk", "codex": "codex.app-server", "cursor": "cursor.sdk",
-                  "gemini": "gemini.cli", "antigravity": "antigravity.agy"}[runtime_provider]
+                  "antigravity": "antigravity.agy"}[runtime_provider]
         connection = {"provider": runtime_provider, "kind": "subscription", "data_policy": "no_training"}
         if runtime_provider == "claude":
             connection["secret"] = "claude-oauth"  # Claude の subscription は setup-token の secret が必須
@@ -116,7 +116,6 @@ def test_full_model_round_trip_preserves_explicit_environment_and_fields(admin_c
 
 @pytest.mark.parametrize("provider, environment, sandbox", [
     ("cursor", "host", _OMITTED),
-    ("gemini", "host", _OMITTED),
     ("antigravity", "host", _OMITTED),
     ("codex", "isolated", "full-access"),
 ])
@@ -204,7 +203,7 @@ def test_unrelated_settings_and_preset_saves_do_not_reset_environment(admin_clie
 
 @pytest.mark.parametrize("provider, environment", [
     ("claude", "isolated"), ("claude", "host"), ("cursor", "isolated"),
-    ("gemini", "isolated"), ("antigravity", "isolated"), ("codex", "invalid-mode"),
+    ("antigravity", "isolated"), ("codex", "invalid-mode"),
 ])
 @pytest.mark.parametrize("use_route", [False, True], ids=["direct-provider", "runtime-provider"])
 def test_invalid_effective_provider_or_mode_is_rejected_without_mutation(admin_client, provider, environment, use_route):

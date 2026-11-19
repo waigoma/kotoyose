@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROVIDERS = ("claude", "codex", "cursor", "gemini", "antigravity")
+PROVIDERS = ("claude", "codex", "cursor", "antigravity")
 
 
 def test_provider_list_agrees_with_runtime_adapters():

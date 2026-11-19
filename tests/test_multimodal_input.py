@@ -211,8 +211,8 @@ async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
 
 @pytest.mark.asyncio
 async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
-    """Gemini / Antigravity では画像を黙って捨てず、明示的な 400 を返す。"""
-    config = HarnessConfig(models={"gemini-model": {"provider": "gemini"}})
+    """Antigravity では画像を黙って捨てず、明示的な 400 を返す。"""
+    config = HarnessConfig(models={"agy-model": {"provider": "antigravity"}})
     with (
         patch("harness.auth.API_KEY", None),
         patch("harness.routes.chat.get_config", return_value=config),
@@ -224,7 +224,7 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
             response = await client.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "gemini-model",
+                    "model": "agy-model",
                     "messages": [_multimodal_message().model_dump(mode="json")],
                 },
             )

@@ -1,4 +1,4 @@
-// Machine: read-only snapshot of host execution settings (drivers, cells, clients, rooms capacity, plugins, policy).
+// Machine: read-only snapshot of host execution settings (drivers, cells, clients, rooms capacity, policy).
 
 import { api } from "../api.js";
 import { dot, el, errorLine, pathText, rowMeta, responsiveTable } from "../dom.js";
@@ -130,46 +130,6 @@ function clientsCard(machine) {
           })))));
 }
 
-function pluginsCard(machine) {
-  const plugins = machine.plugins || [];
-  const warnings = machine.plugin_warnings || [];
-  const rows = plugins.map((plugin) => el("tr", {},
-    el("td", { class: "item-name" }, plugin.name),
-    el("td", { class: "mono small" }, plugin.version),
-    el("td", { class: "small" },
-      el("span", { class: "row-status" },
-        dot(plugin.loaded ? "positive" : "warning"),
-        plugin.loaded ? "Loaded" : "Not loaded")),
-    el("td", {}, (plugin.drivers || []).length === 0
-      ? el("span", { class: "muted small" }, "—")
-      : el("div", { class: "chips" }, plugin.drivers.map((d) => el("span", { class: "chip" }, d)))),
-    el("td", {}, (plugin.routers || []).length === 0
-      ? el("span", { class: "muted small" }, "—")
-      : el("div", { class: "chips" }, plugin.routers.map((r) => el("span", { class: "chip" }, r)))),
-    el("td", {}, rowMeta((plugin.places || []).join(", "),
-      plugin.max_surface ? `Max ${plugin.max_surface}` : null))));
-
-  return el("section", { class: "card", "aria-label": "Plugins" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "Plugins"),
-      el("span", { class: "mono small muted" }, String(plugins.length))),
-    plugins.length === 0
-      ? el("p", { class: "card-body muted" }, "No external plugins configured. Built-in drivers (ahs-builtin) are active.")
-      : responsiveTable(el("table", {},
-          el("thead", {}, el("tr", {},
-            el("th", {}, "Plugin"),
-            el("th", {}, "Version"),
-            el("th", {}, "Status"),
-            el("th", {}, "Granted drivers"),
-            el("th", {}, "Granted routers"),
-            el("th", {}, "Scope"))),
-          el("tbody", {}, rows))),
-    warnings.length > 0
-      ? el("div", { class: "card-body stack" },
-        warnings.map((w) => el("p", { class: "error" }, `${w.plugin || "plugin"}: ${w.reason} — ${w.detail}`)))
-      : null);
-}
-
 export async function renderMachine(main, { refresh, notice } = {}) {
   const status = el("p", { class: "small muted", role: "status" }, notice);
   const reload = el("button", { class: "btn", type: "button" }, "Reload config.yml");
@@ -215,6 +175,5 @@ export async function renderMachine(main, { refresh, notice } = {}) {
     driversCard(machine),
     clientsCard(machine),
     roomsCard(machine),
-    pluginsCard(machine),
   );
 }

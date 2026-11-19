@@ -1,6 +1,6 @@
 """runtime provider 抽象。
 
-OpenAI 互換 API の外面を保ちながら、Claude / Codex / Cursor / Gemini / Antigravity などの実行系を
+OpenAI 互換 API の外面を保ちながら、Claude / Codex / Cursor / Antigravity などの実行系を
 差し替えではなく並存させるための内部境界を置く。
 """
 
@@ -10,7 +10,6 @@ from .base import RuntimeEvent, RuntimeResult, RuntimeSession
 from .claude import ClaudeRuntimeSession
 from .codex import CodexRuntimeSession
 from .cursor import CursorRuntimeSession
-from .gemini import GeminiRuntimeSession
 
 __all__ = [
     "RuntimeEvent",
@@ -21,5 +20,4 @@ __all__ = [
     "ClaudeRuntimeSession",
     "CodexRuntimeSession",
     "CursorRuntimeSession",
-    "GeminiRuntimeSession",
 ]

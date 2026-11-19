@@ -222,19 +222,6 @@ def test_claude_bundled_catalog_includes_current_opus_model():
     assert "claude-opus-5" in BUNDLED_CATALOGS["claude"]
 
 
-def test_provider_models_endpoint_returns_bundled_catalog_for_gemini():
-    """一覧手段を持たない gemini は常に保守的な bundled catalog を返す。"""
-    response = client.get("/admin/providers/gemini/models")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["provider"] == "gemini"
-    assert body["models"] == BUNDLED_CATALOGS["gemini"]
-    assert body["source"] == "bundled_catalog"
-    assert "account" in body["warning"]
-    assert body["error_code"] is None
-
-
 def test_provider_models_endpoint_forwards_runtime_endpoint(monkeypatch):
     """管理 API は Runtime Model の endpoint context を discovery 層へ渡す。"""
     captured: dict = {}
