@@ -108,6 +108,22 @@ a:hover { color: #6fd3c3; }
 /* 見出しは上の群から離し、自分の項目に近づける (上 20 > 下 6)。 */
 .nav-section-label { padding: 0 12px; margin-top: 20px; font-size: 12px; color: var(--text-3); }
 .nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+/* Grouped items hang off a rail under their heading; the current page lights its segment. */
+.nav-list.is-grouped {
+  margin-inline-start: 18px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--hairline);
+}
+.nav-list.is-grouped .nav-link { position: relative; height: 32px; padding: 0 10px; }
+.nav-list.is-grouped .nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -7px;
+  top: 6px;
+  bottom: 6px;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 1px;
+}
 
 .nav-link {
   display: flex;
@@ -1104,12 +1120,25 @@ a:hover { color: #6fd3c3; }
 .provider-order-error:empty {
   display: none;
 }
+/*
+ * Provider tree. Level 0 is the provider head; level 1 (connections, the add
+ * row, the Drivers disclosure) hangs off a rail under the head's chevron;
+ * level 2 (the driver list) hangs off a second, fainter rail and uses a
+ * smaller type size, so depth reads from position, rule and size together.
+ */
+.family-section {
+  --rail-x: 48px;          /* under the head chevron: handle 30 + gap 8 + toggle pad 2 + chevron 8 */
+  --tick: 10px;
+}
 .family-body {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
-  padding-inline-start: clamp(12px, 5vw, 42px);
+  margin-inline-start: var(--rail-x);
+  padding: 6px 0 12px calc(var(--tick) + 6px);
+  border-inline-start: 1px solid var(--hairline);
 }
 .family-body[hidden] {
   display: none;
@@ -1118,25 +1147,49 @@ a:hover { color: #6fd3c3; }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.family-connections {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
 .connection-row,
 .provider-add {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   min-width: 0;
-  gap: 6px 12px;
-  padding: 6px 8px;
+  gap: 4px 12px;
+  min-height: 34px;
+  padding: 4px 8px;
   border-radius: 6px;
   color: var(--text);
   text-decoration: none;
 }
+/* the tick that joins each level-1 row to the rail */
+.connection-row::before,
+.provider-add::before,
+.family-drivers-summary::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(-1 * (var(--tick) + 6px));
+  top: 50%;
+  width: var(--tick);
+  border-top: 1px solid var(--hairline);
+}
 .connection-row:hover,
-.connection-row[aria-current="true"],
-.provider-add:hover {
+.connection-row[aria-current="true"] {
   background: var(--raised);
 }
+.connection-row[aria-current="true"]::before {
+  border-top-color: var(--accent);
+}
 .connection-kind {
-  min-width: 92px;
+  flex: none;
+  width: 92px;
+  font-size: 12px;
+  color: var(--text-3);
 }
 .connection-name {
   flex: 1 1 140px;
@@ -1148,15 +1201,138 @@ a:hover { color: #6fd3c3; }
   color: var(--text-3);
 }
 .provider-add {
-  align-self: flex-start;
-  color: var(--accent);
+  color: var(--text-3);
 }
+.provider-add-mark {
+  flex: none;
+  width: 92px;
+  text-align: end;
+  padding-inline-end: 2px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: inherit;
+}
+.provider-add-label {
+  font-size: 13px;
+}
+.provider-add:hover {
+  color: var(--accent);
+  background: rgba(63, 185, 166, 0.06);
+}
+
+/* Level 1 disclosure → level 2 list */
+.family-drivers {
+  min-width: 0;
+}
+.family-drivers-summary {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.family-drivers-summary::-webkit-details-marker {
+  display: none;
+}
+.family-drivers-summary:hover {
+  color: var(--text-2);
+}
+.family-drivers-chevron {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+  transition: transform 140ms ease;
+}
+.family-drivers[open] .family-drivers-chevron {
+  transform: none;
+}
+.family-drivers-count {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text-3);
+}
+.driver-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 0 11px;   /* under the summary chevron */
+  padding: 2px 0 2px 14px;
+  list-style: none;
+  border-inline-start: 1px dashed var(--hairline);
+}
+.driver-item {
+  display: grid;
+  grid-template-columns: 10px minmax(150px, max-content) minmax(110px, max-content) max-content;
+  justify-content: start;
+  column-gap: 14px;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+  text-decoration: none;
+}
+.driver-item:hover,
+.driver-item[aria-current="true"] {
+  background: var(--card);
+  color: var(--text);
+}
+.driver-item[aria-current="true"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.driver-item-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.driver-item-places {
+  display: inline-flex;
+  gap: 4px;
+}
+.place-tag {
+  padding: 0 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-3);
+}
+.driver-item-routes {
+  color: var(--text-3);
+}
+
 @media (max-width: 520px) {
+  .family-section {
+    --rail-x: 14px;
+    --tick: 6px;
+  }
   .family-toggle {
     flex-basis: calc(100% - 60px);
   }
+  .connection-kind,
+  .provider-add-mark {
+    width: 76px;
+  }
   .connection-name {
     flex-basis: 100px;
+  }
+  .driver-item {
+    grid-template-columns: 10px 1fr auto;
+  }
+  .driver-item-places {
+    grid-column: 2;
+    grid-row: 2;
   }
 }
 
@@ -1223,37 +1399,6 @@ a:hover { color: #6fd3c3; }
 .chip-link:hover {
   color: var(--accent);
 }
-.driver-chip[aria-current="true"] {
-  border: 1px solid var(--accent);
-  color: var(--text);
-}
-
-.family-drivers {
-  padding: 2px 2px 0;
-}
-.family-drivers-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-.family-drivers-summary::-webkit-details-marker {
-  display: none;
-}
-.family-drivers-summary::before {
-  content: "+";
-  font-family: var(--font-mono);
-  color: var(--text-3);
-}
-.family-drivers[open] > .family-drivers-summary::before {
-  content: "−";
-}
-.family-drivers-chips {
-  margin-top: 6px;
-}
-
 
 /* ── side peek ────────────────────────────────────── */
 

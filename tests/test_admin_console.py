@@ -1220,9 +1220,15 @@ const assertVersion = (section, raw, version) => {{
 assertVersion(claude, 'CLI 2.1.325 (Claude Code)', '2.1.325');
 assertVersion(codex, 'CLI codex-cli 0.170.0', '0.170.0');
 assertVersion(gemini, 'CLI 2026.11.17-f532c45', '2026.11.17-f532c45');
-assert.deepEqual(byClass(antigravity, 'driver-chip').map((chip) => chip.textContent), ['cli.print · host, isolated · 2 routes']);
-assert.deepEqual(byClass(cursor, 'driver-chip').map((chip) => chip.textContent), ['cli.print · host, isolated · 1 route']);
-assert.ok(!byClass(grok, 'driver-chip').some((chip) => chip.textContent.startsWith('cli.print')));
+assert.deepEqual(byClass(antigravity, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['cli.print, host, isolated, 2 routes']);
+// Drivers are a level-2 list: each item carries name, place tags and the route count as separate parts.
+const [agyDriver] = byClass(antigravity, 'driver-chip');
+assert.equal(agyDriver.parentNode.tagName, 'LI');
+assert.equal(byClass(agyDriver, 'driver-item-name')[0].textContent, 'cli.print');
+assert.deepEqual(byClass(agyDriver, 'place-tag').map((tag) => tag.textContent), ['host', 'isolated']);
+assert.equal(byClass(agyDriver, 'driver-item-routes')[0].textContent, '2 routes');
+assert.deepEqual(byClass(cursor, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['cli.print, host, isolated, 1 route']);
+assert.ok(!byClass(grok, 'driver-chip').some((chip) => chip.getAttribute('aria-label').startsWith('cli.print')));
 assert.equal(byClass(mainEl, 'providers-seg').length, 0);
 assert.equal(findAll(mainEl, (n) => n.getAttribute('aria-label') === 'Filter by family').length, 0);
 const [toolbar] = byClass(mainEl, 'providers-toolbar');
@@ -1260,7 +1266,7 @@ const claudeRows = byClass(byClass(claude, 'family-body')[0], 'connection-row');
 assert.deepEqual(claudeRows.map((row) => byClass(row, 'connection-name')[0].textContent), ['c-hot', 'c-ok']);
 assert.equal(claudeRows[0].getAttribute('href'), '#/providers/connection/c-hot');
 assert.equal(byClass(claudeRows[1], 'connection-kind')[0].textContent, 'subscription');
-assert.ok(gemini.textContent.includes('gemini.cli · host · 0 routes'));
+assert.deepEqual(byClass(gemini, 'driver-chip').map((chip) => chip.getAttribute('aria-label')), ['gemini.cli, host, 0 routes']);
 assert.equal(byClass(gemini, 'family-drivers')[0].getAttribute('open'), '');
 assert.equal(byClass(mainEl, 'quota-win').length, 0);
 
@@ -1305,8 +1311,11 @@ assert.equal(byClass(plugin, 'family-body')[0].hidden, false);
 assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.collapsed')), {{ claude: true, 'plugin-provider': false }});
 
 const [add] = byClass(plugin, 'provider-add');
-assert.equal(add.textContent, '+ New connection');
-assert.equal(byClass(plugin, 'family-body')[0].children.at(-1), add);
+assert.equal(byClass(add, 'provider-add-label')[0].textContent, 'New connection');
+// The add row closes the connection list, above the Drivers disclosure.
+const [pluginConnections] = byClass(plugin, 'family-connections');
+assert.equal(pluginConnections.children.at(-1), add);
+assert.equal(byClass(plugin, 'family-body')[0].children[0], pluginConnections);
 const newRoute = parseHash(add.getAttribute('href'));
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, ...newRoute, refresh: async () => {{}} }});

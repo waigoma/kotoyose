@@ -46,7 +46,7 @@ function countOf(item, config, counts) {
 export function renderSidebar({ current, config, counts, session = null, onSignOut = null }) {
   const groups = NAV_GROUPS.map((group) => el("div", { class: "nav-section" },
     group.label ? el("span", { class: "nav-section-label" }, group.label) : null,
-    el("ul", { class: "nav-list" }, group.items.map((item) => {
+    el("ul", { class: group.label ? "nav-list is-grouped" : "nav-list" }, group.items.map((item) => {
       const value = countOf(item, config, counts);
       return el("li", {},
         el("a", {

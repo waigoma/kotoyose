@@ -497,16 +497,21 @@ function connectionRow(conn, selected, filterState) {
 }
 
 function driverChip(driver, catalogEntry, install, routes, machineOk, selected, filterState) {
-  const places = driverPlacesLabel(catalogEntry);
+  // Level-2 list item: status, driver id, the places it can run, and how many routes use it.
+  const places = catalogEntry?.places ? Object.keys(catalogEntry.places).sort() : [];
   const routeLabel = `${routes.length} ${routes.length === 1 ? "route" : "routes"}`;
-  const parts = [driver, places !== "—" ? places : null, routeLabel].filter(Boolean);
-  return el("a", {
-    class: "chip chip-link driver-chip",
-    href: providerHash(driver, filterState),
-    "aria-current": selected ? "true" : null,
-  },
-  driverStatusDot(install, routes, machineOk),
-  parts.join(" · "));
+  return el("li", {},
+    el("a", {
+      class: "driver-chip driver-item",
+      href: providerHash(driver, filterState),
+      "aria-current": selected ? "true" : null,
+      "aria-label": [driver, places.join(", "), routeLabel].filter(Boolean).join(", "),
+    },
+    driverStatusDot(install, routes, machineOk),
+    el("span", { class: "driver-item-name mono" }, driver),
+    el("span", { class: "driver-item-places" },
+      places.map((place) => el("span", { class: "place-tag" }, place))),
+    el("span", { class: "driver-item-routes mono" }, routeLabel)));
 }
 
 function cliVersionLabel(raw) {
@@ -568,12 +573,21 @@ function providerSection(entry, config, machine, machineOk, {
       .map((driver) => machine?.drivers?.[driver]?.cli_version).find(Boolean);
   const addHref = connectionHash(NEW_CONNECTION, { ...filterState, provider: id });
 
-  const body = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed },
-    visibleConnections.map((conn) => connectionRow(conn, conn.id === selectedConnId, filterState)));
+  // Level 1: connections, then the add row as the last connection-shaped row.
+  const connectionList = el("div", { class: "family-connections" },
+    visibleConnections.map((conn) => connectionRow(conn, conn.id === selectedConnId, filterState)),
+    el("a", { class: "provider-add", href: addHref },
+      el("span", { class: "provider-add-mark", "aria-hidden": "true" }, "+"),
+      el("span", { class: "provider-add-label" }, "New connection")));
+  const body = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed }, connectionList);
   if (drivers.size) {
+    // Level 1 disclosure whose content is a level-2 list.
     body.append(el("details", { class: "family-drivers", open: true },
-      el("summary", { class: "family-drivers-summary small muted" }, `Drivers (${drivers.size})`),
-      el("div", { class: "chips family-drivers-chips" },
+      el("summary", { class: "family-drivers-summary" },
+        el("span", { class: "family-drivers-chevron", "aria-hidden": "true" }, chevronIcon()),
+        "Drivers",
+        el("span", { class: "family-drivers-count mono" }, String(drivers.size))),
+      el("ul", { class: "driver-list family-drivers-chips" },
         [...drivers].map(([driver, routes]) => driverChip(
           driver,
           config.catalog?.drivers?.[driver],
@@ -584,7 +598,6 @@ function providerSection(entry, config, machine, machineOk, {
           filterState,
         )))));
   }
-  body.append(el("a", { class: "provider-add", href: addHref }, "+ New connection"));
 
   const handle = el("button", {
     class: "provider-handle btn btn-sm", type: "button",
