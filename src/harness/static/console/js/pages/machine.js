@@ -14,7 +14,6 @@ function statCard(label, value, sub) {
 function summaryGrid(machine) {
   const container = machine.agent_container;
   const sanctionText = machine.sanction_enforcement || "off";
-  const legacyText = machine.legacy_bearer ? "On" : "Off";
   const roomsText = container ? `${count(container.max_containers)} max` : "Off";
   const roomsSub = container
     ? rowMeta(bytesLabel(container.workspace_memory_bytes), `${container.cpus} CPUs`, `${count(container.pids_limit)} PIDs`)
@@ -24,7 +23,6 @@ function summaryGrid(machine) {
       machine.native_worker ? `worker: ${machine.native_worker}` : "No native worker"),
     statCard("Sanction enforcement", sanctionText,
       sanctionText === "all" ? "Blocks agent & chat" : sanctionText === "agent" ? "Blocks agent only" : "Warn only"),
-    statCard("Legacy bearer", legacyText, "File setting (legacy_bearer)"),
     statCard("Rooms capacity", roomsText, roomsSub));
 }
 
@@ -172,14 +170,34 @@ function pluginsCard(machine) {
       : null);
 }
 
-export async function renderMachine(main) {
+export async function renderMachine(main, { refresh, notice } = {}) {
+  const status = el("p", { class: "small muted", role: "status" }, notice);
+  const reload = el("button", { class: "btn", type: "button" }, "Reload config.yml");
+  reload.addEventListener("click", async () => {
+    if (reload.disabled || !window.confirm("Reload config.yml from disk?")) return;
+    reload.disabled = true;
+    reload.textContent = "Reloading…";
+    status.className = "small muted";
+    status.textContent = "";
+    try {
+      await api.reloadConfig();
+      if (main.isConnected) await refresh({ notice: "Configuration reloaded." });
+    } catch (error) {
+      status.className = "small error";
+      status.textContent = `Could not reload config.yml: ${error.message}`;
+    } finally {
+      reload.disabled = false;
+      reload.textContent = "Reload config.yml";
+    }
+  });
+
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, "Machine"),
         el("p", { class: "page-sub" },
           "Read-only view of host execution settings. These are edited in the machine settings file (HARNESS_EXECUTION_CONFIG).")),
-      el("span", { class: "chip" }, "Read-only")));
+      el("div", { class: "stack" }, reload, status)));
 
   let machine;
   try {

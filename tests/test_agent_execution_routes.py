@@ -21,9 +21,10 @@ async def public_agent_execution_harness(tmp_path, monkeypatch):
         hub.service.agent_executor.runtime = hub.runtime
         app = FastAPI()
         app.state.execution_service = hub.service
+        app.state.api_key_store = hub.app.state.api_key_store
         app.include_router(router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
-                                     headers={'Authorization': 'Bearer caller-a'}) as client:
+                                     headers={'Authorization': 'Bearer ahs_caller-a'}) as client:
             hub.client = client
             try:
                 yield hub
@@ -35,7 +36,7 @@ async def public_agent_execution_harness(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agent_post_returns_agent_execution_ack(public_agent_execution_harness, monkeypatch):
+async def test_agent_post_returns_agent_execution_ack(public_agent_execution_harness):
     hub = public_agent_execution_harness
     raw = hub.create_body(await hub.register_work())
     result = await hub.client.post('/v1/executions', json=raw)
@@ -45,11 +46,14 @@ async def test_agent_post_returns_agent_execution_ack(public_agent_execution_har
     assert capabilities['agent_execution_v1']['status'] == 'supported'
     assert all(name not in capabilities for name in ('agent_work_time_v1', 'provider_usage_limit_v1', 'native_resume_required_v1'))
     invalid = await hub.client.post('/v1/executions', json=raw, headers={'Authorization': 'Bearer invalid'})
-    assert invalid.status_code == 403 and invalid.json()['error']['type'] == 'agent_execution_error'
-    monkeypatch.setattr('harness.auth.API_KEY', None)
+    assert invalid.status_code == 401
+    assert invalid.json() == {'detail': 'Invalid or missing API key'}
+    assert invalid.headers['WWW-Authenticate'] == 'Bearer'
     unconfigured = FastAPI()
+    unconfigured.state.api_key_store = hub.app.state.api_key_store
     unconfigured.include_router(router)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=unconfigured), base_url='http://test') as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=unconfigured), base_url='http://test',
+                                 headers=hub.client.headers) as client:
         response = await client.post('/v1/executions', json=raw)
         assert response.status_code == 501 and response.json()['error']['code'] == 'unsupported_capability'
         caps = (await client.get('/v1/capabilities')).json()['capabilities']
@@ -85,7 +89,7 @@ async def test_agent_execution_routes_require_original_principal(public_agent_ex
     path = '/v1/executions/by-key/' + raw['execution']['idempotency_key']
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     before = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda value: value['state'] == 'running')
-    headers = {'Authorization': 'Bearer caller-b'}
+    headers = {'Authorization': 'Bearer ahs_caller-b'}
     result_body = {'client_key': 'x', 'generation': 1, 'activation_nonce': 'nonce', 'tool_ref': 'tool',
                    'arguments_digest': 'a' * 64, 'disposition': 'applied', 'result': {}}
     calls = [('GET', '', None), ('PUT', '/authorization', raw['execution']['initial_authorization']),
@@ -114,8 +118,9 @@ async def test_agent_execution_routes_require_original_principal(public_agent_ex
     assert after['execution_id'] == before['execution_id'] and after['activation'] == before['activation']
     assert len(hub.runtime.jobs) == 1
     result = await hub.client.get(path, headers={'Authorization': 'Bearer invalid'})
-    assert result.status_code == 403
-    assert result.json()['error']['type'] == 'agent_execution_error'
+    assert result.status_code == 401
+    assert result.json() == {'detail': 'Invalid or missing API key'}
+    assert result.headers['WWW-Authenticate'] == 'Bearer'
 
 
 @pytest.mark.asyncio
@@ -171,7 +176,7 @@ async def test_by_key_events_enforce_ownership_and_404_shape(public_agent_execut
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     path = '/v1/executions/by-key/' + key + '/events'
-    other = {'Authorization': 'Bearer caller-b'}
+    other = {'Authorization': 'Bearer ahs_caller-b'}
     result = await hub.client.get(path, headers=other)
     assert result.status_code == 404
     assert result.json()['error']['type'] == 'agent_execution_error' and result.json()['error']['code'] == 'not_found'

@@ -13,7 +13,10 @@ from httpx import AsyncClient, ASGITransport
 
 from harness.app import app
 
-pytestmark = pytest.mark.usefixtures("configured_chat_alias")
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
+
 
 
 async def _fake_stream(client, prompt: str):
@@ -34,7 +37,7 @@ async def test_streaming_sse_format():
         mock_resume.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             async with ac.stream(
                 "POST",
@@ -79,7 +82,7 @@ async def test_non_streaming_still_works():
         mock_resume.return_value = (AsyncMock(), False)
 
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -112,7 +115,7 @@ async def test_first_turn_sync_error_disconnects_uncached_client():
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             response = await ac.post(
                 "/v1/chat/completions",
@@ -146,7 +149,7 @@ async def test_first_turn_stream_error_disconnects_uncached_client():
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             response = await ac.post(
                 "/v1/chat/completions",

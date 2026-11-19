@@ -15,6 +15,10 @@ import pytest
 
 from harness.config import ModelPreset, _load_yaml_config, build_options
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
 
 # ── ModelPreset フィールドのデフォルト値 ──────────────────────────────────
 
@@ -281,7 +285,7 @@ def chat_client(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
-    yield TestClient(app)
+    yield TestClient(app, headers=TEST_API_HEADERS)
     reload_config()
 
 
@@ -394,7 +398,7 @@ def chat_client_with_roots(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_CONFIG", str(path))
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
-    yield TestClient(app)
+    yield TestClient(app, headers=TEST_API_HEADERS)
     reload_config()
 
 
@@ -444,7 +448,6 @@ def test_chat_passes_when_cwd_inside_allowed_roots(chat_client_with_roots, tmp_p
 
 def test_chat_400_when_cwd_escapes_via_symlink(chat_client_with_roots, tmp_path):
     """symlink で allowed 外に逃げようとしても resolve() が潰す → 400。"""
-    import os as os_module
     allowed = tmp_path / "allowed"
     outside = tmp_path / "outside-not-allowed"
     outside.mkdir(exist_ok=True)
@@ -545,7 +548,7 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
     # config とget_config をパッチ
     with patch.object(config_module, "_config", patched_config):
         client = TestClient(app)
-        res = client.post("/v1/chat/completions", json={
+        res = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={
             "model": "dangerous",
             "messages": [{"role": "user", "content": "hello"}],
             "cwd": str(worktree),

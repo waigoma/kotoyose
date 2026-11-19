@@ -1,7 +1,6 @@
 """Existing wire/Grant admission and restart proof for opt-in host coding; no database or OS launch."""
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -12,7 +11,7 @@ from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessCo
 from harness.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST,
 )
-from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID, stop_recovered_provider_scope
+from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
 from harness.execution_admission import ExecutionAdmission
 from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
@@ -39,7 +38,7 @@ def admitted(tmp_path, monkeypatch):
             agent=AliasAgent(place="isolated", surface="write"),
         )},
         clients={"fixture": Client(
-            token_env="FIXTURE", workspace_roots=[tmp_path], models=["saved-coding"],
+            workspace_roots=[tmp_path], models=["saved-coding"],
             places=["isolated"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
             max_processes=32, max_cpus=1, max_concurrent_runs=1,
         )},
@@ -53,7 +52,7 @@ def admitted(tmp_path, monkeypatch):
         (workspace / name).mkdir()
     info = workspace.stat()
     now = datetime.now(timezone.utc)
-    policy = CallerPolicy(token_env="FIXTURE", workspace_roots=[tmp_path], agent_models=["saved-coding"],
+    policy = CallerPolicy(workspace_roots=[tmp_path], agent_models=["saved-coding"],
         places=["isolated"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,

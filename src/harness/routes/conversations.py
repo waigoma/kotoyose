@@ -1,6 +1,5 @@
 """汎用の明示履歴 API。既存 chat / Execution API の意味を変更しない。"""
 
-import hashlib
 from contextlib import aclosing
 import json
 
@@ -12,7 +11,7 @@ from ..config import get_config
 from ..data_policy import alias_data_policy, request_capabilities, training_binding
 from ..conversation.contracts import Continue, Limits, Start
 from ..conversation.service import Conversations
-from ..execution_http import authorize_native_execution, enforce_model_scope
+from ..execution_http import authorize_execution, enforce_model_scope
 from ..execution_resources import ExecutionError, agent_profile_allowed
 
 class BoundedBodyRoute(APIRoute):
@@ -48,7 +47,7 @@ class BoundedBodyRoute(APIRoute):
 
 
 router = APIRouter(prefix="/v1/conversations", route_class=BoundedBodyRoute,
-                   dependencies=[Depends(authorize_native_execution)])
+                   dependencies=[Depends(authorize_execution)])
 
 
 def service(request: Request) -> Conversations:
@@ -63,9 +62,7 @@ def service(request: Request) -> Conversations:
 
 
 def owner(request: Request) -> str:
-    """既存 Caller 認証を再利用する。旧認証時も credential 本体を ID に保存しない。"""
-    principal = getattr(request.state, "execution_principal", None)
-    return principal or hashlib.sha256(request.headers.get("authorization", "development").encode()).hexdigest()
+    return request.state.execution_principal
 
 
 def check_model(request: Request, model: str) -> None:

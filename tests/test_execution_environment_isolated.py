@@ -251,15 +251,13 @@ def host_request(admitted, *, preserve_billing=False):
     return admitted.request.model_copy(update=changes)
 
 
-async def test_host_switch_still_requires_caller_authority_and_rejects_removed_legacy_backend(admitted):
+async def test_host_switch_rejects_unsupported_codex_agent_backend(admitted):
     request = host_request(admitted)
-    with pytest.raises(ExecutionError, match="outside caller or grant scope"):
-        await admitted.admission.resolve("fixture", admitted.policy, request)
     admitted.policy = admitted.policy.model_copy(update={"places": ["isolated", "host"]})
     admitted.resources["grant"] = admitted.resources["grant"].model_copy(update={"isolation": "native"})
-    with pytest.raises(ExecutionError, match="Legacy host agent execution was removed") as exc_info:
+    with pytest.raises(ExecutionError, match="Host agent execution is not supported") as exc_info:
         await admitted.admission.resolve("fixture", admitted.policy, request)
-    assert exc_info.value.status == 501
+    assert exc_info.value.status == 422
 
 
 async def test_actual_resume_keeps_environment_and_external_policy_immutable(admitted):

@@ -18,7 +18,7 @@ from harness.execution_resources import (
 
 def _caller(tmp_path, **extra):
     return CallerPolicy(
-        token_env="HARNESS_TOKEN", workspace_roots=[tmp_path], agent_models=["*"],
+        workspace_roots=[tmp_path], agent_models=["*"],
         places=["isolated", "host"], max_surface="write", max_seconds=60,
         max_memory_bytes=16 * 1024 * 1024, max_pids=16, max_cpus=1, max_concurrent=1, **extra,
     )
@@ -27,11 +27,11 @@ def _caller(tmp_path, **extra):
 def test_replaced_execution_keys_fail_at_load(tmp_path):
     """消した key は名前と置き換え先を出して拒む。"""
     caller = {
-        "token_env": "HARNESS_TOKEN", "workspace_roots": [str(tmp_path)],
+        "workspace_roots": [str(tmp_path)],
         "max_seconds": 60, "max_memory_bytes": 16 * 1024 * 1024,
         "max_pids": 16, "max_cpus": 1, "max_concurrent": 1,
     }
-    with pytest.raises(ValidationError, match="runtime_profiles was replaced by routes and drivers"):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         NativeExecutionConfig.model_validate({
             "schema_version": "1", "image_id": "sha256:" + "a" * 64, "runtime_profiles": {},
         })
@@ -166,7 +166,7 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
         )
 
 
-def test_caller_places_and_surface_bound_publication(tmp_path):
+def test_removed_host_agent_is_not_published(tmp_path):
     """Caller の places と max_surface が /v1/models の agent を決める。"""
     from harness.agent_route import published_agent
 
@@ -183,11 +183,7 @@ def test_caller_places_and_surface_bound_publication(tmp_path):
         "agent_compression_mode": "runtime_managed",
     })()
     host = _caller(tmp_path)
-    assert published_agent("coding", host, settings, config=config)["place"] == "host"
-    isolated = host.model_copy(update={"places": ["isolated"]})
-    assert published_agent("coding", isolated, settings, config=config) is None
-    narrow = host.model_copy(update={"max_surface": "read"})
-    assert published_agent("coding", narrow, settings, config=config) is None
+    assert published_agent("coding", host, settings, config=config) is None
 
 
 def test_sanction_reasons_flag_unofficial_and_cross_provider_models():
@@ -197,19 +193,3 @@ def test_sanction_reasons_flag_unofficial_and_cross_provider_models():
     assert sanction_reasons("claude.agent-sdk", "cc/claude-sonnet-5-5", None) == []
     assert sanction_reasons("cursor.sdk", "grok-4.7", None) == []
     assert sanction_reasons("claude.agent-sdk", "gcli/grok-4.7", None) == ["cross_provider_model"]
-
-
-def test_host_alias_does_not_need_a_driver_install(tmp_path):
-    """host は機械の driver を使わない。drivers に無くても今までどおり legacy で解く。"""
-    from harness.agent_route import published_agent
-
-    config = HarnessConfig(
-        connections={"cursor-api-key": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:CURSOR_API_KEY")},
-        routes={"grok": AgentRoute(driver="cursor.sdk", model="grok-4.7", connection="cursor-api-key")},
-        models={"coding": ModelPreset(
-            cwd="/tmp", route="grok",
-            agent=AliasAgent(place="host", surface="write"),
-        )},
-    )
-    settings = type("Settings", (), {"drivers": {}, "agent_compression_mode": "runtime_managed"})()
-    assert published_agent("coding", _caller(tmp_path), settings, config=config)["place"] == "host"

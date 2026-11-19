@@ -84,7 +84,7 @@ class AgentInteraction:
         ))
         self._ready.set()
 
-    def legacy_progress(self, kind: str, payload: dict) -> None:
+    def chat_progress(self, kind: str, payload: dict) -> None:
         if kind != "provider_progress":
             return
         if payload.get("kind") == "text":

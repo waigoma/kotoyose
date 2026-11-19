@@ -88,6 +88,7 @@ def _agent(tmp_path, monkeypatch, worker, *, database_error=False):
     binary = tmp_path / "never-executed-provider"
     binary.write_bytes(b"fixture only, not executable")
     snapshot = {
+        "backend": "native",
         "alias": "fixture", "provider": "claude", "model": "fixture-model",
         "cli_binary": str(binary), "cli_digest": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "credential_mode": "environment", "credential_env": "FIXTURE_TOKEN",

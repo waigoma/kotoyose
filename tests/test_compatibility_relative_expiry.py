@@ -244,14 +244,3 @@ async def test_expired_prepared_request_rejected_by_real_admission(harness, tmp_
         await admission.resolve('caller', policy, admitted)
     assert replay == execution
     assert h.service.register_workspace.await_count == 1
-
-
-def test_admin_relative_expiry_javascript():
-    """Keep render/collect regression tests in the ordinary pytest CI suite."""
-    from pathlib import Path
-    import shutil
-    import subprocess
-    node = shutil.which('node')
-    assert node is not None, 'Node is required for the offline admin expiry UI regression test'
-    subprocess.run([node, '--test', str(Path(__file__).with_name('test_admin_relative_expiry.cjs'))],
-                   check=True, capture_output=True, text=True, timeout=30)

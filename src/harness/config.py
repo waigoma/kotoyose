@@ -23,7 +23,7 @@ import yaml
 
 from . import process_env
 from .agent_spec import (
-    DataPolicy, DriverName, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
+    DataPolicy, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
     host_sandbox_default, native_execution_error, output_schema_error,
 )
 from .data_policy import TrainingCapability, alias_data_policy, configured_capabilities
@@ -52,16 +52,8 @@ load_dotenv()
 
 log = structlog.get_logger()
 
-# 環境変数名を SPEC.md に合わせて HARNESS_TOKEN にする。
-# 後方互換として API_KEY も受け付ける。
-API_KEY: str | None = (
-    process_env.get("HARNESS_TOKEN")
-    or process_env.get("API_KEY")
-    or None
-)
-
-# /admin (Web UI + API) で使う HTTP Basic 認証のユーザー名。
-# パスワードは HARNESS_TOKEN を流用する。
+# 管理用 HTTP Basic 認証のパスワードとユーザー名。
+API_KEY: str | None = process_env.get("HARNESS_TOKEN") or None
 BASIC_AUTH_USER: str = os.environ.get("HARNESS_BASIC_USER") or "harness-service"
 
 def _build_database_url() -> str | None:
@@ -428,8 +420,10 @@ class AliasAllow(BaseModel):
 
 
 class ModelPreset(BaseModel):
-    execution: Literal["legacy", "native"] = "legacy"
-    # Separate from the historical backend selector. An absent choice preserves
+    model_config = ConfigDict(extra="forbid")
+
+    execution: Literal["direct", "native"] = "direct"
+    # Placement is independent of the chat execution mode. An absent choice preserves
     # existing routing, SDK defaults, and serialized configuration digests.
     execution_environment: Literal["isolated", "host"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
@@ -439,7 +433,7 @@ class ModelPreset(BaseModel):
     on: str = Field(default="local", min_length=1, exclude_if=lambda value: value == "local")
     place: Literal["host", "jail"] | None = Field(default=None, exclude_if=lambda value: value is None)
     allow: AliasAllow | None = Field(default=None, exclude_if=lambda value: value is None)
-    # legacy でも検証・保存し、Native への切替時に設定値を復元できるようにする。
+    # direct でも検証・保存し、Native への切替時に設定値を復元できるようにする。
     native: NativeAliasSettings | None = None
     provider: Literal["claude", "codex", "cursor", "gemini", "antigravity"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
@@ -678,17 +672,6 @@ class ModelPreset(BaseModel):
         if self.execution == "native" and self.native is None:
             raise ValueError("native settings are required when execution='native'")
         return self
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_removed_system_prompt_files(cls, value: object) -> object:
-        """旧 field の API 経由の無言破棄を防ぐ。"""
-        if isinstance(value, dict) and "system_prompt_files" in value:
-            raise ValueError(
-                "system_prompt_files は廃止されました。"
-                "prompt_files に定義し、prompt_file_refs で参照してください"
-            )
-        return value
 
     @field_validator("cwd")
     @classmethod
@@ -1035,7 +1018,6 @@ class Client(BaseModel):
     max_surface: SurfaceName | None = Field(default=None, exclude_if=lambda value: value is None)
     allow_full: bool = Field(default=False, exclude_if=lambda value: not value)
     workspace_roots: list[Path] = Field(default_factory=list)
-    token_env: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
 
     external_mcps: list[str] = Field(default_factory=list, max_length=32, exclude_if=lambda value: not value)
     allowed_env_vars: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -1076,15 +1058,6 @@ class Client(BaseModel):
         for path in value:
             if not path.is_absolute():
                 raise ValueError("workspace_roots entries must be absolute paths")
-        return value
-
-    @field_validator("token_env")
-    @classmethod
-    def _validate_token_env(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if not value.strip() or any(ch.isspace() for ch in value):
-            raise ValueError("token_env must be a non-empty environment variable name")
         return value
 
     @field_validator("external_mcps")
@@ -1140,8 +1113,9 @@ class Client(BaseModel):
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
+    model_config = ConfigDict(extra="forbid")
+
     credential_leak_guard: bool = Field(default=True, exclude_if=lambda value: value)
-    defaults: ModelPreset = ModelPreset()
     models: dict[str, ModelPreset] = {}
     # models に書いた pool alias。読込時に models から分け、保存時に models へ戻す。
     pools: dict[str, PoolAlias] = Field(default_factory=dict, exclude=True)
@@ -1246,7 +1220,7 @@ class HarnessConfig(BaseModel):
             for secret_name in collect_mcp_secret_names({"mcp": mcp_def.server}):
                 add_user(secret_name, f"mcp:{mcp_name}")
 
-        for alias_name, preset in {"defaults": self.defaults, **self.models}.items():
+        for alias_name, preset in self.models.items():
             for srv_name, srv in preset.mcp_servers.items():
                 for secret_name in collect_mcp_secret_names({srv_name: srv}):
                     add_user(secret_name, f"alias:{alias_name}.mcp:{srv_name}")
@@ -1391,7 +1365,7 @@ class HarnessConfig(BaseModel):
                         f"connections.{conn_id}.quota_from cannot chain through '{conn.quota_from}'"
                     )
 
-        for preset_name, preset in {"defaults": self.defaults, **self.models}.items():
+        for preset_name, preset in self.models.items():
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
             if preset.agent is not None and preset.route is None:
@@ -1512,7 +1486,7 @@ class HarnessConfig(BaseModel):
 
     def preset_for(self, model: str, *, resolve_execution_environment: bool = True) -> ModelPreset:
         """モデル名に対応する preset と route を解決する。"""
-        resolved = self._apply_route(self.models.get(model, self.defaults))
+        resolved = self._apply_route(self.models[model])
         resolved._validate_output_schema()
         decision = alias_data_policy(self, model)
         if decision.restricted and resolved.provider == "claude":
@@ -1568,123 +1542,6 @@ class HarnessConfig(BaseModel):
         return agents
 
 
-def _migrate_legacy_system_prompt_files(data: dict) -> None:
-    """旧 system_prompt_files を名前付き prompt file resource へ移行する。
-
-    起動時には設定ファイルを書き換えず、admin UI から保存した時点で統一形式へ
-    永続化する。既存のファイル注入順と重複指定を保つため、同じ path が同一
-    preset 内で複数回現れる場合は別 resource を作成する。
-    """
-    import sys
-
-    prompt_files = data.setdefault("prompt_files", {})
-    if not isinstance(prompt_files, dict):
-        return
-
-    def _new_name(path: str) -> str:
-        stem = Path(os.path.expanduser(path)).stem or "prompt"
-        base = re.sub(r"[^a-zA-Z0-9_-]+", "-", stem).strip("-") or "prompt"
-        name = f"legacy-{base}"
-        suffix = 2
-        while name in prompt_files:
-            name = f"legacy-{base}-{suffix}"
-            suffix += 1
-        return name
-
-    def _migrate_preset(preset: dict, scope: str) -> None:
-        if "system_prompt_files" not in preset:
-            return
-        legacy_paths = preset.pop("system_prompt_files")
-        if not isinstance(legacy_paths, list) or not all(isinstance(path, str) for path in legacy_paths):
-            raise ValueError(f"{scope}.system_prompt_files は文字列リストで指定してください")
-        refs = preset.setdefault("prompt_file_refs", [])
-        if not isinstance(refs, list):
-            raise ValueError(f"{scope}.prompt_file_refs は文字列リストで指定してください")
-        for path in legacy_paths:
-            name = _new_name(path)
-            prompt_files[name] = {
-                "description": "system_prompt_files から移行",
-                "path": path,
-            }
-            refs.append(name)
-        if legacy_paths:
-            print(
-                f"[config.migrate] {scope}.system_prompt_files を prompt_files / prompt_file_refs へ移行しました "
-                "(元の yaml は未変更。admin UI で保存すると統一形式になります)",
-                file=sys.stderr,
-            )
-
-    defaults = data.get("defaults")
-    if isinstance(defaults, dict):
-        _migrate_preset(defaults, "defaults")
-    for name, preset in (data.get("models") or {}).items():
-        if isinstance(preset, dict):
-            _migrate_preset(preset, f"models '{name}'")
-
-
-def _migrate_legacy_mcp_servers(data: dict) -> None:
-    """yaml に保存された旧形式の MCP server エントリを ModelPreset の現行スキーマに合わせて補正する。
-
-    旧形式: `url` のみで `type` が無いエントリ (Claude CLI 起動時に schema エラー)。
-    補正:   `type: http` を補い、警告を stderr に出す。原ファイルは書き換えない (admin 保存時に上書きされる)。
-    """
-    import sys
-
-    def _patch(presets: dict, scope: str) -> None:
-        for preset_name, preset in (presets or {}).items():
-            if not isinstance(preset, dict):
-                continue
-            servers = preset.get("mcp_servers")
-            if not isinstance(servers, dict):
-                continue
-            for srv_name, srv in servers.items():
-                if (
-                    isinstance(srv, dict)
-                    and "url" in srv
-                    and "type" not in srv
-                ):
-                    srv["type"] = "http"
-                    print(
-                        f"[config.migrate] {scope} '{preset_name}'.mcp_servers['{srv_name}']: "
-                        f"type:http を補完しました (元の yaml は未変更)",
-                        file=sys.stderr,
-                    )
-
-    _patch({"defaults": data.get("defaults")}, "defaults")
-    _patch(data.get("models") or {}, "models")
-
-
-def _reject_legacy_profile_keys(data: dict) -> None:
-    """撤去済みの skill_profiles / mcp_profiles キーが非空で残っていたら loud に失敗させる。
-
-    旧「プロファイル束」機構は個別リソース (skill_definitions/skill_refs,
-    mcps/mcp_refs) へ一本化済み。無言で無視すると、意図した Skill/MCP が
-    注入されないまま起動してしまうため、非空のキーが残る config.yml は
-    起動時に拒否し移行を促す。空 (未使用の名残) は害がないため許容する。
-    """
-    message = (
-        "skill_profiles / mcp_profiles は廃止されました。"
-        "admin UI の SKILLS / MCPS (個別リソース) に登録し、"
-        "skill_refs / mcp_refs で参照してください。"
-    )
-
-    for key in ("skill_profiles", "mcp_profiles"):
-        if data.get(key):
-            raise ValueError(f"{key}: {message}")
-
-    def _check(presets: dict, scope: str) -> None:
-        for preset_name, preset in (presets or {}).items():
-            if not isinstance(preset, dict):
-                continue
-            for key in ("skill_profiles", "mcp_profiles"):
-                if preset.get(key):
-                    raise ValueError(f"{scope} '{preset_name}'.{key}: {message}")
-
-    if isinstance(data.get("defaults"), dict):
-        _check({"defaults": data["defaults"]}, "defaults")
-    _check(data.get("models") or {}, "models")
-
-
 def _find_claude_subscription_connection(
     cfg: HarnessConfig,
     preset: ModelPreset | None = None,
@@ -1720,10 +1577,6 @@ def _load_yaml_config() -> HarnessConfig:
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or {}
-        _migrate_legacy_system_prompt_files(data)
-        # 旧形式 (url-only) を type:http に migrate してから strict validation
-        _migrate_legacy_mcp_servers(data)
-        _reject_legacy_profile_keys(data)
         cfg = HarnessConfig.model_validate(data)
     else:
         cfg = HarnessConfig()

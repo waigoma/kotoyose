@@ -1,6 +1,5 @@
 """Execution v1 と chat metadata.ahs の互換契約を検証する。"""
 
-from copy import deepcopy
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,6 +8,10 @@ from httpx import ASGITransport, AsyncClient
 from harness.app import app
 from harness.execution_contract import ExecutionEnvelope
 from harness.models import ChatCompletionRequest
+
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +68,7 @@ async def _request(method: str, path: str, *, json: dict | None = None, headers:
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        return await client.request(method, path, json=json, headers=headers)
+        return await client.request(method, path, json=json, headers=TEST_API_HEADERS if headers is None else headers)
 
 
 @pytest.mark.parametrize("factory", [_agent_execution, _command_execution])
@@ -167,7 +170,7 @@ async def test_execution_api_requires_bearer_auth(
     """GET / POST とも無認証・誤認証を拒否し、正しい Bearer は通す。"""
     monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
 
-    missing = await _request(method, path, json=payload)
+    missing = await _request(method, path, json=payload, headers={})
     wrong = await _request(
         method,
         path,
@@ -178,7 +181,7 @@ async def test_execution_api_requires_bearer_auth(
         method,
         path,
         json=payload,
-        headers={"Authorization": "Bearer secret-token"},
+        headers=TEST_API_HEADERS,
     )
 
     assert missing.status_code == 401

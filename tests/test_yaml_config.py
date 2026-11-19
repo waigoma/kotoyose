@@ -5,7 +5,7 @@ import json
 import os
 import textwrap
 from pathlib import Path
-from unittest.mock import patch, mock_open
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -73,15 +73,15 @@ def test_route_resolves_definition_and_preserves_inline_priority():
 def test_route_validation_and_unreferenced_preset_behavior():
     with pytest.raises(ValueError, match="不明な route"):
         HarnessConfig(models={"broken": {"route": "missing"}})
-    with pytest.raises(ValueError, match="defaults.route"):
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         HarnessConfig(defaults={"route": "missing"})
     default_config = HarnessConfig(
         connections={"host": Connection(provider="gemini", kind="subscription", data_policy="no_training")},
         routes={"daily": {"driver": "gemini.cli", "model": "gemini-runtime", "connection": "host"}},
-        defaults={"route": "daily"},
+        models={"daily-alias": {"route": "daily"}},
     )
-    assert default_config.preset_for("unknown").provider == "gemini"
-    assert default_config.preset_for("unknown").model == "gemini-runtime"
+    assert default_config.preset_for("daily-alias").provider == "gemini"
+    assert default_config.preset_for("daily-alias").model == "gemini-runtime"
     config = HarnessConfig(models={"direct": {"provider": "cursor", "model": "cursor-model"}})
     assert config.preset_for("direct") is config.models["direct"]
     config.models["direct"].route = "missing"
@@ -91,7 +91,7 @@ def test_route_validation_and_unreferenced_preset_behavior():
 
 def test_build_auth_env_prioritizes_runtime_preset_values():
     """Claude の preset endpoint / token env は Settings と標準環境変数より優先する。"""
-    config = HarnessConfig(settings={
+    config = HarnessConfig(models={"any-model": {}}, settings={
         "anthropic_auth_token": "settings-token",
         "anthropic_base_url": "https://settings.example/v1",
     })
@@ -121,20 +121,22 @@ def test_build_auth_env_prioritizes_runtime_preset_values():
 
 
 def test_defaults_when_no_config(tmp_path):
-    """YAML ファイルがない場合はデフォルト preset が使われる。"""
+    """設定なしでは alias を公開せず、コード側の preset 既定値は保持する。"""
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "nonexistent.yml")}):
         config = _load_yaml_config()
     # bare のデフォルトは True (--bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化)
-    assert config.defaults.bare is True
-    assert config.defaults.deny == []
-    assert config.defaults.prompt_file_refs == []
-    assert config.defaults.provider == "claude"
+    assert config.models == {}
+    preset = ModelPreset()
+    assert preset.bare is True
+    assert preset.deny == []
+    assert preset.prompt_file_refs == []
+    assert preset.provider == "claude"
 
 
 def test_settings_roundtrip_and_resolution_priority(tmp_path):
     """Settings の値は YAML 保存後も保たれ、環境変数より優先される。"""
     yaml_file = tmp_path / "config.yml"
-    config = HarnessConfig(settings={"anthropic_auth_token": "settings-anthropic-key"})
+    config = HarnessConfig(models={"any-model": {}}, settings={"anthropic_auth_token": "settings-anthropic-key"})
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         save_config(config)
         reloaded = _load_yaml_config()
@@ -146,7 +148,7 @@ def test_settings_roundtrip_and_resolution_priority(tmp_path):
 
 def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
     """Claude 認証は Settings、環境変数、OAuth の順で解決する。"""
-    settings_config = HarnessConfig(settings={
+    settings_config = HarnessConfig(models={"any-model": {}}, settings={
         "anthropic_auth_token": "settings-token",
         "anthropic_base_url": "https://settings.example/v1",
     })
@@ -162,7 +164,7 @@ def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
             "ANTHROPIC_BASE_URL": "https://settings.example/v1",
         }
 
-    env_config = HarnessConfig()
+    env_config = HarnessConfig(models={"any-model": {}})
     with patch("harness.config._config", env_config), patch(
         "harness.config._get_oauth_token", return_value="oauth-token"
     ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "env-token", "ANTHROPIC_API_KEY": "env-api-key"}, clear=False):
@@ -191,34 +193,25 @@ def test_model_preset_override(tmp_path):
     assert "Bash(rm -rf*)" in preset.deny
 
 
-def test_unknown_model_falls_back_to_defaults(tmp_path):
-    """未知モデルは defaults が使われる。"""
-    yaml_content = textwrap.dedent("""
-        defaults:
-          bare: true
-          deny: ["Bash(curl*)"]
-    """)
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-    preset = config.preset_for("unknown-model")
-    assert preset.bare is True
-    assert "Bash(curl*)" in preset.deny
+def test_unknown_model_has_no_preset():
+    with pytest.raises(KeyError, match="unknown-model"):
+        HarnessConfig(models={"known": {}}).preset_for("unknown-model")
 
 
 def test_cwd_tilde_expanded(tmp_path):
     """cwd の ~ が展開される。"""
     yaml_content = textwrap.dedent("""
-        defaults:
-          cwd: "~/my-workspace"
+        models:
+          sample:
+            cwd: "~/my-workspace"
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    assert not config.defaults.cwd.startswith("~")
-    assert config.defaults.cwd.startswith("/")
+    preset = config.preset_for("sample")
+    assert not preset.cwd.startswith("~")
+    assert preset.cwd.startswith("/")
 
 
 def test_model_field_passed_to_options(tmp_path):
@@ -274,7 +267,7 @@ def test_deny_list_passed_to_disallowed_tools(tmp_path):
 def test_permission_mode_always_bypass(tmp_path):
     """permission_mode は常に bypassPermissions。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config):
@@ -302,7 +295,7 @@ def test_bare_false_omits_flag(tmp_path):
 def test_bare_true_adds_flag(tmp_path):
     """bare: true (デフォルト) は --bare を extra_args に設定し、CLAUDE.md 自動検出を無効化する。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  cwd: ~/harness-workspace\n")
+    yaml_file.write_text("models:\n  any-model:\n    cwd: ~/harness-workspace\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     # 認証環境変数とcredentialsファイルをモック (env 注入のテスト対象外)
@@ -320,7 +313,7 @@ def test_bare_true_adds_flag(tmp_path):
 def test_auth_token_injected_from_anthropic_auth_token(tmp_path):
     """ANTHROPIC_AUTH_TOKEN が設定されていれば ANTHROPIC_API_KEY として注入される。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -332,7 +325,7 @@ def test_auth_token_injected_from_anthropic_auth_token(tmp_path):
 def test_auth_token_injected_from_anthropic_api_key(tmp_path):
     """ANTHROPIC_API_KEY が設定されていればそのまま注入される。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -344,7 +337,7 @@ def test_auth_token_injected_from_anthropic_api_key(tmp_path):
 def test_auth_token_from_oauth_credentials(tmp_path):
     """環境変数未設定時は credentials.json の OAuth トークンが注入される。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -390,7 +383,7 @@ def test_auth_env_injected_even_when_bare_false(tmp_path):
 def test_host_anthropic_base_url_is_not_used_as_config_input(tmp_path):
     """host の ANTHROPIC_BASE_URL は管理対象 endpoint の代わりに使用しない。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -487,59 +480,16 @@ def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
         set_secret_store(None)
 
 
-def test_legacy_system_prompt_files_migrate_and_append(tmp_path):
-    """旧 system_prompt_files は名前付き resource へ移行後も system prompt に結合される。"""
-    md_file = tmp_path / "custom.md"
-    md_file.write_text("# Custom Instructions\nRespond in English.")
-
-    yaml_content = textwrap.dedent(f"""
-        models:
-          test-model:
-            system_prompt_files:
-              - "{md_file}"
-    """)
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-    preset = config.models["test-model"]
-    assert len(preset.prompt_file_refs) == 1
-    migrated = config.prompt_files[preset.prompt_file_refs[0]]
-    assert migrated.path == str(md_file)
-    with patch("harness.config._config", config):
-        opts = build_options("test-model")
-
-    assert opts.system_prompt is not None
-    assert opts.system_prompt["type"] == "preset"
-    assert opts.system_prompt["preset"] == "claude_code"
-    assert "Custom Instructions" in opts.system_prompt.get("append", "")
 
 
-def test_system_prompt_preset_always_set(tmp_path):
+def test_system_prompt_preset_always_set():
     """prompt file が空でも SystemPromptPreset が設定される。"""
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "none.yml")}):
-        config = _load_yaml_config()
+    config = HarnessConfig(models={"any-model": {}})
     with patch("harness.config._config", config):
         opts = build_options("any-model")
     assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
 
 
-def test_legacy_system_prompt_files_missing_file_skipped(tmp_path):
-    """移行後も存在しない prompt file はスキップされる。"""
-    yaml_content = textwrap.dedent("""
-        models:
-          test-model:
-            system_prompt_files:
-              - "/nonexistent/path/file.md"
-    """)
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-    with patch("harness.config._config", config):
-        opts = build_options("test-model")
-    # append キーなし (空ファイルリスト = スキップ)
-    assert "append" not in opts.system_prompt
 
 
 def test_resolve_prompt_texts_reads_files_in_order(tmp_path):
@@ -564,48 +514,8 @@ def test_resolve_prompt_texts_raises_on_non_utf8(tmp_path):
         resolve_prompt_texts([str(bad)])
 
 
-def test_legacy_system_prompt_files_migration_preserves_existing_ref_order(tmp_path):
-    """既存 ref の後に legacy path を元の順番で追加する。"""
-    first = tmp_path / "first.md"
-    second = tmp_path / "second.md"
-    third = tmp_path / "third.md"
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(textwrap.dedent(f"""
-        prompt_files:
-          first:
-            path: "{first}"
-        models:
-          test-model:
-            prompt_file_refs: [first]
-            system_prompt_files: ["{second}", "{third}"]
-    """))
-
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-
-    assert config.resolve_prompt_files(config.models["test-model"]) == [
-        str(first), str(second), str(third),
-    ]
 
 
-def test_legacy_system_prompt_files_migration_persists_unified_format(tmp_path):
-    """移行済み設定を保存すると raw field を残さない。"""
-    prompt = tmp_path / "legacy.md"
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(textwrap.dedent(f"""
-        models:
-          test-model:
-            system_prompt_files: ["{prompt}"]
-    """))
-
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-        save_config(config)
-
-    persisted = yaml.safe_load(yaml_file.read_text())
-    assert "system_prompt_files" not in persisted["models"]["test-model"]
-    assert persisted["models"]["test-model"]["prompt_file_refs"]
-    assert persisted["prompt_files"]
 
 
 # ── MCP サーバー設定テスト ─────────────────────────────────────────────
@@ -681,7 +591,7 @@ def test_mcp_servers_passed_to_options(tmp_path):
 def test_mcp_servers_empty_when_not_configured(tmp_path):
     """mcp_servers 未設定のモデルは空 dict が渡される。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -955,30 +865,6 @@ def test_mcp_servers_empty_dict_passes():
     assert p.mcp_servers == {}
 
 
-def test_yaml_load_auto_migrates_url_without_type(tmp_path, capfd):
-    """yaml ロード時に url-only エントリは type:http で自動補完され、警告が stderr に出る。"""
-    yaml_content = textwrap.dedent(
-        """
-        models:
-          legacy:
-            model: claude-sonnet-5
-            mcp_servers:
-              ai-task-hub:
-                url: http://localhost:8200/mcp
-                headers:
-                  Authorization: Bearer xxx
-        """
-    )
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        cfg = _load_yaml_config()
-    server = cfg.models["legacy"].mcp_servers["ai-task-hub"]
-    assert server["type"] == "http"  # 補完された
-    assert server["url"] == "http://localhost:8200/mcp"
-    captured = capfd.readouterr()
-    assert "config.migrate" in captured.err
-    assert "ai-task-hub" in captured.err
 
 
 # ── memory_source override ─────────────────────────────────────────────
@@ -1220,7 +1106,7 @@ def test_plugins_passed_to_options(tmp_path):
 def test_plugins_empty_when_not_configured(tmp_path):
     """plugins 未設定なら ClaudeAgentOptions.plugins は空リスト。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -1251,7 +1137,7 @@ def test_skills_passed_to_options(tmp_path):
 def test_skills_none_when_not_configured(tmp_path):
     """skills 未設定なら ClaudeAgentOptions.skills は None。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -1497,7 +1383,7 @@ def test_legacy_profile_top_level_key_rejected_at_config_load(tmp_path, field):
     """))
 
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        with pytest.raises(ValueError, match="廃止されました"):
+        with pytest.raises(ValueError, match="Extra inputs are not permitted"):
             _load_yaml_config()
 
 
@@ -1512,25 +1398,10 @@ def test_legacy_profile_preset_key_rejected_at_config_load(tmp_path, field):
     """))
 
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        with pytest.raises(ValueError, match="廃止されました"):
+        with pytest.raises(ValueError, match="Extra inputs are not permitted"):
             _load_yaml_config()
 
 
-@pytest.mark.parametrize("field", ["skill_profiles", "mcp_profiles"])
-def test_empty_legacy_profile_keys_are_ignored_at_config_load(tmp_path, field):
-    """空の skill_profiles / mcp_profiles は害がないため config load 時に無視される。"""
-    yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text(textwrap.dedent(f"""
-        {field}: {{}}
-        models:
-          harness-chat:
-            model: claude-sonnet-5
-    """))
-
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        config = _load_yaml_config()
-
-    assert "harness-chat" in config.models
 
 
 def test_inline_skills_and_mcp_remain_backward_compatible(tmp_path):
@@ -1718,7 +1589,7 @@ def test_agent_model_invalid_value_rejected():
 def test_agents_none_when_not_configured(tmp_path):
     """agents 未設定なら ClaudeAgentOptions.agents は None。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("defaults:\n  bare: true\n")
+    yaml_file.write_text("models:\n  any-model: {}\n")
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     with patch("harness.config._config", config), \
@@ -2140,3 +2011,22 @@ def test_route_preset_round_trip_does_not_write_derived_fields():
     restored = HarnessConfig.model_validate(encoded).preset_for("alias")
     assert (restored.provider, restored.model, restored.anthropic_base_url, restored.anthropic_auth_token_env,
             restored.subscription_only) == ("claude", "fixture", "https://example.invalid/v1", "ROUTE_TOKEN", True)
+
+
+@pytest.mark.parametrize(("data", "field"), [
+    ({"defaults": {}}, "defaults"),
+    ({"skill_profiles": {}}, "skill_profiles"),
+    ({"mcp_profiles": {}}, "mcp_profiles"),
+    ({"runtime_profiles": {}}, "runtime_profiles"),
+    ({"clients": {"fixture": {"token_env": "FIXTURE_TOKEN_ENV"}}}, "token_env"),
+    ({"models": {"fixture": {"system_prompt_files": []}}}, "system_prompt_files"),
+])
+def test_removed_config_keys_are_forbidden(data, field):
+    with pytest.raises(ValueError, match=field) as exc:
+        HarnessConfig.model_validate(data)
+    assert exc.value.errors()[0]["type"] == "extra_forbidden"
+
+
+def test_legacy_execution_value_is_rejected():
+    with pytest.raises(ValueError, match="'direct' or 'native'"):
+        ModelPreset.model_validate({"execution": "legacy"})

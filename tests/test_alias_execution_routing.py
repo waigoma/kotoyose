@@ -17,6 +17,8 @@ from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, Mo
 from harness.execution_resources import DriverInstall, NativeExecutionConfig
 from harness.routes import chat
 
+from tests.fixtures.api_keys import sync_fixture_key_store
+
 
 @pytest.fixture
 def routing(tmp_path, monkeypatch):
@@ -34,10 +36,8 @@ def routing(tmp_path, monkeypatch):
     }
     clients = {}
     for suffix in ("a", "b"):
-        token_env = "AHS_ALIAS_TEST_CALLER_" + suffix.upper()
-        monkeypatch.setenv(token_env, "alias-token-" + suffix)
         clients["caller-" + suffix] = {
-            "token_env": token_env, "workspace_roots": [str(tmp_path)],
+            "workspace_roots": [str(tmp_path)],
             "models": ["native-chat" if suffix == "a" else "other-native"],
             "allowed_provenance": ["trusted", "external_untrusted", "agent_generated"],
             "max_run_seconds": 600, "max_memory_bytes": 1024 * 1024 * 1024,
@@ -93,8 +93,9 @@ def routing(tmp_path, monkeypatch):
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "native output"}, "finish_reason": "stop"}],
         "ahs": {"attempt_id": "attempt-test"}, "usage": None,
     }))
+    monkeypatch.setattr(app.state, "api_key_store", sync_fixture_key_store(**{'caller-a': 'alias-token-a', 'caller-b': 'alias-token-b'}), raising=False)
     yield SimpleNamespace(
-        client=TestClient(app, headers={"Authorization": "Bearer alias-token-a"}),
+        client=TestClient(app, headers={"Authorization": "Bearer ahs_alias-token-a"}),
         path=path, native=native, service=service, legacy=legacy, answer=answer, dispatched=dispatched,
     )
 
@@ -118,7 +119,7 @@ def test_legacy_alias_routing_with_native_enabled(routing, principal, stream, mo
     save_config(cfg)
     response = h.client.post(
         "/v1/chat/completions", json=body(model, stream=stream),
-        headers={"Authorization": "Bearer alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
+        headers={"Authorization": "Bearer ahs_alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
     )
     assert response.status_code == status, response.text
     if status == 404:
@@ -149,9 +150,9 @@ def test_native_alias_routes_through_compatibility_adapter(routing, stream):
 
 
 @pytest.mark.parametrize("model,authorization", [
-    ("native-chat", "Bearer alias-token-b"),
-    ("other-native", "Bearer alias-token-a"),
-    ("blocked-runtime", "Bearer alias-token-a"),
+    ("native-chat", "Bearer ahs_alias-token-b"),
+    ("other-native", "Bearer ahs_alias-token-a"),
+    ("blocked-runtime", "Bearer ahs_alias-token-a"),
 ])
 def test_native_alias_rejects_unlisted_caller_or_runtime(routing, model, authorization):
     h = routing
@@ -170,7 +171,7 @@ def test_native_alias_rejects_unlisted_caller_or_runtime(routing, model, authori
 
 @pytest.mark.parametrize("principal,native_alias", [("a", "native-chat"), ("b", "other-native")])
 def test_models_union_filters_native_callers_and_runtime_policy(routing, principal, native_alias):
-    response = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-" + principal})
+    response = routing.client.get("/v1/models", headers={"Authorization": "Bearer ahs_alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
         {"id": native_alias, "object": "model", "owned_by": "local", "agent": None,
@@ -219,10 +220,7 @@ def test_models_expose_agent_execution_modes(routing):
         "place": "isolated", "surface": "write", "provider": "claude",
         "driver": "claude.agent-sdk", "enforced": True,
     }
-    assert agents["agent-host"] == {
-        "place": "host", "surface": "write", "provider": "cursor",
-        "driver": "cursor.sdk", "enforced": False,
-    }
+    assert agents["agent-host"] is None
     assert "inactive-native" not in agents
 
 
@@ -240,7 +238,7 @@ def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch
     agents = {item["id"]: item["agent"] for item in response.json()["data"]}
     assert agents["agent-sandbox"]["place"] == "isolated"
     assert "agent-host" not in agents  # Caller A の places は isolated だけ。
-    other = routing.client.get("/v1/models", headers={"Authorization": "Bearer alias-token-b"})
+    other = routing.client.get("/v1/models", headers={"Authorization": "Bearer ahs_alias-token-b"})
     assert other.json()["data"] == []
     admin = routing.client.get("/admin/models?client=caller-a")
     assert admin.json()["data"]
@@ -309,7 +307,7 @@ def test_admin_rejects_invalid_native_settings_without_saving(routing, invalid, 
         del native["callers"]
     saved = h.path.read_text()
     current = get_config()
-    for execution in ("native", "legacy"):
+    for execution in ("native", "direct"):
         preset = {"execution": execution, "native": native}
         for response in (
             h.client.put("/admin/models/legacy-chat", json=preset),
@@ -345,7 +343,7 @@ def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
     assert returned["execution"] == "native"
     assert returned["native"] == persisted["native"]
     schema = h.client.get("/openapi.json").json()["components"]["schemas"]
-    assert {"execution", "native"} <= schema["ModelPreset"]["properties"].keys()
+    assert {"execution", "native"} <= schema["AdminModelPreset"]["properties"].keys()
     assert "callers" in schema["NativeAliasSettings"]["required"]
     assert h.client.post("/v1/chat/completions", json=body()).status_code == 200
     assert h.dispatched[-1][0] is not old_adapter
@@ -362,7 +360,7 @@ def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
     assert h.client.post("/v1/chat/completions", json=body()).status_code == 200
     assert h.dispatched[-1][0] is not old_adapter
     assert h.dispatched[-1][1].instructions == "Reloaded instruction"
-    assert h.client.put("/admin/models/legacy-chat", json={"execution": "legacy", "native": native}).status_code == 200
+    assert h.client.put("/admin/models/legacy-chat", json={"execution": "direct", "native": native}).status_code == 200
     assert get_config().models["legacy-chat"].native.instructions == native["instructions"]
     assert h.client.post("/v1/chat/completions", json=body()).json()["choices"][0]["message"]["content"] == "legacy provider output"
     h.legacy.assert_awaited_once()
@@ -374,7 +372,9 @@ def test_admin_save_and_reload_immediately_refresh_alias_routing(routing):
 def test_native_disabled_preserves_configured_models_and_rejects_unknown(routing, monkeypatch):
     h = routing
     monkeypatch.setattr(app.state, "execution_service", None)
-    save_config(get_config().model_copy(update={"clients": {}}))
+    config = get_config()
+    config.clients["caller-a"].models = ["*"]
+    save_config(config)
     response = h.client.get("/v1/models")
     assert [item["id"] for item in response.json()["data"]] == list(get_config().models)
     for model in ("legacy-chat", "native-chat"):
@@ -386,8 +386,8 @@ def test_native_disabled_preserves_configured_models_and_rejects_unknown(routing
     assert response.json()["error"]["code"] == "model_not_found"
     assert h.legacy.await_count == 2
     assert not h.dispatched
-    save_config(HarnessConfig())
-    assert h.client.get("/v1/models").json()["data"][0]["id"] == "harness-chat"
+    save_config(HarnessConfig(clients=config.clients))
+    assert h.client.get("/v1/models").json()["data"] == []
 
 
 @pytest.mark.parametrize("model,status", [

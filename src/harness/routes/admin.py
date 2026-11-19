@@ -7,7 +7,6 @@
 - POST /admin/models       : モデルを追加
 - PUT  /admin/models/{id}  : モデルを更新
 - DELETE /admin/models/{id}: モデルを削除
-- PUT  /admin/defaults     : defaults を更新
 """
 
 import errno
@@ -38,11 +37,7 @@ from ..config import (
     reload_config,
     save_config,
 )
-from ..db import delete_session, lookup_session
-from ..interactions import soft_delete_session
 from ..model_discovery import discover_models
-from ..runtime.antigravity_probe import probe_antigravity_cli
-from ..session import session_cache_identities, session_last_used, sessions
 from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
 from .admin_catalog import driver_catalog, pool_catalog, route_sanction_view
@@ -164,7 +159,6 @@ def _config_to_dict() -> dict[str, Any]:
     return {
         "config_file": os.environ.get("HARNESS_CONFIG", "config.yml"),
         "prompt_root": str(_prompt_root()),
-        "defaults": preset_dict(cfg.defaults),
         "models": {name: preset_dict(p) for name, p in cfg.models.items()},
         "alias_data_policies": {name: alias_data_policy(cfg, name).view() for name in cfg.models},
         "connections": {
@@ -307,27 +301,6 @@ async def show_settings():
     return _settings_to_dict()
 
 
-@router.get(
-    "/providers/antigravity/diagnostics",
-    summary="Antigravity CLI 診断",
-)
-async def show_antigravity_diagnostics():
-    """Server の既定 PATH 上にある Antigravity CLI の互換性を返す。"""
-    diagnostic = await probe_antigravity_cli()
-    return {
-        "scope": "server_default",
-        "executable": diagnostic.executable,
-        "detected_version": _format_cli_version(diagnostic.detected_version),
-        "minimum_version": _format_cli_version(diagnostic.minimum_version),
-        "compatible": diagnostic.compatible,
-        "error_code": diagnostic.error_code,
-    }
-
-
-def _format_cli_version(version: tuple[int, int, int] | None) -> str | None:
-    return ".".join(str(part) for part in version) if version else None
-
-
 @router.put("/settings", summary="Provider credentials 設定更新")
 async def update_settings(body: UpdateSettingsRequest):
     """Settings を部分更新する。secret の空文字は削除、未指定は変更しない。"""
@@ -359,7 +332,7 @@ async def browse_files(path: str = Query(default="~")):
     target = Path(os.path.expanduser(path)).resolve()
     cfg = get_config()
     root_candidates = [Path.home()]
-    for preset in [cfg.defaults, *cfg.models.values()]:
+    for preset in cfg.models.values():
         root_candidates.append(Path(preset.cwd))
         root_candidates.extend(Path(root) for root in (preset.cwd_allowed_roots or []))
     root_candidates.extend(
@@ -685,25 +658,11 @@ async def delete_model(model_id: str):
     return {"status": "ok", "model_id": model_id}
 
 
-@router.put("/defaults", summary="defaults 更新")
-async def update_defaults(preset: ModelPreset):
-    new_cfg = get_config().model_copy(deep=True)
-    new_cfg.defaults = preset
-    _save_config_or_422(new_cfg)
-    log.info("admin.defaults.updated")
-    return {"status": "ok"}
-
-
-def _all_presets(cfg) -> dict[str, ModelPreset]:
-    """defaults を含む全 preset を、参照元名付きで返す。"""
-    return {"defaults": cfg.defaults, **cfg.models}
-
-
 def _resource_references(field: str, resource_name: str) -> list[str]:
-    """defaults と Model から個別リソースへの参照元を収集する。"""
+    """モデルから個別リソースへの参照元を収集する。"""
     return [
         name
-        for name, preset in _all_presets(get_config()).items()
+        for name, preset in get_config().models.items()
         if (
             resource_name in getattr(preset, field)
             if isinstance(getattr(preset, field), list)
@@ -913,7 +872,7 @@ async def _rename_resource(
     new_collection = getattr(new_cfg, collection_name)
     definition = mutate(new_collection.pop(name))
     new_collection[new_name] = definition
-    for preset in _all_presets(new_cfg).values():
+    for preset in new_cfg.models.values():
         references = getattr(preset, refs_field)
         if isinstance(references, list):
             setattr(
@@ -1044,140 +1003,3 @@ async def delete_prompt_file(name: str):
     del new_cfg.prompt_files[name]
     _save_config_or_422(new_cfg)
     return {"status": "ok", "name": name}
-
-
-class ClearSessionRequest(BaseModel):
-    conversation_key: str
-
-
-@router.post(
-    "/sessions/clear",
-    summary="セッションリセット",
-    description=(
-        "指定 conversation_key のセッションを完全に破棄します。\n"
-        "- インメモリ sessions / session_last_used から削除\n"
-        "- Claude SDK クライアントを disconnect\n"
-        "- Postgres harness.sessions の行を削除\n"
-        "interactions ログ (会話履歴) は保全されます。\n"
-        "固定セッション (fixed_conversation_key) の context 肥大時のリセット手段です。"
-    ),
-)
-async def clear_session(body: ClearSessionRequest):
-    key = body.conversation_key.strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="conversation_key is required")
-
-    client = sessions.pop(key, None)
-    session_last_used.pop(key, None)
-    session_cache_identities.pop(key, None)
-
-    disconnect_error: str | None = None
-    if client is not None:
-        try:
-            await client.disconnect()
-        except Exception as e:
-            disconnect_error = str(e)
-            log.warning(
-                "admin.session.clear.disconnect_failed",
-                conversation_key=key,
-                error=disconnect_error,
-            )
-
-    db_deleted = await delete_session(key)
-    log.info(
-        "admin.session.cleared",
-        conversation_key=key,
-        memory_cleared=client is not None,
-        db_deleted=db_deleted,
-    )
-    return {
-        "status": "ok",
-        "conversation_key": key,
-        "memory_cleared": client is not None,
-        "db_deleted": db_deleted,
-        "disconnect_error": disconnect_error,
-    }
-
-
-class DeleteSessionRequest(BaseModel):
-    conversation_key: str
-    runtime_session_id: str | None = None
-    provider: str | None = None
-    # 既存の管理 API client 向け後方互換。新規 client は runtime_session_id を使う。
-    claude_session_id: str | None = None
-
-
-@router.post(
-    "/sessions/delete",
-    summary="セッションの soft-delete (admin UI 表示から除外)",
-    description=(
-        "指定 (conversation_key, provider, runtime_session_id) の interactions に "
-        "deleted_at 印を付けて admin UI から非表示にします。\n"
-        "- 該当 session_id が現在アクティブな harness.sessions と一致する場合は "
-        "あわせて DB 行削除 + メモリ client 切断も行います。\n"
-        "- conversation_key のみ指定 (session_id 省略) なら legacy の ID 未記録行を "
-        "soft-delete します。\n"
-        "- 冪等: 既に deleted_at 付きの行は再カウントされません。\n"
-        "interactions 行は物理削除されないため audit trail は保全されます。"
-    ),
-)
-async def delete_session_endpoint(body: DeleteSessionRequest):
-    key = body.conversation_key.strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="conversation_key is required")
-    raw_session_id = body.runtime_session_id or body.claude_session_id
-    sid = raw_session_id.strip() if raw_session_id else None
-    provider = body.provider.strip() if body.provider else None
-
-    interactions_marked = await soft_delete_session(key, sid, provider=provider)
-
-    # active session と一致するなら sessions DB 行 + in-memory client も処理
-    # 管理画面は provider を限定せず、表示中の runtime session id と照合する。
-    active_sid = await lookup_session(key, provider=provider)
-    is_active_match = sid is not None and active_sid == sid
-
-    client_disconnected = False
-    db_session_deleted = False
-    disconnect_error: str | None = None
-
-    if is_active_match:
-        client = sessions.pop(key, None)
-        session_last_used.pop(key, None)
-        session_cache_identities.pop(key, None)
-        if client is not None:
-            try:
-                await client.disconnect()
-                client_disconnected = True
-            except Exception as e:
-                disconnect_error = str(e)
-                log.warning(
-                    "admin.session.delete.disconnect_failed",
-                    conversation_key=key,
-                    runtime_session_id=sid,
-                    error=disconnect_error,
-                )
-        db_session_deleted = await delete_session(key)
-
-    log.info(
-        "admin.session.deleted",
-        conversation_key=key,
-        runtime_session_id=sid,
-        provider=provider,
-        interactions_marked=interactions_marked,
-        active_session_cleared=is_active_match,
-        client_disconnected=client_disconnected,
-        db_session_deleted=db_session_deleted,
-    )
-    return {
-        "status": "ok",
-        "conversation_key": key,
-        "runtime_session_id": sid,
-        "provider": provider,
-        # 旧 API client が response を読んでいる場合の後方互換。
-        "claude_session_id": body.claude_session_id,
-        "interactions_marked_deleted": interactions_marked,
-        "active_session_cleared": is_active_match,
-        "client_disconnected": client_disconnected,
-        "db_session_deleted": db_session_deleted,
-        "disconnect_error": disconnect_error,
-    }

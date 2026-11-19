@@ -18,7 +18,7 @@ from harness.workspace_retention import WorkspaceRetentionChange
 from tests.test_checkpoint_store import source
 from tests.test_execution_agent import _config
 from tests.test_execution_store import store  # noqa: F401
-from tests.fixtures.clients import clients, set_client
+from tests.fixtures.clients import clients
 
 
 def policy(ref, **overrides):
@@ -189,14 +189,16 @@ async def test_admission_racing_gc_never_starts_writer_on_deleted_generation(sto
 async def test_http_retention_auth_and_roundtrip(store, tmp_path, monkeypatch):
     _, _, capture = await source(store, tmp_path)
     config = _config(tmp_path)
-    monkeypatch.setenv(clients()['caller-a'].token_env, 'workspace-retention-fixture')
+    from tests.fixtures.api_keys import fixture_key_store
+
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{"caller-a": "workspace-retention-fixture"}))
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             url = f'/v1/workspaces/{capture.workspace_ref}/retention'
             assert (await client.get(url)).status_code == 401
-            headers = {'Authorization': 'Bearer workspace-retention-fixture'}
+            headers = {'Authorization': 'Bearer ahs_workspace-retention-fixture'}
             assert (await client.get(url, headers=headers)).json()['version'] == 0
             result = await client.put(url, headers=headers, json=policy(capture.workspace_ref).model_dump(mode='json'))
             assert result.status_code == 200, result.text

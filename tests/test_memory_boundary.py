@@ -36,6 +36,9 @@ from tests.test_mcp_broker import admitted
 from tests.test_mcp_transport import remote  # noqa: F401
 
 
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
+
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 

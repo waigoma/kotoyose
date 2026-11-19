@@ -16,11 +16,7 @@ CREATE TABLE IF NOT EXISTS harness.api_keys (
     last_used_at timestamptz,
     revoked_at timestamptz
 );
-CREATE TABLE IF NOT EXISTS harness.api_key_legacy_usage (
-    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    use_count bigint NOT NULL DEFAULT 0,
-    last_used_at timestamptz
-);
+DROP TABLE IF EXISTS harness.api_key_legacy_usage;
 """
 
 
@@ -33,9 +29,6 @@ class ApiKeyStore:
         self.pool = pool
         self._rows = {}
         self._next_id = 1
-        self._legacy_count = 0
-        self._legacy_last_used_at = None
-        self._legacy_aliases: dict[str, int] = {}
 
     async def initialize(self):
         if self.pool is not None:
@@ -72,7 +65,7 @@ class ApiKeyStore:
         return self._public(row), key
 
     async def authenticate(self, key):
-        # 発行する key は必ず ahs_ で始まる。それ以外 (旧 token など) は DB に問い合わせない。
+        # 発行する key は必ず ahs_ で始まる。それ以外は DB に問い合わせない。
         # 要求ごとに接続を 1 本使うと、走っている実行の接続の順番を変えてしまう。
         if not isinstance(key, str) or not key.startswith("ahs_"):
             return None
@@ -116,26 +109,3 @@ class ApiKeyStore:
             return False
         del self._rows[name]
         return True
-
-    def record_legacy(self):
-        """旧 token の利用を memory だけで数える (再起動からの数)。
-
-        要求の途中でも後ろの task でも DB の接続を使わない。接続を 1 本取るだけで、
-        走っている実行の接続の順番が変わり、Hub の実行の観測がずれる。
-        """
-        self._legacy_count += 1
-        self._legacy_last_used_at = datetime.now(timezone.utc)
-
-    def record_legacy_alias(self, alias: str | None) -> None:
-        """旧 token が使った model alias を memory だけで数える。"""
-        if not alias:
-            return
-        self._legacy_aliases[alias] = self._legacy_aliases.get(alias, 0) + 1
-
-    async def legacy_usage(self):
-        return {
-            "use_count": self._legacy_count,
-            "last_used_at": self._legacy_last_used_at,
-            "since": "restart",
-            "aliases": dict(sorted(self._legacy_aliases.items())),
-        }

@@ -1,7 +1,6 @@
 """専用 PostgreSQL と偽 provider で Codex の admission と実 tool を確認する。"""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
@@ -23,9 +22,7 @@ from harness.execution_resources import (
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.local_worker import DockerLocalWorker
-from harness.native_codex import NativeCodexWorker
 from tests.test_execution_agent import _resources
-from tests.test_native_codex import provider
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_fake_api import fake_api
 from tests.codex_subscription_fixture import subscription_auth
@@ -68,7 +65,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
     monkeypatch.setenv("FIXTURE_CALLER_TOKEN", "fake-caller")
     monkeypatch.setenv("FIXTURE_CODEX_TOKEN", "fake-provider-secret")
     policy_cfg = {
-        "token_env": "FIXTURE_CALLER_TOKEN", "workspace_roots": [tmp_path],
+        "workspace_roots": [tmp_path],
         "models": ["automatic"], "places": ["isolated"],
         "allowed_env_vars": [], "allowed_provenance": ["trusted", "project", "agent_generated", "external_untrusted", "mixed"],
         "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 32, "max_cpus": 1,

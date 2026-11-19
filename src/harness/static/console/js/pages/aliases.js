@@ -233,7 +233,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
 
   const routeOptions = [];
   if (!isNew && !start.route) {
-    routeOptions.push(el("option", { value: "" }, "No route (legacy direct)"));
+    routeOptions.push(el("option", { value: "" }, "No route (direct)"));
   }
   for (const routeName of routeNames) {
     routeOptions.push(el("option", { value: routeName }, routeName));

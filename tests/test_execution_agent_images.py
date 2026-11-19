@@ -18,8 +18,8 @@ from harness.execution_admission import ExecutionAdmission
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import AgentExecution, ExecutionInput
 from harness.execution_resources import (
-    AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
-    NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration,
+    AgentDefinition, ExecutionBudget, ExecutionError, ExecutionGrant,
+    NativeExecutionConfig, TimeoutPolicy,
 )
 from harness.execution_store import ExecutionStore
 from harness.execution_artifacts import CapturedArtifact
@@ -28,7 +28,7 @@ from harness.runtime.base import RuntimeEvent
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_fake_api import fake_api
 from tests.test_codex_images import png
-from tests.fixtures.clients import clients, set_client
+from tests.fixtures.clients import clients
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL")
@@ -64,7 +64,7 @@ def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr
     driver = "codex.app-server" if provider == "codex" else "claude.agent-sdk"
     surface = "exec" if provider == "codex" else "none"
     policy = Client(
-        token_env="AHS_IMAGE_CALLER_TOKEN", workspace_roots=[root], models=["profile"],
+        workspace_roots=[root], models=["profile"],
         places=["isolated"], max_surface=surface,
         allowed_env_vars=[], allowed_provenance=["project", "agent_generated", "mixed"],
         max_run_seconds=30, max_memory_bytes=128 * 1024 * 1024, max_processes=16, max_cpus=1,

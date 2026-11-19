@@ -15,7 +15,7 @@ import httpx
 from fastapi import Depends, FastAPI
 
 from harness.execution_http import authorize_execution
-from harness.execution_resources import ClientToolSpec, NativeExecutionConfig
+from harness.execution_resources import ClientToolSpec
 from harness.execution_limits import ProviderUsageLimit
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
@@ -23,6 +23,7 @@ from harness.agent_execution_digest import agent_utc, agent_work_digest
 from harness.routes.agent_executions import AgentExecutionRoute, agent_execution_create, router
 from harness.native_claude import NativeAgentResult
 from harness.runtime.resume import ResumeSupport
+from tests.fixtures.api_keys import fixture_key_store
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.fixtures.clients import clients
 
@@ -242,17 +243,8 @@ async def isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, 
         from harness import config as config_module
         previous_config = config_module.get_config()
         monkeypatch.setattr(config_module, '_config', previous_config.model_copy(update={
-            'clients': {**previous_config.clients, 'caller-b': clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True)},
+            'clients': {**previous_config.clients, 'caller-b': clients()['caller-a'].model_copy(deep=True)},
         }))
-        monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'caller-a-test')
-        monkeypatch.setenv('AHS_TEST_CALLER_B_TOKEN', 'caller-b-test')
-        def authenticate(config, auth):
-            principal = auth.removeprefix('Bearer ')
-            if principal not in clients():
-                from harness.execution_resources import ExecutionError
-                raise ExecutionError('permission_denied', 'Unknown caller', 403)
-            return principal, clients()[principal]
-        monkeypatch.setattr(NativeExecutionConfig, 'authenticate', authenticate)
         monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-provider-token')
         service = ExecutionService(config, store, _NoopWorker())
         if not execute:
@@ -260,12 +252,13 @@ async def isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, 
         service._accepting = True
         app = FastAPI()
         app.state.execution_service = service
+        app.state.api_key_store = await fixture_key_store(**{"caller-a": "caller-a", "caller-b": "caller-b"})
         app.include_router(router)
         app.router.add_api_route('/v1/executions', agent_execution_create, methods=['POST'], dependencies=[Depends(authorize_execution)],
                                  route_class_override=AgentExecutionRoute)
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
-        async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-a'}) as client:
-            async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer caller-b'}) as client_b:
+        async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer ahs_caller-a'}) as client:
+            async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer ahs_caller-b'}) as client_b:
                 harness = AgentExecutionHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
                 try:
                     yield harness

@@ -12,12 +12,13 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
 import harness.session as session_module
-from harness.config import ModelPreset
+from harness.config import HarnessConfig, ModelPreset
 from harness.session import SDKConnectionError, _cache_identity, get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
 def reset_session_state(monkeypatch):
+    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}, "taskhub-pm": {}, "invalid-preset": {}}))
     # Synthetic clients must not inherit the developer's provider credentials.
     monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)

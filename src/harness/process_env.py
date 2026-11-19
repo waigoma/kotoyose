@@ -118,9 +118,6 @@ def collect_config_env_names(
                 _add(getattr(conn, "env_name", None))
 
         presets: list[Any] = []
-        defaults = getattr(harness_cfg, "defaults", None)
-        if defaults is not None:
-            presets.append(defaults)
         models = getattr(harness_cfg, "models", None)
         if isinstance(models, Mapping):
             presets.extend(models.values())
@@ -129,11 +126,6 @@ def collect_config_env_names(
             antigravity = getattr(preset, "antigravity", None)
             if isinstance(antigravity, Mapping):
                 _add(antigravity.get("api_key_env"))
-        clients = getattr(harness_cfg, "clients", None)
-        if isinstance(clients, Mapping):
-            for client in clients.values():
-                _add(getattr(client, "token_env", None))
-
     if execution_cfg is not None:
         mcp_servers = getattr(execution_cfg, "mcp_servers", None)
         if isinstance(mcp_servers, Mapping):

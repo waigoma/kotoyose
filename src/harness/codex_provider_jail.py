@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .codex_rootfs import validate_rootfs
 from .codex_model_policy import model_catalog
-from .codex_coding_policy import LEGACY_MODE, validate_mode, validate_workspace, protected_workspace_entries
+from .codex_coding_policy import DEFAULT_CODEX_MODE, validate_mode, validate_workspace, protected_workspace_entries
 
 from .provider_jail import _trusted_binary, build_jail_command, provider_environment
 
@@ -19,7 +19,7 @@ def main() -> None:
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bubblewrap (bwrap) is required")
-    coding = validate_mode(os.environ.get("AHS_NATIVE_CODEX_MODE", LEGACY_MODE))
+    coding = validate_mode(os.environ.get("AHS_NATIVE_CODEX_MODE", DEFAULT_CODEX_MODE))
     workspace_value = os.environ.get("AHS_NATIVE_CODEX_WORKSPACE")
     if coding != bool(workspace_value):
         raise ValueError("invalid_codex_workspace")

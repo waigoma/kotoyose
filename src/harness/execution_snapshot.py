@@ -45,10 +45,9 @@ class ResolvedAttemptSnapshot(ContractModel):
     runtime_kind: Literal["command", "agent"]
     isolation: Literal["sandbox", "native"]
     network: Literal["none", "unrestricted"]
-    backend: Literal["native", "legacy", "print_cli"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    backend: Literal["native", "print_cli"] | None = Field(default=None, exclude_if=lambda value: value is None)
     alias: str | None = Field(default=None, exclude_if=lambda value: value is None)
     base_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    legacy_model: str | None = Field(default=None, exclude_if=lambda value: value is None)
     runtime_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     tools_mode: Literal["provider_native"] | None = Field(default=None, exclude_if=lambda value: value is None)
     credential_isolation: bool | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -152,7 +151,7 @@ def resolved_attempt_snapshot(attempt: dict) -> ResolvedAttemptSnapshot:
         grant_digest=content_digest(grant), runtime_kind=runtime_kind,
         isolation=grant["isolation"], network=snapshot.get("network", grant["network"]),
         **{key: snapshot.get(key) for key in (
-            "backend", "alias", "base_url", "legacy_model", "runtime_ref", "tools_mode", "credential_isolation", "sandbox",
+            "backend", "alias", "base_url", "runtime_ref", "tools_mode", "credential_isolation", "sandbox",
             "network_policy_enforced", "safe_resume", "compression_control", "max_turns_enforced",
             "resource_limits", "cli_version", "codex_execution_mode", "codex_tool_policy_digest", "codex_sandbox",
             "execution_environment", "codex_sandbox_policy",

@@ -123,11 +123,9 @@ def _sanction_gate(request: Request, model: str, request_id: str) -> JSONRespons
 @router.get("/v1/conversations/{conversation_key}/events/stream")
 async def stream_conversation_events(conversation_key: str, request: Request, after_seq: int = -1):
     """進行中、または最新の interaction activity を SSE で返す。"""
-    # 旧 token (key 名なし) の呼び出しは従来どおり 1 引数のまま。None は既定値と同じ scope になる。
-    key_scope = {"api_key_name": request.state.api_key_name} if request.state.api_key_name is not None else {}
-    interaction = await get_interaction_for_conversation(conversation_key, **key_scope)
+    interaction = await get_interaction_for_conversation(conversation_key, api_key_name=request.state.api_key_name)
     # interaction が無いときは、Native 無効時と同じく空の stream を返す (最初の要求前に
-    # 購読する legacy client を 501 にしない)。Native alias の会話だけ Attempt events へ誘導する。
+    # 購読する direct chat client を 501 にしない)。Native alias の会話だけ Attempt events へ誘導する。
     if (
         interaction is not None
         and getattr(request.app.state, "execution_service", None) is not None
@@ -188,13 +186,10 @@ async def chat_completions(
     enforce_model_scope(request, req.model)
     resolved = None
     cfg = get_config()
+    if req.model not in cfg.models and req.model not in cfg.pools and not cfg.compatibility_config.has_model(req.model):
+        raise ExecutionError("model_not_found", f"Model '{req.model}' does not exist", 404)
     if req.model in cfg.pools:
         req, resolved = await _resolve_pool_model(request, req)
-    elif (req.model not in cfg.models
-          and not cfg.compatibility_config.has_model(req.model)
-          and not (req.model == "harness-chat" and not cfg.models)
-          and not (req.metadata and req.metadata.ahs and req.metadata.ahs.pm_saved_preset)):
-        raise ExecutionError("model_not_found", f"Model '{req.model}' does not exist", 404)
     result = await _chat_completions(req, request, response, x_conversation_key)
     if resolved is not None:
         if isinstance(result, ChatCompletionResponse):
@@ -237,7 +232,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
     native_chat = pm_requirements is None and uses_native_execution(request, req.model)
     decision = alias_data_policy(cfg, req.model)
     if decision.restricted:
-        declared = cfg.models.get(req.model, cfg.defaults)
+        declared = cfg.models[req.model]
         if message := decision.refusal(request_capabilities(req) | configured_capabilities(declared)):
             raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
     if any(isinstance(item.content, list) and any(isinstance(part, FileContentPart) for part in item.content)
@@ -256,15 +251,14 @@ async def _chat_completions(req, request, response, x_conversation_key):
         if missing:
             return unsupported_response(missing, request_id)
 
-    # The strict PM path owns one config/preset/options snapshot. It never
-    # falls through to defaults or forwards the requirement to Native chat.
+    # The strict PM path owns one config/preset/options snapshot.
     selection = None
     try:
         if pm_requirements is not None:
             try:
-                preloaded_secrets = await resolve_preset_secrets_async(
-                    cfg,
-                    cfg.preset_for(req.model),
+                preloaded_secrets = (
+                    await resolve_preset_secrets_async(cfg, cfg.preset_for(req.model))
+                    if req.model in cfg.models else {}
                 )
             except SecretStoreError as exc:
                 raise ExecutionError(

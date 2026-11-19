@@ -277,10 +277,11 @@ async def test_same_provider_preset_mismatch_does_not_resume_old_runtime_session
 
 
 @pytest.mark.asyncio
-async def test_mismatch_does_not_return_stale_session_as_new_provider(tmp_path):
+async def test_mismatch_does_not_return_stale_session_as_new_provider(tmp_path, monkeypatch):
     """codex セッションがキャッシュ済みの状態で claude preset に切り替えると、
     誤って古い codex セッションを返さず新規の ClaudeRuntimeSession を返す
     (session.py の重複 cache-hit チェックによる誤セッション返却の回帰テスト)。"""
+    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
     stale_codex = CodexRuntimeSession(model="o1", cwd=str(tmp_path))
     sessions["conv:back-to-claude"] = stale_codex
     session_last_used["conv:back-to-claude"] = time.time()

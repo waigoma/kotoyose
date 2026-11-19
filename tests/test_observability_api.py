@@ -3,9 +3,12 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import pytest
 from fastapi.testclient import TestClient
 
 from harness.app import app
+
+from tests.fixtures.api_keys import TEST_API_HEADERS
 
 client = TestClient(app)
 
@@ -121,6 +124,7 @@ def test_admin_interaction_events_stream_is_sse():
     assert '"kind": "turn"' in res.text
 
 
+@pytest.mark.usefixtures("client_api_key")
 def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
     """bearer 面は conversation key の対象 interaction を after_seq 付きで流す。"""
     rows = [{
@@ -144,12 +148,12 @@ def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
             new=AsyncMock(return_value={"id": 12, "status": "completed"}),
         ),
     ):
-        res = client.get("/v1/conversations/taskhub:task:1:run:2/events/stream?after_seq=5")
+        res = client.get("/v1/conversations/taskhub:task:1:run:2/events/stream?after_seq=5", headers=TEST_API_HEADERS)
 
     assert res.status_code == 200
     assert "event: activity" in res.text
     assert '"seq": 6' in res.text
-    target.assert_awaited_once_with("taskhub:task:1:run:2")
+    target.assert_awaited_once_with("taskhub:task:1:run:2", api_key_name="test-client")
     assert list_events.await_args_list[0].kwargs == {"after_seq": 5}
 
 

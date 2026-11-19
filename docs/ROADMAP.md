@@ -25,7 +25,7 @@ vision: |
 ## v1: 1 台 (host + jail) で、複数のサブスクと endpoint を 1 つの口から安全に使える
 
 - [-] **実行の軸の共通化** (段 1・2 前半は済): alias が持つのは model・道具・place・allow だけ。chat と execution は出入口の形だけが違い、閉じ込めは同じ runner で決める。今の chat (閉じ込めなし)・legacy (環境変数を丸ごと継承) を無くす ([ADR-0010](adr/0010-execution-axes.md))
-- [-] **呼び出し元ごとの API key と alias の制限**: key ごとに呼べる alias を絞る (済、#138)。全クライアントを移したら `legacy_bearer: false`
+- [x] **呼び出し元ごとの API key と alias の制限**: key ごとに呼べる alias を絞る (#138)。旧 bearer 認証は 2026-11-20 に撤去。
 - [ ] **一般化** ([ADR-0011](adr/0011-generalize-for-release.md)): 呼び出し元を「Clients」として `config.yml` に置き console で編集できるようにする / 実行の API の Hub 固有の名前と契約を整理 / 設定とデータを AHS 自身の場所へ移し個人のパスの直書きを無くす
 - [ ] **AHS 用の jail image**: 今は Hub の検証用 image を借りている。AHS のリポジトリで作る
 - [ ] **console の chat 画面**: 複雑な agent 実行を試す最小の画面 (DSH の plugin は v2)

@@ -36,7 +36,6 @@ def _client_payload(name: str, client: Client, keys: list[dict]) -> dict:
     active_keys = [row["name"] for row in bound if row.get("revoked_at") is None]
     data = client.model_dump(mode="json")
     data.setdefault("max_surface", client.max_surface)
-    data.setdefault("token_env", client.token_env)
     return {
         "name": name,
         **data,

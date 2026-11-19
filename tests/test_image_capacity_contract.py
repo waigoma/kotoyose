@@ -74,7 +74,7 @@ def case(tmp_path, images):
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
         clients={"caller-a": Client(
-            token_env="TOKEN", workspace_roots=[tmp_path], models=["profile"],
+            workspace_roots=[tmp_path], models=["profile"],
         )},
     )
     policy = _policy(tmp_path, agent_models=["profile"])

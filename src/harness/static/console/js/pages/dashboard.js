@@ -2,8 +2,8 @@
 
 import { cliVersionLabel, providerOf, providerPanels } from "../provider-ui.js";
 import { api } from "../api.js";
+import { setNavCount } from "../nav.js";
 import { dot, el, errorLine, rowMeta, responsiveTable } from "../dom.js";
-import { LEGACY_HREF, setNavCount } from "../nav.js";
 import { BLOCKED_STATES, authLabel, count, timeLabel } from "../format.js";
 import {
   connectionAuthBadge,
@@ -19,8 +19,8 @@ function routeHref(name) {
   return `#/routes/${encodeURIComponent(name)}`;
 }
 
-/** Items that need a person, built from the config, pool state, legacy key use, and connection health. */
-export function attentionItems(config, pools, keys, connections = []) {
+/** Items that need a person, built from the config, pool state, and connection health. */
+export function attentionItems(config, pools, connections = []) {
   const items = [];
   for (const conn of connections || []) {
     const state = (conn && conn.state) || {};
@@ -68,15 +68,6 @@ export function attentionItems(config, pools, keys, connections = []) {
           const state = candidate.state === "auth_expired" ? "auth expired" : "limited";
           return candidate.until ? `${candidate.alias} ${state} until ${timeLabel(candidate.until)}` : `${candidate.alias} ${state}`;
         }),
-    });
-  }
-  const legacy = keys.legacy || {};
-  if (legacy.use_count > 0) {
-    items.push({
-      tone: "warning",
-      title: `The legacy token was used ${count(legacy.use_count)} times since restart`,
-      detail: legacy.last_used_at ? `Last used ${timeLabel(legacy.last_used_at)}` : "Replace it with a client API key.",
-      action: { label: "Open Legacy admin", href: LEGACY_HREF },
     });
   }
   return items;
@@ -206,9 +197,8 @@ export async function renderDashboard(main, { config, counts }) {
     activity.card,
   );
 
-  const [pools, keys, interactions, connectionsRes, secretsRes] = await Promise.allSettled([
+  const [pools, interactions, connectionsRes, secretsRes] = await Promise.allSettled([
     api.poolState(),
-    api.apiKeys(),
     api.interactions(ACTIVITY_LIMIT),
     api.connections(),
     api.secrets(),
@@ -219,8 +209,8 @@ export async function renderDashboard(main, { config, counts }) {
     ? connectionsRes.value.connections
     : [];
 
-  if (pools.status === "fulfilled" && keys.status === "fulfilled") {
-    const items = attentionItems(config, pools.value, keys.value, connections);
+  if (pools.status === "fulfilled") {
+    const items = attentionItems(config, pools.value, connections);
     counts.attention = items.length;
     setNavCount("dashboard", items.length);
     attention.tally.parentNode.hidden = items.length === 0;
@@ -229,12 +219,12 @@ export async function renderDashboard(main, { config, counts }) {
       ? [attentionRow({ tone: "positive", title: "Nothing needs attention" })]
       : items.map(attentionRow)));
   } else {
-    const reason = pools.status === "rejected" ? pools.reason : keys.reason;
+    const reason = pools.reason;
     attention.body.replaceChildren(el("div", { class: "card-body stack" },
       errorLine(`Attention data is unavailable: ${reason.message}`),
       el("p", { class: "hint" }, "Route acknowledgements below are still read from the configuration.")));
     // The route items come from the config alone, so they still show.
-    const routeItems = attentionItems(config, { pools: {} }, { legacy: {} }, connections);
+    const routeItems = attentionItems(config, { pools: {} }, connections);
     attention.body.append(...routeItems.map(attentionRow));
   }
 

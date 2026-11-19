@@ -279,7 +279,7 @@ def test_config_dir_rejects_isolated_and_jail_routes(tmp_path: Path):
     host_cfg = HarnessConfig.model_validate(
         {**base, "models": {"chat": {"route": "r-host", "cwd": str(tmp_path)}}}
     )
-    assert host_cfg.preset_for("chat").execution == "legacy"
+    assert host_cfg.preset_for("chat").execution == "direct"
 
     # execution: native rejected
     with pytest.raises(ValidationError, match="host placement only"):

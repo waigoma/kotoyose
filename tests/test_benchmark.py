@@ -14,7 +14,6 @@ from uuid import uuid4
 import asyncpg
 import httpx
 import pytest
-import pytest_asyncio
 from pydantic import ValidationError
 
 from harness.benchmark import (
@@ -657,18 +656,23 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
     image_id = os.environ["HARNESS_DOCKER_TEST_IMAGE"]
     database_name = urlparse(database_url).path.lstrip("/")
     assert database_name.startswith("ahs_benchmark_execution_test")
-    monkeypatch.setenv("AHS_BENCHMARK_TOKEN", "benchmark-http-only")
     pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4, command_timeout=15)
     await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
     workspace = tmp_path / "benchmark-clone"
     workspace.mkdir()
+    from harness.config import HarnessConfig
+    from tests.fixtures.api_keys import fixture_key_store
+
+    clients = {"benchmark-caller": {
+            "workspace_roots": [str(tmp_path)],
+            "max_run_seconds": 30, "max_memory_bytes": 64 * 1024 * 1024,
+            "max_processes": 16, "max_cpus": 1, "max_concurrent_runs": 2,
+        }}
+    clients["another-caller"] = {}
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'benchmark-caller': 'benchmark-http-only', 'another-caller': 'another-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": image_id,
-        "callers": {"benchmark-caller": {
-            "token_env": "AHS_BENCHMARK_TOKEN", "workspace_roots": [str(tmp_path)],
-            "max_seconds": 30, "max_memory_bytes": 64 * 1024 * 1024,
-            "max_pids": 16, "max_cpus": 1, "max_concurrent": 2,
-        }},
     })
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(image_id))
     await service.start()
@@ -677,7 +681,7 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer benchmark-http-only"},
+            headers={"Authorization": "Bearer ahs_benchmark-http-only"},
         ) as http:
             body = await _execution(http, workspace, ["/bin/sh", "-c", "printf evidence"], "sandbox")
             request = ExecutionEnvelope.model_validate(body)
@@ -691,7 +695,7 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
             assert after == before
             case = _case(request, image_digest=image_id)
             manifest = BenchmarkManifest(suite_id="http-suite", dataset_revision="b" * 40, cases=[case])
-            benchmark_client = HttpNativeExecutionClient("http://test", "benchmark-http-only", transport=httpx.ASGITransport(app=app))
+            benchmark_client = HttpNativeExecutionClient("http://test", "ahs_benchmark-http-only", transport=httpx.ASGITransport(app=app))
             try:
                 report = await BenchmarkRunner(benchmark_client, wait_timeout=30, poll_seconds=.01).run(manifest)
             finally:
@@ -717,7 +721,7 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
             assert all(secret not in snapshot_response.text for secret in ("workspace_path", "cli_binary", "credential", "AHS_BENCHMARK_TOKEN"))
             denied = await http.get(
                 f"/v1/attempts/{run.attempt_id}/snapshot",
-                headers={"Authorization": "Bearer another-caller"},
+                headers={"Authorization": "Bearer ahs_another-caller"},
             )
             assert denied.status_code == 401
     finally:

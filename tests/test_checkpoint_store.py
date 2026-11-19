@@ -20,7 +20,7 @@ from tests.test_checkpoint_archive import capture_request, entry
 from tests.test_execution_agent import _config
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
 from tests.test_artifact_retention import policy as retention_policy
-from tests.fixtures.clients import clients, set_client
+from tests.fixtures.clients import clients
 
 
 async def source(store, tmp_path, stop='confirmed'):
@@ -184,14 +184,16 @@ async def test_restore_and_gc_race_either_restores_verified_bytes_or_refuses_bef
 async def test_http_auth_capture_replay_after_workspace_loss_and_fresh_restore(tmp_path, store, monkeypatch):
     workspace, _, capture = await source(store, tmp_path)
     config = _config(tmp_path)
-    monkeypatch.setenv(clients()['caller-a'].token_env, 'checkpoint-test-token')
+    from tests.fixtures.api_keys import fixture_key_store
+
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{"caller-a": "checkpoint-test-token"}))
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             body = capture.model_dump(mode='json')
             assert (await client.post('/v1/checkpoints', json=body)).status_code == 401
-            headers = {'Authorization': 'Bearer checkpoint-test-token'}
+            headers = {'Authorization': 'Bearer ahs_checkpoint-test-token'}
             response = await client.post('/v1/checkpoints', json=body, headers=headers)
             assert response.status_code == 201, response.text
             checkpoint = response.json()

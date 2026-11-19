@@ -9,19 +9,20 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 |----------|------|------|------|
 | POST | `/v1/chat/completions` | 要 | チャット補完 (ストリーミング対応) |
 | GET | `/v1/models` | 要 | モデル一覧 |
-| GET | `/v1/conversations/models` | Caller / 共有 token | 明示履歴契約と会話モデル予算 |
-| POST | `/v1/conversations/executions` | Caller / 共有 token | 隔離された明示履歴会話 (SSE) |
+| GET | `/v1/conversations/models` | Client API key | 明示履歴契約と会話モデル予算 |
+| POST | `/v1/conversations/executions` | Client API key | 隔離された明示履歴会話 (SSE) |
 | POST | `/v1/conversations/executions/{id}/tool-results` | 同じ主体 | 現在の tool round へ新しい結果を追加 |
 | POST | `/v1/conversations/executions/{id}/cancel` | 同じ主体 | 会話の local cancel |
 | GET | `/health` | 不要 | HTTP process の liveness |
 | GET | `/ready` | 不要 | Native execution の受付可否 (未設定時は 503) |
-| GET | `/admin/ui` | Basic | 管理 Web UI (ブラウザに認証ダイアログを表示) |
+| GET | `/admin/ui` | Basic / 管理セッション | 管理コンソール |
 | GET | `/admin/config` | Basic | 現在の設定を確認 |
 | POST | `/admin/reload` | Basic | `config.yml` を再読み込み |
+| GET | `/admin/browse` | Basic | サーバーのディレクトリを一覧 |
+| GET / PUT | `/admin/settings` | Basic | Anthropic の接続設定を取得・更新 |
 | POST | `/admin/models` | Basic | モデルを追加 |
 | PUT | `/admin/models/{id}` | Basic | モデルを更新 |
 | DELETE | `/admin/models/{id}` | Basic | モデルを削除 |
-| PUT | `/admin/defaults` | Basic | デフォルト設定を更新 |
 | GET | `/docs` | 不要 | Swagger UI |
 | GET | `/openapi.json` | 不要 | OpenAPI スキーマ |
 
@@ -38,7 +39,7 @@ Phase 1A の execution API は `/v1/capabilities`、`/v1/resources`、`/v1/works
 詳細な request/resource の対応範囲は [Phase1A 実装記録](docs/features/agent-platform-v2-phase1a.md) を参照してください。
 
 `HARNESS_EXECUTION_CONFIG` を指定した起動時だけ、Caller の Bearer token、immutable resource、Execution Grant、workspace generation、Postgres の durable Attempt を使う execution 経路が有効になります。
-設定がない場合は既存の legacy API を維持し、v2 の native dispatch は開始前に `501 unsupported_capability` として拒否されます。
+設定がない場合はdirect chat API を利用できし、v2 の native dispatch は開始前に `501 unsupported_capability` として拒否されます。
 
 `/health` は liveness 専用で、DB や execution の受付可否を保証しません。
 `/ready` は Native execution が設定され、同じ DB session の coordinator lease 所有が検証済みで、受付と watchdog が有効、最後の成功 heartbeat が 10 秒未満の場合だけ 200 を返します。
@@ -108,18 +109,21 @@ mkdir -p ~/harness-workspace
 
 ## マイグレーション
 
-### SDK Session Store 移行 (2026-05-05)
+### 2026-11-20 の設定更新
 
-`claude_agent_sdk` の `SessionStore` Protocol を Postgres ミラーで採用しました。
-過去の `replay_messages` による (N+1)×Claude コスト爆発が解消されています。
+必要な `defaults` の値を各 alias に移してから、デプロイ前に `.venv/bin/python scripts/prepare-config-2026-11-20.py <config.yml のパス>` を実行します。
+このスクリプトはトップレベルの `defaults` と `clients.*.token_env` を削除し、
+`models.*.execution: legacy` を `direct` に書き換えます。
+機械側の `execution.json` からはトップレベルの `legacy_bearer` と `runtime_profiles` を削除します。
+旧設定からの移行の詳細は [運用ガイド](docs/usage-guide.md#2026-11-20-の更新前に必要な移行) を参照してください。
+`worker_capabilities.local-legacy-agent` を明示している場合も削除します。
+host の print CLI 用には `local-print-cli` が自動登録されます。
+管理用パスワードを旧環境変数 `API_KEY` に設定していた場合は `HARNESS_TOKEN` に移します。
+Playground は管理用の HTTP Basic 認証を使います。
+`scripts/memory-refresh.sh` には `secretary-cron` を許可した Client API キーを `AHS_API_KEY` として渡します。
 
-リリース時の手順:
-
-1. `psql "$DATABASE_URL" -f scripts/migrate_session_store.sql`
-2. `./scripts/deploy.sh` で `harness.service` を再起動する (sudo 不要。詳細は [docs/runbooks/systemd-deploy.md](./docs/runbooks/systemd-deploy.md))
-
-進行中の会話は次のリクエストで新規セッションとして再開されます。
-admin-ui の過去ログ (`harness.interactions`) は影響を受けません。
+`training_acks` がある場合、変更した alias の承諾は新しい preset に対して再承諾してください。
+移行スクリプトは YAML を再シリアライズするため、変更時にはコメントと書式が失われます。
 
 ### Source of Truth と Retention
 
@@ -164,24 +168,22 @@ bash dev.sh
 cp config.example.yml config.yml
 ```
 
-### トップレベル 8 セクション
+### 主なトップレベルセクション
 
 | セクション | 役割 |
 |---|---|
 | `models` | preset の実体。キーが公開モデル名になる |
-| `defaults` | `models` に**無い**モデル名が来たときの fallback preset |
 | `mcps` | 共有 MCP server 定義。`mcp_refs` で参照 |
 | `prompt_files` | 共有 system prompt file。`prompt_file_refs` で参照 |
 | `skill_definitions` | 共有 Skill 定義。`skill_refs` で参照 |
 | `agent_definitions` | 共有 subagent 定義。`agent_refs` で参照 |
 | `routes` | driver・model・接続先・credential の組。alias の `route` で参照 |
-| `settings` | provider 認証情報。Admin UI の Settings 画面が書き込む |
+| `settings` | provider 認証情報。コンソールの Secrets → Server settings と Providers で更新 |
 
 共有リソースは `*_refs` に**記載した順**で合成され、preset 内の inline 設定が最後に勝ちます。
 
-> **`defaults` は継承機構ではありません。**
-> `models` に載っている preset は `defaults` の値を一切受け取らず、書かなかったキーは
-> クラス既定値になります。preset に必要な値は 1 つ残らずその preset 自身へ書いてください。
+alias の省略項目には `ModelPreset` の既定値が適用されます。
+未知のモデル名には 404 を返します。
 
 ### 最小例
 
@@ -261,7 +263,7 @@ Provider の認証情報は Admin UI の `Settings > Provider Credentials` か�
 
 | 変数 | 説明 | 既定値 |
 |------|------|--------|
-| `HARNESS_TOKEN` | Bearer トークン / Basic パスワード (未設定 = 認証なし) | なし |
+| `HARNESS_TOKEN` | 管理画面の Basic パスワード | なし |
 | `HARNESS_BASIC_USER` | `/admin` Basic 認証ユーザー名 (パスワードは `HARNESS_TOKEN`) | `harness-service` |
 | `POSTGRES_URL` | Postgres ホスト | なし |
 | `POSTGRES_PORT` | Postgres ポート | `5432` |
@@ -280,35 +282,37 @@ Postgres の全項目を設定するとセッションが永続化され、再�
 
 ## 動作確認
 
+Endpoint で発行したクライアント API キーを `AHS_API_KEY` に設定します。
+
 ```bash
 # ヘルスチェック
 curl http://localhost:8000/health
 
 # モデル一覧
-curl -H "Authorization: Bearer $HARNESS_TOKEN" http://localhost:8000/v1/models
+curl -H "Authorization: Bearer $AHS_API_KEY" http://localhost:8000/v1/models
 
 # チャット (同期)
 curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "自己紹介してください"}]}'
 
 # ストリーミング
 curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   --no-buffer \
   -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "長めの返答をお願いします"}], "stream": true}'
 
 # 画像入力 (OpenAI / Open WebUI 互換 content parts)
 curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"harness-chat","messages":[{"role":"user","content":[{"type":"text","text":"この画像を説明してください"},{"type":"image_url","image_url":{"url":"https://example.com/image.png"}}]}]}'
 
 # 会話継続 (会話キー指定)
 curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $HARNESS_TOKEN" \
+  -H "Authorization: Bearer $AHS_API_KEY" \
   -H "Content-Type: application/json" \
   -H "X-Conversation-Key: my-session-001" \
   -d '{"model": "harness-chat", "messages": [{"role": "user", "content": "続きを話しましょう"}]}'
@@ -319,7 +323,7 @@ curl http://localhost:8000/v1/chat/completions \
 Settings → Connections → OpenAI API:
 
 - **API Base URL**: `http://<このマシンのIP>:8000/v1`
-- **API Key**: `<HARNESS_TOKEN>` (HARNESS_TOKEN 未設定なら `dummy`)
+- **API Key**: Endpoint で発行したクライアント API キー
 
 保存するとモデル選択に `config.yml` で定義したモデルが表示されます。  
 Open WebUI はストリーミングに対応しており、タイピング表示でリアルタイムに応答が流れます。
@@ -327,7 +331,7 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 
 ## 管理 Web UI
 
-`http://localhost:8000/admin/ui` でブラウザから設定を確認・変更できます。
+`http://localhost:8000/admin/ui` でブラウザから設定を確認・変更できます。旧管理 UI は 2026-11-20 に撤去しました。
 
 `HARNESS_TOKEN` を設定している場合は HTTP Basic 認証で保護され、初回アクセス時にブラウザのダイアログで認証情報を求められます。
 - ユーザー名: `HARNESS_BASIC_USER` (既定値 `harness-service`)
@@ -335,10 +339,10 @@ Open WebUI はストリーミングに対応しており、タイピング表示
 
 機能:
 - モデル一覧の確認・追加・編集・削除
-- デフォルト設定の変更
 - [MCP の疎通確認](docs/features/admin-mcp-connection-probe.md)（未保存の JSON に対して接続・初期化・ツール一覧を確認）
-- config.yml の即時リロード
-- Settings 画面からの Cursor SDK / Claude provider credentials 管理
+- Machine の **Reload config.yml** でサーバーの設定を再読み込み
+- パス入力欄からサーバー上のディレクトリやファイルを選択
+- Secrets の **Server settings** で Anthropic base URL と認証トークンを管理
 
 ## 会話キー
 

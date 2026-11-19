@@ -27,19 +27,37 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 Authorization: Bearer <API key>
 ```
 
-キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。すべての API キーには `config.yml` の `clients` に設定済みの Client を結び付ける必要があり（Client なしのキー発行は 422、Client なしの既存キーは認証時に 401 で再発行を促します）、`/v1/chat/completions`・`/v1/models`・`/v1/conversations` を含むモデル入口と native execution のすべてがその Client の `models`・`places`・`max_surface` の範囲に制限されます。`token_env`（legacy 移行用）を省略した key 専用 Client は API キー認証でのみ利用でき、`workspace_roots` が空 (`[]`) のチャット専用 Client は workspace を要する `/v1/executions` や `/v1/workspaces` を呼べません（403）。失効は即時に反映され、失効済みキーは削除できます。
+キーは発行時に一度だけ表示され、サーバーには SHA-256 ハッシュのみ保存されます。キー名はクライアントの識別に使います。すべての API キーには `config.yml` の `clients` に設定済みの Client を結び付ける必要があり（Client なしのキー発行は 422、Client なしの既存キーは認証時に 401 で再発行を促します）、`/v1/chat/completions`・`/v1/models`・`/v1/conversations` を含むモデル入口と native execution のすべてがその Client の `models`・`places`・`max_surface` の範囲に制限されます。`workspace_roots` が空 (`[]`) のチャット専用 Client は workspace を要する `/v1/executions` や `/v1/workspaces` を呼べません（403）。失効は即時に反映され、失効済みキーは削除できます。
 
 ### Clients の設定 (`config.yml` / Endpoint 画面)
 
-Client の定義は `config.yml` の `clients:` に置きます（名前は `^[a-z0-9][a-z0-9-]{0,63}$`）。管理画面 Console の **Endpoint** ページ（`/admin/clients` API）から再起動なしで作成・更新・削除できます（有効な API キーが結び付いている間の削除は 409 で拒否されます）。旧 `execution.json` の `callers` は廃止され、残っているファイルは起動時に拒否されます（移行には `uv run python scripts/move_callers_to_clients.py <execution.json> <config.yml> <out-config.yml> <out-execution.json>` を使用してください）。
+Client の定義は `config.yml` の `clients:` に置きます（名前は `^[a-z0-9][a-z0-9-]{0,63}$`）。管理画面 Console の **Endpoint** ページ（`/admin/clients` API）から再起動なしで作成・更新・削除できます（有効な API キーが結び付いている間の削除は 409 で拒否されます）。旧 `execution.json` の `callers` は廃止され、残っているファイルは起動時に拒否されます。
 
-### 旧トークンからの移行
+### 2026-11-20 の更新前に必要な移行
 
-1. Task Hub、tonari など各クライアントに別々のキーを作成し、それぞれの設定を切り替えます。各クライアントには `config.yml` の `clients` に定義した Client に結び付くキーを作成します。
-2. Task Hub の PM interaction 復旧は、管理者パスワードによる `/admin/sessions/{conversation_key}` の代わりに、API キーで `GET /v1/sessions/{conversation_key}` を呼びます。レスポンスの形は同じで、同じキー名による interaction のみ返します。旧トークンでは旧トークンの interaction のみ返します。切替前の履歴は新しいキーには見えません。スコープはキー名に基づくため、失効・削除後に同じ名前で発行したキーには、その名前の過去の履歴も見えます。
-3. 管理画面 Endpoint ページの **Legacy bearer token**（`legacy token: N requests since start, aliases: …`）で旧トークンの利用回数・利用 alias・最終利用時刻を確認し、同ページの Clients 一覧で各 Client の権限上限を把握したうえで、全クライアントを移行した後に機械側の `execution.json` に `"legacy_bearer": false` を設定してサービスを再起動します。これにより `/v1` で旧 `HARNESS_TOKEN` と Client の legacy `token_env` は拒否されます。管理画面の Basic パスワードは変わりません。
+| ファイル | 旧キー | 対応 |
+|----------|--------|------|
+| `config.yml` | `defaults` | 必要な preset 設定を `models.<alias>` に移し、`defaults` を削除。呼び出し側の `model` を登録済み alias に変更 |
+| `config.yml` | `models.<alias>.execution` | `legacy` を `direct` に書き換え（`native` は維持）。Agent として公開する alias は `route` と `agent: {place, surface}` を設定 |
+| `config.yml` | `clients.<client>.token_env` | 削除。Endpoint で該当 Client にひも付くキーを発行し、各呼び出し側の Bearer トークンを切り替え |
+| `config.yml` | `runtime_profiles` | 削除。Agent は `routes` と alias の `route`・`agent` で構成 |
+| `config.yml` | `skill_profiles`、`mcp_profiles` (トップレベルと alias 内) | 削除。個別リソースを `skill_definitions`・`mcps` に登録し、alias の `skill_refs`・`mcp_refs` で参照 |
+| `config.yml` | `models.<alias>.system_prompt_files` | パスを `prompt_files` に登録し、alias の `prompt_file_refs` に元の順序で並べてから旧キーを削除 |
+| `config.yml` | `models.<alias>.mcp_servers.<name>` の URL のみの定義 | `type: http` または `type: sse` をサーバーの方式に合わせて明示 |
+| `execution.json` | `legacy_bearer` | 値にかかわらず削除。モデル用 Bearer 認証には Client API キーを使う |
+| `execution.json` | `runtime_profiles`、`agent_sandbox_profiles` | 削除。モデル選択は `config.yml` の `routes` と `models.<alias>.route`、Agent の実行方式は `models.<alias>.agent` で定義 |
+| `execution.json` | `agent_cli_binary` | 削除。必要な CLI パスを `drivers.<driver>.cli_binary` へ移す |
+| `execution.json` | `agent_credential_mode`、`agent_credential_env`、`agent_credential_name` | 削除。認証は `config.yml` の `connections` で設定 |
+| `execution.json` | `callers` | 削除。呼び出し元の設定を `config.yml` の `clients` に移す |
+| `execution.json` | `worker_capabilities.local-legacy-agent` | 明示設定している場合は削除。host の print CLI 用には `local-print-cli` が自動登録される |
 
-`legacy_bearer` は既定で `true` です。DB 未設定時のキーはメモリ内に保持され、再起動すると消えます。`HARNESS_TOKEN` 未設定時の認証なしモードは開発専用です。
+`HARNESS_TOKEN` は管理画面の Basic 認証パスワードとして使います。Task Hub がセッションを復旧するときは、Client API キーで `GET /v1/sessions/{conversation_key}` を呼びます。参照できる interaction は同じキー名で記録されたものです。
+
+DB 未設定時の API キーはメモリに保持され、再起動すると消えます。認証なしモードは開発専用です。
+
+旧管理 UI は 2026-11-20 に撤去しました。管理画面は `/admin/ui` のコンソールです。
+
+設定の移行には `.venv/bin/python scripts/prepare-config-2026-11-20.py <config.yml のパス>` を使えます。スクリプトが処理するのは `defaults` と `clients.<client>.token_env` の削除、および `execution` の値の書き換えです。必要な `defaults` の値は実行前に alias へ移してください。
 
 ---
 
@@ -432,12 +450,16 @@ models:
 
 `/admin/ui` から、config.yml を手で書き換えずに route・alias・pool alias・client・risk 承諾を編集できる。保存は MCP などと同じ経路（複製 → 変更 → `save_config` の全体検証 → config.yml の書き込みと再読込）で、読込時の規則に反する変更は 422 で拒否され、config.yml は変わらない。保存しても無関係な項目（mcps・settings・skill など）は意味を変えない（既定値は書き出される）。機械ごとの設定（`execution.json` の driver・`sanction_enforcement`）は UI の対象外で、これまでどおりファイルで編集する。
 
-| 画面 | API (すべて `/admin` 配下・Basic 認証のみ) | 内容 |
+サーバーパス欄では **Browse…** でファイルやディレクトリを選択できます。パスの直接入力もできます。ブラウズ範囲はサービスのホーム、alias の `cwd` / `cwd_allowed_roots`、および `HARNESS_BROWSE_ROOTS` で指定したディレクトリです。
+
+| 画面 | API (すべて `/admin` 配下) | 内容 |
 | --- | --- | --- |
 | ROUTES | `POST/PUT/DELETE /admin/routes/{name}` | driver は driver 表から選ぶ。`credential` は `env:NAME` か credential 名で、トークンや API key の値は書かない（UI は秘密らしい値を拒否する）。検証は `AgentRoute` |
-| ROUTES | `POST /admin/routes/{name}/rename` | route 名と、それを指す alias・`defaults`・`risk_acks` を 1 回の保存で変更する。digest は route の名前を含まないので、改名しても承諾は有効のまま |
-| ROUTES | `DELETE /admin/routes/{name}` | alias（`defaults` を含む）か、その alias を候補に持つ pool alias が使っている間は 409 で、参照元を列挙して拒否する。消せるときは、その route への承諾も一緒に消える |
-| MODELS | `POST/PUT /admin/models`、`POST /admin/models/{id}/rename` | alias は `route` と `agent: {place, surface}` を編集する。選べる place / surface は route の driver が受け付ける組み合わせ（`agent_spec` の表）。route を持つ alias には provider / model / endpoint / token の欄は出ない。route の無い既存 alias と `defaults` だけ従来の直接指定欄が残る。alias の改名は pool alias の候補も追従させ、pool alias の候補になっている alias の削除は 409 |
+| Machine | `POST /admin/reload` | **Reload config.yml** でディスク上の設定を読み込み、コンソールの表示を更新 |
+| Secrets | `GET /admin/settings`、`PUT /admin/settings` | **Server settings** で Anthropic base URL と認証トークンを設定。トークンは設定状態のみ表示し、空文字で解除 |
+| ROUTES | `POST /admin/routes/{name}/rename` | route 名と、それを指す alias・`risk_acks` を 1 回の保存で変更する。digest は route の名前を含まないので、改名しても承諾は有効のまま |
+| ROUTES | `DELETE /admin/routes/{name}` | alias または、その alias を候補に持つ pool alias が使っている間は 409 で、参照元を列挙して拒否する。消せるときは、その route への承諾も一緒に消える |
+| MODELS | `POST/PUT /admin/models`、`POST /admin/models/{id}/rename` | alias は `route` と `agent: {place, surface}` を編集する。選べる place / surface は route の driver が受け付ける組み合わせ（`agent_spec` の表）。route を持つ alias には provider / model / endpoint / token の欄は出ない。route のない alias では直接指定欄を使う。alias の改名は pool alias の候補も追従させ、pool alias の候補になっている alias の削除は 409 |
 | POOLS | `POST/PUT/DELETE /admin/pools/{name}` | 候補（優先順）・`policy`（戦略 registry から選ぶ）・`requires`。候補の存在・agent の有無・place と surface の一致・入れ子の禁止は読込時と同じ規則で検証する。名前は alias と衝突できない |
 | ROUTES | `POST/DELETE /admin/routes/{name}/ack` | `needs_ack` の route に、その時点の digest と理由を持つ承諾を記録する（Acknowledge risk）。`acknowledged_by` は認証した admin の名前、`at` は UTC の現在時刻、`note` は任意。Revoke は承諾を消す。公式の route への承諾と、有効な承諾への二重記録は 409 |
 

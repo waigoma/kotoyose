@@ -32,21 +32,26 @@ async def native(tmp_path: Path, monkeypatch, request):
     """専用 DB だけを初期化し、公開サービスや provider を呼ばない。"""
     isolation = request.param
     assert DATABASE_URL is not None, "Dedicated test database connection is required"
-    monkeypatch.setenv("AHS_CONFORMANCE_TOKEN", "native-conformance-only")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=6, command_timeout=10)
     database = await pool.fetchval("SELECT current_database()")
     assert database.startswith("ahs_execution_test_service"), "Refusing to touch a non-test database"
     await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
     workspace = tmp_path / "clone"
     workspace.mkdir()
+    from harness.config import HarnessConfig
+    from tests.fixtures.api_keys import fixture_key_store
+
+    clients = {"test-caller": {
+            "workspace_roots": [str(tmp_path)],
+            "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 32,
+            "max_cpus": 1, "max_concurrent_runs": 2,
+            "places": ["isolated" if isolation == "sandbox" else "host"],
+        }}
+    clients["other-caller"] = {}
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'test-caller': 'native-conformance-only', 'other-caller': 'other-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID,
-        "callers": {"test-caller": {
-            "token_env": "AHS_CONFORMANCE_TOKEN", "workspace_roots": [str(tmp_path)],
-            "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 32,
-            "max_cpus": 1, "max_concurrent": 2,
-            "places": ["isolated" if isolation == "sandbox" else "host"],
-        }},
     })
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
     await service.start()
@@ -55,7 +60,7 @@ async def native(tmp_path: Path, monkeypatch, request):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer native-conformance-only"},
+            headers={"Authorization": "Bearer ahs_native-conformance-only"},
         ) as client:
             yield client, workspace, service, isolation
     finally:
@@ -182,7 +187,7 @@ async def test_native_command_real_dispatch_replay_artifact_and_fence(native):
     assert [item["sequence"] for item in events["events"]] == list(range(1, events["next_cursor"] + 1))
     assert events["events"][-1]["type"] == "succeeded"
     assert (await client.get(f"/v1/attempts/{attempt_id}/events?after={events['next_cursor']}")).json()["events"] == []
-    denied = await client.get("/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer other-caller"})
+    denied = await client.get("/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer ahs_other-caller"})
     assert denied.status_code == 401
 
 

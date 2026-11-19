@@ -14,21 +14,16 @@ from harness.execution_resources import ExecutionError
 from harness.routes.executions import router
 from harness.runtime_identity import initialize_runtime_identity, require_expected_identity
 
+from tests.fixtures.api_keys import fixture_key_store
+
 STORE = "28d097b3-85f2-4469-871f-4b030eae0882"
 
 
 class Service:
     def __init__(self):
         self.store = SimpleNamespace(runtime_store_id=STORE)
-        self.config = SimpleNamespace(authenticate=self.authenticate)
+        self.config = SimpleNamespace()
         self.mutations = 0
-
-    def authenticate(self, authorization):
-        if authorization == "Bearer caller-a-token":
-            return "caller-a", None
-        if authorization == "Bearer caller-b-token":
-            return "caller-b", None
-        raise ExecutionError("authentication_failed", "Invalid credentials", 401)
 
     async def register_resource(self, principal, policy, resource):
         self.mutations += 1
@@ -48,11 +43,9 @@ def test_header_pair_is_required_and_uninitialized_identity_fails_closed():
 async def test_identity_auth_aliases_callers_and_mismatch_before_mutation(monkeypatch):
     from harness.config import Client, HarnessConfig
 
-    monkeypatch.setenv("AHS_RI_CALLER_A_TOKEN", "caller-a-token")
-    monkeypatch.setenv("AHS_RI_CALLER_B_TOKEN", "caller-b-token")
     monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
-        "caller-a": Client(token_env="AHS_RI_CALLER_A_TOKEN"),
-        "caller-b": Client(token_env="AHS_RI_CALLER_B_TOKEN"),
+        "caller-a": Client(),
+        "caller-b": Client(),
     }))
     service = Service()
     app = FastAPI()
@@ -63,16 +56,17 @@ async def test_identity_auth_aliases_callers_and_mismatch_before_mutation(monkey
     async def error(request: Request, exc: ExecutionError):
         return JSONResponse(status_code=exc.status, content={"error": {"code": exc.code}})
 
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'caller-a': 'caller-a-token', 'caller-b': 'caller-b-token'}), raising=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://internal.example") as client:
         assert (await client.get("/v1/runtime-identity")).status_code == 401
-        first = await client.get("/v1/runtime-identity", headers={"Authorization": "Bearer caller-a-token"})
+        first = await client.get("/v1/runtime-identity", headers={"Authorization": "Bearer ahs_caller-a-token"})
         assert first.json() == {"schema_version": "1", "runtime_store_id": STORE, "caller_namespace": "caller-a"}
-        alias = await client.get("https://public.example/v1/runtime-identity", headers={"Authorization": "Bearer caller-a-token"})
+        alias = await client.get("https://public.example/v1/runtime-identity", headers={"Authorization": "Bearer ahs_caller-a-token"})
         assert alias.json() == first.json()
-        other = await client.get("/v1/runtime-identity", headers={"Authorization": "Bearer caller-b-token"})
+        other = await client.get("/v1/runtime-identity", headers={"Authorization": "Bearer ahs_caller-b-token"})
         assert other.json()["caller_namespace"] == "caller-b"
         body = {"resource": {"schema_version": "1", "kind": "command_spec", "executable": "/bin/true"}}
-        pinned = {"Authorization": "Bearer caller-a-token", "X-AHS-Runtime-Store-Id": STORE, "X-AHS-Caller-Namespace": "caller-a"}
+        pinned = {"Authorization": "Bearer ahs_caller-a-token", "X-AHS-Runtime-Store-Id": STORE, "X-AHS-Caller-Namespace": "caller-a"}
         assert (await client.post("/v1/resources", headers=pinned, json=body)).status_code == 201
         assert service.mutations == 1
         for wrong in [{"X-AHS-Runtime-Store-Id": str(uuid4())}, {"X-AHS-Caller-Namespace": "caller-b"}]:
@@ -81,7 +75,7 @@ async def test_identity_auth_aliases_callers_and_mismatch_before_mutation(monkey
             assert response.json()["error"]["code"] == "request_conflict"
             assert service.mutations == 1
         # Existing unpinned clients continue to work, but no identity guarantee is claimed.
-        assert (await client.post("/v1/resources", headers={"Authorization": "Bearer caller-a-token"}, json=body)).status_code == 201
+        assert (await client.post("/v1/resources", headers={"Authorization": "Bearer ahs_caller-a-token"}, json=body)).status_code == 201
 
 
 async def test_durable_store_identity_survives_restart_and_differs_between_databases():

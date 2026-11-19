@@ -1,4 +1,4 @@
-"""新しい管理 console (/admin/ui)・旧 UI (/admin/legacy)・pool 状態 API の配信と認証。"""
+"""管理 console (/admin/ui)・pool 状態 API の配信と認証。"""
 from datetime import datetime, timezone
 import re
 from pathlib import Path
@@ -12,7 +12,6 @@ from harness.app import app
 from harness.config import Client, get_config, reload_config, save_config
 from harness.execution_resources import (
     AgentContainerConfig,
-    CallerPolicy,
     CodexEgressLimits,
     DriverCell,
     DriverInstall,
@@ -44,7 +43,7 @@ def _version() -> str:
     return match.group(1)
 
 
-@pytest.mark.parametrize("path", ["/admin/legacy", "/admin/pools/state", "/admin/machine"])
+@pytest.mark.parametrize("path", ["/admin/pools/state", "/admin/machine", "/admin/browse", "/admin/settings"])
 def test_console_pages_require_basic_auth(path):
     res = client.get(path)
     assert res.status_code == 401
@@ -104,23 +103,13 @@ def test_console_assets_require_basic_auth():
     assert client.get(f"/admin/ui/console/{version}/console.css").status_code == 401
 
 
-def test_legacy_admin_serves_the_old_ui_unchanged():
-    res = client.get("/admin/legacy", auth=AUTH)
-    assert res.status_code == 200
-    assert "Harness Admin" in res.text
-    assert "/admin/ui/admin.css?v=" in res.text
-    assert "/admin/ui/admin.js?v=" in res.text
-
-
-def test_console_sidebar_has_the_fixed_order_and_legacy_footer():
+def test_console_sidebar_has_the_fixed_order():
     version = _version()
     nav = client.get(f"/admin/ui/console/{version}/js/nav.js", auth=AUTH).text
     labels = ["Dashboard", "Providers", "Endpoint", "Routes", "Combos", "Aliases",
               "Prompts", "Skills", "MCPs", "Agents", "Usage", "Executions", "Machine", "Secrets"]
     positions = [nav.index(f'label: "{label}"') for label in labels]
     assert positions == sorted(positions)
-    assert '"Legacy admin"' in nav
-    assert 'LEGACY_HREF = "/admin/legacy"' in nav
 
 
 def test_console_js_does_not_assign_innerhtml():
@@ -130,7 +119,7 @@ def test_console_js_does_not_assign_innerhtml():
                  "pages/routes.js", "pages/combos.js", "pages/aliases.js",
                  "pages/prompts.js", "pages/skills.js", "pages/mcps.js",
                  "pages/agents.js", "pages/usage.js", "pages/executions.js",
-                 "pages/machine.js", "pages/secrets.js", "pages/placeholder.js"):
+                 "pages/machine.js", "pages/secrets.js", "path-picker.js"):
         body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
         assert not re.search(r"\.innerHTML\s*=", body), name
 
@@ -303,7 +292,6 @@ def test_machine_endpoint_returns_empty_without_execution_service():
     assert body["drivers"] == {}
     assert body["clients"] == []
     assert body["plugins"] == []
-    assert body["legacy_bearer"] is True
     assert body["sanction_enforcement"] == "off"
 
 
@@ -321,7 +309,7 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
 
     cfg = get_config().model_copy(deep=True)
     cfg.clients["hub"] = Client(
-        token_env="FAKE_CALLER_TOKEN_ENV",
+
         workspace_roots=[tmp_path],
         places=["isolated"],
         max_surface="write",
@@ -336,7 +324,7 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
 
     exec_config = NativeExecutionConfig.model_construct(
         schema_version="1",
-        legacy_bearer=False,
+
         image_id="sha256:" + "0" * 64,
         sanction_enforcement="agent",
         drivers={
@@ -387,7 +375,6 @@ def test_machine_endpoint_never_leaks_tokens_or_token_env(tmp_path, monkeypatch)
 
     body = res.json()
     assert body["enabled"] is True
-    assert body["legacy_bearer"] is False
     assert body["sanction_enforcement"] == "agent"
     assert body["native_worker"] is None
     assert body["drivers"]["claude.agent-sdk"]["cli_version"] == "fake-cli 1.2.3"
@@ -2565,7 +2552,6 @@ def test_console_endpoint_client_strings():
         "Run commands",
         "Workspace directories",
         "empty = chat only",
-        "Legacy token env (transition only)",
         "Bound API keys",
     ):
         assert expected in endpoint_js
@@ -2705,8 +2691,6 @@ globalThis.requestAnimationFrame = (cb) => cb();
 const putRequests = [];
 const apiResponses = {{
   '/admin/api-keys': {{
-    legacy_bearer: true,
-    legacy: {{ use_count: 1, aliases: {{ sonnet: 1 }}, last_used_at: null }},
     keys: [{{ name: 'k-prod', client: 'taskhub', prefix: 'ahs_', last4: '9999', created_at: null, last_used_at: null, revoked_at: null }}],
   }},
   '/admin/clients': {{
@@ -2716,7 +2700,6 @@ const apiResponses = {{
       places: ['isolated'],
       max_surface: 'exec',
       workspace_roots: ['/srv/work'],
-      token_env: 'LEGACY_TASKHUB',
       active_keys: ['k-prod'],
       keys: [{{ name: 'k-prod', prefix: 'ahs_', last4: '9999', revoked_at: null }}],
     }}],
@@ -2811,12 +2794,6 @@ const wsInput = findByAttr(editPeek, 'aria-label', 'Workspace directory');
 assert.equal(wsInput.value, '/srv/work');
 assert.ok(editPeek.textContent.includes('empty = chat only'));
 
-const detailsEl = findAll(editPeek, (n) => n.tagName === 'DETAILS')[0];
-assert.ok(detailsEl, 'legacy disclosure details present');
-assert.equal(detailsEl.open, false);
-assert.ok(detailsEl.textContent.includes('Legacy token env (transition only)'));
-const tokenEnvInput = findByAttr(editPeek, 'aria-label', 'Legacy token env');
-assert.equal(tokenEnvInput.value, 'LEGACY_TASKHUB');
 
 assert.ok(editPeek.textContent.includes('Bound API keys'));
 assert.ok(editPeek.textContent.includes('k-prod'));
@@ -2857,7 +2834,6 @@ assert.deepEqual(putRequests[0].body, {{
   places: ['host'],
   max_surface: 'read',
   workspace_roots: [],
-  token_env: null,
 }});
 """
     script_path = tmp_path / "verify_endpoint_clients_ui.mjs"
@@ -3017,3 +2993,20 @@ assert.deepEqual(groupProviderItems(routes, resolve, config), [
     )
     result = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("case", ["reload", "picker", "settings"])
+def test_console_admin_actions_in_node(tmp_path, case):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    source = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console = tmp_path / "console"
+    shutil.copytree(source, console)
+    (console / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    script = Path(__file__).with_name("console_admin_actions.mjs")
+    result = subprocess.run([node, str(script), str(console), case], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr

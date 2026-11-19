@@ -24,8 +24,7 @@ ls config.yml src/harness/config.py    # 両方あればリポジトリ直下
 
 1. **`config.yml` は gitignore 対象で、認証トークンが平文で同居している。**
    内容を会話ログや外部へ貼らない。差分を見せるときは該当キーだけに絞る
-2. **`defaults:` は `models:` に継承されない。** 択一のフォールバックでしかない。
-   preset に必要な値は 1 つ残らずその preset へ書く
+2. **`models:` に alias を定義する。** 省略項目には `ModelPreset` の既定値が適用される。
 3. **書いたコメントは Admin UI の保存 1 回で消える。** 意図は `config.yml` の中ではなく
    `references/` か `config.example.yml` に書く
 

@@ -40,7 +40,6 @@ def test_api_key_binding_pins_the_configured_source():
 @pytest.fixture
 def binding_service(tmp_path, monkeypatch):
     path, token = subscription_auth(tmp_path)
-    monkeypatch.setenv("BINDING_CALLER_TOKEN", "false-caller-token")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=path)},
         routes={"reviewed": AgentRoute(driver="codex.app-server", model="gpt-6-luna", connection="codex-chatgpt")},
@@ -49,12 +48,12 @@ def binding_service(tmp_path, monkeypatch):
             agent=AliasAgent(place="isolated", surface="exec"),
         )},
         clients={"binding-caller": Client(
-            token_env="BINDING_CALLER_TOKEN", workspace_roots=[tmp_path],
+            workspace_roots=[tmp_path],
             models=["reviewed-alias"], allowed_provenance=["trusted"], max_run_seconds=30,
             max_memory_bytes=64 * 1024 * 1024, max_processes=16, max_cpus=1, max_concurrent_runs=1,
         )},
     ))
-    policy = CallerPolicy(token_env="BINDING_CALLER_TOKEN", workspace_roots=[tmp_path],
+    policy = CallerPolicy(workspace_roots=[tmp_path],
         agent_models=["reviewed-alias"], provenance=["trusted"], max_seconds=30,
         max_memory_bytes=64 * 1024 * 1024, max_pids=16, max_cpus=1, max_concurrent=1)
     service = object.__new__(ExecutionService)
@@ -73,12 +72,15 @@ async def test_authenticated_resolution_is_hash_only_without_process_or_provider
     monkeypatch.setattr("harness.codex_egress.connect_subscription_endpoint", AsyncMock(side_effect=AssertionError("no network")))
     app = FastAPI()
     app.state.execution_service = service
+    from tests.fixtures.api_keys import fixture_key_store
+
+    app.state.api_key_store = await fixture_key_store(**{"binding-caller": "false-caller-token"})
     app.add_exception_handler(ExecutionError, execution_exception_handler)
     app.include_router(router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
         unauthenticated = await client.post("/v1/runtime-authentication/resolve", json={"schema_version": "1", "model": "reviewed-alias"})
         assert unauthenticated.status_code == 401
-        headers = {"Authorization": "Bearer false-caller-token"}
+        headers = {"Authorization": "Bearer ahs_false-caller-token"}
         response = await client.post("/v1/runtime-authentication/resolve", headers=headers,
             json={"schema_version": "1", "model": "reviewed-alias"})
         denied = await client.post("/v1/runtime-authentication/resolve", headers=headers,

@@ -8,7 +8,7 @@ from harness.agent_spec import (
     DRIVERS, agent_workspace_tool_error, requests_room, resolve_saved_sandbox, runtime_for,
 )
 from harness.codex_coding_policy import (
-    EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF,
+    EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF,
 )
 
 READ_MODE = "room_read_v1"
@@ -112,7 +112,7 @@ def test_models_publish_isolated_read_surface(tmp_path):
         "agent_compression_mode": "runtime_managed",
     })()
     caller = CallerPolicy(
-        token_env="FIXTURE", workspace_roots=[tmp_path], agent_models=["taskhub-review-read"],
+        workspace_roots=[tmp_path], agent_models=["taskhub-review-read"],
         places=["isolated"], max_surface="read", max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1,
     )

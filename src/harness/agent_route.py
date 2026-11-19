@@ -6,7 +6,6 @@ agent の無い alias は chat 専用で、ここでは解かない。
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from .agent_spec import (
     driver_manifest, external_execution_environment, native_bypass_error,
@@ -195,11 +194,7 @@ def resolve_declared_agent(alias: str, preset, settings, config, *, resolve_pref
                 _resolve_print_cli(preset, settings, config, route),
                 preset.agent.surface,
             )
-        # host は機械の driver を使わない (今までどおり legacy の model 解決だけ)。
-        from .execution_resources import LegacyRuntimeProfile, _validate_legacy_alias
-
-        _validate_legacy_alias(alias, config)
-        return _bind_surface(LegacyRuntimeProfile(backend="legacy", legacy_model=alias), preset.agent.surface)
+        raise ValueError(f"Host agent execution is not supported for {route.driver}")
     install = _install_for(settings, route)
     cell = next((item for item in manifest.surfaces if item.surface == preset.agent.surface), None)
     if cell is None or not cell.admitted:

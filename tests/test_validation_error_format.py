@@ -5,6 +5,10 @@ from fastapi.testclient import TestClient
 from harness.app import app
 from harness.config import reload_config
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
 client = TestClient(app)
 
 
@@ -54,7 +58,7 @@ def test_validation_error_mcp_servers_type_mismatch(isolated_config):
 
 def test_validation_error_missing_required_field(isolated_config):
     """必須フィールド欠落による検証エラーが OpenAI 互換形式で返ること。"""
-    res = client.post("/v1/chat/completions", json={
+    res = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={
         # model は必須だが省略
         "messages": [{"role": "user", "content": "hello"}],
     })
@@ -78,7 +82,7 @@ def test_validation_error_missing_required_field(isolated_config):
 
 def test_validation_error_multiple_errors(isolated_config):
     """複数フィールドの検証エラーが ; で結合されること。"""
-    res = client.post("/v1/chat/completions", json={
+    res = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={
         # model と messages の両方が欠落
     })
     assert res.status_code == 422

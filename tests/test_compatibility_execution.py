@@ -69,7 +69,7 @@ async def native_chat(tmp_path, monkeypatch):
         workspace = caller_root / 'workspace'
         workspace.mkdir(parents=True)
         callers["caller-" + suffix] = {
-            "token_env": "AHS_COMPAT_CALLER_" + suffix.upper(), "workspace_roots": [str(caller_root)],
+            "workspace_roots": [str(caller_root)],
             "models": ["chat-" + suffix], "places": ["isolated"],
             "allowed_provenance": ["trusted", "external_untrusted", "agent_generated", "mixed", "project"],
             "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024,
@@ -108,6 +108,11 @@ async def native_chat(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr("harness.config._config", alias_config)
+    from tests.fixtures.api_keys import fixture_key_store
+
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{
+        "caller-a": "compat-caller-a", "caller-b": "compat-caller-b",
+    }))
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
     runtime = ObservedRuntime()
     service.agent_executor.runtime = runtime
@@ -123,7 +128,7 @@ async def native_chat(tmp_path, monkeypatch):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://fixture",
-            headers={"Authorization": "Bearer compat-caller-a"},
+            headers={"Authorization": "Bearer ahs_compat-caller-a"},
         ) as client:
             yield SimpleNamespace(client=client, service=service, adapter=adapter, runtime=runtime,
                                   pool=pool, root=tmp_path, legacy=legacy)
@@ -251,7 +256,7 @@ async def test_native_auth_and_caller_scope_apply_to_models_chat_and_artifacts(n
             "driver": "claude.agent-sdk", "enforced": True,
         }}
     ]
-    other = {"Authorization": "Bearer compat-caller-b", "X-AHS-Request-Key": "same"}
+    other = {"Authorization": "Bearer ahs_compat-caller-b", "X-AHS-Request-Key": "same"}
     denied = await h.client.post("/v1/chat/completions", json=request_body(), headers=other)
     assert denied.status_code == 403
     for path in ("/v1/models", "/v1/conversations/shared/events/stream"):
@@ -347,7 +352,7 @@ async def test_chat_image_upload_uses_native_artifact_ownership_and_order(native
     assert job.prompt.index("before image") < job.prompt.index(image.artifact_ref) < job.prompt.index("after image")
     assert "data:image/" not in json.dumps(attempt["snapshot"])
     assert (await h.client.get("/v1/artifacts/" + image.artifact_ref)).content == PNG
-    denied = await h.client.get("/v1/artifacts/" + image.artifact_ref, headers={"Authorization": "Bearer compat-caller-b"})
+    denied = await h.client.get("/v1/artifacts/" + image.artifact_ref, headers={"Authorization": "Bearer ahs_compat-caller-b"})
     assert denied.status_code == 404
     replay = await h.client.post("/v1/chat/completions", json=body, headers={"X-AHS-Request-Key": "image-request"})
     assert replay.json() == response.json()

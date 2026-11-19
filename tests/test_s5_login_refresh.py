@@ -535,11 +535,13 @@ models:
   harness-chat:
     route: claude-default
     bare: false
-    workspace: {tmp_path}
+    cwd: {tmp_path}
 """,
         encoding="utf-8",
     )
+    await secret_store.set("claude-oauth", "synthetic-config-validation-token")
     reload_config()
+    await secret_store.delete("claude-oauth")
 
     snapshot = {
         "alias": "harness-chat",
@@ -578,7 +580,8 @@ models:
         assert "stored-setup-token-xyz" not in resp.text
 
 
-def test_chat_missing_claude_secret_returns_401_and_records_connection_error(isolated_s5_env, tmp_path, monkeypatch):
+def test_chat_missing_claude_secret_returns_401_and_records_connection_error(isolated_s5_env, tmp_path, monkeypatch, client_api_key):
+    from tests.fixtures.api_keys import TEST_API_HEADERS
     _, cfg_path, state_store, _ = isolated_s5_env
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(key, raising=False)
@@ -599,7 +602,7 @@ models:
   harness-chat:
     route: claude-default
     bare: false
-    workspace: {tmp_path}
+    cwd: {tmp_path}
 """,
         encoding="utf-8",
     )
@@ -607,7 +610,7 @@ models:
 
     with TestClient(app) as http_client:
         res = http_client.post(
-            "/v1/chat/completions",
+            "/v1/chat/completions", headers=TEST_API_HEADERS,
             json={
                 "model": "harness-chat",
                 "messages": [{"role": "user", "content": "hi"}],

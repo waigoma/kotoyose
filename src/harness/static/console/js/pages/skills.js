@@ -1,6 +1,7 @@
 // Skills: skill definitions referencing a plugin and skill name. Uses /admin/skills endpoints.
 
 import { api } from "../api.js";
+import { pathField } from "../path-picker.js";
 import { el, rowMeta } from "../dom.js";
 import {
   NEW,
@@ -24,7 +25,7 @@ export function skillHash(name) {
 
 function skillRow(name, skill, usage, selected) {
   const parts = [skill.description, skill.skill, skill.plugin];
-  const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
+  const aliasCount = usage?.models.length ?? 0;
   return el("a", {
     class: "row route-row",
     href: skillHash(name),
@@ -129,9 +130,9 @@ function skillForm(name, skill, refresh, tracker) {
         hint: isNew ? null : el("span", { class: "hint" }, "Skill names are fixed once created."),
       }),
       field("Description", descInput, { wide: true }),
-      field("Plugin path", pluginInput, { wide: true }),
+      pathField("Plugin path", pluginInput, { directories: true, wide: true }),
       field("Skill", skillNameInput, { wide: true }),
-      field("Fallback prompt", fallbackInput, {
+      pathField("Fallback prompt", fallbackInput, {
         wide: true,
         hint: el("span", { class: "hint" },
           "Optional prompt file prepended for providers that do not support native skill injection."),

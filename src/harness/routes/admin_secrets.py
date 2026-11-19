@@ -101,7 +101,7 @@ def _unmanaged_references() -> list[dict[str, str]]:
     for mcp_name, mcp_def in sorted(cfg.mcps.items()):
         scan_mcp(f"mcp:{mcp_name}", mcp_name, mcp_def.server)
 
-    for alias_name, preset in [("defaults", cfg.defaults), *sorted(cfg.models.items())]:
+    for alias_name, preset in sorted(cfg.models.items()):
         for srv_name, srv in sorted(preset.mcp_servers.items()):
             scan_mcp(f"alias:{alias_name}.mcp:{srv_name}", srv_name, srv)
 

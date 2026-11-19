@@ -270,7 +270,6 @@ models:
       surface: write
 clients:
   taskhub:
-    token_env: HARNESS_TOKEN
     workspace_roots:
       - /opt/fixture/.task-hub/native-workspaces
       - /opt/fixture/.task-hub-pm-workspaces

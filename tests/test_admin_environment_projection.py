@@ -65,7 +65,6 @@ def _seed(admin_client, *, environment=_OMITTED, provider="codex", sandbox="read
     if environment is not _OMITTED:
         preset["execution_environment"] = environment
     data = {
-        "defaults": deepcopy(preset),
         "models": {"review": deepcopy(preset), "unrelated": {"provider": "codex", "model": "other-model"}},
         "prompt_files": {"review-prompt": {"description": "Fixture prompt", "path": str(prompt)}},
     }
@@ -77,7 +76,7 @@ def _seed(admin_client, *, environment=_OMITTED, provider="codex", sandbox="read
             connection["secret"] = "claude-oauth"  # Claude の subscription は setup-token の secret が必須
         data["connections"] = {"host": connection}
         data["routes"] = {"review-route": {"driver": driver, "model": "runtime-model", "connection": "host"}}
-        for preset in (data["defaults"], data["models"]["review"]):
+        for preset in (data["models"]["review"],):
             preset.pop("provider")
             preset.pop("model")
             preset["route"] = "review-route"
@@ -115,19 +114,6 @@ def test_full_model_round_trip_preserves_explicit_environment_and_fields(admin_c
     assert after == before
 
 
-@pytest.mark.parametrize("environment", ["isolated", "host"])
-def test_full_defaults_round_trip_preserves_explicit_environment(admin_client, environment):
-    client, _ = admin_client
-    _seed(admin_client, environment=environment)
-    before = _get_config(client)
-    assert before["defaults"]["execution_environment"] == environment
-    response = client.put("/admin/defaults", json=before["defaults"])
-    assert response.status_code == 200, response.text
-    assert _saved(admin_client)["defaults"]["execution_environment"] == environment
-    _reload(client)
-    assert _get_config(client) == before
-
-
 @pytest.mark.parametrize("provider, environment, sandbox", [
     ("cursor", "host", _OMITTED),
     ("gemini", "host", _OMITTED),
@@ -151,23 +137,20 @@ def test_other_supported_modes_preserve_saved_preferences(admin_client, provider
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
 @pytest.mark.parametrize("environment", [_OMITTED, None], ids=["omitted", "null"])
-def test_historical_omission_survives_model_and_defaults_round_trip(admin_client, provider, environment):
+def test_historical_omission_survives_model_round_trip(admin_client, provider, environment):
     client, _ = admin_client
     _seed(admin_client, environment=environment, provider=provider, sandbox=_OMITTED)
     before = _get_config(client)
-    for preset in (before["defaults"], before["models"]["review"]):
-        assert "execution_environment" not in preset
-        assert "sandbox" not in preset["codex"]
-    for route, preset in (("/admin/models/review", before["models"]["review"]),
-                          ("/admin/defaults", before["defaults"])):
-        response = client.put(route, json=preset)
-        assert response.status_code == 200, response.text
-        _reload(client)
-        assert _get_config(client) == before
-    saved = _saved(admin_client)
-    for preset in (saved["defaults"], saved["models"]["review"]):
-        assert "execution_environment" not in preset
-        assert "sandbox" not in preset["codex"]
+    preset = before["models"]["review"]
+    assert "execution_environment" not in preset
+    assert "sandbox" not in preset["codex"]
+    response = client.put("/admin/models/review", json=preset)
+    assert response.status_code == 200, response.text
+    _reload(client)
+    assert _get_config(client) == before
+    saved = _saved(admin_client)["models"]["review"]
+    assert "execution_environment" not in saved
+    assert "sandbox" not in saved["codex"]
 
 
 @pytest.mark.parametrize("environment", ["isolated", "host"])
@@ -205,7 +188,6 @@ def test_unrelated_settings_and_preset_saves_do_not_reset_environment(admin_clie
     after_settings = _get_config(client)
     assert after_settings["settings"]["anthropic_base_url"] == "https://fixture.invalid/api"
     assert after_settings["models"] == before["models"]
-    assert after_settings["defaults"] == before["defaults"]
 
     unrelated = after_settings["models"]["unrelated"]
     unrelated["effort"] = "high"
@@ -214,11 +196,9 @@ def test_unrelated_settings_and_preset_saves_do_not_reset_environment(admin_clie
     _reload(client)
     after = _get_config(client)
     assert after["models"]["unrelated"]["effort"] == "high"
-    for key, preset in (("defaults", after["defaults"]), ("review", after["models"]["review"])):
-        assert preset["execution_environment"] == environment
-        assert preset == (before["defaults"] if key == "defaults" else before["models"]["review"])
+    assert after["models"]["review"]["execution_environment"] == environment
+    assert after["models"]["review"] == before["models"]["review"]
     saved = _saved(admin_client)
-    assert saved["defaults"]["execution_environment"] == environment
     assert saved["models"]["review"]["execution_environment"] == environment
 
 

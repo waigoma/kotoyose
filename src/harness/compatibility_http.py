@@ -25,11 +25,14 @@ def compatibility_adapter(request: Request) -> CompatibilityExecution:
 
 def uses_native_execution(request: Request, model: str) -> bool:
     """認証済み principal と alias 設定で経路を選び、Native の拒否を維持する。"""
-    if getattr(request.app.state, "execution_service", None) is None:
-        return False
-    config = get_config().compatibility_config
+    harness = get_config()
+    config = harness.compatibility_config
     if not config.has_model(model):
         return False
+    if getattr(request.app.state, "execution_service", None) is None:
+        if model in harness.models:
+            return False
+        raise ExecutionError("unsupported_capability", "Native execution is not configured", 501)
     if request.state.execution_principal is None:
         raise ExecutionError("authentication_failed", "Caller-bound credential required", 401)
     config.profile(request.state.execution_principal, model)

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
 from harness.execution_resources import (
-    DriverInstall, LegacyRuntimeProfile, content_digest, resolve_agent_model,
+    DriverInstall, resolve_agent_model,
 )
 
 
@@ -47,7 +47,7 @@ def test_choice_round_trip_and_historical_omission(choice):
     encoded = saved.model_dump(mode="json")
     assert ("execution_environment" in encoded) is (choice is not None)
     assert ModelPreset.model_validate(encoded).execution_environment == choice
-    assert saved.execution == "legacy"
+    assert saved.execution == "direct"
 
 
 @pytest.mark.parametrize("provider", ["codex", "cursor", "gemini", "antigravity", "claude"])

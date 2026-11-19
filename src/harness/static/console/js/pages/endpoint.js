@@ -1,9 +1,10 @@
-// Endpoint: inbound OpenAI-compatible base URL, client API keys, editable clients, and legacy token usage.
+// Endpoint: inbound OpenAI-compatible base URL, client API keys, and editable clients.
 
 import { api } from "../api.js";
+import { pathPicker } from "../path-picker.js";
 import { dot, el, errorLine, attachmentTags, rowMeta, responsiveTable } from "../dom.js";
 import { count, timeLabel } from "../format.js";
-import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
+import { createDirtyTracker, openPeek } from "../peek.js";
 
 export const NEW_CLIENT = "__new__";
 
@@ -252,7 +253,6 @@ function clientsCard(clientsList, selectedName) {
   const body = clientsList.length === 0
     ? el("p", { class: "card-body muted" }, "No clients configured yet. Create one to scope API keys and workspace access.")
     : el("div", { class: "rows" }, clientsList.map((client) => {
-      const legacyTag = client.token_env ? el("span", { class: "place-tag" }, "legacy token") : null;
       return el("a", {
         class: "row",
         href: clientHash(client.name),
@@ -262,7 +262,7 @@ function clientsCard(clientsList, selectedName) {
         el("span", { class: "row-title" }, client.name),
         rowMeta(clientSummaryParts(client)),
         attachmentTags(client.active_keys || []),
-        legacyTag),
+        ),
       el("span", { class: "row-status small muted" }, "Edit"));
     }));
 
@@ -288,7 +288,7 @@ function workspaceDirsEditor(initialRoots, onChanged) {
       "aria-label": "Workspace directory",
     });
     const removeBtn = el("button", { class: "btn btn-sm", type: "button" }, "Remove");
-    const row = el("div", { class: "inline-form" }, input, removeBtn);
+    const row = el("div", { class: "inline-form path-picker-row" }, pathPicker(input, { directories: true }), removeBtn);
     const entry = { input, row };
     inputs.push(entry);
     input.addEventListener("input", onChanged);
@@ -354,7 +354,6 @@ function clientForm(config, existing, refresh, tracker) {
     places: ["isolated"],
     max_surface: null,
     workspace_roots: [],
-    token_env: null,
     active_keys: [],
   };
   const status = errorLine("");
@@ -437,25 +436,7 @@ function clientForm(config, existing, refresh, tracker) {
 
   const workspaces = workspaceDirsEditor(start.workspace_roots || [], () => tracker.markDirty());
 
-  const tokenEnvInput = el("input", {
-    class: "input input-mono",
-    type: "text",
-    placeholder: "LEGACY_CLIENT_TOKEN",
-    value: start.token_env || "",
-    "aria-label": "Legacy token env",
-  });
-
   const form = el("form", { class: "form" });
-  const legacyDisclosure = createSettingsDisclosure({
-    title: "Legacy token env (transition only)",
-    open: false,
-    form,
-    content: el("label", { class: "field wide" },
-      el("span", { class: "field-label" }, "Legacy token env"),
-      tokenEnvInput,
-      el("span", { class: "hint" },
-        "Legacy setting: environment variable for direct bearer auth while legacy_bearer is true.")),
-  });
 
   const saveBtn = el("button", { class: "btn btn-primary", type: "submit" },
     isNew ? "Create client" : "Save changes");
@@ -517,7 +498,6 @@ function clientForm(config, existing, refresh, tracker) {
         el("span", { class: "field-label" }, "Max permission"),
         surfaceSelect),
       workspaces.node),
-    legacyDisclosure.details,
     status,
     deleteHint,
     el("div", { class: "form-actions" },
@@ -538,14 +518,12 @@ function clientForm(config, existing, refresh, tracker) {
     const places = placeBoxes.filter(({ box }) => box.checked).map(({ value }) => value);
     const maxSurface = surfaceSelect.value || null;
     const workspaceRoots = workspaces.values();
-    const tokenEnv = tokenEnvInput.value.trim() || null;
 
     const payload = {
       models,
       places,
       max_surface: maxSurface,
       workspace_roots: workspaceRoots,
-      token_env: tokenEnv,
     };
     if (existing) {
       for (const fieldName of [
@@ -620,43 +598,13 @@ function openClientPeek(config, selectedName, clientsList, refresh) {
   });
 }
 
-function legacyCard(data) {
-  const legacy = data.legacy || {};
-  const enabled = Boolean(data.legacy_bearer);
-  const aliases = legacy.aliases || {};
-  const aliasEntries = Object.entries(aliases);
-  const aliasText = aliasEntries.length === 0
-    ? "none"
-    : aliasEntries.map(([alias, used]) => `${alias} (${used})`).join(", ");
-  return el("section", { class: "card", "aria-label": "Legacy token usage" },
-    el("div", { class: "card-head" },
-      el("h2", { class: "card-title" }, "Legacy bearer token"),
-      el("span", { class: "row-status small" },
-        dot(enabled ? "warning" : "positive"),
-        enabled ? "Enabled" : "Disabled")),
-    el("div", { class: "card-body stack" },
-      el("p", { class: "mono small" },
-        `legacy token: ${legacy.use_count ?? 0} requests since start, aliases: ${aliasText}`),
-      el("dl", { class: "kv" },
-        el("dt", {}, "Legacy bearer"),
-        el("dd", {}, enabled ? "On" : "Off"),
-        el("dt", {}, "Uses since restart"),
-        el("dd", { class: "mono" }, count(legacy.use_count ?? 0)),
-        el("dt", {}, "Aliases used"),
-        el("dd", { class: "item-name" }, aliasText),
-        el("dt", {}, "Last used"),
-        el("dd", { class: "mono" }, legacy.last_used_at ? timeLabel(legacy.last_used_at) : "Never")),
-      el("p", { class: "hint" },
-        "Turning legacy_bearer off is a file setting in the machine execution config (HARNESS_EXECUTION_CONFIG).")));
-}
-
 export async function renderEndpoint(main, { config = {}, rest = [], refresh }) {
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, "Endpoint"),
         el("p", { class: "page-sub" },
-          "AHS inbound API base URL, client API keys, client policies, and legacy token usage."))));
+          "AHS inbound API base URL, client API keys, and client policies."))));
 
   let keysData;
   let clientsData;
@@ -677,7 +625,6 @@ export async function renderEndpoint(main, { config = {}, rest = [], refresh }) 
     baseUrlCard(),
     keysCard(keysData, clientsList, refresh),
     clientsCard(clientsList, selectedClient),
-    legacyCard(keysData),
   );
   openClientPeek(config, selectedClient, clientsList, refresh);
 }

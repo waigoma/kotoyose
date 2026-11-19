@@ -118,7 +118,7 @@ def _admission(resources, root: Path, *, grant_refs):
         skill_refs=["skill"],
     )
     policy = CallerPolicy(
-        token_env="TOKEN", workspace_roots=[root], agent_models=["profile"],
+        workspace_roots=[root], agent_models=["profile"],
         places=["isolated"], provenance=["project", "agent_generated", "mixed"],
         max_seconds=30, max_memory_bytes=128 * 1024 * 1024, max_pids=16, max_cpus=1,
         max_concurrent=2,

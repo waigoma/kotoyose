@@ -7,8 +7,6 @@ POST /admin/login                    — 資格情報検証とセッション Co
 POST /admin/logout                   — セッション破棄と Cookie 削除。
 GET  /admin/session                  — 現在の認証ユーザーとセッション有効期限。
 GET  /admin/ui                       — 新しい管理 console (static/console) の HTML を返す。未認証時は /admin/login へリダイレクト。
-GET  /admin/legacy                   — 旧管理 UI (static/admin) の HTML を返す。内容は変えない。
-GET  /admin/ui/admin.css|admin.js    — 旧 UI の内容ハッシュ付きアセット (旧 HTML が参照する)。
 GET  /admin/ui/console/{hash}/{path} — console のアセット。hash が現在の内容と一致するときだけ返す。
 """
 
@@ -46,27 +44,10 @@ log = structlog.get_logger()
 router = APIRouter(tags=["admin"])
 
 _STATIC_ROOT = Path(__file__).resolve().parent.parent / "static"
-_LEGACY_DIR = _STATIC_ROOT / "admin"
-_LEGACY_INDEX_PATH = _LEGACY_DIR / "index.html"
-_CSS_PATH = _LEGACY_DIR / "admin.css"
-_JS_PATH = _LEGACY_DIR / "admin.js"
-
 _CONSOLE_DIR = _STATIC_ROOT / "console"
 _CONSOLE_CSS_PATH = _CONSOLE_DIR / "console.css"
 _CONSOLE_INDEX_PATH = _CONSOLE_DIR / "index.html"
 _CONSOLE_LOGIN_PATH = _CONSOLE_DIR / "login.html"
-
-
-def _asset_version() -> str:
-    """旧 UI の静的アセットの内容からキャッシュ無効化用のハッシュを生成する。
-
-    Returns:
-        CSS / JS / HTML の内容に基づく 12 文字の SHA-256 ハッシュ。
-    """
-    digest = hashlib.sha256()
-    for path in (_LEGACY_INDEX_PATH, _CSS_PATH, _JS_PATH):
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:12]
 
 
 def _console_files() -> list[Path]:
@@ -86,19 +67,11 @@ def _console_version() -> str:
     return digest.hexdigest()[:12]
 
 
-_ASSET_VERSION = _asset_version()
 _CONSOLE_VERSION = _console_version()
 _CONSOLE_BASE = f"/admin/ui/console/{_CONSOLE_VERSION}"
 _ASSET_HEADERS = {
     "Cache-Control": "public, max-age=31536000, immutable",
 }
-
-
-def _legacy_html() -> str:
-    return _LEGACY_INDEX_PATH.read_text(encoding="utf-8").replace(
-        "__ASSET_VERSION__",
-        _ASSET_VERSION,
-    )
 
 
 def _render_login_html(
@@ -305,62 +278,6 @@ async def admin_ui(
     return HTMLResponse(
         content=html_body,
         headers={"Cache-Control": "no-cache"},
-    )
-
-
-@router.get(
-    "/admin/legacy",
-    response_class=HTMLResponse,
-    dependencies=[Depends(require_basic_auth)],
-    include_in_schema=False,
-)
-async def admin_legacy() -> HTMLResponse:
-    """認証済みの旧管理 UI の HTML を返す (内容は移動前と同じ)。
-
-    Returns:
-        外部 CSS / JS への内容ハッシュ付き参照を含む HTML レスポンス。
-    """
-    return HTMLResponse(
-        content=_legacy_html(),
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-# StaticFiles を mount せず、既存 router の dependency chain を通る FileResponse
-# にすることで、CSS / JS も /admin/legacy と同じ認証境界に置く。
-@router.get(
-    "/admin/ui/admin.css",
-    dependencies=[Depends(require_basic_auth)],
-    include_in_schema=False,
-)
-async def admin_css() -> FileResponse:
-    """認証済みの旧管理 UI CSS を返す。
-
-    Returns:
-        長期キャッシュ可能な CSS ファイルのレスポンス。
-    """
-    return FileResponse(
-        _CSS_PATH,
-        media_type="text/css",
-        headers=_ASSET_HEADERS,
-    )
-
-
-@router.get(
-    "/admin/ui/admin.js",
-    dependencies=[Depends(require_basic_auth)],
-    include_in_schema=False,
-)
-async def admin_js() -> FileResponse:
-    """認証済みの旧管理 UI JavaScript を返す。
-
-    Returns:
-        長期キャッシュ可能な JavaScript ファイルのレスポンス。
-    """
-    return FileResponse(
-        _JS_PATH,
-        media_type="application/javascript",
-        headers=_ASSET_HEADERS,
     )
 
 

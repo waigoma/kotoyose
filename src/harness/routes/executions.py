@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from pydantic import TypeAdapter, ValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from ..execution_http import authorize_native_execution as authorize, enforce_model_scope, execution_service
+from ..execution_http import authorize_execution as authorize, enforce_model_scope, execution_service
 from ..capabilities import CapabilityManifest, CapabilityName, capability_manifest
 from ..execution_contract import ContractModel, ExecutionCancellation, ExecutionEnvelope, RuntimeAuthenticationResolution
 from ..execution_response import unsupported_response

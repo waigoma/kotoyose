@@ -61,3 +61,20 @@ def configured_chat_alias(monkeypatch):
     from harness.config import HarnessConfig
 
     monkeypatch.setattr("harness.config._config", HarnessConfig(models={"harness-chat": {}}))
+
+
+@pytest.fixture
+def client_api_key(monkeypatch):
+    """Authenticate chat/contract tests using a wildcard test client."""
+    from harness import config
+    from harness.app import app
+    from harness.config import Client
+    from tests.fixtures.api_keys import sync_fixture_key_store
+
+    clients = config.get_clients
+    monkeypatch.setattr(config, "get_clients", lambda cfg=None: {
+        **clients(cfg), "test-client": Client(models=["*"], places=["host", "isolated"], allow_full=True),
+    })
+    store = sync_fixture_key_store(**{"test-client": "test-api-key"})
+    monkeypatch.setattr(app.state, "api_key_store", store)
+    monkeypatch.setattr("harness.app.ApiKeyStore", lambda pool=None: store)

@@ -229,7 +229,7 @@ def _config(driver="fake.host", **route) -> HarnessConfig:
     return HarnessConfig(
         connections={"k": Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:K")},
         routes={"r": AgentRoute(driver=driver, model="fake-1", connection="k", **route)},
-        models={"m": ModelPreset(cwd="/tmp", route="r", execution="legacy", agent=AliasAgent(place="host", surface="write"))},
+        models={"m": ModelPreset(cwd="/tmp", route="r", execution="direct", agent=AliasAgent(place="host", surface="write"))},
     )
 
 
@@ -252,7 +252,7 @@ def test_plugin_host_driver_runs_through_its_session(installed):
     session = registry.runtime_provider(preset.provider).builder(preset, "/tmp", "sess-1", None)
     assert isinstance(session, FakeSession) and session.session_id == "sess-1"
     manifest_row = driver_manifest("fake.host")
-    assert manifest_row.places == frozenset({"host"}) and manifest_row.allows_legacy_output_schema
+    assert manifest_row.places == frozenset({"host"}) and manifest_row.allows_direct_output_schema
     assert not any(cell.admitted for cell in manifest_row.surfaces)
 
 
@@ -309,13 +309,17 @@ def test_plugin_driver_sanction_follows_the_declared_official_flag(installed):
 
 # --- /v1/capabilities/extensions ---------------------------------------------
 
-def test_extensions_endpoint_lists_plugin_name_version_and_builtin(installed):
+def test_extensions_endpoint_lists_plugin_name_version_and_builtin(installed, client_api_key):
     manifest = make_manifest()
     installed.append(manifest)
     registry.load_plugins({"acme": grant_for(manifest)})
+    from harness.app import app as main_app
+    from tests.fixtures.api_keys import TEST_API_HEADERS
+
     app = FastAPI()
+    app.state.api_key_store = main_app.state.api_key_store
     app.include_router(models_api.router)
-    body = TestClient(app).get("/v1/capabilities/extensions").json()
+    body = TestClient(app).get("/v1/capabilities/extensions", headers=TEST_API_HEADERS).json()
     drivers = {row["driver"]: row for row in body["drivers"]}
     assert drivers["fake.host"]["plugin"] == "acme" and drivers["fake.host"]["version"] == "1.0.0"
     assert drivers["fake.host"]["builtin"] is False and drivers["fake.host"]["host_session"] is True
@@ -349,18 +353,18 @@ def test_agent_spec_imports_without_third_party_modules():
     from pathlib import Path
 
     code = (
-        "import sys\n"
+        "import sys\nsys.path.insert(0, sys.argv[1])\n"
         "class Block:\n"
         "    def find_spec(self, name, path=None, target=None):\n"
         "        if name.split('.')[0] in {'pydantic', 'structlog'}:\n"
         "            raise ModuleNotFoundError(name)\n"
         "sys.meta_path.insert(0, Block())\n"
         "from harness.agent_spec import admitted_execution_cell, runtime_for\n"
-        "from harness.codex_coding_policy import validate_mode, LEGACY_MODE\n"
-        "validate_mode(LEGACY_MODE)\n"
+        "from harness.codex_coding_policy import validate_mode, DEFAULT_CODEX_MODE\n"
+        "validate_mode(DEFAULT_CODEX_MODE)\n"
         "assert not {'pydantic', 'structlog'} & set(sys.modules)\n"
     )
     src = Path(__file__).resolve().parents[1] / "src"
-    result = subprocess.run([sys.executable, "-I", "-c", code], env={"PYTHONPATH": str(src)},
+    result = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(src)],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

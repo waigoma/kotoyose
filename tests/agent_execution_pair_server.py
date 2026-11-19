@@ -2,7 +2,7 @@
 
 It serves the real public execution router (``harness.routes.executions.router``) over HTTP on 127.0.0.1 with the same service
 that ``tests.fixtures.agent_execution.isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, execute=True)`` builds: the same
-``_config``, the same callers (``Bearer caller-a`` is the principal) and ``ScriptedRuntime`` instead of a provider.
+``_config``, the same callers (``Bearer ahs_caller-a`` is the principal) and ``ScriptedRuntime`` instead of a provider.
 The Hub's real HTTP clients can therefore be pointed at it. Unlike the fixture, ``service.start()`` is called (as
 ``AgentExecutionHarness.restart()`` does), so the background probe loop and the recovery of a killed predecessor run for real.
 
@@ -49,13 +49,14 @@ import harness.execution_service as execution_service_module
 from harness.execution_jobs import WorkerResult
 from harness.execution_limits import ProviderUsageLimit
 from harness.execution_resources import (
-    ArgumentList, CommandSpec, Environment, ExecutionBudget, ExecutionError, ExecutionGrant, NativeExecutionConfig, TimeoutPolicy,
+    ArgumentList, CommandSpec, Environment, ExecutionBudget, ExecutionError, ExecutionGrant, TimeoutPolicy,
     WorkingDirectory, WorkspaceRegistration,
 )
 from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION, ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.native_claude import NativeAgentResult
 from harness.routes.executions import router as public_router
+from tests.fixtures.api_keys import fixture_key_store
 from tests.fixtures.agent_execution import AgentExecutionHarness, ScriptedRuntime
 from tests.test_execution_agent import _config
 from tests.fixtures.clients import clients, set_client
@@ -149,17 +150,8 @@ def die_with_parent() -> None:
 
 def patch_for_test_service() -> None:
     """The steps isolated_agent_execution_harness / AgentExecutionHarness.restart take with pytest's monkeypatch, done once for this process."""
-    os.environ['AHS_AGENT_CALLER_TOKEN'] = 'caller-a-test'
-    os.environ['AHS_TEST_CALLER_B_TOKEN'] = 'caller-b-test'
     os.environ['AHS_AGENT_PROVIDER_TOKEN'] = 'test-provider-token'
 
-    def authenticate(config, auth):
-        principal = auth.removeprefix('Bearer ')
-        if principal not in clients():
-            raise ExecutionError('permission_denied', 'Unknown caller', 403)
-        return principal, clients()[principal]
-
-    NativeExecutionConfig.authenticate = authenticate
     execution_service_module.version = lambda _: NATIVE_CLAUDE_SDK_VERSION
     execution_service_module.shutil = types.SimpleNamespace(which=lambda _: '/bin/sh', rmtree=shutil.rmtree)
 
@@ -338,10 +330,11 @@ async def serve(args: argparse.Namespace) -> None:
             store = ExecutionStore(pool)
             await store.initialize()
             config = _config(root)
-            set_client('caller-b', clients()['caller-a'].model_copy(update={'token_env': 'AHS_TEST_CALLER_B_TOKEN'}, deep=True))
+            set_client('caller-b', clients()['caller-a'].model_copy(deep=True))
             runtime = PairRuntime()
             service = await start_service(config, store, runtime)
             app.state.execution_service = service
+            app.state.api_key_store = await fixture_key_store(**{"caller-a": "caller-a", "caller-b": "caller-b"})
             app.state.pair = Pair(runtime, AgentExecutionHarness(store, service, app, None, None, root, None), pool)
             announce = asyncio.create_task(announce_ready(holder['server']))
             try:

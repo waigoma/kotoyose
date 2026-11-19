@@ -2,13 +2,13 @@
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from ..execution_http import authorize_native_execution, execution_service
+from ..execution_http import authorize_execution, execution_service
 from ..execution_resources import ExecutionError
 from ..mcp_contract import McpPinRequest, McpReconciliationRequest
 from ..mcp_operation_store import mcp_call_view
 
 
-router = APIRouter(dependencies=[Depends(authorize_native_execution)])
+router = APIRouter(dependencies=[Depends(authorize_execution)])
 
 
 @router.post('/v1/mcp-pins', status_code=201)

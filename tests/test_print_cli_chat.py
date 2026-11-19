@@ -87,13 +87,16 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
         "routes": {"print": {"driver": "cli.print", "profile": "cursor", "connection": "local",
                              "model": "cursor-test"}},
         "models": {"print-chat": {"route": "print", "place": "host", "allow": {}}},
-        "clients": {"wildcard": {"models": ["*"], "token_env": "AHS_PRINT_TEST_CALLER"},
-                    "restricted": {"models": ["print-chat"], "token_env": "AHS_PRINT_TEST_RESTRICTED"}},
+        "clients": {"wildcard": {"models": ["*"]},
+                    "restricted": {"models": ["print-chat"]}},
     })
     monkeypatch.setitem(process_env._SCRUBBED, "AHS_PRINT_TEST_SECRET", "synthetic-secret")
     monkeypatch.setenv("AHS_PRINT_TEST_INHERITED_SECRET", "synthetic-secret")
-    monkeypatch.setenv("AHS_PRINT_TEST_CALLER", "print-test-caller")
-    monkeypatch.setenv("AHS_PRINT_TEST_RESTRICTED", "print-test-restricted")
+    from tests.fixtures.api_keys import sync_fixture_key_store
+
+    monkeypatch.setattr(app.state, "api_key_store", sync_fixture_key_store(
+        wildcard="print-test-caller", restricted="print-test-restricted",
+    ))
     monkeypatch.setattr("harness.config._config", cfg)
     monkeypatch.setattr("harness.auth.API_KEY", None)
     monkeypatch.setattr(app.state, "execution_service", SimpleNamespace(config=settings), raising=False)
@@ -120,7 +123,7 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
 def client(token="print-test-caller"):
     return AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test",
-        headers={"Authorization": f"Bearer {token}", "X-Conversation-Key": "print-test"},
+        headers={"Authorization": f"Bearer ahs_{token}", "X-Conversation-Key": "print-test"},
     )
 
 

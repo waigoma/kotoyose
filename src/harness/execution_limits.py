@@ -10,7 +10,7 @@ from .execution_resources import ExecutionError
 
 class ExecutionTime(ContractModel):
     """既知の稼働時間の下限。旧 Attempt のみ active_ms が null になる。"""
-    state: Literal['not_started', 'running', 'ended', 'legacy_unmeasured', 'unknown']
+    state: Literal['not_started', 'running', 'ended', 'unmeasured', 'unknown']
     active_ms: int | None = Field(ge=0, strict=True)
     started_at: AwareDatetime | None
     observed_at: AwareDatetime
@@ -18,8 +18,8 @@ class ExecutionTime(ContractModel):
 
     @model_validator(mode='after')
     def validate_measurement(self):
-        if (self.active_ms is None) != (self.state == 'legacy_unmeasured'):
-            raise ValueError('active_ms is null only for legacy_unmeasured')
+        if (self.active_ms is None) != (self.state == 'unmeasured'):
+            raise ValueError('active_ms is null only for unmeasured')
         return self
 
 
@@ -68,6 +68,8 @@ ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence DROP DEFAULT
 -- 許す値 (limits_provider など) を足したとき既存の表にも届くよう、毎回作り直す。
 -- IF NOT EXISTS だと本番の古い CHECK が残り、新しい provider の記録が CheckViolation で落ちる。
 ALTER TABLE harness.execution_attempts DROP CONSTRAINT IF EXISTS execution_attempt_limits_valid;
+UPDATE harness.execution_attempts SET limits_state = 'unmeasured'
+WHERE limits_state = 'legacy_unmeasured';
 DO $$ BEGIN
 IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid') THEN
     ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid CHECK (
@@ -76,10 +78,10 @@ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_att
         (limits_turns IS NULL OR limits_turns >= 0) AND
         ((limits_state IS NULL AND limits_active_ms IS NULL AND limits_observed_at IS NULL
           AND limits_started_at IS NULL AND limits_finished_at IS NULL)
-         OR (limits_state IS NOT NULL AND limits_state IN ('not_started','running','ended','legacy_unmeasured','unknown')
+         OR (limits_state IS NOT NULL AND limits_state IN ('not_started','running','ended','unmeasured','unknown')
              AND limits_observed_at IS NOT NULL AND
-             ((limits_state = 'legacy_unmeasured' AND limits_active_ms IS NULL)
-              OR (limits_state <> 'legacy_unmeasured' AND limits_active_ms IS NOT NULL AND limits_active_ms >= 0)))) AND
+             ((limits_state = 'unmeasured' AND limits_active_ms IS NULL)
+              OR (limits_state <> 'unmeasured' AND limits_active_ms IS NOT NULL AND limits_active_ms >= 0)))) AND
         ((limits_provider IS NULL AND limits_window IS NULL AND limits_reset_at IS NULL AND limits_detected_at IS NULL
           AND limits_resume IS NULL AND limits_unavailable_reason IS NULL)
          OR (limits_provider IS NOT NULL AND limits_provider IN ('codex','claude','print_cli')
@@ -102,7 +104,7 @@ def project_limits(row: dict) -> AttemptLimits:
             reset_at=row['limits_reset_at'], detected_at=row['limits_detected_at'],
             resume=row['limits_resume'], unavailable_reason=row['limits_unavailable_reason'])
     return AttemptLimits(schema_version='1', attempt_id=row['id'], sequence=row['limits_sequence'] if row['limits_sequence'] is not None else 0,
-        execution_time=ExecutionTime(state=row['limits_state'] or 'legacy_unmeasured',
+        execution_time=ExecutionTime(state=row['limits_state'] or 'unmeasured',
             active_ms=row['limits_active_ms'], started_at=row['limits_started_at'],
             observed_at=row['limits_observed_at'] or row['created_at'], finished_at=row['limits_finished_at']),
         resource_usage=AgentResourceUsage(output_bytes=row['limits_output_bytes'], turns=row['limits_turns']),

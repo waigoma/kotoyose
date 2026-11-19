@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -12,7 +11,7 @@ from pathlib import Path
 import sys
 import textwrap
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -25,8 +24,6 @@ from harness.execution_contract import AgentExecution
 from harness.execution_resources import (
     AgentContainerConfig,
     AgentDefinition,
-    ArtifactStorageConfig,
-    CallerPolicy,
     ClientToolSpec,
     DriverCell,
     DriverInstall,
@@ -43,7 +40,6 @@ from harness.execution_resources import (
 from harness.execution_snapshot import resolved_attempt_snapshot
 from harness.agent_execution_digest import agent_utc, agent_work_digest
 from harness.agent_execution_runner import AgentExecutionRunner
-from harness.mcp_resources import McpResourceResolver
 from harness.print_cli_agent import _HOME_SEMAPHORES
 from harness.print_cli_profiles import AGY_PROFILE
 from harness.routes.agent_executions import agent_execution_error_response
@@ -90,7 +86,7 @@ def _make_native_config(root: Path, fake_agy: Path) -> NativeExecutionConfig:
     ws_root.mkdir(parents=True, exist_ok=True)
     current = config_module.get_config()
     client = Client(
-        token_env="CALLER_A_TOKEN",
+
         workspace_roots=[ws_root],
         models=["agy-coder"],
         places=["host"],
@@ -110,8 +106,8 @@ def _make_native_config(root: Path, fake_agy: Path) -> NativeExecutionConfig:
         drivers={"cli.print": DriverInstall(cli_binary=fake_agy)},
         worker_capabilities={
             **default_worker_capabilities(),
-            "local-legacy-agent": WorkerCapabilityConfig(
-                worker_id="local-legacy-agent",
+            "local-print-cli": WorkerCapabilityConfig(
+                worker_id="local-print-cli",
                 os="linux",
                 isolation_modes=["native"],
                 native=True,
@@ -295,7 +291,7 @@ def _setup_admission_Fixture(
         "client_key": "ck" if "res:client-tool" in tool_refs else None,
         "requirements": {"isolation": "native", "capabilities": list(capabilities)},
     })
-    manifest = capability_manifest(legacy_profiles=True)
+    manifest = capability_manifest()
     manifest.capabilities["native_execution"] = CapabilitySupport(status="supported", reason="enabled")
     admission = ExecutionAdmission(
         store=store,
@@ -353,7 +349,7 @@ async def test_admission_accepts_no_tools_and_host_coding_and_pins_fields(
     assert plan_read["surface"] == "read"
     assert plan_read["connection_id"] == "agy-home-1"
     assert plan_read["login_home"] == str(login_home)
-    assert plan_read["worker_id"] == "local-legacy-agent"
+    assert plan_read["worker_id"] == "local-print-cli"
     expected_digest = hashlib.sha256(fake_agy.read_bytes()).hexdigest()
     assert plan_read["cli_digest"] == expected_digest
 
@@ -895,7 +891,7 @@ def _make_isolated_setup(
     hcfg = hcfg.model_copy(update={
         "clients": {
             "caller-a": Client(
-                token_env="CALLER_A_TOKEN",
+
                 workspace_roots=[ws_root],
                 models=["agy-iso", "agy-host"],
                 places=["host", "isolated"],
@@ -938,8 +934,8 @@ def _make_isolated_setup(
         agent_container=ac_cfg,
         worker_capabilities={
             **default_worker_capabilities(),
-            "local-legacy-agent": WorkerCapabilityConfig(
-                worker_id="local-legacy-agent",
+            "local-print-cli": WorkerCapabilityConfig(
+                worker_id="local-print-cli",
                 os="linux",
                 isolation_modes=["native"],
                 native=True,
@@ -974,7 +970,7 @@ def _make_isolated_setup(
         policy_ref="pol-1", not_before=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=2),
         max_seconds=30, delegation="none",
     ))
-    manifest = capability_manifest(legacy_profiles=True)
+    manifest = capability_manifest()
     manifest.capabilities["native_execution"] = CapabilitySupport(status="supported", reason="enabled")
     admission = ExecutionAdmission(
         store=store,
@@ -1031,7 +1027,7 @@ async def test_isolated_admission_requires_agent_container_and_coding_image_and_
     assert plan_host["backend"] == "print_cli"
     assert plan_host["isolation"] == "native"
     assert plan_host["execution_environment"] == "host"
-    assert plan_host["worker_id"] == "local-legacy-agent"
+    assert plan_host["worker_id"] == "local-print-cli"
     assert plan_host["image_id"] is None
 
     # 2. Without agent_container configured: isolated rejected cleanly.

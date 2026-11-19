@@ -14,6 +14,10 @@ from harness.execution_resources import ExecutionError
 from harness.model_pools import ModelPools
 from harness.routes import chat
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
 
 def config() -> HarnessConfig:
     return HarnessConfig.model_validate({
@@ -104,7 +108,7 @@ def http(monkeypatch):
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
     monkeypatch.setattr(chat, "get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
     monkeypatch.setattr(chat, "ask_claude", AsyncMock(return_value=("answer", None, None)))
-    client = TestClient(app)
+    client = TestClient(app, headers=TEST_API_HEADERS)
     return cfg, client
 
 
@@ -124,7 +128,7 @@ CHAT = {"model": "demo", "messages": [{"role": "user", "content": "hello"}]}
 ])
 def test_chat_rejects_unapproved_capabilities_before_provider(http, fields):
     _, client = http
-    response = client.post("/v1/chat/completions", json={**CHAT, **fields})
+    response = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={**CHAT, **fields})
     assert response.status_code == 403
     assert response.json()["error"]["type"] == "permission_denied"
     assert "training_acks" in response.json()["error"]["message"]
@@ -133,10 +137,10 @@ def test_chat_rejects_unapproved_capabilities_before_provider(http, fields):
 
 def test_chat_allows_plain_text_and_only_unlocks_selected_capabilities(http):
     cfg, client = http
-    assert client.post("/v1/chat/completions", json=CHAT).status_code == 200
+    assert client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json=CHAT).status_code == 200
     approve(cfg, "tools")
-    assert client.post("/v1/chat/completions", json={**CHAT, "tool_choice": "auto"}).status_code == 200
-    assert client.post("/v1/chat/completions", json={**CHAT, "files": ["example"]}).status_code == 403
+    assert client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={**CHAT, "tool_choice": "auto"}).status_code == 200
+    assert client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={**CHAT, "files": ["example"]}).status_code == 403
     assert cfg.preset_for("demo").tools == []
 
 
@@ -146,8 +150,8 @@ def test_chat_allows_acknowledged_images_without_enabling_tools(http):
     messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {
         "url": "data:image/png;base64,QUJD",
     }}]}]
-    assert client.post("/v1/chat/completions", json={**CHAT, "messages": messages}).status_code == 200
-    assert client.post("/v1/chat/completions", json={**CHAT, "tool_choice": "auto"}).status_code == 403
+    assert client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={**CHAT, "messages": messages}).status_code == 200
+    assert client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={**CHAT, "tool_choice": "auto"}).status_code == 403
     assert chat.ask_claude.await_count == 1
 
 

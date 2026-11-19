@@ -18,6 +18,8 @@ from harness.execution_resources import ExecutionError, NativeExecutionConfig
 from harness.routes import executions as executions_routes
 from tests.fixtures.loop_limits import isolated_limits
 
+from tests.fixtures.api_keys import sync_fixture_key_store
+
 
 class InMemoryExecutionStore:
     """In-memory ExecutionStore stub matching ExecutionStore.attempt / events."""
@@ -133,7 +135,7 @@ def sse_app(monkeypatch, tmp_path):
     monkeypatch.setenv("TEST_SSE_TOKEN_B", "token-caller-b")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(clients={
         "caller-a": Client(
-            token_env="TEST_SSE_TOKEN_A",
+
             workspace_roots=[tmp_path],
             max_run_seconds=30,
             max_memory_bytes=64 * 1024 * 1024,
@@ -142,7 +144,7 @@ def sse_app(monkeypatch, tmp_path):
             max_concurrent_runs=2,
         ),
         "caller-b": Client(
-            token_env="TEST_SSE_TOKEN_B",
+
             workspace_roots=[tmp_path],
             max_run_seconds=30,
             max_memory_bytes=64 * 1024 * 1024,
@@ -158,6 +160,7 @@ def sse_app(monkeypatch, tmp_path):
     store = InMemoryExecutionStore()
     app = FastAPI()
     app.state.execution_service = SimpleNamespace(config=config, store=store)
+    app.state.api_key_store = sync_fixture_key_store(**{'caller-a': 'token-caller-a', 'caller-b': 'token-caller-b'})
     app.add_exception_handler(ExecutionError, execution_exception_handler)
     app.include_router(executions_routes.router)
     return app, store
@@ -176,7 +179,7 @@ async def test_backlog_then_live_events_and_end_event(sse_app, monkeypatch):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": "Bearer token-caller-a"},
+        headers={"Authorization": "Bearer ahs_token-caller-a"},
     ) as client:
         expected_events = (await client.get("/v1/attempts/att-1/events")).json()["events"]
 
@@ -234,7 +237,7 @@ async def test_after_and_last_event_id_resume(sse_app):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": "Bearer token-caller-a"},
+        headers={"Authorization": "Bearer ahs_token-caller-a"},
     ) as client:
         # Query `after` alone.
         res_after = await client.get("/v1/attempts/att-2/events/stream?after=2")
@@ -284,11 +287,11 @@ async def test_ownership_404_matches_missing_attempt_and_auth_checks(sse_app):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         missing = await client.get(
             "/v1/attempts/no-such-attempt/events/stream",
-            headers={"Authorization": "Bearer token-caller-a"},
+            headers={"Authorization": "Bearer ahs_token-caller-a"},
         )
         other_owner = await client.get(
             "/v1/attempts/att-owned/events/stream",
-            headers={"Authorization": "Bearer token-caller-b"},
+            headers={"Authorization": "Bearer ahs_token-caller-b"},
         )
         assert missing.status_code == 404
         assert other_owner.status_code == 404
@@ -299,7 +302,8 @@ async def test_ownership_404_matches_missing_attempt_and_auth_checks(sse_app):
         assert unauth.status_code == 401
 
         app.state.execution_service = None
-        unconfigured = await client.get("/v1/attempts/att-owned/events/stream")
+        unconfigured = await client.get("/v1/attempts/att-owned/events/stream",
+                                        headers={"Authorization": "Bearer ahs_token-caller-a"})
         assert unconfigured.status_code == 501
 
 
@@ -318,7 +322,7 @@ async def test_event_kind_fallback_and_large_backlog_pagination(sse_app, monkeyp
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": "Bearer token-caller-a"},
+        headers={"Authorization": "Bearer ahs_token-caller-a"},
     ) as client:
         res = await client.get("/v1/attempts/att-3/events/stream")
         assert res.status_code == 200
@@ -348,7 +352,7 @@ async def test_heartbeat_and_idle_backoff(sse_app, monkeypatch):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": "Bearer token-caller-a"},
+        headers={"Authorization": "Bearer ahs_token-caller-a"},
     ) as client:
         task = asyncio.create_task(finish_later())
         try:
@@ -412,7 +416,7 @@ async def test_max_stream_lifetime_closes_without_end_event(sse_app, monkeypatch
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
-        headers={"Authorization": "Bearer token-caller-a"},
+        headers={"Authorization": "Bearer ahs_token-caller-a"},
     ) as client:
         res = await client.get("/v1/attempts/att-life/events/stream")
 
@@ -482,7 +486,7 @@ async def test_db_backed_attempt_events_stream(tmp_path, monkeypatch):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
-            headers={"Authorization": "Bearer caller-a"},
+            headers={"Authorization": "Bearer ahs_caller-a"},
         ) as client:
             task = asyncio.create_task(finish_later())
             try:
@@ -493,7 +497,7 @@ async def test_db_backed_attempt_events_stream(tmp_path, monkeypatch):
             polled = (await client.get(f"/v1/attempts/{attempt_id}/events")).json()["events"]
             denied = await client.get(
                 f"/v1/attempts/{attempt_id}/events/stream",
-                headers={"Authorization": "Bearer caller-b"},
+                headers={"Authorization": "Bearer ahs_caller-b"},
             )
             assert denied.status_code == 404
 

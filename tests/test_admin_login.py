@@ -17,7 +17,6 @@ from harness.routes import admin_ui
 
 
 _CONSOLE_DIR = Path(__file__).resolve().parents[1] / "src/harness/static/console"
-_LEGACY_DIR = Path(__file__).resolve().parents[1] / "src/harness/static/admin"
 _FAKE_USER = "admin-test-user"
 _FAKE_TOKEN = "fake-test-harness-token"
 
@@ -308,7 +307,6 @@ def test_csrf_enforced_for_cookie_auth_and_basic_unaffected(secured_env):
     ("raw_next", "expected_next"),
     [
         ("/admin/ui", "/admin/ui"),
-        ("/admin/legacy", "/admin/legacy"),
         ("/admin/ui#/routes/demo", "/admin/ui#/routes/demo"),
         ("https://evil.example/phish", "/admin/ui"),
         ("http://evil.example/admin/ui", "/admin/ui"),
@@ -330,24 +328,9 @@ def test_redirect_honours_safe_relative_next_only(secured_env, raw_next, expecte
         assert res.headers["location"] == expected_next
 
 
-def test_legacy_page_works_with_cookie_or_basic_auth(secured_env):
-    with _client() as cookie_client:
-        assert cookie_client.get("/admin/legacy").status_code == 401
-        assert cookie_client.post("/admin/login", json={"username": _FAKE_USER, "password": _FAKE_TOKEN}).status_code == 200
-        res = cookie_client.get("/admin/legacy")
-        assert res.status_code == 200
-        assert "Harness Admin" in res.text
-
-    with _client() as basic_client:
-        res = basic_client.get("/admin/legacy", auth=(_FAKE_USER, _FAKE_TOKEN))
-        assert res.status_code == 200
-        assert "Harness Admin" in res.text
-
-
 def test_dev_mode_without_token_keeps_no_auth_behaviour(dev_env):
     with _client() as client:
         assert client.get("/admin/ui", follow_redirects=False).status_code == 200
-        assert client.get("/admin/legacy").status_code == 200
         sess = client.get("/admin/session")
         assert sess.status_code == 200
         assert sess.json() == {"user": "auth-disabled", "expires_at": None}
@@ -376,9 +359,6 @@ def test_console_js_sends_csrf_header_handles_401_and_shows_session_footer():
     assert "api.session()" in main_js
     assert "api.logout()" in main_js
 
-    legacy_js = (_LEGACY_DIR / "admin.js").read_text(encoding="utf-8")
-    assert "'X-AHS-Admin':'1'" in legacy_js
-    assert "credentials:'same-origin'" in legacy_js
 
 
 def test_failed_login_and_rate_limit_never_log_submitted_password(secured_env, caplog, capsys):

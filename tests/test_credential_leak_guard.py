@@ -11,6 +11,8 @@ import pytest
 import structlog
 from httpx import ASGITransport, AsyncClient
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
 from harness import activity, agent_interactions, interactions
 from harness.app import app
 from harness.artifact_file import ArtifactFile
@@ -76,6 +78,7 @@ def ledger(monkeypatch):
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("configured_chat_alias")
+@pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
 async def test_chat_blocks_output_and_redacts_activity(monkeypatch, ledger, stream):
     value = fake_key()
     pieces = [value[:5], value[5:25], value[25:]]
@@ -99,7 +102,7 @@ async def test_chat_blocks_output_and_redacts_activity(monkeypatch, ledger, stre
     monkeypatch.setattr("harness.routes.chat.ask_claude", ask)
     monkeypatch.setattr("harness.routes.chat.stream_claude", stream_runtime)
     with structlog.testing.capture_logs() as logs:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as client:
             response = await client.post("/v1/chat/completions", json={
                 "model": "harness-chat", "messages": [{"role": "user", "content": "hello"}], "stream": stream,
             })
@@ -272,6 +275,7 @@ async def test_native_chat_does_not_replay_a_previously_saved_credential(stream)
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("configured_chat_alias")
+@pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
 async def test_chat_stream_keeps_streaming_with_only_a_bounded_holdback(monkeypatch, ledger):
     # Ordinary long answers must not be buffered until the end (chat clients stream them).
     pieces = [("word " * 400) for _ in range(12)]  # 24 000 chars in 12 deltas
@@ -283,7 +287,7 @@ async def test_chat_stream_keeps_streaming_with_only_a_bounded_holdback(monkeypa
     monkeypatch.setattr("harness.auth.API_KEY", None)
     monkeypatch.setattr("harness.routes.chat.get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
     monkeypatch.setattr("harness.routes.chat.stream_claude", stream_runtime)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as client:
         response = await client.post("/v1/chat/completions", json={
             "model": "harness-chat", "messages": [{"role": "user", "content": "hello"}], "stream": True,
         })

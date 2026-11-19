@@ -51,7 +51,7 @@ async def test_legacy_attempt_is_unmeasured(limits):
                                     ' FROM harness.execution_attempts WHERE id=$1', attempt['id'])
     assert all(value is None for value in row.values())
     result = await service.describe_limits('caller-a', attempt['id'])
-    assert result['execution_time']['state'] == 'legacy_unmeasured'
+    assert result['execution_time']['state'] == 'unmeasured'
     assert result['execution_time']['active_ms'] is None
     assert result['resource_usage'] == {'output_bytes': None, 'turns': None}
     assert result['sequence'] == 0
@@ -67,14 +67,14 @@ async def test_v1_attempt_shape_is_unchanged(limits):
     statuses = ('accepted', 'dispatched', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled',
                 'timeout', 'worker_lost', 'budget_exceeded', 'approval_required')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        initial = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+        initial = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
         assert initial.status_code == 200 and initial.json()['status'] == 'dispatched'
         assert await store.mark_running(attempt['id'])
-        running = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+        running = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
         assert running.status_code == 200 and running.json()['status'] == 'running'
         for status in statuses:
             await store.pool.execute('UPDATE harness.execution_attempts SET status=$2 WHERE id=$1', attempt['id'], status)
-            response = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer caller-a'})
+            response = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
             assert response.status_code == 200
             assert set(response.json()) == expected_keys
             assert response.json()['status'] == status
@@ -82,7 +82,7 @@ async def test_v1_attempt_shape_is_unchanged(limits):
 
 def test_invalid_time_and_reset_are_rejected():
     now = datetime.now(timezone.utc)
-    for state, active in [('running', None), ('legacy_unmeasured', 0), ('unknown', -1)]:
+    for state, active in [('running', None), ('unmeasured', 0), ('unknown', -1)]:
         with pytest.raises(ValidationError):
             ExecutionTime(state=state, active_ms=active, started_at=None, observed_at=now, finished_at=None)
     with pytest.raises(ValidationError):
@@ -167,3 +167,26 @@ async def test_initialize_rebuilds_limits_check_for_new_providers(limits):
     await store.initialize()
     await store.initialize()  # 再起動ごとに走っても壊れない
     await store.pool.execute(update, attempt['id'])
+
+
+async def test_initialize_renames_unmeasured_rows_and_rejects_old_state(limits):
+    store, _, _, attempt = limits
+    pool = store.pool
+    constraint = await pool.fetchval(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid'"
+    )
+    old_constraint = constraint.replace("'unmeasured'", "'legacy_unmeasured'")
+    assert old_constraint != constraint
+    await pool.execute("ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid")
+    await pool.execute(f"ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid {old_constraint}")
+    await pool.execute(
+        "UPDATE harness.execution_attempts SET limits_state='legacy_unmeasured', "
+        "limits_active_ms=NULL, limits_observed_at=now() WHERE id=$1", attempt['id'],
+    )
+
+    await store.initialize()
+    await store.initialize()
+    assert await pool.fetchval("SELECT limits_state FROM harness.execution_attempts WHERE id=$1", attempt['id']) == 'unmeasured'
+    with pytest.raises(asyncpg.CheckViolationError):
+        await pool.execute("UPDATE harness.execution_attempts SET limits_state='legacy_unmeasured' WHERE id=$1", attempt['id'])

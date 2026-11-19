@@ -19,6 +19,8 @@ from harness.model_discovery import (
     discover_models,
 )
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
 
 client = TestClient(app)
 
@@ -546,6 +548,7 @@ def test_provider_models_endpoint_rejects_unknown_provider():
     assert response.status_code == 404
 
 
+@pytest.mark.usefixtures("client_api_key")
 def test_v1_models_still_returns_preset_ids(isolated_config):
     """互換 API は discovery 候補ではなく従来の preset ID を返す。"""
     isolated_config.write_text(
@@ -559,7 +562,7 @@ def test_v1_models_still_returns_preset_ids(isolated_config):
     )
     reload_config()
 
-    response = client.get("/v1/models")
+    response = client.get("/v1/models", headers=TEST_API_HEADERS)
 
     assert response.status_code == 200
     assert [item["id"] for item in response.json()["data"]] == ["coding", "review"]
@@ -1303,6 +1306,11 @@ async def test_endpoint_connection_uses_connection_secret_without_leaking_token(
         captured["headers"] = headers
         return b'{"data":[{"id":"router-claude-1"}]}'
 
+    from harness.secret_store import SecretStore
+
+    store = SecretStore(master_key=b"\x07" * 32)
+    await store.set("router-secret", secret_token)
+    monkeypatch.setattr("harness.config.get_secret_store", lambda: store)
     monkeypatch.setattr("harness.model_discovery.resolve_secret_async", fake_resolve_secret)
     monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
 

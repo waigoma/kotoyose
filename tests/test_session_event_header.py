@@ -14,9 +14,12 @@ from harness.app import app
 from harness.routes.chat import SESSION_EVENT_HEADER
 from harness.session import session_cache_identities, sessions
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
+
 _IDENTITY = ("claude", "harness-chat", "digest")
 
-pytestmark = pytest.mark.usefixtures("configured_chat_alias")
 
 
 async def _fake_stream(client, prompt: str):
@@ -32,7 +35,7 @@ async def _post(headers: dict[str, str] | None = None, **overrides):
         "stream": False,
     }
     body.update(overrides)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
         return await ac.post("/v1/chat/completions", json=body, headers=headers)
 
 
@@ -124,7 +127,7 @@ async def test_header_is_present_on_the_streaming_response():
         patch("harness.routes.chat._safe_upsert_session", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
             async with ac.stream(
                 "POST",
                 "/v1/chat/completions",

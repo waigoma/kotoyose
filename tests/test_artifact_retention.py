@@ -174,16 +174,18 @@ async def test_changed_backend_identity_cannot_be_used_to_confirm_deletion(store
 @pytest.mark.asyncio
 async def test_retention_http_requires_caller_authorization_and_returns_deleted_metadata(store, tmp_path, monkeypatch):
     _, ref = await artifact(store, tmp_path)
-    monkeypatch.setenv('RETENTION_TEST_TOKEN', 'retention-fixture-token')
     config = NativeExecutionConfig.model_validate({'schema_version': '1', 'image_id': 'sha256:' + 'a' * 64})
-    set_client('caller-a', Client(token_env='RETENTION_TEST_TOKEN', workspace_roots=[tmp_path],
+    set_client('caller-a', Client(workspace_roots=[tmp_path],
         max_run_seconds=30, max_memory_bytes=67108864, max_processes=8, max_cpus=1, max_concurrent_runs=1))
+    from tests.fixtures.api_keys import fixture_key_store
+
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{"caller-a": "retention-fixture-token"}))
     previous = getattr(app.state, 'execution_service', None)
     app.state.execution_service = SimpleNamespace(config=config, store=store)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             assert (await client.get(f'/v1/artifacts/{ref}/retention')).status_code == 401
-            headers = {'Authorization': 'Bearer retention-fixture-token'}
+            headers = {'Authorization': 'Bearer ahs_retention-fixture-token'}
             raw = policy().model_dump(mode='json')
             first = await client.put(f'/v1/artifacts/{ref}/retention', json=raw, headers=headers)
             assert first.status_code == 200, first.text

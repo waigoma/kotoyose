@@ -1794,3 +1794,31 @@ p.card-body.muted {
   align-items: center;
   gap: 10px;
 }
+
+.path-picker > .inline-form,
+.inline-form.path-picker-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+.path-picker > .inline-form > .btn,
+.path-picker-row > .btn {
+  height: 34px;
+}
+
+.path-picker-panel {
+  margin-top: 8px;
+}
+
+.path-picker-entries {
+  display: grid;
+  gap: 4px;
+  max-height: 15rem;
+  overflow: auto;
+}
+
+.path-entry {
+  justify-content: space-between;
+  text-align: left;
+  overflow-wrap: anywhere;
+}

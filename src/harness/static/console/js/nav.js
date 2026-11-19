@@ -2,7 +2,6 @@
 
 import { el } from "./dom.js";
 
-export const LEGACY_HREF = "/admin/legacy";
 
 // `count` names a key of the config payload whose length is shown; "attention" is set by the dashboard.
 export const NAV_GROUPS = [
@@ -81,7 +80,6 @@ export function renderSidebar({ current, config, counts, session = null, onSignO
   const drawer = el("div", { class: "sidebar-drawer", id: drawerId },
     el("nav", { "aria-label": "Main" }, groups),
     el("div", { class: "sidebar-foot" },
-      el("a", { class: "nav-link", href: LEGACY_HREF }, "Legacy admin"),
       sessionBlock),
   );
 

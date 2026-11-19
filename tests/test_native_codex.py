@@ -1,12 +1,10 @@
 """課金 provider を呼ばず、Codex jail・tool・停止の境界を検証する。"""
 
 import asyncio
-from dataclasses import replace
 from contextlib import asynccontextmanager
 import json
 import shutil
 from pathlib import Path
-import subprocess
 import os
 import select
 from unittest.mock import AsyncMock, Mock
@@ -17,7 +15,7 @@ from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, Mo
 from harness.execution_jobs import WorkerResult
 from harness.execution_resources import NativeRuntimeProfile, NativeExecutionConfig, resolve_agent_model, agent_execution_mode
 from harness.native_codex import NativeCodexWorker
-from harness.provider_jail import provider_environment, build_jail_command
+from harness.provider_jail import provider_environment
 from tests.test_native_claude import _job
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 
@@ -552,7 +550,7 @@ def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
             ),
         },
         clients={"fixture": Client(
-            token_env="FIXTURE_CALLER_TOKEN", workspace_roots=[tmp_path],
+            workspace_roots=[tmp_path],
             models=["automatic"], allowed_env_vars=[], allowed_provenance=["project"],
             max_run_seconds=10, max_memory_bytes=64*1024*1024, max_processes=10,
             max_cpus=1, max_concurrent_runs=1,

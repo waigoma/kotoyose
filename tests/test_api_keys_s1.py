@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from harness import auth
 from harness.api_key_store import ApiKeyStore
 from harness.config import Client, HarnessConfig
-from harness.execution_http import authorize_execution, authorize_native_execution
+from harness.execution_http import authorize_execution
 from harness.execution_resources import ExecutionError, NativeExecutionConfig
 from harness.routes import api_keys
 
@@ -23,7 +23,7 @@ def app(monkeypatch):
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
     monkeypatch.setattr(
         "harness.config._config",
-        HarnessConfig(clients={"a": Client(models=["*"])}),
+        HarnessConfig(models={"harness-chat": {}}, clients={"a": Client(models=["*"])}),
     )
     app = FastAPI()
     app.state.api_key_store = ApiKeyStore()
@@ -40,7 +40,7 @@ def app(monkeypatch):
         return {"name": request.state.api_key_name, "caller": request.state.api_key_caller,
                 "principal": request.state.execution_principal}
 
-    @app.post("/v1/native", dependencies=[Depends(authorize_native_execution)])
+    @app.post("/v1/native", dependencies=[Depends(authorize_execution)])
     async def native(request: Request):
         return {"principal": request.state.execution_principal}
 
@@ -49,7 +49,7 @@ def app(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_key_lifecycle_show_once_and_admin_auth(app, caplog):
-    config = NativeExecutionConfig.model_construct(legacy_bearer=True)
+    config = NativeExecutionConfig.model_construct()
     app.state.execution_service = SimpleNamespace(
         config=config, store=SimpleNamespace(runtime_store_id="00000000-0000-0000-0000-000000000001"),
     )
@@ -91,16 +91,16 @@ async def test_last_used_throttling_and_isolation():
 
 
 @pytest.mark.asyncio
-async def test_legacy_switch_and_native_caller_binding(app, monkeypatch):
+async def test_client_binding_and_obsolete_credentials(app, monkeypatch):
     monkeypatch.setenv("CALLER_A_TOKEN", "old-caller-token")
     monkeypatch.setattr(
         "harness.config._config",
         HarnessConfig(clients={
-            "a": Client(models=["*"], token_env="CALLER_A_TOKEN"),
-            "b": Client(models=["*"], token_env="CALLER_B_TOKEN"),
+            "a": Client(models=["*"]),
+            "b": Client(models=["*"]),
         }),
     )
-    config = NativeExecutionConfig.model_construct(legacy_bearer=True)
+    config = NativeExecutionConfig.model_construct()
     app.state.execution_service = SimpleNamespace(config=config, store=SimpleNamespace(runtime_store_id="00000000-0000-0000-0000-000000000001"))
     store = app.state.api_key_store
     _, key_a = await store.create("key-a", "a")
@@ -114,15 +114,9 @@ async def test_legacy_switch_and_native_caller_binding(app, monkeypatch):
         unbound = await client.get("/v1/test", headers=headers(chat_key))
         assert unbound.status_code == 401
         assert "re-issue" in unbound.text.lower()
-        assert (await client.post("/v1/native", headers=headers("old-caller-token"))).status_code == 200
-        assert (await client.get("/v1/test", headers=headers("admin-password"))).status_code == 200
-        assert (await store.legacy_usage())["use_count"] == 2
-        config.legacy_bearer = False
-        assert (await client.get("/v1/test", headers=headers("admin-password"))).status_code == 401
-        assert (await client.post("/v1/native", headers=headers("old-caller-token"))).status_code == 401
-        assert (await client.post("/v1/native", headers=headers(key_a))).status_code == 200
-        bad = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "bad", "client": "missing"})
-        assert bad.status_code == 422
+        for obsolete in ("old-caller-token", "admin-password"):
+            assert (await client.post("/v1/native", headers=headers(obsolete))).status_code == 401
+            assert (await client.get("/v1/test", headers=headers(obsolete))).status_code == 401
 
 
 @pytest.mark.asyncio
@@ -136,10 +130,10 @@ async def test_sessions_pass_authenticated_scope(app, monkeypatch):
     _, first = await store.create("first", "a")
     _, second = await store.create("second", "a")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for key, owner in [(first, "first"), (second, "second"), ("admin-password", None)]:
+        for key, owner in [(first, "first"), (second, "second")]:
             response = await client.get("/v1/sessions/project/test?provider=claude", headers={"Authorization": "Bearer " + key})
             assert response.json()["turns"] == [{"owner": owner}]
-        assert [item[1] for item in seen] == ["first", "second", None]
+        assert [item[1] for item in seen] == ["first", "second"]
 
 
 @pytest.mark.asyncio
@@ -163,7 +157,7 @@ async def test_revoked_key_in_development_mode(app, monkeypatch):
         await app.state.api_key_store.revoke("development")
         assert (await client.get("/v1/test", headers=headers)).status_code == 401
         assert (await client.post("/v1/native", headers=headers)).status_code == 401
-        assert (await client.get("/v1/test")).status_code == 200
+        assert (await client.get("/v1/test")).status_code == 401
 
 
 @pytest.mark.asyncio
@@ -205,14 +199,3 @@ async def test_chat_records_authenticated_key_name(app, monkeypatch):
                                      json={"model": "harness-chat", "messages": [{"role": "user", "content": "hello"}]})
     assert response.status_code == 200
     assert received.await_args.kwargs["api_key_name"] == "chat-client"
-
-
-@pytest.mark.asyncio
-async def test_legacy_request_after_key_request_records_no_key_name(app, monkeypatch):
-    monkeypatch.setattr(auth, "API_KEY", "admin-password")
-    _, key = await app.state.api_key_store.create("scoped", "a")
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/v1/test", headers={"Authorization": "Bearer " + key})
-        assert response.json()["name"] == "scoped"
-        response = await client.get("/v1/test", headers={"Authorization": "Bearer admin-password"})
-        assert response.json()["name"] is None

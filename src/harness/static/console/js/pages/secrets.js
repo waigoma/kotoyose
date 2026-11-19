@@ -67,13 +67,82 @@ function updatedMeta(entry) {
   return rowMeta(parts);
 }
 
-export async function renderSecrets(main, { config, refresh }) {
+function serverSettingsCard(settings, refresh) {
+  const token = el("input", {
+    class: "input input-mono", type: "password", autocomplete: "new-password",
+    "aria-label": "Anthropic auth token",
+  });
+  const baseUrl = el("input", {
+    class: "input input-mono", type: "text", value: settings.anthropic_base_url || "",
+    "aria-label": "Anthropic base URL",
+  });
+  const tokenSet = Boolean(settings.anthropic_auth_token?.set);
+  const clear = el("button", {
+    class: "btn btn-sm btn-quiet-danger", type: "button", disabled: !tokenSet,
+  }, "Clear token");
+  const save = el("button", { class: "btn btn-sm btn-primary", type: "submit" }, "Save settings");
+  const status = el("p", { class: "small", role: "status" });
+
+  async function update(body) {
+    if (save.disabled) return;
+    save.disabled = clear.disabled = token.disabled = baseUrl.disabled = true;
+    status.className = "small muted";
+    status.textContent = "Saving…";
+    try {
+      await api.saveSettings(body);
+      token.value = "";
+      await refresh({ notice: "Server settings saved." });
+    } catch {
+      status.className = "small error";
+      status.textContent = "Could not save server settings.";
+    } finally {
+      save.disabled = token.disabled = baseUrl.disabled = false;
+      clear.disabled = !tokenSet;
+    }
+  }
+
+  clear.addEventListener("click", () => update({ anthropic_auth_token: "" }));
+  const submit = (event) => {
+    event.preventDefault();
+    const body = { anthropic_base_url: baseUrl.value.trim() };
+    if (token.value) body.anthropic_auth_token = token.value;
+    return update(body);
+  };
+  return el("form", { class: "card-body form", onsubmit: submit },
+    el("div", { class: "form-grid" },
+      el("label", { class: "field" },
+        el("span", { class: "field-label" }, "Anthropic auth token"),
+        token,
+        el("span", { class: "hint" }, tokenSet ? "Set · Enter a replacement to change it." : "Not set · Write-only.")),
+      el("label", { class: "field" },
+        el("span", { class: "field-label" }, "Anthropic base URL"), baseUrl)),
+    el("div", { class: "form-actions" },
+      status, el("div", { class: "form-actions-end" }, clear, save)));
+}
+
+async function loadServerSettings(card, refresh) {
+  try {
+    const settings = await api.settings();
+    card.append(serverSettingsCard(settings, refresh));
+  } catch {
+    card.append(el("div", { class: "card-body" }, errorLine("Could not load server settings.")));
+  }
+}
+
+export async function renderSecrets(main, { config, refresh, notice }) {
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
         el("h1", { class: "page-title" }, "Secrets"),
         el("p", { class: "page-sub" }, "Write-only encrypted credentials referenced by routes, MCP servers, and settings."))),
   );
+
+  const settingsCard = el("section", { class: "card", "aria-label": "Server settings" },
+    el("div", { class: "card-head" },
+      el("h2", { class: "card-title" }, "Server settings"),
+      el("span", { class: "small muted", role: "status" }, notice)));
+  main.append(settingsCard);
+  const settingsLoad = loadServerSettings(settingsCard, refresh);
 
   let data = null;
   let storeError = null;
@@ -310,4 +379,5 @@ export async function renderSecrets(main, { config, refresh }) {
   );
 
   main.append(listCard, formCard, unmanagedCard);
+  await settingsLoad;
 }

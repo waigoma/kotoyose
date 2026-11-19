@@ -238,7 +238,7 @@ async def test_grant_identity_cannot_change_or_reactivate_revoked_version(store)
 @pytest.mark.asyncio
 async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, tmp_path, monkeypatch):
     """別 coordinator の二重起動と、停止不明の workspace 解放を防ぎ、後日の証拠だけを反映する。"""
-    from harness.execution_resources import CallerPolicy, NativeExecutionConfig
+    from harness.execution_resources import NativeExecutionConfig
     from harness.execution_service import ExecutionService
 
     class Worker:
@@ -263,7 +263,7 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
     from harness.config import Client, HarnessConfig
     monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "test-only")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(clients={"caller-a": Client(
-        token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
+        workspace_roots=[tmp_path],
         max_run_seconds=60, max_memory_bytes=64 * 1024 * 1024,
         max_processes=16, max_cpus=1, max_concurrent_runs=1,
     )}))
@@ -309,7 +309,7 @@ async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeyp
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         models={},
         clients={"caller": Client(
-            token_env="AHS_COORDINATOR_TEST_TOKEN", workspace_roots=[tmp_path],
+            workspace_roots=[tmp_path],
             max_run_seconds=60, max_memory_bytes=64 * 1024 * 1024,
             max_processes=16, max_cpus=1, max_concurrent_runs=1,
         )},

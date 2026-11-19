@@ -16,6 +16,10 @@ from harness.runtime.claude import _claude_query_input
 from harness.runtime.codex import _codex_turn_input
 from harness.runtime.cursor import _cursor_user_message
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
+
 
 IMAGE_DATA_URL = "data:image/png;base64,iVBORw0KGgo="
 
@@ -188,7 +192,7 @@ async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
         patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as client:
             response = await client.post(
                 "/v1/chat/completions",
@@ -215,7 +219,7 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
         patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as client:
             response = await client.post(
                 "/v1/chat/completions",
@@ -241,7 +245,7 @@ async def test_chat_route_rejects_historical_image_for_unsupported_provider():
         patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as client:
             response = await client.post(
                 "/v1/chat/completions",
@@ -272,7 +276,7 @@ async def test_chat_route_rejects_remote_image_url_for_local_provider(provider, 
         patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as client:
             response = await client.post(
                 "/v1/chat/completions",

@@ -33,8 +33,7 @@ from .runtime.resume import ResumeAdapter, ResumeSupport
 from .execution_resources import (
     AgentDefinition, CallerPolicy, ClientToolSpec, ExecutionError, InputText, NativeExecutionConfig,
     PinnedContentResource, RepositoryContextPack, Resource, WorkspaceRegistration, content_digest,
-    agent_model_allowed, agent_profile_allowed, resolve_agent_model, agent_execution_mode,
-    codex_authentication_binding, codex_profile_authentication,
+    agent_model_allowed, agent_profile_allowed, resolve_agent_model, codex_authentication_binding, codex_profile_authentication,
 )
 from .execution_store import ExecutionStore
 from .execution_output_guard import check_artifacts, check_workspace, workspace_state
@@ -82,16 +81,7 @@ class ExecutionService:
         for worker_id, capability in config.worker_capabilities.items():
             if capability.workspace_locality == "remote" and capability.remote_connection is None:
                 raise ValueError(f"Remote worker {worker_id} has no durable connection")
-        from .config import get_clients, get_config
-        cfg = get_config()
-        host_access = any(
-            "host" in policy.places and any(
-                agent_model_allowed(alias, policy)
-                and agent_execution_mode(alias, config, config=cfg) == "host"
-                for alias in cfg.models
-            ) for policy in get_clients(cfg).values()
-        )
-        self.manifest = capability_manifest(legacy_profiles=host_access)
+        self.manifest = capability_manifest()
         for name in _IMPLEMENTED:
             self.manifest.capabilities[name] = CapabilitySupport(
                 status="supported", reason="Enabled Native command API with Postgres and isolated LocalWorker.",
@@ -116,6 +106,8 @@ class ExecutionService:
                 status="supported",
                 reason="Pinned Memory snapshot data injection and revocation epoch matching; Memory tool enforcement requires configured external_mcp and Caller narrowing.",
             )
+        from .config import get_config
+
         native_alias_available = any(
             self._native_alias_available(alias) for alias in get_config().models
         )
@@ -138,7 +130,7 @@ class ExecutionService:
         self.admission = ExecutionAdmission(
             store, self.manifest, config.image_id,
             {key: capability for key, capability in config.worker_capabilities.items()
-             if key in self.workers or key == "local-legacy-agent" or capability.workspace_locality == "remote"},
+             if key in self.workers or key == "local-print-cli" or capability.workspace_locality == "remote"},
             config.mcp_servers, config,
         )
         self.agent_executor = AgentExecutor(config, store, worker)
@@ -189,7 +181,7 @@ class ExecutionService:
 
     async def start(self) -> None:
         """永続化と worker の準備・旧処理照合を完了してから受付を開始する。"""
-        self.config.validate_credentials()
+        self.config.validate_client_resources()
         native_profiles = []
         from .provider_jail import build_jail_command
         from .config import get_clients, get_config
@@ -776,7 +768,7 @@ class ExecutionService:
                 await self.store.finish(attempt_id, "cancelled", "cancelled_before_start", "confirmed", None, {})
                 return
             timeout, budget = snapshot["timeout"], snapshot["budget"]
-            worker = None if snapshot.get("backend") in ("legacy", "print_cli") else self._worker_for(snapshot)
+            worker = None if snapshot.get("backend") == "print_cli" else self._worker_for(snapshot)
             if snapshot.get("worker_capabilities", {}).get("workspace_locality") == "remote":
                 capability = self.config.worker_capabilities[snapshot["worker_id"]]
                 binding = next(item for item in capability.workspace_bindings
@@ -970,7 +962,7 @@ class ExecutionService:
                     if stop == "confirmed" and attempt["snapshot"].get("provider") == "codex":
                         from .codex_egress import forget_unsettled_egress
                         forget_unsettled_egress(attempt["id"])
-                elif attempt["snapshot"].get("backend") in ("legacy", "print_cli"):
+                elif attempt["snapshot"].get("backend") == "print_cli":
                     from .host_place import stop_recovered_group
                     stop = await stop_recovered_group(ProcessIdentity(**operation["result"]), 5)
                 elif attempt["snapshot"].get("provider") == "codex":

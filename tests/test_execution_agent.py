@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
-import subprocess
 import sys
 from urllib.parse import unquote, urlparse
 from unittest.mock import AsyncMock
@@ -34,10 +33,10 @@ from harness.execution_resources import (
 )
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker, WorkerResult
+from harness.local_worker import DockerLocalWorker
 from harness.native_claude import NativeAgentResult
 from harness.runtime.base import RuntimeEvent
-from tests.fixtures.clients import clients, set_client
+from tests.fixtures.clients import clients
 
 
 DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL")
@@ -111,7 +110,7 @@ def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | No
     current = config_module.get_config()
     clients = dict(current.clients)
     clients["caller-a"] = Client(
-        token_env="AHS_AGENT_CALLER_TOKEN", workspace_roots=[root],
+        workspace_roots=[root],
         models=aliases, places=["isolated"],
         allowed_env_vars=[], allowed_provenance=provenance,
         max_run_seconds=30, max_memory_bytes=128 * 1024 * 1024,
@@ -401,7 +400,7 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
         before = await store.attempt("caller-a", attempt_id)
         assert "limits_mode" not in before["snapshot"]
         assert not service.agent_executor.work_clocks
-        assert (await service.describe_limits("caller-a", attempt_id))["execution_time"]["state"] == "legacy_unmeasured"
+        assert (await service.describe_limits("caller-a", attempt_id))["execution_time"]["state"] == "unmeasured"
         assert not any("clock" in event["type"] or "limits" in event["type"]
                        for event in await store.events("caller-a", attempt_id, 0, 100))
         assert before["status"] == "succeeded"

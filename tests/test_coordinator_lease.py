@@ -51,7 +51,7 @@ def make_service(root):
     config_module._config = current.model_copy(update={
         "clients": {
             "caller": Client(
-                token_env="AHS_LEASE_TEST_TOKEN", workspace_roots=[root],
+                workspace_roots=[root],
                 max_run_seconds=30, max_memory_bytes=64 * 1024 * 1024,
                 max_processes=16, max_cpus=1, max_concurrent_runs=1,
             ),
@@ -90,6 +90,8 @@ async def coordinator(tmp_path, monkeypatch):
     exit_called = asyncio.Event()
     if hasattr(service, "_coordinator"):
         monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exit_called.set)
+    from tests.fixtures.api_keys import fixture_key_store
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(caller="fixture-only"))
     monkeypatch.setattr(app.state, "execution_service", service, raising=False)
     await service.start()
     try:
@@ -103,7 +105,7 @@ async def coordinator(tmp_path, monkeypatch):
 
 async def request(path, *, method="GET", body=None):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        return await client.request(method, path, json=body, headers={"Authorization": "Bearer fixture-only"})
+        return await client.request(method, path, json=body, headers={"Authorization": "Bearer ahs_fixture-only"})
 
 
 async def wait_for_loss(service):

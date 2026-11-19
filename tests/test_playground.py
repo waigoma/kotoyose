@@ -12,7 +12,6 @@ from harness.config import HarnessConfig, ModelPreset
 def _config() -> HarnessConfig:
     """テスト用の実 MCP 設定を含む HarnessConfig を作る。"""
     return HarnessConfig(
-        defaults=ModelPreset(model="default-model"),
         models={
             "playground": ModelPreset(
                 model="playground-model",
@@ -31,7 +30,7 @@ async def test_playground_presets_use_loaded_config():
             response = await ac.get("/internal/playground/presets")
 
     assert response.status_code == 200
-    assert response.json()["presets"][1] == {
+    assert response.json()["presets"][0] == {
         "id": "playground",
         "provider": "claude",
         "model": "playground-model",

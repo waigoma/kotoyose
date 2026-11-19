@@ -1,6 +1,7 @@
 // Prompts: prompt file definitions and managed content preview/edit. Uses /admin/prompt-files endpoints.
 
 import { api } from "../api.js";
+import { pathField } from "../path-picker.js";
 import { el, rowMeta, pathText } from "../dom.js";
 import {
   NEW,
@@ -30,7 +31,7 @@ function byteStats(text) {
 }
 
 function promptRow(name, prompt, usage, selected) {
-  const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
+  const aliasCount = usage?.models.length ?? 0;
   return el("a", {
     class: "row route-row",
     href: promptHash(name),
@@ -239,8 +240,9 @@ function promptForm(config, name, prompt, refresh, defTracker, contentTracker) {
   const fields = [
     field("Name", nameInput, { wide: true }),
     field("Description", descInput, { wide: true }, ),
-    field("Path", pathInput, {
+    pathField("Path", pathInput, {
       wide: true,
+      start: config.prompt_root,
       hint: el("span", { class: "hint" }, isNew
         ? "Leave blank to create at the managed prompt root."
         : "Managed root paths allow editing content; external paths are read-only preview."),

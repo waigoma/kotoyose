@@ -1,6 +1,7 @@
 // Providers: manage Connections (accounts & endpoints) and inspect installed machine drivers.
 
 import { api } from "../api.js";
+import { pathField } from "../path-picker.js";
 import { dot, el, errorLine, svgEl } from "../dom.js";
 import {
   authLabel,
@@ -882,10 +883,15 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     quotaChoices.map((id) => el("option", { value: id }, id)));
   quotaFromSelect.value = start.quota_from || "";
 
-  const homeField = field("Home", homeInput, { hint: el("span", { class: "hint" }, "Account profile label (default: default)") });
-  const authFileField = field("Auth file", authFileInput, { wide: true, hint: el("span", { class: "hint" }, "Absolute path for Codex subscription auth.json") });
-  const configDirField = field("Config dir", configDirInput, {
+  const homeHint = el("span", { class: "hint" });
+  const homeField = pathField("Home", homeInput, { directories: true, hint: homeHint });
+  const authFileField = pathField("Auth file", authFileInput, {
     wide: true,
+    hint: el("span", { class: "hint" }, "Absolute path for Codex subscription auth.json"),
+  });
+  const configDirField = pathField("Config dir", configDirInput, {
+    wide: true,
+    directories: true,
     hint: el("span", { class: "hint" }, "Dedicated login home directory for official CLI login + /usage (host placement only; ~ is expanded on the server)"),
   });
   const endpointField = field("Endpoint", endpointInput, { wide: true });
@@ -935,6 +941,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     authModeField.hidden = !claudeSub;
     configDirField.hidden = !((claudeSub && claudeAuthMode === "config_dir") || printCliSub);
     homeField.hidden = !(codexSub || otherSub);
+    homeHint.textContent = codexSub ? "Codex home directory (default: default)" : "Account profile label (default: default)";
     authFileField.hidden = !codexSub;
     endpointField.hidden = k !== "endpoint";
     secretField.hidden = !(k === "api_key" || k === "endpoint" || (claudeSub && claudeAuthMode === "secret"));

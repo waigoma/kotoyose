@@ -127,14 +127,18 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ca_file=Path(pki["root"]) / "ca.crt", certificate_file=Path(pki["root"]) / "gateway.crt",
         key_file=Path(pki["root"]) / "gateway.key", journal_path=tmp_path / "gateway.sqlite",
     )
-    monkeypatch.setenv("AHS_REMOTE_TEST_TOKEN", "remote-test-token")
+    from harness.config import HarnessConfig
+    from tests.fixtures.api_keys import fixture_key_store
+
+    clients = {"caller-a": {
+            "workspace_roots": [str(tmp_path)],
+            "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 16,
+            "max_cpus": 1, "max_concurrent_runs": 2, "places": ["isolated"],
+        }}
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'caller-a': 'remote-test-token'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID,
-        "callers": {"caller-a": {
-            "token_env": "AHS_REMOTE_TEST_TOKEN", "workspace_roots": [str(tmp_path)],
-            "max_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_pids": 16,
-            "max_cpus": 1, "max_concurrent": 2, "isolation_modes": ["sandbox"],
-        }},
         "worker_capabilities": {"remote-1": {
             "worker_id": "remote-1", "os": "linux", "isolation_modes": ["sandbox"],
             "workspace_locality": "remote", "remote_connection": connection.model_dump(mode="json"),
@@ -148,7 +152,7 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer remote-test-token"},
+            headers={"Authorization": "Bearer ahs_remote-test-token"},
         ) as client:
             yield client, workspace, service, server, worker_ref
     finally:

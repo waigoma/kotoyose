@@ -11,7 +11,6 @@ independent verification of upstream billing.
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-from pathlib import Path
 import tempfile
 
 from pm_selection_ahs import (PRINCIPAL, POLICY_REF, ForbiddenWorker, arguments, deny_async,
@@ -30,10 +29,10 @@ async def run_replay(args):
                                "endpoint": "http://127.0.0.1:19999/v1",
                                "credential": "env:NEVER_READ_FIXTURE_TOKEN", "subscription_only": False}},
         models={"taskhub-pm": {"route": "taskhub-pm", "agent": {"place": "isolated", "surface": "none"}}})
-    policy = CallerPolicy(token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
+    policy = CallerPolicy(workspace_roots=[args.workspace_root], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024, max_pids=32, max_cpus=1, max_concurrent=1)
     registry._config = registry._config.model_copy(update={"clients": {PRINCIPAL: registry.Client(
-        token_env="UNUSED_FIXTURE_CALLER_TOKEN", workspace_roots=[args.workspace_root], models=["taskhub-pm"],
+        workspace_roots=[args.workspace_root], models=["taskhub-pm"],
         allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_processes=32, max_cpus=1, max_concurrent_runs=1,
     )}})

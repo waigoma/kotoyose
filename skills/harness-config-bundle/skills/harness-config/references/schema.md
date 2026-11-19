@@ -8,7 +8,6 @@
 | セクション | 型 | 役割 |
 |---|---|---|
 | `models` | `dict[str, ModelPreset]` | **キーが `/v1/models` で返るモデル名**になる。実体はここ |
-| `defaults` | `ModelPreset` | `models` に**無い**モデル名が来たときの fallback preset。継承機構ではない (§2 参照) |
 | `mcps` | `dict[str, McpDefinition]` | 共有 MCP server 定義。`mcp_refs` で参照 |
 | `prompt_files` | `dict[str, PromptFileDefinition]` | 共有 system prompt file。`prompt_file_refs` で参照 |
 | `skill_definitions` | `dict[str, SkillDefinition]` | 共有 Skill 定義。`skill_refs` で参照 |
@@ -16,40 +15,13 @@
 | `runtime_models` | `dict[str, RuntimeModelDefinition]` | provider + model + 接続先の組。`runtime_ref` で参照 |
 | `settings` | `HarnessSettings` | provider 認証情報。Admin UI の Settings 画面が書き込む |
 
-## 2. `defaults` は継承されない
+## 2. モデル alias と既定値
 
-最も誤解されやすい点。`config.py:524`:
-
-```python
-preset = self.models.get(model, self.defaults)
-```
-
-**合成ではなく択一である。** `models.foo` が存在すれば `defaults` の値は一切適用されず、
-`foo` に書かなかったキーは `ModelPreset` クラスの既定値 (§4 の「既定」列) になる。
-
-実測:
-
-```yaml
-defaults:
-  cwd: /tmp/DEFAULTS-CWD
-  bare: false
-models:
-  m1:
-    model: claude-sonnet-5      # cwd も bare も書いていない
-```
-
-```
-preset_for('m1').cwd  -> ~/harness-workspace   (defaults ではなくクラス既定値)
-preset_for('m1').bare -> True                  (同上)
-preset_for('未知').cwd -> /tmp/DEFAULTS-CWD     (ここでだけ defaults が効く)
-```
-
-**帰結: preset に必要な値は 1 つ残らず preset 自身へ書くこと。**
-`config.yml` の各 preset が全キーを書き下しているのはこのためであり、冗長ではなく必然である。
+`models` で alias を定義します。省略項目には `ModelPreset` の既定値が適用され、未定義のモデル名は 404 になります。
 
 ## 3. 参照の解決順序
 
-`defaults` からの継承は無いが、`*_refs` からの合成はある。
+`*_refs` で共有設定を合成する。
 
 ### `skill_refs` / `mcp_refs` — `config.py:566-588`
 

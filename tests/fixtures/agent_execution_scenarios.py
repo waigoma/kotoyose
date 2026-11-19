@@ -67,6 +67,7 @@ class Restart:
 class Expect:
     state: str
     authority_required: bool | None = None
+    usage_state: str | None = None
 
 
 Step: TypeAlias = Create | Authorize | Deny | Runtime | Advance | RunDue | TryNow | Cancel | Crash | Restart | Expect
@@ -77,8 +78,8 @@ SCENARIOS: dict[str, list[Step]] = {
                         Authorize(), Expect('terminal')],
     'fault_retry': [Runtime('fault'), Create(), Expect('retrying', True), Runtime('success'),
                     Authorize(), Expect('terminal')],
-    'agent_exec_gap': [Runtime('wait'), Create(), Expect('running'), Advance(20),
-                Authorize(same_charge=True), Expect('running')],
+    'agent_exec_gap': [Runtime('wait'), Create(), Expect('running', usage_state='running'), Advance(20),
+                Authorize(same_charge=True), Expect('running', usage_state='running')],
     'wait_restart': [Runtime('provider'), Create(), Expect('waiting_provider'), Crash(), Restart(),
                      Expect('waiting_provider')],
     'retry_restart': [Runtime('fault'), Create(), Expect('retrying', True), Crash(), Restart(),
@@ -132,8 +133,12 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
                         response = await hub.client.get(path)
                         assert response.status_code == 200, response.text
                         value = response.json()
-                        if value['state'] == step.state and (step.authority_required is None or
-                                value['activation']['authority_required'] == step.authority_required):
+                        if (
+                            value['state'] == step.state
+                            and (step.authority_required is None or
+                                 value['activation']['authority_required'] == step.authority_required)
+                            and (step.usage_state is None or value['usage']['state'] == step.usage_state)
+                        ):
                             return value
                         await asyncio.sleep(.02)
                 try:

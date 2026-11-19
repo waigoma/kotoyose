@@ -2,22 +2,18 @@
 
 import asyncio
 from collections import deque
-from dataclasses import replace
-import json
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from harness import native_codex
-from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, LEGACY_MODE, TOOL_POLICY_DIGEST, validate_mode, validate_workspace
+from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, DEFAULT_CODEX_MODE, TOOL_POLICY_DIGEST, validate_mode, validate_workspace
 from harness.codex_model_policy import model_catalog
 from harness.codex_rootfs import rootfs_digest, validate_rootfs
 from harness.execution_resources import NativeRuntimeProfile
 from harness.native_claude import NativeAgentJob
 from harness.native_codex import NativeCodexWorker
-from harness.process_identity import ProcessIdentity
 from harness.provider_jail import build_jail_command, provider_environment
 
 
@@ -46,7 +42,7 @@ def profile(**overrides):
 def test_mode_is_explicit_and_legacy_profile_serialization_unchanged():
     assert "codex_execution_mode" not in profile().model_dump()
     assert profile(codex_execution_mode=HOST_MODE).model_dump()["codex_execution_mode"] == HOST_MODE
-    assert validate_mode(LEGACY_MODE) is False
+    assert validate_mode(DEFAULT_CODEX_MODE) is False
     assert validate_mode(HOST_MODE) is True
     with pytest.raises(ValueError):
         validate_mode("future-or-unknown")

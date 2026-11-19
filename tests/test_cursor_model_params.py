@@ -139,13 +139,9 @@ def test_cursor_model_details_preserve_parameters_and_variants():
     assert detail["variants"][0]["params"][0] == {"id": "fast", "value": "true"}
 
 
-def test_admin_ui_and_example_expose_cursor_model_params():
+def test_example_exposes_cursor_model_params():
     root = Path(__file__).resolve().parents[1]
-    js = (root / "src/harness/static/admin/admin.js").read_text()
     example = (root / "config.example.yml").read_text()
-    assert "CURSOR MODEL PARAMETERS" in js
-    assert "model_details" in js
-    assert "cursorModelParamsState" in js
     assert "model_params: {}" in example
     assert "prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]" in example
 
@@ -209,20 +205,5 @@ def test_cursor_explicit_model_params_effort_bypasses_fallback_warning(
     assert _fallback_warnings(cap) == []
 
 
-def test_admin_ui_effort_domain_matches_backend_fallback():
-    """effort 値域の仮定を admin.js と cursor.py の 2 つの定数に集約したことを固定する。"""
-    root = Path(__file__).resolve().parents[1]
-    js = (root / "src/harness/static/admin/admin.js").read_text()
-    assert "const CURSOR_EFFORT_FALLBACK=['low','medium','high','xhigh'];" in js
-    assert "const COMMON_EFFORT_VALUES=['low','medium','high','xhigh','max'];" in js
-    # 個別のベタ書き配列が再び生えていないこと。
-    assert js.count("'low','medium','high'") == 2
+def test_cursor_fallback_effort_domain():
     assert sorted(_CURSOR_FALLBACK_EFFORTS) == ["high", "low", "medium", "xhigh"]
-
-
-def test_admin_ui_effort_display_prefers_model_params():
-    """UI の表示優先順位が build_cursor_session の setdefault 契約と一致すること。"""
-    root = Path(__file__).resolve().parents[1]
-    js = (root / "src/harness/static/admin/admin.js").read_text()
-    assert "efs.value=legacyCursorEffort||p.effort||'';" in js
-    assert "if(legacyCursorEffort)delete cursorModelParamsState.effort;" in js

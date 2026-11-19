@@ -63,7 +63,7 @@ from ..connections_probe import (
 from ..plugins.registry import registry
 from ..print_cli_home import PrintCliHomeBusyError
 from ..print_cli_profiles import PRINT_CLI_PROFILES
-from .admin import _all_presets, _save_config_or_422, _save_resource
+from .admin import _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
 from .admin_secrets import require_secret_store, write_secret_value
 from .models_api import pool_view
@@ -570,8 +570,8 @@ async def delete_connection(conn_id: str, request: Request):
 
 
 def _route_references(cfg, name: str) -> list[str]:
-    """route を使う alias (defaults を含む) と、その alias を候補に持つ pool alias。"""
-    aliases = [alias for alias, preset in _all_presets(cfg).items() if preset.route == name]
+    """route を使う alias と、その alias を候補に持つ pool alias。"""
+    aliases = [alias for alias, preset in cfg.models.items() if preset.route == name]
     pools = [f"pool:{pool_name}" for pool_name, pool in cfg.pools.items()
              if any(candidate in aliases for candidate in pool.candidates)]
     return aliases + pools
@@ -610,7 +610,7 @@ async def delete_route(name: str):
 
 @router.post("/routes/{name}/rename", summary="route の名前変更")
 async def rename_route(name: str, body: RouteRenameRequest):
-    """route 名と、それを指す alias・defaults・risk_acks を 1 回の保存で変更する。
+    """route 名と、それを指す alias・risk_acks を 1 回の保存で変更する。
 
     承諾の digest は route の名前を含まないので、改名しても承諾は有効のまま。
     """
@@ -623,7 +623,7 @@ async def rename_route(name: str, body: RouteRenameRequest):
         raise HTTPException(status_code=409, detail=f"route '{body.new_name}' already exists")
     new_cfg = cfg.model_copy(deep=True)
     new_cfg.routes[body.new_name] = new_cfg.routes.pop(name)
-    for preset in _all_presets(new_cfg).values():
+    for preset in new_cfg.models.values():
         if preset.route == name:
             preset.route = body.new_name
     for ack in new_cfg.risk_acks:
@@ -743,7 +743,7 @@ def _machine_driver_view(install: Any, version_info: dict[str, str | None]) -> d
 
 
 def _machine_client_view(name: str, policy: Any) -> dict[str, Any]:
-    """Safe view of Client ceilings; never touches token_env or environment values."""
+    """Safe view of Client ceilings."""
     return {
         "name": name,
         "places": list(getattr(policy, "places", []) or []),
@@ -810,7 +810,6 @@ async def get_machine(request: Request):
         return {
             "enabled": False,
             "sanction_enforcement": "off",
-            "legacy_bearer": True,
             "native_worker": None,
             "drivers": {},
             "clients": clients_view,
@@ -833,7 +832,6 @@ async def get_machine(request: Request):
     return {
         "enabled": True,
         "sanction_enforcement": getattr(config, "sanction_enforcement", "off"),
-        "legacy_bearer": bool(getattr(config, "legacy_bearer", True)),
         "native_worker": None,
         "drivers": drivers_view,
         "clients": clients_view,

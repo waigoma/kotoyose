@@ -36,13 +36,13 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
             agent=AliasAgent(place="isolated", surface="none"),
         )},
         clients={"caller": Client(
-            token_env="SDK_PIN_TOKEN", workspace_roots=[Path("/tmp")], models=["claude"],
+            workspace_roots=[Path("/tmp")], models=["claude"],
             max_run_seconds=30, max_memory_bytes=64 * 1024 * 1024, max_processes=8, max_cpus=1, max_concurrent_runs=1,
         )},
     )
     service = ExecutionService.__new__(ExecutionService)
     service.config = SimpleNamespace(
-        validate_credentials=Mock(),
+        validate_client_resources=Mock(),
         drivers={"claude.agent-sdk": DriverInstall(
             cli_binary=Path("/test/claude"),
         )},

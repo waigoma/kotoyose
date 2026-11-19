@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-LEGACY_MODE = "sandbox_exec_v1"
+DEFAULT_CODEX_MODE = "sandbox_exec_v1"
 HOST_MODE = "host_native_coding_v1"
 READ_MODE = "room_read_v1"
 HOST_TOOL_REF = "builtin:host-coding@1"

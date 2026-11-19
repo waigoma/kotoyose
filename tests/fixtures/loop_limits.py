@@ -4,19 +4,19 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import asyncpg
 from fastapi import FastAPI
 
 from harness.app import execution_exception_handler
+from harness.config import Client
+from tests.fixtures.api_keys import fixture_key_store
 from harness.execution_resources import ExecutionError
 from harness.execution_service import ExecutionService
 from harness.execution_store import ExecutionStore
 from harness.routes.executions import router
-
-
-class FakeConfig:
-    def authenticate(self, authorization):
-        return authorization.removeprefix('Bearer '), None
 
 
 @asynccontextmanager
@@ -37,12 +37,15 @@ async def isolated_limits(database_url):
         await store.initialize()
         service = ExecutionService.__new__(ExecutionService)
         service.store = store
-        service.config = FakeConfig()
+        service.config = SimpleNamespace()
         app = FastAPI()
         app.state.execution_service = service
+        callers = {"caller-a": Client(models=["*"]), "caller-b": Client(models=["*"])}
+        app.state.api_key_store = await fixture_key_store(**{name: name for name in callers})
         app.add_exception_handler(ExecutionError, execution_exception_handler)
         app.include_router(router)
-        yield store, service, app
+        with patch("harness.config.get_clients", return_value=callers):
+            yield store, service, app
     finally:
         if pool is not None:
             await pool.close()

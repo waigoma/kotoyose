@@ -82,7 +82,7 @@ def _store(workspace: Path, resources: dict):
 
 def _policy(root: Path) -> CallerPolicy:
     return CallerPolicy(
-        token_env="FIXTURE", workspace_roots=[root], agent_models=["alias"],
+        workspace_roots=[root], agent_models=["alias"],
         places=["isolated"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1,
     )

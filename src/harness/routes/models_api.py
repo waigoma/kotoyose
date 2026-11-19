@@ -35,24 +35,18 @@ async def list_models(request: Request):
         principal = request.state.execution_principal
         model_ids = [
             alias for alias, preset in config.models.items()
-            if preset.execution == "legacy" and agent_profile_allowed(alias, policy, service.config, config=config)
+            if preset.execution == "direct" and agent_profile_allowed(alias, policy, service.config, config=config)
         ]
         model_ids.extend(
             alias for alias, profile in adapter.config.callers.get(principal, {}).items()
             if agent_profile_allowed(alias, policy, service.config, config=config)
             and alias not in model_ids
         )
-    elif policy is not None:
+    else:
         model_ids = [
             alias for alias in config.models
             if agent_profile_allowed(alias, policy, None, config=config)
-        ] or (
-            ["harness-chat"]
-            if not config.models and agent_profile_allowed("harness-chat", policy, None, config=config)
-            else []
-        )
-    else:
-        model_ids = [alias for alias, preset in config.models.items() if service is None or preset.execution == "legacy"] or (["harness-chat"] if service is None else [])
+        ]
     data = [
         {"id": m, "object": "model", "owned_by": "local",
          **alias_data_policy(config, m).view(),

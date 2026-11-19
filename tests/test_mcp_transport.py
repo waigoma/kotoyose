@@ -69,7 +69,7 @@ async def remote(monkeypatch, tmp_path):
         config = ExternalMcpServerConfig(endpoint=endpoint, server_name='fixture', server_version='1',
             trust_profile_ref='operator:fixture', credential_env='AHS_MCP_FIXTURE_TOKEN', allow_insecure_loopback=True,
             max_metadata_bytes=1024, tools={'append': {'effect': 'write', 'max_result_bytes': 1024}})
-        policy = CallerPolicy(token_env='CALLER', workspace_roots=[tmp_path], mcp_servers=['fixture'],
+        policy = CallerPolicy(workspace_roots=[tmp_path], mcp_servers=['fixture'],
             max_seconds=60, max_memory_bytes=67108864, max_pids=8, max_cpus=1, max_concurrent=1)
         yield config, policy, state
     finally:

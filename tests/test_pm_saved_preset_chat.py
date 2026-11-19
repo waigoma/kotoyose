@@ -18,6 +18,10 @@ from harness.execution_resources import ExecutionError
 from harness.models import ChatCompletionRequest
 from harness.routes import chat
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
 
 REQUIREMENTS = {"provider": "claude", "billing_mode": "subscription", "metered_fallback": "forbidden"}
 HEADERS = {"X-PM-MCP-Token": "synthetic-project-token"}
@@ -116,7 +120,7 @@ def route_boundary(owner, sdk, monkeypatch):
 
 
 async def post(body=None, **kwargs):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://synthetic.test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://synthetic.test", headers=TEST_API_HEADERS) as client:
         return await client.post("/v1/chat/completions", json=body or wire(),
                                  headers={**HEADERS, "X-Conversation-Key": "synthetic-conversation"}, **kwargs)
 
@@ -223,11 +227,11 @@ def test_actual_route_resources_and_authority_bind_session_identity(owner, monke
 
 
 def test_owner_policy_is_shared_but_adapter_bindings_cannot_widen():
-    route = {"backend": "legacy", "provider": "claude", "model": "synthetic-model",
+    route = {"backend": "direct", "provider": "claude", "model": "synthetic-model",
              "base_url": "https://router.invalid/v1", "credential_mode": "environment",
              "credential_name": "ANTHROPIC_API_KEY", "credential_env": "SYNTHETIC_PM_TOKEN",
              "subscription_only": True}
-    assert owner_claude_subscription_billing(route, adapter="legacy_claude_sdk")
+    assert owner_claude_subscription_billing(route, adapter="direct_claude_sdk")
     assert owner_claude_subscription_billing(route, adapter="native_claude") is None
     with pytest.raises(ExecutionError):
         require_runtime_selection(route, provider="claude", billing_mode="subscription")
@@ -309,8 +313,8 @@ async def test_real_route_changed_snapshot_reports_created(route_boundary, owner
 
 async def test_real_route_rejects_unknown_alias_before_interaction_or_client(route_boundary):
     response = await post(wire(model="missing-pm"))
-    assert response.status_code == 422
-    assert response.json()["error"]["reason_code"] == "pm_saved_preset_not_found"
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
     chat.record_received.assert_not_awaited()
     assert route_boundary == []
 

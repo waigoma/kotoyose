@@ -45,7 +45,7 @@ def owner_claude_subscription_billing(runtime: dict, *, adapter: str) -> dict | 
     """
     bindings = {
         "native_claude": ("native", "ANTHROPIC_AUTH_TOKEN", "claude_owner_route_v1"),
-        "legacy_claude_sdk": ("legacy", "ANTHROPIC_API_KEY", "claude_chat_owner_route_v1"),
+        "direct_claude_sdk": ("direct", "ANTHROPIC_API_KEY", "claude_chat_owner_route_v1"),
     }
     if adapter not in bindings:
         raise ValueError("Unknown owner-policy adapter")

@@ -1,14 +1,8 @@
 """
 認証ユーティリティ。
 
-FastAPI の Depends() で各ルートに差し込む。
-
-- require_api_key:          /v1/* 用。検証済み API key または移行中の旧 Bearer token
-- require_basic_auth:       /admin/* (管理 UI + API) 用。セッション cookie (ahs_admin) または
-                            HTTP Basic (user=HARNESS_BASIC_USER, pass=HARNESS_TOKEN)
-- require_playground_auth:  Playground 用。Bearer または HTTP Basic
-
-config.API_KEY (HARNESS_TOKEN) が未設定なら認証バイパス (ローカル開発用)。
+管理 UI、管理 API、Playground は管理セッションまたは HTTP Basic で認証する。
+`HARNESS_TOKEN` 未設定時はローカル開発用に管理認証を省略する。
 """
 
 from dataclasses import dataclass
@@ -20,16 +14,10 @@ from urllib.parse import urlsplit
 
 import structlog
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import (
-    HTTPAuthorizationCredentials,
-    HTTPBasic,
-    HTTPBasicCredentials,
-    HTTPBearer,
-)
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .config import API_KEY, BASIC_AUTH_USER
 
-_bearer = HTTPBearer(auto_error=False)
 _basic = HTTPBasic(auto_error=False, realm="harness-admin")
 log = structlog.get_logger()
 
@@ -245,40 +233,6 @@ def _basic_credentials_valid(credentials: HTTPBasicCredentials) -> bool:
     return user_ok and pass_ok
 
 
-def require_api_key(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    *, verified_key: dict | None = None,
-) -> None:
-    """Accept a store-verified key, or validate the legacy bearer token."""
-    if verified_key is not None:
-        return
-    if API_KEY is None:
-        # 環境変数未設定 = 認証なし (開発用)
-        return
-
-    if credentials is None:
-        log.warning("auth.failed")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token_ok = secrets.compare_digest(
-        credentials.credentials.encode("utf-8"),
-        API_KEY.encode("utf-8"),
-    )
-    if not token_ok:
-        log.warning("auth.failed")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API key",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    log.info("auth.ok")
-
-
 def try_authenticate_admin(
     request: Request,
     credentials: HTTPBasicCredentials | None = None,
@@ -320,7 +274,7 @@ def require_basic_auth(
     request: Request,
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> None:
-    """/admin 系エンドポイント用の認証 dependency (session cookie または HTTP Basic)。
+    """管理用エンドポイントをセッション cookie または HTTP Basic で認証する。
 
     API_KEY (HARNESS_TOKEN) が未設定なら認証なし。
     認証失敗時は WWW-Authenticate: Basic realm="harness-admin" の 401 を返す。
@@ -358,52 +312,3 @@ def admin_username(
     if credentials is not None:
         return credentials.username
     return "auth-disabled"
-
-
-def require_playground_auth(
-    request: Request,
-    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    basic_credentials: HTTPBasicCredentials | None = Depends(_basic),
-) -> None:
-    """Playground 用に Bearer と HTTP Basic を受け付ける認証 dependency。
-
-    Bearer には API_KEY、Basic には BASIC_AUTH_USER と API_KEY を使用する。
-    API_KEY が未設定の場合は開発用に認証をバイパスし、両方の資格情報が無効な
-    場合は 401 を送出する。
-    """
-    if API_KEY is None:
-        # 環境変数未設定 = 認証なし (開発用)
-        return
-
-    bearer_ok = bearer_credentials is not None and secrets.compare_digest(
-        bearer_credentials.credentials.encode("utf-8"),
-        API_KEY.encode("utf-8"),
-    )
-    basic_ok = False
-    if basic_credentials is not None:
-        user_ok = secrets.compare_digest(
-            basic_credentials.username.encode("utf-8"),
-            BASIC_AUTH_USER.encode("utf-8"),
-        )
-        pass_ok = secrets.compare_digest(
-            basic_credentials.password.encode("utf-8"),
-            API_KEY.encode("utf-8"),
-        )
-        basic_ok = user_ok and pass_ok
-
-    if bearer_ok or basic_ok:
-        log.info("auth.playground.ok", scheme="bearer" if bearer_ok else "basic")
-        return
-
-    log.warning("auth.playground.failed", path=request.url.path)
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Authentication required",
-        headers={"WWW-Authenticate": _playground_auth_scheme(request)},
-    )
-
-
-def _playground_auth_scheme(request: Request) -> str:
-    """Playground の認証失敗時に提示する認証方式を選択する。"""
-    authorization = request.headers.get("Authorization", "")
-    return 'Basic realm="harness-admin"' if authorization.lower().startswith("basic ") else "Bearer"

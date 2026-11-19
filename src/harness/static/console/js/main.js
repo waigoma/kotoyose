@@ -86,7 +86,7 @@ async function handleSignOut() {
   location.assign("/admin/login");
 }
 
-async function render() {
+async function render({ notice } = {}) {
   const run = ++generation;
   runCleanup();
   const app = document.getElementById("app");
@@ -122,7 +122,7 @@ async function render() {
   beginPeekRender();
   const renderPage = PAGES[page];
   if (renderPage) {
-    const teardown = await renderPage(main, { config, rest, query, counts, refresh: render });
+    const teardown = await renderPage(main, { config, rest, query, counts, notice, refresh: render });
     if (run !== generation || !main.isConnected) {
       if (typeof teardown === "function") teardown();
       return;

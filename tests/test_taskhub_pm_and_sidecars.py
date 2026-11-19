@@ -16,6 +16,10 @@ from harness.models import ChatMessage
 from harness.chat_session import rotate_hash_key
 from harness.chat_usage import build_response_usage
 
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key")
+
 client = TestClient(app)
 
 
@@ -119,7 +123,7 @@ def test_pm_request_without_mcp_token_is_rejected_before_runtime(
     monkeypatch.setattr("harness.auth.API_KEY", None)
     reload_config()
 
-    response = client.post("/v1/chat/completions", json={
+    response = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={
         "model": "taskhub-pm",
         "messages": [{"role": "user", "content": "status"}],
     })

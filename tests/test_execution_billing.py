@@ -51,12 +51,12 @@ def test_unknown_or_relaxed_constraints_are_not_silently_ignored(extra):
 
 def test_provider_mismatch_is_independent_of_billing_constraint():
     with pytest.raises(ExecutionError) as caught:
-        require_runtime_selection({"backend": "legacy", "provider": "cursor"}, provider="claude", billing_mode=None)
+        require_runtime_selection({"backend": "direct", "provider": "cursor"}, provider="claude", billing_mode=None)
     assert (caught.value.status, caught.value.reason_code) == (403, "runtime_provider_mismatch")
 
 
 @pytest.mark.parametrize("runtime", [
-    {"backend": "legacy", "provider": "claude", "model": "cc/sonnet"},
+    {"backend": "direct", "provider": "claude", "model": "cc/sonnet"},
     {"backend": "native", "provider": "claude", "model": "cc/sonnet", "credential_name": "ANTHROPIC_AUTH_TOKEN"},
     {"backend": "native", "provider": "claude", "model": "sonnet", "credential_name": "CLAUDE_CODE_OAUTH_TOKEN"},
 ])
@@ -98,13 +98,13 @@ def admission_fixture(tmp_path, monkeypatch):
         )},
         models={"taskhub-pm": {"route": "taskhub-pm", "agent": AliasAgent(place="isolated", surface="none")}},
         clients={"caller": Client(
-            token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], models=["taskhub-pm"],
+            workspace_roots=[tmp_path], models=["taskhub-pm"],
             allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
             max_processes=32, max_cpus=1, max_concurrent_runs=1,
         )},
     )
     monkeypatch.setattr("harness.config._config", config)
-    policy = CallerPolicy(token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
+    policy = CallerPolicy(workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
     settings = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64,
@@ -453,7 +453,6 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
 async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admission_fixture, updates):
     import asyncio
     from harness.execution_agent import AgentExecutor
-    from harness.execution_resources import NativeRuntimeProfile
     admission, policy, config = admission_fixture
     config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
@@ -507,14 +506,14 @@ async def test_claude_oauth_subscription_route_admits_subscription_billing(tmp_p
         )},
         models={"taskhub-review": {"route": "claude-sub", "agent": AliasAgent(place="isolated", surface="none")}},
         clients={"caller": Client(
-            token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], models=["taskhub-review"],
+            workspace_roots=[tmp_path], models=["taskhub-review"],
             allowed_provenance=["trusted"], max_run_seconds=60, max_memory_bytes=128 * 1024 * 1024,
             max_processes=32, max_cpus=1, max_concurrent_runs=1,
         )},
     )
     monkeypatch.setattr("harness.config._config", config)
     policy = CallerPolicy(
-        token_env="UNUSED_CALLER_TOKEN", workspace_roots=[tmp_path], agent_models=["taskhub-review"],
+        workspace_roots=[tmp_path], agent_models=["taskhub-review"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1,
     )

@@ -19,7 +19,7 @@ def connection_data_policy(connection) -> DataPolicy:
 
 
 def training_digest(config, alias: str, capabilities) -> str:
-    preset = config.models.get(alias, config.defaults)
+    preset = config.models[alias]
     route = config.routes[preset.route]
     connection = config.connections[route.connection]
     shape = {
@@ -59,7 +59,7 @@ class AliasDataPolicy:
 
 def alias_data_policy(config, alias: str) -> AliasDataPolicy:
     models = getattr(config, "models", None)
-    preset = models.get(alias, getattr(config, "defaults", None)) if isinstance(models, Mapping) else None
+    preset = models.get(alias) if isinstance(models, Mapping) else None
     route_name = getattr(preset, "route", None)
     route = (getattr(config, "routes", {}) or {}).get(route_name) if route_name else None
     connection_name = getattr(route, "connection", None)

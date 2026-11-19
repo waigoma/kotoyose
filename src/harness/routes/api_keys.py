@@ -43,12 +43,9 @@ def _client_policies(clients: dict[str, Client]) -> list[dict]:
 
 @router.get("/api-keys")
 async def list_keys(request: Request):
-    service = getattr(request.app.state, "execution_service", None)
     clients = get_clients()
     keys = await request.app.state.api_key_store.list()
     return {"keys": [_serialize_key(row) for row in keys],
-            "legacy": await request.app.state.api_key_store.legacy_usage(),
-            "legacy_bearer": getattr(getattr(service, "config", None), "legacy_bearer", True),
             "clients": sorted(clients),
             "client_policies": _client_policies(clients)}
 

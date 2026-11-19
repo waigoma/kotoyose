@@ -18,7 +18,10 @@ from harness import activity
 from harness.runtime.base import RuntimeEvent
 from harness.runtime.claude import ClaudeRuntimeSession
 
-pytestmark = pytest.mark.usefixtures("configured_chat_alias")
+from tests.fixtures.api_keys import TEST_API_HEADERS
+
+pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
+
 
 
 @pytest.mark.asyncio
@@ -49,7 +52,7 @@ async def test_chat_records_interaction_on_completion():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -102,7 +105,7 @@ async def test_chat_upsert_session_failure_does_not_break_response():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -141,7 +144,7 @@ async def test_chat_records_failed_on_sdk_error():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -179,7 +182,7 @@ async def test_chat_record_received_returns_none_does_not_break():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -223,7 +226,7 @@ async def test_chat_streaming_records_interaction_on_completion():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             async with ac.stream(
                 "POST",
@@ -268,7 +271,7 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
         patch("harness.activity.record_event", new=AsyncMock(side_effect=RuntimeError("db down"))),
         patch("harness.routes.chat.record_completed", new=AsyncMock()),
     ):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
@@ -333,7 +336,7 @@ async def test_chat_503_calls_record_failed():
         patch("harness.routes.chat.record_failed", new=fake_failed),
     ):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
@@ -389,7 +392,7 @@ async def test_chat_streaming_records_failed_when_cancelled():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             try:
                 async with ac.stream(
@@ -447,7 +450,7 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
         ) as ac:
             try:
                 async with ac.stream(
@@ -520,7 +523,7 @@ async def test_chat_sync_records_runtime_tool_events():
         patch("harness.routes.chat.record_failed", new=AsyncMock()),
         patch("harness.activity.record_event", new=fake_record_event),
     ):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import secrets
 import shutil
 from collections.abc import Mapping
 from datetime import datetime
@@ -20,14 +18,13 @@ import structlog
 from . import process_env
 from .agent_spec import (
     coding_profile_allowed, driver_manifest, egress_limits_allowed,
-    unmapped_backend, published_agent_execution, native_caller_requires_worker,
-    surface_exceeds,
+    unmapped_backend, published_agent_execution, surface_exceeds,
 )
-from .execution_contract import ContractModel, Ref, WorkerRequirements
+from .execution_contract import ContractModel, Ref
 from .plugins.manifest import PluginGrant
 from .plugins.registry import registry
-from .codex_preferences import CodexModelPreferences, resolve_codex_preferences
-from .preset_prompts import PresetPromptSnapshot, resolve_preset_prompts
+from .codex_preferences import CodexModelPreferences
+from .preset_prompts import PresetPromptSnapshot
 from .execution_artifacts import ArtifactCaptureSpec
 from .artifact_storage_config import ArtifactStorageConfig, ArtifactDiskLimits
 from .artifact_retention import OutputArtifactLimits
@@ -375,7 +372,6 @@ def _reject_replaced_keys(value, replacements: dict[str, str]):
 class CallerPolicy(ContractModel):
     """HTTP body から変更できない認証主体の権限上限。"""
 
-    token_env: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     workspace_roots: list[Path] = Field(default_factory=list)
     agent_models: list[str] = Field(default_factory=list)
     mcp_servers: list[Ref] = Field(default_factory=list, max_length=32)
@@ -642,14 +638,6 @@ def codex_profile_authentication(profile: NativeRuntimeProfile) -> dict:
     return binding
 
 
-class LegacyRuntimeProfile(ContractModel):
-    """管理者の models alias を host で実行する明示的な opt-in。"""
-
-    _agent_surface: str | None = PrivateAttr(default=None)
-    backend: Literal["legacy"]
-    legacy_model: str = Field(min_length=1)
-
-
 class PrintCliRuntimeProfile(ContractModel):
     """Official `-p` CLI execution profile resolved from a `cli.print` route."""
 
@@ -682,38 +670,16 @@ class AliasRuntimeProfile(ContractModel):
     compression_mode: Literal["runtime_managed", "caller_controlled"] = "runtime_managed"
 
 RuntimeProfile = Annotated[
-    NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile,
+    NativeRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile,
     Field(discriminator="backend"),
 ]
 
 
-def _validate_legacy_alias(alias: str, config=None):
-    """Validate legacy alias suitability without importing the deleted legacy runtime module."""
-    from .agent_spec import legacy_alias_error
-    from .config import get_config
-    from .plugins.registry import registry
-
-    config = config if config is not None else get_config()
-    if alias not in config.models:
-        raise ValueError(f"Unknown legacy models alias: {alias}")
-    preset = config.preset_for(alias)
-    message = legacy_alias_error(preset.provider, preset.execution_environment)
-    if message:
-        raise ValueError(message)
-    if not registry.has_runtime_provider(preset.provider):
-        raise ValueError(f"No legacy runtime adapter for provider: {preset.provider}")
-    if preset.execution != "legacy":
-        raise ValueError("Legacy runtime profiles require a legacy execution alias")
-    return config, preset
-
-
 def resolve_runtime_profile(
-    profile: NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile, *, config=None,
-) -> NativeRuntimeProfile | LegacyRuntimeProfile | PrintCliRuntimeProfile:
+    profile: NativeRuntimeProfile | PrintCliRuntimeProfile | AliasRuntimeProfile, *, config=None,
+) -> NativeRuntimeProfile | PrintCliRuntimeProfile:
     """alias の provider を確認し、admission で使う backend と model を確定する。"""
-    if isinstance(profile, (LegacyRuntimeProfile, PrintCliRuntimeProfile)):
-        if isinstance(profile, LegacyRuntimeProfile):
-            _validate_legacy_alias(profile.legacy_model, config)
+    if isinstance(profile, PrintCliRuntimeProfile):
         return profile
     if isinstance(profile, NativeRuntimeProfile):
         return profile
@@ -731,9 +697,8 @@ def resolve_runtime_profile(
                 "which supports host placement only; isolated/jail routes are not supported"
             )
     backend = unmapped_backend(preset.provider)
-    if backend == "legacy":
-        _validate_legacy_alias(profile.alias, config)
-        return LegacyRuntimeProfile(backend="legacy", legacy_model=profile.alias)
+    if backend is None:
+        raise ValueError(f"Alias '{profile.alias}' has no agent backend")
     if backend == "print_cli":
         raise ValueError(f"cli.print alias '{profile.alias}' supports host placement only")
     if profile.cli_binary is None:
@@ -840,8 +805,10 @@ def _profile_within(alias: str, authority: CallerPolicy | ExecutionGrant,
     if places is not None:
         mode = agent_execution_mode(alias, settings, config=config)
         if mode is None:
-            return False
-        place = "isolated" if mode == "sandbox" else "host"
+            # A chat alias can still be in scope when its Agent binding is unavailable.
+            place = preset.agent.place
+        else:
+            place = "isolated" if mode == "sandbox" else "host"
         if place not in places:
             return False
     max_surface = getattr(authority, "max_surface", None)
@@ -960,10 +927,10 @@ class WorkerCapabilityConfig(ContractModel):
                 raise ValueError("local-docker has fixed sandbox capability")
             if self.applications:
                 raise ValueError("local-docker application inventory is not verified")
-        elif self.worker_id == "local-legacy-agent":
+        elif self.worker_id == "local-print-cli":
             if (self.os != "linux" or self.workspace_locality != "local" or self.gpu != "none"
                     or self.isolation_modes != ["native"] or not self.native or self.applications):
-                raise ValueError("local-legacy-agent supports only Linux host agent execution")
+                raise ValueError("local-print-cli supports only Linux host print CLI execution")
         elif self.worker_id.startswith("remote-"):
             if self.remote_connection is None:
                 raise ValueError("Unknown Worker ID: remote worker requires an explicit connection")
@@ -1056,39 +1023,20 @@ class AgentContainerConfig(ContractModel):
         return value
 
 
-def authenticate_client(
-    authorization: str,
-    key_client: str | None = None,
-    *,
-    legacy_bearer: bool = True,
-    clients: Mapping[str, Any] | None = None,
-) -> tuple[str, Any]:
-    """Return the Client for a verified API key binding or legacy environment token."""
+def authenticate_client(key_client: str, *, clients: Mapping[str, Any] | None = None) -> tuple[str, Any]:
+    """Resolve the client bound to a verified API key."""
     from .config import get_clients
 
     client_map = get_clients() if clients is None else clients
-    scheme, _, token = authorization.partition(" ")
-    if key_client is not None:
-        if scheme.lower() == "bearer" and key_client in client_map:
-            return key_client, client_map[key_client]
+    if key_client not in client_map:
         raise ExecutionError("authentication_failed", "Invalid client credential", 401)
-    matches = []
-    for principal, policy in client_map.items():
-        if not getattr(policy, "token_env", None):
-            continue
-        expected = process_env.get(policy.token_env, "") if legacy_bearer else ""
-        if expected and secrets.compare_digest(token.encode(), expected.encode()):
-            matches.append((principal, policy))
-    if scheme.lower() != "bearer" or len(matches) != 1:
-        raise ExecutionError("authentication_failed", "Invalid client credential", 401)
-    return matches[0]
+    return key_client, client_map[key_client]
 
 
 class NativeExecutionConfig(ContractModel):
     """明示設定時だけ Native API を有効化する。DB と実 worker は必須。"""
 
     schema_version: Literal["1"]
-    legacy_bearer: bool = True
     image_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     drivers: dict[str, DriverInstall] | None = Field(default=None, exclude_if=lambda value: value is None)
     # 外部 plugin の grant。ここに載った plugin だけが起動時に読み込まれる (宣言と grant の積が実効の能力)。
@@ -1118,7 +1066,6 @@ class NativeExecutionConfig(ContractModel):
         if isinstance(value, dict) and "callers" in value:
             raise ValueError("callers moved to config.yml clients (ADR-0011)")
         return _reject_replaced_keys(value, {
-            "runtime_profiles": "routes and drivers",
             "agent_sandbox_profiles": "alias agent",
             "agent_cli_binary": "drivers",
             "agent_credential_mode": "connections",
@@ -1146,34 +1093,16 @@ class NativeExecutionConfig(ContractModel):
         for key, worker in self.worker_capabilities.items():
             if key != worker.worker_id:
                 raise ValueError("Worker registry key must equal worker_id")
-        self.worker_capabilities.setdefault("local-legacy-agent", WorkerCapabilityConfig(
-            worker_id="local-legacy-agent", os="linux", isolation_modes=["native"], native=True,
+        self.worker_capabilities.setdefault("local-print-cli", WorkerCapabilityConfig(
+            worker_id="local-print-cli", os="linux", isolation_modes=["native"], native=True,
         ))
         return self
 
-    def authenticate(
-        self,
-        authorization: str,
-        key_caller: str | None = None,
-        *,
-        clients: Mapping[str, Any] | None = None,
-    ) -> tuple[str, Any]:
-        """Return the Client for a verified key binding or a legacy environment token."""
-        return authenticate_client(
-            authorization, key_caller, legacy_bearer=self.legacy_bearer, clients=clients,
-        )
-
-    def validate_credentials(self, *, clients: Mapping[str, Any] | None = None) -> None:
-        """未設定・重複 credential による identity の曖昧さを起動時に拒む。"""
-        if not self.legacy_bearer:
-            return
-        from .config import get_clients, get_config
+    def validate_client_resources(self, *, clients: Mapping[str, Any] | None = None) -> None:
+        """Client の resource 参照と外部 MCP の起動条件を検証する。"""
+        from .config import get_clients
 
         client_map = get_clients() if clients is None else clients
-        token_envs = [policy.token_env for policy in client_map.values() if policy.token_env is not None]
-        tokens = [process_env.get(env) for env in token_envs]
-        if not all(tokens) or len(set(tokens)) != len(tokens):
-            raise ValueError("Native clients require distinct nonempty token environment variables")
         for policy in client_map.values():
             if set(policy.mcp_servers) - self.mcp_servers.keys():
                 raise ValueError("Client policy references an unknown MCP server")

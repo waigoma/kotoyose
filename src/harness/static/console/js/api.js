@@ -71,6 +71,10 @@ async function request(method, path, body, options = {}) {
 export const api = {
   session: () => request("GET", "/admin/session"),
   logout: () => request("POST", "/admin/logout", {}),
+  reloadConfig: () => request("POST", "/admin/reload"),
+  browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
+  settings: () => request("GET", "/admin/settings"),
+  saveSettings: (body) => request("PUT", "/admin/settings", body),
   config: () => request("GET", "/admin/config"),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", {
     provider_order: providerOrder,

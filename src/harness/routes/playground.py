@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from ..auth import require_playground_auth
+from ..auth import require_basic_auth
 from ..config import HarnessConfig, ModelPreset, get_config
 from ..runtime.base import RuntimeEvent
 from ..session import SDKConnectionError, get_or_resume_client, stream_claude
@@ -18,7 +18,7 @@ from ..session import SDKConnectionError, get_or_resume_client, stream_claude
 router = APIRouter(
     prefix="/internal/playground",
     tags=["playground"],
-    dependencies=[Depends(require_playground_auth)],
+    dependencies=[Depends(require_basic_auth)],
 )
 
 
@@ -38,9 +38,9 @@ class PlaygroundChatRequest(BaseModel):
         return value
 
 
-def _preset_summary(name: str, preset: ModelPreset, cfg: HarnessConfig) -> dict[str, Any]:
+def _preset_summary(name: str, cfg: HarnessConfig) -> dict[str, Any]:
     """Playground の選択 UI 用に secret を含まない preset 概要を作る。"""
-    resolved = cfg.preset_for(name) if name != "defaults" else cfg.defaults
+    resolved = cfg.preset_for(name)
     _, _, mcp_servers = cfg.resolve_resources(resolved)
     return {
         "id": name,
@@ -108,10 +108,9 @@ async def list_playground_presets():
     """設定済み preset と解決済み runtime model を選択 UI へ返す。"""
     cfg = get_config()
     summaries = [
-        _preset_summary("defaults", cfg.defaults, cfg),
-        *(_preset_summary(name, preset, cfg) for name, preset in cfg.models.items()),
+        *(_preset_summary(name, cfg) for name in cfg.models),
     ]
-    return {"default": "defaults", "presets": summaries, "models": summaries}
+    return {"default": summaries[0]["id"] if summaries else None, "presets": summaries, "models": summaries}
 
 
 @router.get("/mcp-tools", summary="選択 preset の MCP tool 検出結果")
@@ -125,6 +124,8 @@ async def list_playground_mcp_tools(
     現在 MCP status API を持たないため、設定済み server を unsupported として返す。
     """
     cfg = get_config()
+    if model not in cfg.models:
+        raise HTTPException(status_code=404, detail="Unknown model")
     preset = cfg.preset_for(model)
     _, _, configured = cfg.resolve_resources(preset)
     if not configured:
@@ -168,6 +169,8 @@ async def playground_chat(
 ):
     """既存 runtime 経路で単発 prompt を実行し、結果を SSE で返す。"""
     cfg = get_config()
+    if body.model not in cfg.models:
+        raise HTTPException(status_code=404, detail="Unknown model")
     preset = cfg.preset_for(body.model)
     headers = _required_headers(request, preset)
     try:
@@ -202,7 +205,7 @@ async def playground_chat(
 
 ui_router = APIRouter(
     tags=["playground"],
-    dependencies=[Depends(require_playground_auth)],
+    dependencies=[Depends(require_basic_auth)],
 )
 
 

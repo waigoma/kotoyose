@@ -35,7 +35,7 @@ from harness.remote_worker_contract import RemoteWorkerRef
 
 def _policy(root: Path, **overrides) -> CallerPolicy:
     values = {
-        "token_env": "AHS_TEST_TOKEN",
+
         "workspace_roots": [root],
         "env_keys": ["LANG", "LC_ALL"],
         "provenance": ["project", "agent_generated", "external_untrusted", "mixed"],
@@ -235,19 +235,6 @@ def test_timeout_and_grant_intervals_require_ordered_aware_timestamps():
         ExecutionGrant(**values)
 
 
-def test_native_credentials_are_nonempty_and_unique(monkeypatch):
-    """Client token が空または重複なら principal を一意に決められない。"""
-    client_a = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_A")
-    client_b = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_B")
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={"a": client_a, "b": client_b}))
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
-    monkeypatch.setenv("AHS_TOKEN_A", "same")
-    monkeypatch.setenv("AHS_TOKEN_B", "same")
-    with pytest.raises(ValueError):
-        config.validate_credentials()
-    monkeypatch.delenv("AHS_TOKEN_B")
-    with pytest.raises(ValueError):
-        config.validate_credentials()
 
 
 def test_native_execution_config_rejects_callers_key():
@@ -259,17 +246,6 @@ def test_native_execution_config_rejects_callers_key():
         })
 
 
-def test_native_authentication_does_not_accept_body_principal_or_wrong_token(monkeypatch):
-    """認証 principal は環境 token からのみ確定し、自己申告を参照しない。"""
-    client_a = Client(workspace_roots=[Path("/tmp")], token_env="AHS_TOKEN_SINGLE")
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={"caller-a": client_a}))
-    config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "b" * 64)
-    monkeypatch.setenv("AHS_TOKEN_SINGLE", "secret")
-    assert config.authenticate("Bearer secret")[0] == "caller-a"
-    with pytest.raises(ExecutionError):
-        config.authenticate("Bearer wrong")
-    with pytest.raises(ExecutionError):
-        config.authenticate("caller-a secret")
 
 
 @pytest.mark.asyncio
@@ -431,11 +407,11 @@ def test_native_caller_permission_requires_explicit_worker_configuration(tmp_pat
     monkeypatch.setenv("AHS_TEST_TOKEN", "test-only")
     monkeypatch.setattr(
         "harness.config._config",
-        HarnessConfig(clients={"caller": Client(workspace_roots=[tmp_path], places=["host"], token_env="AHS_TEST_TOKEN")}),
+        HarnessConfig(clients={"caller": Client(workspace_roots=[tmp_path], places=["host"])}),
     )
     assert list(default_worker_capabilities()) == ["local-docker"]
     config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
-    config.validate_credentials()
+    config.validate_client_resources()
 
 
 def test_worker_requirements_are_typed_and_unknown_fields_are_rejected():
@@ -615,3 +591,12 @@ async def test_worker_selection_skips_remote_candidate_without_workspace_binding
         _request(requirements={"worker_requirements": {"workspace_locality": "remote"}}),
     )
     assert snapshot["worker_id"] == "remote-2"
+
+
+def test_machine_config_rejects_legacy_bearer_setting():
+    with pytest.raises(ValidationError, match="legacy_bearer") as exc:
+        NativeExecutionConfig.model_validate({
+            "schema_version": "1", "image_id": "sha256:" + "a" * 64,
+            "legacy_bearer": False,
+        })
+    assert exc.value.errors()[0]["type"] == "extra_forbidden"

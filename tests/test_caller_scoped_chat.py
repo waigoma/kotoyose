@@ -1,11 +1,9 @@
 """Tests for caller-scoped API keys across chat, models, conversations, workspaces, legacy usage, and console UI."""
 
 import asyncio
-from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -13,8 +11,7 @@ from harness import auth
 from harness.api_key_store import ApiKeyStore
 from harness.app import app
 from harness.config import (
-    AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset,
-    get_clients, get_config, save_config,
+    Client, HarnessConfig, get_clients, get_config, save_config,
 )
 from harness.conversation.contracts import Continue, Limits, Model as ConvModel, Start
 from harness.conversation.ports import Delta, Round, ToolCall
@@ -22,12 +19,11 @@ from harness.conversation.service import Conversations
 from harness.execution_admission import ExecutionAdmission, workspace_path
 from harness.execution_contract import CommandExecution
 from harness.execution_resources import (
-    CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig, WorkspaceRegistration,
+    ExecutionError, NativeExecutionConfig,
 )
 from harness.execution_service import ExecutionService
 from harness.agent_execution_contract import AgentExecutionError
 from harness.agent_work_admission import pin_work
-from harness.model_pools import ModelPools
 from harness.routes import chat
 
 
@@ -78,7 +74,7 @@ def _caller_entry(**overrides) -> dict:
     }
 
 
-def _setup_environment(tmp_path, monkeypatch, *, callers: dict, legacy_bearer: bool = True):
+def _setup_environment(tmp_path, monkeypatch, *, callers: dict):
     cfg_path = tmp_path / "config.yml"
     monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
     monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
@@ -94,7 +90,6 @@ def _setup_environment(tmp_path, monkeypatch, *, callers: dict, legacy_bearer: b
     native_cfg = NativeExecutionConfig.model_validate({
         "schema_version": "1",
         "image_id": "sha256:" + "2" * 64,
-        "legacy_bearer": legacy_bearer,
         "drivers": {
             "claude.agent-sdk": {"cli_binary": "/bin/sh"},
             "cursor.sdk": {},
@@ -312,17 +307,9 @@ async def test_key_only_caller_without_token_env_and_empty_workspace_roots(tmp_p
         "key-only-chat": _caller_entry(models=["chat-allowed"]),
         "key-only-chat-2": _caller_entry(models=["chat-allowed"]),
     })
-    # Multiple clients without token_env validate cleanly with legacy_bearer=True and False
-    service.config.validate_credentials()
-    service.config.legacy_bearer = False
-    service.config.validate_credentials()
+    service.config.validate_client_resources()
     policy = get_clients()["key-only-chat"]
-    assert policy.token_env is None and policy.workspace_roots == []
-
-    # Cannot authenticate via config.authenticate without key binding
-    with pytest.raises(ExecutionError) as exc:
-        service.config.authenticate("Bearer anything")
-    assert exc.value.status == 401
+    assert policy.workspace_roots == []
 
     # Workspace helpers / admissions reject empty workspace_roots with 403 permission_denied
     with pytest.raises(ExecutionError) as ws_exc:
@@ -377,42 +364,3 @@ async def test_key_only_caller_without_token_env_and_empty_workspace_roots(tmp_p
             json={"model": "chat-allowed", "messages": [{"role": "user", "content": "hello"}]},
         )
         assert chat_resp.status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_legacy_bearer_records_alias_usage_and_console_endpoint_metadata(tmp_path, monkeypatch):
-    _setup_environment(tmp_path, monkeypatch, callers={
-        "alpha": _caller_entry(
-            workspace_roots=[str(tmp_path)],
-            models=["chat-allowed", "agent-iso-read"],
-            max_surface="read",
-        ),
-    })
-    legacy_headers = {"Authorization": "Bearer legacy-admin-secret", "X-Conversation-Key": "legacy-conv"}
-
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for model in ("chat-allowed", "chat-other", "chat-allowed"):
-            resp = await client.post("/v1/chat/completions", headers=legacy_headers, json={
-                "model": model, "messages": [{"role": "user", "content": "hi"}],
-            })
-            assert resp.status_code == 200
-
-        listing = await client.get("/admin/api-keys", auth=("admin", "legacy-admin-secret"))
-        assert listing.status_code == 200
-        data = listing.json()
-        assert data["legacy"]["use_count"] == 3
-        assert data["legacy"]["aliases"] == {"chat-allowed": 2, "chat-other": 1}
-        assert len(data["client_policies"]) == 1
-        policy_view = data["client_policies"][0]
-        assert policy_view["name"] == "alpha"
-        assert policy_view["models"] == ["chat-allowed", "agent-iso-read"]
-        assert policy_view["places"] == ["isolated"]
-        assert policy_view["max_surface"] == "read"
-        assert policy_view["workspace_roots_count"] == 1
-
-    endpoint_js = Path("src/harness/static/console/js/pages/endpoint.js").read_text(encoding="utf-8")
-    assert "legacy token:" in endpoint_js
-    assert "aliases:" in endpoint_js
-    assert "Client is required." in endpoint_js
-    assert '"Workspace directories"' in endpoint_js
-    assert "empty = chat only" in endpoint_js

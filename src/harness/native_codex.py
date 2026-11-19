@@ -7,7 +7,7 @@ from .provider_usage_limits import normalize_provider_usage_limit
 
 import asyncio
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import contextlib
 import json
 import math
@@ -20,11 +20,10 @@ from .process_identity import capture_process_identity
 from .codex_process_stop import stop_codex_process
 from .provider_jail import provider_environment
 from .codex_egress import CodexEgress
-from .execution_resources import CodexEgressLimits
 from .codex_rootfs import validate_rootfs
 from .codex_coding_policy import (
-    LEGACY_MODE, HOST_MODE, HOST_TOOL_REF, resolve_codex_sandbox,
-    validate_mode, validate_thread_sandbox, validate_workspace, validate_coding_policy, protected_workspace_entries,
+    resolve_codex_sandbox,
+    validate_mode, validate_thread_sandbox, validate_coding_policy,
 )
 from .codex_soft_stop import CodexSoftStop
 from .codex_model_policy import model_catalog, validate_reasoning_effort

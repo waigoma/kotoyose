@@ -3,25 +3,9 @@
 過去に実際に踏まれた事故と、コードを読んで確認した罠。
 上から順に「沈黙して間違う」度合いが高い。
 
-## 1. `defaults:` は継承されない
+## 1. モデル alias と既定値
 
-`config.py:524` は `self.models.get(model, self.defaults)` — **合成ではなく択一**。
-`models` に載っている preset は `defaults` の値を一切受け取らない。
-
-```yaml
-defaults:
-  cwd: /srv/workspace     # models のどの preset にも効かない
-  bare: false             # 同上
-models:
-  my-preset:
-    model: claude-sonnet-5
-    # cwd を書かなければ ~/harness-workspace (クラス既定値) になる
-```
-
-`defaults` が効くのは、`/v1/chat/completions` に `models` へ無いモデル名が来たときだけ。
-
-**対処**: preset に必要な値は 1 つ残らず preset 自身へ書く。
-`config.yml` の既存 preset が全キーを書き下しているのは冗長ではなく必然である。
+`models` で alias を定義します。省略項目には `ModelPreset` の既定値が適用され、未定義のモデル名は 404 になります。
 
 ## 2. `config.yml` に書いたコメントは消える
 

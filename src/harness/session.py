@@ -41,7 +41,7 @@ from .runtime.antigravity import build_antigravity_session
 from .plugins.registry import registry
 from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
-    RuntimeEvent, RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, RuntimeSessionBuilder, prompt_text,
+    RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
 )
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.claude_auth import validate_auth_options
@@ -172,7 +172,7 @@ async def get_or_resume_client(
     if config is not None:
         decision = alias_data_policy(config, model)
         if decision.restricted:
-            declared = config.models.get(model, config.defaults)
+            declared = config.models[model]
             if message := decision.refusal(configured_capabilities(declared)):
                 raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
             if preset.provider != "claude":

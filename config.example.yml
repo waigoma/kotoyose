@@ -163,21 +163,8 @@ routes:
 # 例: {"drivers": {"cli.print": {"profile_binaries": {"agy": "/opt/ahs/bin/agy"}}}}
 
 # ---------------------------------------------------------------------------
-# defaults — models に "無い" モデル名が来たときの fallback preset
-#
-# 重要: これは継承機構では「ありません」。models に載っている preset は
-# defaults の値を一切受け取らず、書かなかったキーはクラス既定値になります。
-# preset に必要な値は 1 つ残らずその preset 自身へ書いてください。
-# ---------------------------------------------------------------------------
-defaults:
-  provider: claude
-  bare: true                       # CLAUDE.md / MCP / skills の自動検出を無効化
-  cwd: ~/harness-workspace         # 省略時もこの値が使われる (~ は展開される)
-  permission_mode: bypassPermissions
-  deny: []
-
-# ---------------------------------------------------------------------------
 # models — キーがそのまま /v1/models で返るモデル名になる
+# execution の既定は direct。Native chat を使う Claude alias だけ native を指定する。
 # ---------------------------------------------------------------------------
 models:
   # grok-cli-review:
@@ -371,7 +358,6 @@ settings:
 #     max_surface: write                        # none / read / exec / write
 #     workspace_roots:
 #       - /var/lib/task-hub/workspaces          # 絶対パス。空なら chat 専用
-#     # token_env: HARNESS_TOKEN                # legacy: legacy_bearer=true の間の移行用のみ
 #     max_run_seconds: 1800
 #     max_memory_bytes: 6442450944
 #     max_processes: 1024

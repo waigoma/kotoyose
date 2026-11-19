@@ -16,7 +16,7 @@ from harness.app import app
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_store import ExecutionStore
 from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
-from harness.input_artifacts import InputArtifactLimits, InputArtifactUpload
+from harness.input_artifacts import InputArtifactLimits
 
 
 DATABASE_URL = os.environ.get("HARNESS_INPUT_ARTIFACT_TEST_DATABASE_URL")
@@ -36,14 +36,19 @@ async def input_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
     store = ExecutionStore(pool)
     await store.initialize()
-    monkeypatch.setenv("AHS_INPUT_TOKEN", "input-token")
+    from harness.config import HarnessConfig
+    from tests.fixtures.api_keys import fixture_key_store
+
+    clients = {"caller-a": {
+            "workspace_roots": [str(tmp_path)],
+            "max_run_seconds": 30, "max_memory_bytes": 64 * 1024 * 1024,
+            "max_processes": 8, "max_cpus": 1, "max_concurrent_runs": 1,
+        }}
+    clients["another-caller"] = {}
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'caller-a': 'input-token', 'another-caller': 'another-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
-        "callers": {"caller-a": {
-            "token_env": "AHS_INPUT_TOKEN", "workspace_roots": [str(tmp_path)],
-            "max_seconds": 30, "max_memory_bytes": 64 * 1024 * 1024,
-            "max_pids": 8, "max_cpus": 1, "max_concurrent": 1,
-        }},
         "input_artifact_limits": {"allow_retention_pin": True},
     })
     service = SimpleNamespace(config=config, store=store)
@@ -52,7 +57,7 @@ async def input_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer input-token"},
+            headers={"Authorization": "Bearer ahs_input-token"},
         ) as client:
             yield client, store, config
     finally:
@@ -94,7 +99,7 @@ async def test_http_upload_is_immutable_principal_scoped_and_readable(input_runt
         "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='active'"
     ) == 2
     denied = await client.get(
-        "/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer another-caller"},
+        "/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer ahs_another-caller"},
     )
     assert denied.status_code == 401
 

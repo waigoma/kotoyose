@@ -59,23 +59,15 @@ export function deleteControl({ label, onDelete, setBusy, status, backHash, onDe
   return button;
 }
 
-/** Map resource name -> { models: string[], hasDefaults: boolean }. */
+/** Map resource names to the aliases that reference them. */
 export function usageByRef(config, refsField) {
   const map = new Map();
-  const addRef = (resourceName, alias, isDefault) => {
-    if (!map.has(resourceName)) map.set(resourceName, { models: [], hasDefaults: false });
-    const entry = map.get(resourceName);
-    if (isDefault) entry.hasDefaults = true;
-    else entry.models.push(alias);
-  };
-  const defaultsRefs = (config.defaults && config.defaults[refsField]) || [];
-  for (const ref of Array.isArray(defaultsRefs) ? defaultsRefs : [defaultsRefs]) {
-    if (ref) addRef(ref, "defaults", true);
-  }
   for (const [alias, preset] of Object.entries(config.models || {})) {
     const refs = (preset && preset[refsField]) || [];
     for (const ref of Array.isArray(refs) ? refs : [refs]) {
-      if (ref) addRef(ref, alias, false);
+      if (!ref) continue;
+      if (!map.has(ref)) map.set(ref, { models: [] });
+      map.get(ref).models.push(alias);
     }
   }
   for (const entry of map.values()) entry.models.sort();
@@ -84,15 +76,15 @@ export function usageByRef(config, refsField) {
 
 export function usageSummaryTags(usage) {
   if (!usage) return null;
-  return attachmentTags(usage.hasDefaults ? ["defaults", ...usage.models] : usage.models);
+  return attachmentTags(usage.models);
 }
 
 export function usedBySection(usage, emptyText) {
-  const names = usage?.hasDefaults ? ["defaults", ...usage.models] : usage?.models || [];
+  const names = usage?.models || [];
   return el("div", { class: "field-stack" },
     el("span", { class: "field-label" }, "Used by"),
-    attachmentTags(names, (alias) => alias === "defaults" && usage.hasDefaults
-      ? null : `#/aliases/${encodeURIComponent(alias)}`) || el("span", { class: "hint" }, emptyText));
+    attachmentTags(names, (alias) => `#/aliases/${encodeURIComponent(alias)}`)
+      || el("span", { class: "hint" }, emptyText));
 }
 
 export function maskSecret(value) {

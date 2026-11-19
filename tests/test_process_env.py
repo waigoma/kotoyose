@@ -28,7 +28,7 @@ from harness.config import (
     resolve_claude_subscription_token_sync,
 )
 from harness.connections_probe import _resolve_connection_secret_for_probe
-from harness.execution_resources import CallerPolicy, NativeExecutionConfig
+from harness.execution_resources import NativeExecutionConfig
 from harness.mcp_contract import ExternalMcpServerConfig, McpToolCeiling
 from harness.model_discovery import _resolve_connection_secret
 from harness.runtime.antigravity import AntigravityRuntimeSession, _cli_env_for
@@ -155,7 +155,6 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
     monkeypatch.setenv("INNOCENT_CONN_VAR", "conn-val")
     monkeypatch.setenv("INNOCENT_ANTHROPIC_VAR", "anthropic-val")
     monkeypatch.setenv("INNOCENT_AGY_VAR", "agy-val")
-    monkeypatch.setenv("INNOCENT_CALLER_VAR", "caller-val")
     monkeypatch.setenv("INNOCENT_MCP_VAR", "mcp-val")
     monkeypatch.setenv("INNOCENT_S3_ACCESS", "s3-access-val")
     monkeypatch.setenv("INNOCENT_S3_SECRET", "s3-secret-val")
@@ -172,7 +171,6 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
         },
         clients={
             "c": Client(
-                token_env="INNOCENT_CALLER_VAR",
                 workspace_roots=[tmp_path],
                 places=["host"],
                 max_run_seconds=60,
@@ -216,7 +214,6 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
         "INNOCENT_CONN_VAR",
         "INNOCENT_ANTHROPIC_VAR",
         "INNOCENT_AGY_VAR",
-        "INNOCENT_CALLER_VAR",
         "INNOCENT_MCP_VAR",
         "INNOCENT_S3_ACCESS",
         "INNOCENT_S3_SECRET",
@@ -232,7 +229,7 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
 
 async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
     cfg_path = tmp_path / "config.yml"
-    cfg_path.write_text("clients:\n  bot:\n    token_env: INNOCENT_EXEC_CALLER\n", encoding="utf-8")
+    cfg_path.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
     config_module.reload_config()
     exec_cfg_path = tmp_path / "exec.json"
@@ -246,14 +243,12 @@ async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(exec_cfg_path))
     monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "top-secret-app-token")
-    monkeypatch.setenv("INNOCENT_EXEC_CALLER", "caller-secret")
     monkeypatch.setenv("INNOCENT_EXEC_MCP", "mcp-secret")
 
     scrubbed_during_init: dict[str, bool] = {}
 
     async def fake_init_db():
         scrubbed_during_init["sentinel_in_environ"] = "AHS_TEST_SENTINEL_TOKEN" in os.environ
-        scrubbed_during_init["caller_in_environ"] = "INNOCENT_EXEC_CALLER" in os.environ
         scrubbed_during_init["mcp_in_environ"] = "INNOCENT_EXEC_MCP" in os.environ
 
     monkeypatch.setattr(app_module, "configure_logging", lambda: None)
@@ -271,11 +266,9 @@ async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
     async with app_module.lifespan(app_module.app):
         assert scrubbed_during_init == {
             "sentinel_in_environ": False,
-            "caller_in_environ": False,
             "mcp_in_environ": False,
         }
         assert process_env.get("AHS_TEST_SENTINEL_TOKEN") == "top-secret-app-token"
-        assert process_env.get("INNOCENT_EXEC_CALLER") == "caller-secret"
         assert process_env.get("INNOCENT_EXEC_MCP") == "mcp-secret"
 
 
@@ -520,7 +513,6 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
     monkeypatch.setenv("POSTGRES_USER", "ahs_user")
     monkeypatch.setenv("POSTGRES_PASSWORD", "scrubbed-pg-pass")
     monkeypatch.setenv("POSTGRES_DB", "ahs_db")
-    monkeypatch.setenv("INNOCENT_CALLER_VAR", "caller-bearer-secret")
     monkeypatch.setenv("INNOCENT_MCP_VAR", "mcp-bearer-secret")
     monkeypatch.setenv("INNOCENT_CONN_VAR", "conn-env-secret")
     monkeypatch.setenv("INNOCENT_S3_ACCESS", "s3-access-id")
@@ -538,7 +530,6 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
         models={"chat": ModelPreset(route="r-claude")},
         clients={
             "caller1": Client(
-                token_env="INNOCENT_CALLER_VAR",
                 workspace_roots=[tmp_path],
                 places=["isolated"],
                 max_run_seconds=60,
@@ -553,7 +544,7 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
     exec_cfg = NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("b" * 64),
-        legacy_bearer=True,
+
         mcp_servers={
             "srv1": ExternalMcpServerConfig(
                 endpoint="https://mcp.example.invalid/mcp",
@@ -580,10 +571,8 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
 
     process_env.scrub(process_env.collect_config_env_names(cfg, exec_cfg))
 
-    # 1. Caller token auth & credential validation
-    exec_cfg.validate_credentials()
-    principal, _policy = exec_cfg.authenticate("Bearer caller-bearer-secret")
-    assert principal == "caller1"
+    # 1. Client resource and MCP credential validation
+    exec_cfg.validate_client_resources()
 
     # 2. DB URL resolution
     assert _build_database_url() == "postgresql://ahs_user:scrubbed-pg-pass@localhost:5432/ahs_db"

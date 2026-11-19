@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI, Request
 
 from harness.agent_execution_service import AgentExecutionService
-from harness.execution_http import authorize_native_execution
+from harness.execution_http import authorize_execution
 from harness.routes.agent_executions import router
 
 
@@ -29,7 +29,7 @@ async def test_events_return_fractional_payload_and_preserve_pagination():
     async def authorize(request: Request):
         request.state.execution_principal = 'test'
 
-    app.dependency_overrides[authorize_native_execution] = authorize
+    app.dependency_overrides[authorize_execution] = authorize
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         path = '/v1/executions/by-key/key/events'
         first = await client.get(path, params={'after': '000000:0000000000', 'limit': 200})

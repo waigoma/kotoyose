@@ -59,7 +59,7 @@ def startup(tmp_path, monkeypatch):
         monkeypatch.setattr(config_module, "_config", HarnessConfig(
             connections=connections, routes=routes, models=models,
             clients={"caller": Client(
-                token_env="CODEX_STARTUP_TEST_CALLER_TOKEN", workspace_roots=[tmp_path],
+                workspace_roots=[tmp_path],
                 places=["isolated"], models=names,
                 allowed_provenance=["trusted", "project"], max_run_seconds=30,
                 max_memory_bytes=128 * 1024 * 1024, max_processes=32, max_cpus=1,
@@ -215,7 +215,7 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         connections=connections, routes=routes, models=models,
         clients={"caller": Client(
-            token_env="CODEX_STARTUP_TEST_CALLER_TOKEN", workspace_roots=[tmp_path],
+            workspace_roots=[tmp_path],
             places=["isolated"], models=names,
             allowed_provenance=["trusted", "project"], max_run_seconds=30,
             max_memory_bytes=128 * 1024 * 1024, max_processes=32, max_cpus=1,

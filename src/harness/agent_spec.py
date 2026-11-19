@@ -32,12 +32,10 @@ _EXPLICIT_BYPASS = (
 )
 _NATIVE_BYPASS = "Native Codex does not support dangerously_bypass_approvals_and_sandbox; use codex.sandbox"
 _HOST_APPROVAL = "Explicit host execution requires codex.approval_mode=deny_all; auto_review can bypass codex.sandbox"
-_OUTPUT_SCHEMA = "output_schema is supported only by legacy Claude/Codex presets"
+_OUTPUT_SCHEMA = "output_schema is supported only by direct Claude/Codex presets"
 _NATIVE_EXECUTION = "execution='native' is supported only for claude aliases"
 _CLAUDE_TOOLS = "Claude coding requires the admitted container workspace tool"
 _CODEX_TOOLS = "Codex mode requires its explicitly admitted workspace tool"
-_LEGACY_ISOLATED = "Isolated aliases cannot use the legacy host runtime"
-_LEGACY_CLAUDE = "Claude aliases must use the native backend"
 _ENVIRONMENT_VALUES = "execution_environment requires isolated or host"
 _SAVED_SANDBOX = (
     "codex.sandbox requires read-only, workspace-write, or danger-full-access; "
@@ -150,10 +148,9 @@ class DriverManifest:
     surfaces: tuple[SurfaceCell, ...]
     host: HostCell | None
     credential_modes: frozenset[str]
-    unmapped_backend: Literal["native", "legacy", "print_cli"]
-    legacy_allowed: bool
+    unmapped_backend: Literal["native", "print_cli"] | None
     allows_execution_native: bool
-    allows_legacy_output_schema: bool
+    allows_direct_output_schema: bool
     # request: 要求の道具が surface を選ぶ。profile: 審査済み mode が選ぶ。
     surface_selector: Literal["request", "profile", "none"]
     mapping: MappingRule | None = None
@@ -169,20 +166,10 @@ def _closed(surface: SurfaceName) -> SurfaceCell:
 
 _CLOSED = (_closed("none"), _closed("read"), _closed("exec"), _closed("write"))
 
-_HOST_LEGACY = HostCell(
-    tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
-    approval_mode=None, default_sandbox=None, credential_mode="shared_host",
-    accepted_tools="sandbox-exec subset", surface_enforced=False,
-)
 _HOST_PRINT_CLI = HostCell(
     tool_refs=frozenset({HOST_CODING}), tool_match="subset", allow_mcp=False, allow_approval=False,
     approval_mode=None, default_sandbox=None, credential_mode="cli_login_home",
     accepted_tools="none or host-coding", surface_enforced=False,
-)
-_HOST_CODEX = HostCell(
-    tool_refs=frozenset({SANDBOX_EXEC}), tool_match="subset", allow_mcp=False, allow_approval=False,
-    approval_mode="deny_all", default_sandbox="workspace-write", credential_mode="shared_host",
-    accepted_tools="sandbox-exec subset", surface_enforced=False,
 )
 _CODEX_SANDBOX = SdkSandboxPolicy(
     values=frozenset({"read-only", "workspace-write", "danger-full-access"}),
@@ -265,17 +252,17 @@ DRIVERS: tuple[DriverManifest, ...] = (
         places=frozenset({"isolated"}), explicit_environments=frozenset(),
         surfaces=_CLAUDE_SURFACES, host=None,
         credential_modes=frozenset({"runtime_managed", "environment", "secret"}),
-        unmapped_backend="native", legacy_allowed=False, allows_execution_native=True,
-        allows_legacy_output_schema=True, surface_selector="request",
+        unmapped_backend="native", allows_execution_native=True,
+        allows_direct_output_schema=True, surface_selector="request",
     ),
     DriverManifest(
         driver="codex.app-server", provider="codex",
         official_interfaces=("cli", "sdk", "chatgpt-subscription", "api-key"),
         places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
-        surfaces=_CODEX_SURFACES, host=_HOST_CODEX,
+        surfaces=_CODEX_SURFACES, host=None,
         credential_modes=frozenset({"chatgpt_subscription", "environment", "secret", "shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=True, surface_selector="profile",
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=True, surface_selector="profile",
         mapping=MappingRule(profile_backend="native", profile_provider="codex", model_must_match=False),
         isolated_explicit=IsolatedExplicit(
             requires_mapping=True, execution_mode=CODING_MODE, credential_mode="chatgpt_subscription",
@@ -286,37 +273,37 @@ DRIVERS: tuple[DriverManifest, ...] = (
     DriverManifest(
         driver="cursor.sdk", provider="cursor", official_interfaces=("api-key",),
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=False, surface_selector="none",
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
         driver="gemini.cli", provider="gemini", official_interfaces=("gemini-cli",),
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=False, surface_selector="none",
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
         driver="antigravity.agy", provider="antigravity", official_interfaces=("agy", "google-login"),
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=False, surface_selector="none",
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
         driver="antigravity.sdk", provider="antigravity", official_interfaces=("api-key", "vertex"),
         places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=False, surface_selector="none",
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
         driver="cli.print", provider="print_cli", official_interfaces=("print-cli",),
         places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
         surfaces=_PRINT_CLI_SURFACES, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
-        unmapped_backend="print_cli", legacy_allowed=False, allows_execution_native=False,
-        allows_legacy_output_schema=False, surface_selector="none",
+        unmapped_backend="print_cli", allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
     ),
 )
 
@@ -355,9 +342,9 @@ def manifest_from_decl(decl, places: frozenset[str]) -> DriverManifest:
     return DriverManifest(
         driver=decl.driver, provider=decl.provider, official_interfaces=tuple(decl.official_interfaces),
         places=frozenset(places), explicit_environments=frozenset({"host"}),
-        surfaces=_CLOSED, host=_HOST_LEGACY, credential_modes=frozenset({"shared_host"}),
-        unmapped_backend="legacy", legacy_allowed=True, allows_execution_native=False,
-        allows_legacy_output_schema=decl.capabilities.structured_output, surface_selector="none",
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"shared_host"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=decl.capabilities.structured_output, surface_selector="none",
     )
 
 
@@ -525,9 +512,9 @@ def host_sandbox_default(provider: str, choice: str | None, sandbox: object) -> 
 
 
 def output_schema_error(execution: str, provider: str) -> str | None:
-    """legacy の Claude / Codex 以外の output_schema を拒む。"""
+    """direct の Claude / Codex 以外の output_schema を拒む。"""
     try:
-        allowed = _behavior(provider).allows_legacy_output_schema
+        allowed = _behavior(provider).allows_direct_output_schema
     except KeyError:
         allowed = False
     if execution == "native" or not allowed:
@@ -640,29 +627,16 @@ def stores_sdk_sandbox(provider: str, execution_mode: str | None) -> bool:
     return cell is not None and cell.store_sdk_sandbox
 
 
-def unmapped_backend(provider: str) -> str:
+def unmapped_backend(provider: str) -> str | None:
     """mapping が無い alias の backend。Claude だけ native。"""
     try:
         return _behavior(provider).unmapped_backend
     except KeyError:
-        return "legacy"
-
-
-def legacy_alias_error(provider: str, environment: str | None) -> str | None:
-    """legacy host は isolated と Claude を受け取らない。"""
-    if environment == "isolated":
-        return _LEGACY_ISOLATED
-    try:
-        allowed = _behavior(provider).legacy_allowed
-    except KeyError:
         return None
-    if not allowed:
-        return _LEGACY_CLAUDE
-    return None
 
 
 def place_for_backend(backend: str, execution_environment: str | None = None) -> str:
-    """native と isolated print_cli は isolated、legacy と host print_cli は host。"""
+    """native と isolated print_cli は isolated、host print_cli は host。"""
     if backend == "print_cli" and execution_environment == "isolated":
         return "isolated"
     return "isolated" if backend == "native" else "host"
@@ -730,17 +704,6 @@ def rootfs_digest_is_coding(provider: str | None, execution_mode: str | None) ->
     return cell is not None and cell.rootfs_digest == "coding"
 
 
-def _host_accepted_tools() -> str:
-    labels = {
-        row.host.accepted_tools
-        for row in registry.drivers()
-        if row.host is not None and row.unmapped_backend == "legacy"
-    }
-    if len(labels) != 1:
-        raise AssertionError("host tool policy is not uniform")
-    return next(iter(labels))
-
-
 def _run(cell: SurfaceCell) -> dict[str, str]:
     return {"accepted_tools": cell.accepted_tools, "place": runtime_for(cell.surface)}
 
@@ -749,10 +712,7 @@ def accepted_runs(resolved, *, agent_container: bool) -> list[dict[str, str]]:
     """解決済み profile に対し、受付が許す道具の形と場所を返す。
 
     Claude は要求で none と write に分かれる。Codex は profile の mode が 1 つを選ぶ。
-    legacy は host で、道具は sandbox-exec の部分集合。
     """
-    if resolved.backend == "legacy":
-        return [{"accepted_tools": _host_accepted_tools(), "place": "host"}]
     if resolved.backend == "print_cli":
         place = "isolated" if getattr(resolved, "execution_environment", "host") == "isolated" else "host"
         if place == "isolated" and not agent_container:

@@ -1,6 +1,7 @@
 // MCPs: MCP server definitions, masked secret display, and inline connection probes. Uses /admin/mcps and /admin/mcp-probe.
 
 import { api } from "../api.js";
+import { pathField } from "../path-picker.js";
 import { dot, el, rowMeta } from "../dom.js";
 import {
   NEW,
@@ -37,7 +38,7 @@ export function mcpTransport(server) {
 
 function mcpRow(name, mcp, usage, selected) {
   const transport = mcpTransport(mcp && mcp.server);
-  const aliasCount = (usage ? usage.models.length : 0) + (usage && usage.hasDefaults ? 1 : 0);
+  const aliasCount = usage?.models.length ?? 0;
   const aliasLabel = aliasCount > 0 ? `${aliasCount} ${aliasCount === 1 ? "alias" : "aliases"}` : null;
   return el("a", {
     class: "row route-row",
@@ -431,7 +432,7 @@ function mcpForm(name, mcp, refresh, main, secretNames = [], tracker, { onError 
   }
 
   const stdioFields = el("div", { class: "form-grid wide" },
-    field("Command", commandInput, { wide: true }),
+    pathField("Command", commandInput, { wide: true }),
     args.node,
     envEditor.node);
   const httpFields = el("div", { class: "form-grid wide" },

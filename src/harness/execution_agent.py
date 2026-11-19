@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import contextlib
 import hashlib
-import os
 from pathlib import Path
 
 import structlog
@@ -34,7 +33,7 @@ from .runtime.base import RuntimeEvent
 from .codex_preferences import CodexModelPreferences
 from .execution_resources import pinned_codex_egress_limits
 from .agent_spec import mode_requests_room
-from .codex_coding_policy import LEGACY_MODE, validate_mode, validate_workspace
+from .codex_coding_policy import DEFAULT_CODEX_MODE, validate_mode, validate_workspace
 from .preset_prompts import stored_preset_prompts
 from .native_sessions import session_scope, retention_binding
 
@@ -269,11 +268,11 @@ class AgentExecutor:
                 raise ValueError("invalid_codex_egress_limits")
         except ValueError as exc:
             raise ExecutionError("request_conflict", "Invalid pinned Codex egress limits", 409) from exc
-        if snapshot.get("backend") == "legacy":
-            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
         if snapshot.get("backend") == "print_cli":
             return await self._execute_print_cli(attempt, cancel, interaction=interaction, tracker=tracker,
                                                  runtime_entry=runtime_entry)
+        if snapshot.get("backend") != "native":
+            raise ExecutionError("request_conflict", "Unsupported pinned agent backend", 409)
         preferences = (CodexModelPreferences.model_validate(snapshot["codex_preferences"])
                        if "codex_preferences" in snapshot else None)
         runtime = self.runtime_for(snapshot.get('provider', 'claude'))
@@ -309,7 +308,7 @@ class AgentExecutor:
         if snapshot.get("provider") == "codex":
             from .codex_rootfs import validate_rootfs
             selected = current_profile
-            mode = snapshot.get("codex_execution_mode", LEGACY_MODE)
+            mode = snapshot.get("codex_execution_mode", DEFAULT_CODEX_MODE)
             try:
                 from .agent_spec import admitted_execution_cell
                 from .codex_coding_policy import resolve_codex_sandbox, validate_coding_policy, protected_workspace_entries
@@ -546,7 +545,7 @@ class AgentExecutor:
             provider_authorize=authorize_provider if snapshot.get("provider") == "codex" else None,
             record_codex_stop=((lambda evidence: self.store.record_codex_stop(operation_id, evidence))
                                if mode_requests_room(snapshot.get("codex_execution_mode")) else None),
-            codex_execution_mode=snapshot.get("codex_execution_mode", LEGACY_MODE),
+            codex_execution_mode=snapshot.get("codex_execution_mode", DEFAULT_CODEX_MODE),
             codex_tool_policy_digest=snapshot.get("codex_tool_policy_digest"),
             codex_sandbox=snapshot.get("codex_sandbox"),
             execution_environment=snapshot.get("execution_environment"),
@@ -653,7 +652,7 @@ class AgentExecutor:
             if guard_enabled():
                 kind, payload = redact_event(kind), redact_event(payload)
             if interaction is not None:
-                interaction.legacy_progress(kind, payload)
+                interaction.chat_progress(kind, payload)
             await self.store.append_event(attempt["id"], kind, payload)
 
         output_schema = snapshot.get("agent_result_contract", {}).get("json_schema")

@@ -223,6 +223,7 @@ async def test_postgres_session_store_list_subkeys_excludes_main_transcript(fake
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("configured_chat_alias")
 def test_build_options_passes_session_store_when_pool_available():
     """db._pool が利用可能ならば build_options() が ClaudeAgentOptions に session_store を注入する。"""
     fake_pool = MagicMock()
@@ -231,6 +232,7 @@ def test_build_options_passes_session_store_when_pool_available():
     assert options.session_store is not None
 
 
+@pytest.mark.usefixtures("configured_chat_alias")
 def test_build_options_session_store_none_when_pool_missing():
     """db._pool が None なら session_store も None (現状互換動作)。"""
     with patch("harness.session_store._pool_provider", return_value=None):

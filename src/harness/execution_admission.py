@@ -24,7 +24,7 @@ from .agent_spec import (
 )
 from .execution_resources import (
     AgentDefinition, ArgumentList, CallerPolicy, ClientToolSpec, CommandSpec, Environment, ExecutionBudget, ExecutionError,
-    ExecutionGrant, InputText, LegacyRuntimeProfile, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource,
+    ExecutionGrant, InputText, MemorySnapshot, NativeRuntimeProfile, PinnedContentResource,
     PrintCliRuntimeProfile, RepositoryContextPack,
     ResourceBase, SkillResource, TimeoutPolicy, WorkingDirectory, WorkerCapabilityConfig,
     agent_profile_allowed, caller_allows_isolation, canonical_json, default_worker_capabilities, resolve_agent_model,
@@ -216,7 +216,7 @@ class ExecutionAdmission:
             config = get_config()
             decision = alias_data_policy(config, request.model)
             if decision.restricted:
-                preset = config.models.get(request.model, config.defaults)
+                preset = config.models[request.model]
                 capabilities = configured_capabilities(preset) | execution_training_capabilities(request)
                 pool = (getattr(config, "pools", None) or {}).get(requested_model)
                 if pool is not None and "images" in pool.requires:
@@ -225,19 +225,16 @@ class ExecutionAdmission:
                 if training_refusal is None:
                     training_pin = training_digest(config, request.model, decision.unlocked)
         sanction = self._route_sanction(request, policy)
-        legacy = profile is not None and profile.backend == "legacy"
         print_cli = profile is not None and profile.backend == "print_cli"
         # Claude (native backend) profile の isolation 条件は従来どおり policy と capability で判定する。
-        if legacy:
-            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
-        elif print_cli:
+        if print_cli:
             validate_print_request(
                 request,
                 profile,
                 agent_container=getattr(self.settings, "agent_container", None) is not None,
             )
         required = ["native_execution", *request.requirements.capabilities]
-        if not ((legacy or print_cli) and isinstance(request, AgentExecution) and request.model is not None):
+        if not (print_cli and isinstance(request, AgentExecution) and request.model is not None):
             required.insert(1, request.requirements.isolation)
         if isinstance(request, CommandExecution):
             required.append("command_execution")
@@ -272,7 +269,7 @@ class ExecutionAdmission:
             worker = self._select_worker(
                 request.requirements.worker_requirements, grant.isolation,
                 caller_ref=workspace.get("caller_ref", ""), workspace_path=path,
-                legacy_agent=(legacy or (print_cli and grant.isolation == "native")),
+                host_print_cli=print_cli and grant.isolation == "native",
             )
         remote_binding = None
         if worker.workspace_locality == "remote":
@@ -392,9 +389,9 @@ class ExecutionAdmission:
             effective, profile = self._effective_request(execution, resolve_prompts=False)
         except ExecutionError as exc:
             raise unsafe("runtime_mismatch") from exc
-        if previous["snapshot"].get("backend") in ("legacy", "print_cli"):
-            raise ExecutionError("unsupported_capability", "Legacy and print CLI runtime profiles do not support resume", 501)
-        if profile and profile.backend in ("legacy", "print_cli"):
+        if previous["snapshot"].get("backend") == "print_cli":
+            raise ExecutionError("unsupported_capability", "Print CLI runtime profiles do not support resume", 501)
+        if profile and profile.backend == "print_cli":
             raise unsafe("provider_mismatch")
         check_predecessor(previous)
         if previous["snapshot"].get("kind") != "agent" or request.execution.kind != "agent":
@@ -497,13 +494,13 @@ class ExecutionAdmission:
         *,
         caller_ref: str | None = None,
         workspace_path: Path | None = None,
-        legacy_agent: bool = False,
+        host_print_cli: bool = False,
     ) -> WorkerCapabilityConfig:
         """管理者登録済み Worker の能力を exact match し、条件を弱めない。"""
         if requirements.native == "forbidden" and isolation == "native":
             raise ExecutionError("invalid_request", "Native requirement conflicts with native isolation", 400)
         candidates = [worker for worker in self.worker_capabilities.values() if isolation in worker.isolation_modes]
-        candidates = [worker for worker in candidates if (worker.worker_id == "local-legacy-agent") == legacy_agent]
+        candidates = [worker for worker in candidates if (worker.worker_id == "local-print-cli") == host_print_cli]
         if requirements.workspace_locality != "any":
             candidates = [worker for worker in candidates if worker.workspace_locality == requirements.workspace_locality]
         if isolation == "native":
@@ -585,16 +582,14 @@ class ExecutionAdmission:
         return plan, timeout
 
     async def _agent(self, principal: str, policy: CallerPolicy, grant: ExecutionGrant, request: AgentExecution,
-                     profile: NativeRuntimeProfile | LegacyRuntimeProfile | None, *,
+                     profile: NativeRuntimeProfile | PrintCliRuntimeProfile | None, *,
                      requested_model: str | None = None) -> tuple[dict, TimeoutPolicy]:
         if profile is None or request.model is None:
             raise ExecutionError("invalid_request", "runtime_profile was replaced by a model alias", 422)
         authority_model = requested_model or request.model
         if not self._model_allowed(authority_model, policy) or not self._model_allowed(authority_model, grant):
             raise ExecutionError("permission_denied", "Agent model is outside caller or grant scope", 403)
-        if profile.backend == "legacy":
-            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
-        elif profile.backend == "print_cli":
+        if profile.backend == "print_cli":
             validate_print_request(
                 request,
                 profile,
@@ -775,9 +770,7 @@ class ExecutionAdmission:
                 "content": skill.content, "source_revision": skill.source_revision,
                 "dependency_closure": list(resolved.closure),
             })
-        if profile.backend == "legacy":
-            raise ExecutionError("unsupported_capability", "Legacy host agent execution was removed (ADR-0010)", 501)
-        elif profile.backend == "print_cli":
+        if profile.backend == "print_cli":
             cli_profile = get_print_cli_profile(profile.profile)
             rendered_instructions = definition.instructions
             rendered_data = []

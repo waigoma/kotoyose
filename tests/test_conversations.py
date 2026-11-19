@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,6 +16,8 @@ from harness.conversation.ports import Delta, Message, Round, ToolCall, ToolResu
 from harness.conversation.provider import AnthropicProvider
 from harness.conversation.service import Conversations
 from harness.execution_resources import ExecutionError
+
+from tests.fixtures.api_keys import fixture_key_store
 
 
 def start(**changes):
@@ -393,15 +394,20 @@ async def test_http_contract_version_owner_isolation_and_existing_routes_unchang
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
     monkeypatch.setattr("harness.auth.API_KEY", None)
     service = Conversations(Limits(), lambda _: Scripted([[Delta("hello"), Round((), 2)]]),
-                            {"chat": Model(input_token_budget=1000, max_output_tokens=100)})
+                            {"chat": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"caller", "other"}))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
+    from harness.config import Client, HarnessConfig
+    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
+        "caller": Client(models=["chat"]), "other": Client(models=["chat"]),
+    }))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(caller="caller", other="other"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        models = await client.get("/v1/conversations/models")
+        models = await client.get("/v1/conversations/models", headers={"Authorization": "Bearer ahs_caller"})
         assert models.json()["contract"] == "explicit-history-v1"
-        result = await client.post("/v1/conversations/executions", json=start().model_dump(), headers={"authorization": "Bearer caller"})
+        result = await client.post("/v1/conversations/executions", json=start().model_dump(), headers={"authorization": "Bearer ahs_caller"})
         assert result.status_code == 200 and '"type": "completed"' in result.text
         id = result.headers["x-ahs-execution-id"]
-        wrong = await client.post(f"/v1/conversations/executions/{id}/cancel", headers={"authorization": "Bearer other"})
+        wrong = await client.post(f"/v1/conversations/executions/{id}/cancel", headers={"authorization": "Bearer ahs_other"})
         assert wrong.status_code == 404
         missing = await client.get("/health")
         assert missing.status_code == 200
@@ -433,25 +439,27 @@ async def test_native_callers_require_explicit_conversation_opt_in_and_existing_
     monkeypatch.setenv("AHS_CONV_TONARI_TOKEN", "tonari-fixture")
     monkeypatch.setenv("AHS_CONV_TASKHUB_TOKEN", "taskhub-fixture")
     monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
-        "tonari": Client(models=["chat"], token_env="AHS_CONV_TONARI_TOKEN"),
-        "taskhub": Client(models=["chat"], token_env="AHS_CONV_TASKHUB_TOKEN"),
+        "tonari": Client(models=["chat"]),
+        "taskhub": Client(models=["chat"]),
     }))
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'tonari': 'tonari-fixture', 'taskhub': 'taskhub-fixture'}), raising=False)
     service = Conversations(Limits(), lambda _: Scripted([]), {
         "chat": Model(input_token_budget=1000, max_output_tokens=100),
         "outside": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"tonari"}))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        denied = await client.get("/v1/conversations/models", headers={"authorization": "Bearer taskhub-fixture"})
+        denied = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_taskhub-fixture"})
         assert denied.status_code == 403
-        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer tonari-fixture"})
+        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_tonari-fixture"})
         assert [model["id"] for model in allowed.json()["models"]] == ["chat"]
         outside = await client.post("/v1/conversations/executions", json=start(model="outside").model_dump(),
-                                    headers={"authorization": "Bearer tonari-fixture"})
+                                    headers={"authorization": "Bearer ahs_tonari-fixture"})
         assert outside.status_code == 403 and service.executions == {}
 
 
 @pytest.mark.asyncio
-async def test_training_risk_tools_and_attachments_are_checked_before_conversation_provider(monkeypatch):
+async def test_training_risk_tools_and_attachments_are_checked_before_conversation_provider(monkeypatch, client_api_key):
+    from tests.fixtures.api_keys import TEST_API_HEADERS
     from tests.test_data_policy import approve, config
 
     cfg = config()
@@ -464,12 +472,13 @@ async def test_training_risk_tools_and_attachments_are_checked_before_conversati
         seen.append(req.tools)
         return Scripted([[tool_round()], [Delta("done"), Round((), 2)]])
 
-    svc = Conversations(Limits(), factory, {"demo": Model(input_token_budget=1000, max_output_tokens=100)})
+    svc = Conversations(Limits(), factory, {"demo": Model(input_token_budget=1000, max_output_tokens=100)},
+                        frozenset({"test-client"}))
     monkeypatch.setattr(app.state, "conversations", svc, raising=False)
     request = with_tool().model_dump()
     request["model"] = "demo"
     path = "/v1/conversations/executions"
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as client:
         denied = await client.post(path, json=request)
         assert denied.status_code == 403
         assert denied.json()["error"]["type"] == "permission_denied"

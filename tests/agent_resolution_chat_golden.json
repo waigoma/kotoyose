@@ -6,7 +6,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "airi-test": {
     "provider": "claude",
@@ -15,7 +15,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "harness-oneshot": {
     "provider": "claude",
@@ -24,7 +24,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "ow-secretary-chat": {
     "provider": "claude",
@@ -33,7 +33,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "ow-secretary-chat-gpt": {
     "provider": "codex",
@@ -42,7 +42,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-briefing": {
     "provider": "claude",
@@ -51,7 +51,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-chat": {
     "provider": "claude",
@@ -60,7 +60,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-classify": {
     "provider": "claude",
@@ -69,7 +69,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-classify-subscription": {
     "provider": "claude",
@@ -78,7 +78,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-cron": {
     "provider": "claude",
@@ -87,7 +87,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "secretary-triage": {
     "provider": "claude",
@@ -96,7 +96,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-codex-subscription": {
     "provider": "codex",
@@ -105,7 +105,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-coding": {
     "provider": "codex",
@@ -114,7 +114,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-coding-grok": {
     "provider": "cursor",
@@ -123,7 +123,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-coding-sol": {
     "provider": "codex",
@@ -132,7 +132,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-coding-sonnet": {
     "provider": "claude",
@@ -141,7 +141,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-decomposer": {
     "provider": "claude",
@@ -150,7 +150,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-maid-subscription": {
     "provider": "claude",
@@ -159,7 +159,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-pm": {
     "provider": "claude",
@@ -168,7 +168,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-review": {
     "provider": "claude",
@@ -177,7 +177,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-review-judge": {
     "provider": "claude",
@@ -186,7 +186,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-review-read": {
     "provider": "codex",
@@ -195,7 +195,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-review-terra": {
     "provider": "codex",
@@ -204,7 +204,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-bugs-max": {
     "provider": "codex",
@@ -213,7 +213,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-bugs-std": {
     "provider": "codex",
@@ -222,7 +222,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-quality-max": {
     "provider": "codex",
@@ -231,7 +231,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-quality-std": {
     "provider": "codex",
@@ -240,7 +240,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-tests-max": {
     "provider": "codex",
@@ -249,7 +249,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-reviewer-tests-std": {
     "provider": "codex",
@@ -258,7 +258,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-sidecar-consult": {
     "provider": "codex",
@@ -267,7 +267,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-sidecar-prepare": {
     "provider": "claude",
@@ -276,7 +276,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-sidecar-research": {
     "provider": "codex",
@@ -285,7 +285,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-sidecar-review": {
     "provider": "claude",
@@ -294,7 +294,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-sidecar-risk": {
     "provider": "claude",
@@ -303,7 +303,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-structurer": {
     "provider": "codex",
@@ -312,7 +312,7 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   },
   "taskhub-task-agent": {
     "provider": "claude",
@@ -321,6 +321,6 @@
     "anthropic_auth_token_env": null,
     "model_provider": null,
     "subscription_only": false,
-    "execution": "legacy"
+    "execution": "direct"
   }
 }

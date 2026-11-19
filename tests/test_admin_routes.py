@@ -39,7 +39,6 @@ def config_path(tmp_path, monkeypatch):
     monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
     monkeypatch.setattr("harness.auth.API_KEY", None)
     _write(path, {
-        "defaults": {"cwd": "/work"},
         "connections": CONNECTIONS,
         "routes": {"main": OFFICIAL, "router": RISKY, "codex": CODEX},
         "models": {
@@ -59,7 +58,7 @@ def config_path(tmp_path, monkeypatch):
 def _unrelated(_data=None):
     """保存は設定を全体として書き直す (既定値も書く) ので、意味で比べる。"""
     dumped = get_config().model_dump(mode="json")
-    return {key: dumped[key] for key in ("mcps", "settings", "defaults", "skill_definitions", "agent_definitions",
+    return {key: dumped[key] for key in ("mcps", "settings", "skill_definitions", "agent_definitions",
                                          "prompt_files")}
 
 
@@ -121,8 +120,7 @@ def test_delete_unreferenced_route_removes_its_acks(config_path):
     assert all(ack["route"] != "spare" for ack in data.get("risk_acks", []))
 
 
-def test_rename_route_updates_aliases_defaults_and_acks_and_keeps_the_ack_valid(config_path):
-    _write(config_path, {**_read(config_path), "defaults": {"cwd": "/work", "route": "router"}})
+def test_rename_route_updates_aliases_and_acks_and_keeps_the_ack_valid(config_path):
     assert client.post("/admin/routes/router/ack", json={"note": "ok"}).status_code == 200
     before_digest = route_digest(AgentRoute(**RISKY), Connection(**CONNECTIONS["router-conn"]))
 
@@ -131,7 +129,6 @@ def test_rename_route_updates_aliases_defaults_and_acks_and_keeps_the_ack_valid(
     data = _read(config_path)
     assert "router" not in data["routes"] and data["routes"]["renamed"] == RISKY
     assert data["models"]["chat-b"]["route"] == "renamed"
-    assert data["defaults"]["route"] == "renamed"
     assert [(ack["route"], ack["digest"]) for ack in data["risk_acks"]] == [("renamed", before_digest)]
     # digest は route の名前を含まないので、改名しても承諾は有効。
     cfg = client.get("/admin/config").json()
@@ -307,15 +304,3 @@ def test_config_exposes_driver_and_pool_catalog_from_the_tables(config_path):
     assert list(catalog["drivers"]["cursor.sdk"]["places"]) == ["host"]
     assert catalog["pool"]["strategies"] == ["balanced", "first_available"]
     assert catalog["pool"]["requires"] == ["images"]
-
-
-def test_admin_ui_has_route_pool_and_ack_editors():
-    html = client.get("/admin/legacy").text
-    js = client.get("/admin/ui/admin.js").text
-    assert "add-route-btn" in html and "add-pool-btn" in html and "pools-list" in html
-    for needle in ("renderRouteForm", "renderPoolForm", "handleRouteAck", "handleRouteRevoke",
-                   "Acknowledge risk", "ack_stale", "f-agent-place", "f-agent-surface",
-                   "env:NAME または credential 名", "credentialError", "/admin/pools/"):
-        assert needle in js, needle
-    # alias 編集は route 経由。直接指定は route の無い既存 alias と defaults だけ。
-    assert "const allowDirect=isDef||(!isNew&&!p.route)" in js

@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
-from ..execution_http import authorize_native_execution, execution_service
+from ..execution_http import authorize_execution, execution_service
 from ..execution_resources import ExecutionError
 from ..agent_execution_contract import EVENT_CURSOR_START, AgentExecutionError
 from ..agent_execution_digest import read_agent_json
@@ -38,7 +38,7 @@ class AgentExecutionRoute(APIRoute):
         return wrapped
 
 
-router = APIRouter(route_class=AgentExecutionRoute, dependencies=[Depends(authorize_native_execution)])
+router = APIRouter(route_class=AgentExecutionRoute, dependencies=[Depends(authorize_execution)])
 
 
 @router.get('/v1/executions/by-key/{key}')
@@ -103,11 +103,6 @@ async def agent_execution_client_reconcile(key: str, call_id: str, request: Requ
 async def agent_execution_create(request: Request) -> JSONResponse:
     try:
         raw = read_agent_json(await request.body())
-        if getattr(request.state, "legacy_bearer_used", False):
-            store = getattr(request.app.state, "api_key_store", None)
-            model = ((raw.get("execution") or {}).get("work") or {}).get("model") if isinstance(raw, dict) else None
-            if store is not None and isinstance(model, str):
-                store.record_legacy_alias(model)
         result = await execution_service(request).agent_executions.create(
             request.state.execution_principal, request.state.execution_policy, raw, request.state.api_key_name)
         return JSONResponse(status_code=202, content=result)

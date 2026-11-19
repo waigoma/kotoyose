@@ -11,7 +11,7 @@ import pytest
 
 from harness import config as config_module
 from harness.config import AliasAgent
-from harness.codex_coding_policy import HOST_MODE, LEGACY_MODE, resolve_codex_sandbox
+from harness.codex_coding_policy import HOST_MODE, DEFAULT_CODEX_MODE, resolve_codex_sandbox
 from harness.execution_agent import AgentExecutor
 from harness.execution_contract import ResumeRequest
 from harness.execution_resources import DriverCell, ExecutionError, content_digest, resolve_agent_model
@@ -109,10 +109,10 @@ def test_new_legacy_admission_preserves_omission_but_refuses_incompatible_select
             resolve_agent_model("saved-coding", admitted.settings)
     else:
         resolved = resolve_agent_model("saved-coding", admitted.settings)
-        assert resolved.codex_execution_mode == LEGACY_MODE
+        assert resolved.codex_execution_mode == DEFAULT_CODEX_MODE
         assert "codex_sandbox" not in resolved.model_dump()
         assert resolved.execution_environment is None
-        assert resolve_codex_sandbox(LEGACY_MODE, resolved.codex_sandbox) == "read-only"
+        assert resolve_codex_sandbox(DEFAULT_CODEX_MODE, resolved.codex_sandbox) == "read-only"
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -173,7 +173,7 @@ async def test_executor_uses_admitted_pin_not_today_alias_or_new_default(admitte
 
 def test_historical_absence_has_fixed_mode_specific_meaning():
     assert resolve_codex_sandbox(HOST_MODE, None) == "workspace-write"
-    assert resolve_codex_sandbox(LEGACY_MODE, None) == "read-only"
+    assert resolve_codex_sandbox(DEFAULT_CODEX_MODE, None) == "read-only"
     assert ExecutionService.__new__(ExecutionService)._worker_for(pinned()) is None
     with pytest.raises(ExecutionError, match="sandbox is unsupported"):
         ExecutionService.__new__(ExecutionService)._worker_for({**pinned(), "codex_sandbox": "externalSandbox"})

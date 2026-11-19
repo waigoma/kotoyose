@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -78,7 +77,7 @@ def pin_pm_saved_preset(
     if request.model not in config.models:
         raise ExecutionError("invalid_request", "Saved PM preset alias is not registered", 422,
                              reason_code="pm_saved_preset_not_found")
-    if config.models[request.model].execution != "legacy":
+    if config.models[request.model].execution != "direct":
         raise ExecutionError("unsupported_capability", "Saved PM preset does not support ordinary chat", 501,
                              reason_code="pm_chat_transport_unavailable")
     declared = config.models[request.model]
@@ -100,14 +99,14 @@ def pin_pm_saved_preset(
                              reason_code="runtime_provider_mismatch")
     subscription_only = preset.route is not None and preset.subscription_only and preset.provider == "claude"
     runtime = {
-        "backend": "legacy", "provider": preset.provider, "model": preset.model,
+        "backend": "direct", "provider": preset.provider, "model": preset.model,
         "base_url": preset.anthropic_base_url, "credential_mode": "environment",
         # Keep the ordinary SDK's existing header/auth convention. The owner
         # assertion belongs to endpoint/source, not the spelling of this name.
         "credential_name": "ANTHROPIC_API_KEY", "credential_env": preset.anthropic_auth_token_env,
         "subscription_only": subscription_only,
     }
-    billing = owner_claude_subscription_billing(runtime, adapter="legacy_claude_sdk")
+    billing = owner_claude_subscription_billing(runtime, adapter="direct_claude_sdk")
     if billing is None:
         raise ExecutionError("unsupported_capability", "Subscription-only billing is not established for this PM preset", 501,
                              reason_code="billing_policy_unavailable")

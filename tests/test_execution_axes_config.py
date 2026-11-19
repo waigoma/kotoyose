@@ -8,7 +8,6 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import yaml
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
@@ -27,7 +26,6 @@ from harness.config import (
 from harness.execution_resources import NativeExecutionConfig
 from harness.execution_service import ExecutionService
 from harness.routes import chat
-from scripts.convert_execution_axes import convert_config, inspect_config, main as convert_main
 
 
 def test_connection_on_validation_and_serialization():
@@ -192,7 +190,7 @@ def _setup_allow_full_app(tmp_path: Path, monkeypatch, *, with_execution_service
         native_cfg = NativeExecutionConfig.model_validate({
             "schema_version": "1",
             "image_id": "sha256:" + "2" * 64,
-            "legacy_bearer": False,
+
             "drivers": {"claude.agent-sdk": {"cli_binary": "/bin/sh"}},
         })
         exec_store = SimpleNamespace(pool=None, model_pools=None)
@@ -254,69 +252,3 @@ async def test_allow_full_models_and_chat_enforcement(tmp_path, monkeypatch, wit
         )
         assert allowed.status_code == 200
         assert "ok-reply" in allowed.text
-
-
-def test_convert_execution_axes_inspect_and_convert(tmp_path: Path, capsys):
-    legacy_raw = {
-        "connections": {
-            "claude-key": {"provider": "claude", "kind": "api_key", "data_policy": "no_training",
-                           "secret": "env:ANTHROPIC_API_KEY"},
-            "win-box": {"provider": "codex", "kind": "subscription", "data_policy": "no_training", "on": "child:win1"},
-        },
-        "routes": {
-            "claude-sonnet": {"driver": "claude.agent-sdk", "model": "claude-sonnet-4-5", "connection": "claude-key"},
-            "codex-sub": {"driver": "codex.app-server", "model": "gpt-5.4", "connection": "win-box"},
-        },
-        "models": {
-            "chat-clean": {"route": "claude-sonnet", "tools": []},
-            "coder-jail": {"route": "claude-sonnet", "agent": {"place": "isolated", "surface": "write"}},
-            "host-codex": {"route": "codex-sub", "agent": {"place": "host", "surface": "write"}},
-        },
-        "clients": {
-            "bot": {"models": ["chat-clean", "coder-jail"], "places": ["isolated"]},
-        },
-    }
-
-    report = inspect_config(legacy_raw)
-    assert report["models"]["chat-clean"]["place"] == "host"
-    assert report["models"]["chat-clean"]["allow"] == {"workspace": "none"}
-    assert report["models"]["coder-jail"]["place"] == "jail"
-    assert report["models"]["coder-jail"]["allow"] == {"workspace": "write"}
-    assert report["models"]["host-codex"]["on"] == "child:win1"
-    assert report["models"]["host-codex"]["status"] == "needs_decision"
-
-    with pytest.raises(ValueError, match="full-alias"):
-        convert_config(legacy_raw)
-
-    converted = convert_config(legacy_raw, full_aliases={"host-codex"})
-    validated = HarnessConfig.model_validate(converted)
-    assert validated.models["chat-clean"].place == "host"
-    assert validated.models["chat-clean"].allow is not None
-    assert validated.models["chat-clean"].allow.workspace == "none"
-    assert validated.models["coder-jail"].place == "jail"
-    assert validated.models["coder-jail"].allow is not None
-    assert validated.models["coder-jail"].allow.workspace == "write"
-    assert validated.models["host-codex"].on == "child:win1"
-    assert validated.models["host-codex"].allow is not None
-    assert validated.models["host-codex"].allow.full is True
-    assert validated.clients["bot"].places == ["isolated"]
-    assert converted["clients"]["bot"]["places"] == ["jail"]
-
-    # CLI --inspect + non-in-place file conversion + same-path guard
-    src_path = tmp_path / "legacy.yml"
-    dst_path = tmp_path / "axes.yml"
-    src_original = yaml.safe_dump(legacy_raw, sort_keys=False)
-    src_path.write_text(src_original, encoding="utf-8")
-
-    assert convert_main(["--inspect", str(src_path)]) == 0
-    captured = capsys.readouterr().out
-    assert "chat-clean" in captured
-    assert "needs_decision" in captured
-
-    with pytest.raises(SystemExit):
-        convert_main([str(src_path), str(src_path)])
-
-    assert convert_main(["--full-alias", "host-codex", str(src_path), str(dst_path)]) == 0
-    assert src_path.read_text(encoding="utf-8") == src_original
-    loaded_out = HarnessConfig.model_validate(yaml.safe_load(dst_path.read_text(encoding="utf-8")))
-    assert loaded_out.models["host-codex"].allow is not None and loaded_out.models["host-codex"].allow.full is True

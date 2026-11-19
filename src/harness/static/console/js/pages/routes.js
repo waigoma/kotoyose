@@ -14,11 +14,10 @@ export function routeHash(name) {
   return `#/routes/${encodeURIComponent(name)}`;
 }
 
-/** route name → aliases that point at it (defaults included). */
+/** route name → aliases that point at it. */
 export function aliasesByRoute(config) {
   const map = new Map();
-  const presets = { defaults: config.defaults || {}, ...(config.models || {}) };
-  for (const [alias, preset] of Object.entries(presets)) {
+  for (const [alias, preset] of Object.entries(config.models || {})) {
     if (!preset || !preset.route) continue;
     if (!map.has(preset.route)) map.set(preset.route, []);
     map.get(preset.route).push(alias);
@@ -398,7 +397,7 @@ function openRoutePeek(config, selected, aliases, refresh) {
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Used by"),
         el("span", { class: "mono small muted" }, String(usedBy.length))),
-      attachmentTags(usedBy, (alias) => alias === "defaults" ? null : `#/aliases/${encodeURIComponent(alias)}`)
+      attachmentTags(usedBy, (alias) => `#/aliases/${encodeURIComponent(alias)}`)
         || el("span", { class: "hint" }, "No alias points at this route.")));
   }
   sections.push(settingsDisclosure.details);
