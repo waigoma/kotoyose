@@ -102,10 +102,17 @@ class PrintCliLoginSpec:
     user_code_pattern: str | None = None
     status_command: tuple[str, ...] = ()
     public_error_lines: tuple[str, ...] = ()
+    # Some CLIs exit 0 from their status command even when signed out (Grok's `models`
+    # prints "You are not authenticated." and still lists defaults). This regex marks that.
+    signed_out_pattern: str | None = None
 
-    def matches_status(self, returncode: int | None, payload: dict[str, Any] | None) -> bool:
-        """Check the declared exit code and optional JSON status field."""
+    def matches_status(
+        self, returncode: int | None, payload: dict[str, Any] | None, output: str = "",
+    ) -> bool:
+        """Check the declared exit code, the signed-out marker and optional JSON status field."""
         if returncode != self.success_exit_code:
+            return False
+        if self.signed_out_pattern and re.search(self.signed_out_pattern, output):
             return False
         if self.success_json_field is None:
             return True
@@ -119,6 +126,7 @@ class PrintCliLoginSpec:
             "user_code_pattern": self.user_code_pattern,
             "status_command": list(self.status_command),
             "public_error_lines": list(self.public_error_lines),
+            "signed_out_pattern": self.signed_out_pattern,
             "code_prompt_pattern": self.code_prompt_pattern,
             "cli_timeout_seconds": self.cli_timeout_seconds,
             "success_exit_code": self.success_exit_code,

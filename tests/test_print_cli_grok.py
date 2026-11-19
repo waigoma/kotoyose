@@ -217,3 +217,14 @@ def test_grok_connection_example():
     assert config.routes["grok-cli"].profile == "grok"
     assert config.print_cli_profile_for_connection("grok-cli-home") is PROFILE
     assert config.models["grok-cli-review"].agent.surface == "read"
+
+
+def test_grok_status_treats_not_authenticated_as_signed_out():
+    """`grok models` exits 0 when signed out; the marker must win (measured 2026-11-19)."""
+    from harness.print_cli_profiles import get_print_cli_profile
+
+    spec = get_print_cli_profile("grok").login
+    signed_out = "You are not authenticated.\n\nDefault model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n"
+    assert spec.matches_status(0, None, signed_out) is False
+    assert spec.matches_status(0, None, "Available models:\n  * grok-4.6 (default)\n") is True
+    assert spec.matches_status(1, None, "Available models:\n") is False

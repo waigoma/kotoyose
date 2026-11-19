@@ -629,7 +629,7 @@ def _check_login_success(
     raw_output: str,
 ) -> bool:
     payload = _extract_json_dict(raw_output) if spec.success_json_field is not None else None
-    return spec.matches_status(returncode, payload)
+    return spec.matches_status(returncode, payload, raw_output)
 
 
 async def _check_cli_session_state(

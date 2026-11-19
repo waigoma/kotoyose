@@ -67,6 +67,7 @@ def grok_profile() -> PrintCliProfile:
             user_code_pattern=r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4})\b",
             cli_timeout_seconds=300,
             status_command=("models",),
+            signed_out_pattern=r"(?i)\bnot authenticated\b",
             success_json_field=None,
         ),
         egress_hosts=("cli-chat-proxy.grok.com", "auth.x.ai"),

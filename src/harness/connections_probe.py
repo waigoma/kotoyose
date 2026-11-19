@@ -1068,7 +1068,7 @@ async def probe_print_cli_connection(
                         assert status_spec is not None
                         output = stdout.decode("utf-8", errors="replace")
                         payload = parse_json_text(_ANSI_ESCAPE_RE.sub("", output).strip())
-                        signed_in = status_spec.matches_status(process.returncode, payload)
+                        signed_in = status_spec.matches_status(process.returncode, payload, output)
                         diagnostics = classify_stderr(
                             profile.classify_stderr, stderr.decode("utf-8", errors="replace"),
                         )
