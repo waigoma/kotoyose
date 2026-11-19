@@ -21,7 +21,7 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
     assert locked["claude-agent-sdk"] == NATIVE_CLAUDE_SDK_VERSION
 
 
-@pytest.mark.parametrize("sdk_version", ["0.2.160", "0.2.164", NATIVE_CLAUDE_SDK_VERSION])
+@pytest.mark.parametrize("sdk_version", ["0.2.163", "0.2.186", NATIVE_CLAUDE_SDK_VERSION])
 async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
     """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
     from harness import config, execution_service, provider_jail
@@ -65,7 +65,7 @@ def test_native_resume_rejects_a_snapshot_from_the_previous_sdk():
     from harness.execution_resume import build_resume_manifest
     from harness.runtime.resume import ResumeSupport
 
-    old = {"kind": "agent", "provider": "claude", "sdk_version": "0.2.160"}
+    old = {"kind": "agent", "provider": "claude", "sdk_version": "0.2.163"}
     previous = {
         "snapshot": old, "request": {"caller_run_ref": "run"},
         "workspace_id": "workspace", "generation": 0,

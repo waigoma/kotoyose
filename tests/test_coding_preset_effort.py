@@ -414,7 +414,7 @@ async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(t
     turn = next(params for method, params in rpc.calls if method == "turn/start")
     assert thread["config"]["model_reasoning_effort"] == turn["effort"] == "max"
     assert thread["config"]["features.shell_tool"] is False
-    assert thread["config"]["features.multi_agent"] is False
+    assert thread["config"]["agents.enabled"] is False
     assert thread["sandbox"] == "read-only" and thread["approvalPolicy"] == "never"
     assert captured["broker_timeout"] <= 10
 

@@ -70,7 +70,7 @@ _CONFIG = {
     "features.shell_tool": False,
     "features.code_mode_host": False, "features.goals": False, "features.sleep_tool": False,
     "features.view_image": False, "features.unified_exec": False,
-    "features.multi_agent": False, "features.apps": False, "web_search": "disabled",
+    "agents.enabled": False, "features.apps": False, "web_search": "disabled",
     "tools.update_plan.enabled": False, "tools.experimental_request_user_input.enabled": False,
     "model_provider": "ahs_native",
     "model_providers.ahs_native": {

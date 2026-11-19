@@ -1,7 +1,8 @@
 """Best-effort Codex idle observation; never an admission or process-stop proof.
 
-Codex 0.160.0 notifications are observations after dispatch. A new builtin can
-race an idle observation and turn/interrupt. The immutable outer hard deadline
+Codex 0.160.0 notifications are observations after dispatch
+(measured on 0.160.0; not re-measured on 0.170.0). A new builtin can race an
+idle observation and turn/interrupt. The immutable outer hard deadline
 and owned process-tree cleanup are the enforcement boundary.
 """
 

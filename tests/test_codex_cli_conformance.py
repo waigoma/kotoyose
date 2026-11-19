@@ -17,7 +17,7 @@ from harness import codex_egress
 
 
 BINARY = os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY")
-pytestmark = pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.160.0 CLI fixture required")
+pytestmark = pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.170.0 CLI fixture required")
 
 
 @pytest.mark.parametrize("effort", [None, "max"])

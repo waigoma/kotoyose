@@ -540,7 +540,7 @@ async def test_image_cancel_preserves_unknown_broker_stop(provider, tmp_path, mo
         await operation
 
 
-@pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.160.0 CLI with fake API required")
+@pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.170.0 CLI with fake API required")
 @pytest.mark.parametrize("tool", [False, True])
 @pytest.mark.parametrize("authentication", ["subscription", "api"])
 @pytest.mark.parametrize("large", [False, True])

@@ -396,7 +396,7 @@ def test_growing_input_cannot_bypass_bounded_read(tmp_path, monkeypatch):
 
 def test_external_cli_above_256mib_is_streamed_and_not_copied(inputs, monkeypatch):
     cli = Path(inputs["codex"]["path"])
-    size = 289101384  # Actual approved 0.160.0 CLI size; sparse fixture uses little disk.
+    size = 298309560  # 0.170.0 Linux x86_64 wheel の CLI サイズ。sparse file で再現する。
     with cli.open("wb") as stream:
         stream.write(b"\x7fELF")
         stream.truncate(size)

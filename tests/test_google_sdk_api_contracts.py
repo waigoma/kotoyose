@@ -24,14 +24,14 @@ def _translated():
 @pytest.fixture
 def installed_sdk():
     pytest.importorskip("google.antigravity")
-    assert version("google-antigravity") == "0.1.20"
+    assert version("google-antigravity") == "0.1.23"
     return _load_sdk()
 
 
 @pytest.mark.parametrize("config,expected", [
     ({}, {"view_file", "read_url_content", "finish"}),
-    ({"autonomous_tools": True}, {"view_file", "create_file", "edit_file", "run_command", "start_subagent", "generate_image", "search_web", "read_url_content", "finish"}),
-    ({"allow_all": True}, {"view_file", "create_file", "edit_file", "run_command", "start_subagent", "generate_image", "search_web", "read_url_content", "finish"}),
+    ({"autonomous_tools": True}, {"view_file", "create_file", "edit_file", "run_command", "invoke_subagent", "generate_image", "search_web", "read_url_content", "finish"}),
+    ({"allow_all": True}, {"view_file", "create_file", "edit_file", "run_command", "invoke_subagent", "generate_image", "search_web", "read_url_content", "finish"}),
 ])
 def test_actual_local_config_pins_root_and_subagent_tools(installed_sdk, tmp_path, config, expected, monkeypatch):
     sdk = installed_sdk

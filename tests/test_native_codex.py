@@ -53,7 +53,7 @@ def emit(value):
 def notify(method,params):
  emit({'method':method,'params':params})
 if '--version' in sys.argv:
- print('codex-cli 0.160.0');sys.exit(0)
+ print('codex-cli 0.170.0');sys.exit(0)
 for line in sys.stdin:
  m=json.loads(line); method=m.get('method'); p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{'userAgent':'fake'}})
@@ -217,7 +217,7 @@ async def test_workspace_contract_preserves_instructions_and_provider_policy(tmp
     assert params["config"] == _CONFIG
     for key in (
         "features.shell_tool", "features.code_mode_host", "features.goals", "features.sleep_tool",
-        "features.view_image", "features.unified_exec", "features.multi_agent", "features.apps",
+        "features.view_image", "features.unified_exec", "agents.enabled", "features.apps",
         "tools.update_plan.enabled", "tools.experimental_request_user_input.enabled",
     ):
         assert params["config"][key] is False
@@ -505,7 +505,7 @@ for destination in [('127.0.0.1',{port}),('10.0.0.1',{port}),('192.168.0.1',{por
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
 async def test_changed_cli_version_is_rejected_before_protocol_or_model(provider, tmp_path):
-    provider.launcher_path.write_text(provider.launcher_path.read_text().replace("codex-cli 0.160.0", "codex-cli 0.159.0"))
+    provider.launcher_path.write_text(provider.launcher_path.read_text().replace("codex-cli 0.170.0", "codex-cli 0.160.0"))
     callback = AsyncMock()
     result = await NativeCodexWorker().execute(job(tmp_path, cli_binary=provider.launcher_path),
         asyncio.Event(), callback, on_process_started=AsyncMock())

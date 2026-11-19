@@ -24,7 +24,7 @@ class _BuiltinTools(str, Enum):
     SEARCH_WEB = "search_web"
     READ_URL_CONTENT = "read_url_content"
     FINISH = "finish"
-    START_SUBAGENT = "start_subagent"
+    INVOKE_SUBAGENT = "invoke_subagent"
     GENERATE_IMAGE = "generate_image"
     SCHEDULE = "schedule"
     FUTURE_TOOL = "future_tool"

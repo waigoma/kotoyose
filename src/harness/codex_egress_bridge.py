@@ -37,7 +37,7 @@ async def main():
     try:
         version = await asyncio.wait_for(check.stdout.readline(), timeout=3)
         await asyncio.wait_for(check.wait(), timeout=3)
-        if check.returncode != 0 or version.strip() != b"codex-cli 0.160.0":
+        if check.returncode != 0 or version.strip() != b"codex-cli 0.170.0":
             return 78
     finally:
         if check.returncode is None:

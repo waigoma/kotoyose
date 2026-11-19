@@ -87,7 +87,7 @@ def startup(tmp_path, monkeypatch):
         worker = SimpleNamespace(probe=AsyncMock(return_value=True), execute=AsyncMock(), stop=AsyncMock())
         service = ExecutionService(config, store, worker)
         monkeypatch.setattr(service.agent_executor.codex_runtime, "launcher_path", binary)
-        monkeypatch.setattr(execution_service, "version", Mock(return_value="0.160.0"))
+        monkeypatch.setattr(execution_service, "version", Mock(return_value="0.170.0"))
         monkeypatch.setattr(execution_service.shutil, "which", Mock(return_value=str(binary)))
         return service
 

@@ -38,10 +38,10 @@ _TOOL_MAP = {
 
 # AHS owns these snapshots. Never call SDK read_only/default/all_tools helpers:
 # new SDK tools must not silently gain authority or outlive an HTTP turn.
-_SDK_VERSION = "0.1.20"
+_SDK_VERSION = "0.1.23"
 _READ_ONLY_TOOLS = ("view_file", "read_url_content", "finish")
 _AUTONOMOUS_TOOLS = (
-    "view_file", "create_file", "edit_file", "run_command", "start_subagent",
+    "view_file", "create_file", "edit_file", "run_command", "invoke_subagent",
     "generate_image", "search_web", "read_url_content", "finish",
 )
 _LIFESPAN_TOOLS = ("schedule", "manage_task")
@@ -276,7 +276,7 @@ def _load_sdk() -> dict[str, Any]:
         from google.antigravity.hooks import policy
     except ImportError as exc:
         raise RuntimeError(
-            "Antigravity SDK backend には google-antigravity==0.1.20 が必要です。"
+            f"Antigravity SDK backend には google-antigravity=={_SDK_VERSION} が必要です。"
             " `pip install 'agent-harness-server[antigravity]'` を実行してください"
         ) from exc
     installed_version = version("google-antigravity")

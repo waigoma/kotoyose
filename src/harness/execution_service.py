@@ -50,7 +50,7 @@ from .mcp_contract import McpBindingResource
 # Native Claude adapter の conformance 試験を通した SDK。pyproject.toml / uv.lock の
 # claude-agent-sdk もこの版に完全固定する (tests/test_native_sdk_pin.py が照合する)。
 # 上げるときは Native の conformance を取り直してから、三か所を同時に変える。
-NATIVE_CLAUDE_SDK_VERSION = "0.2.163"
+NATIVE_CLAUDE_SDK_VERSION = "0.2.185"
 
 log = structlog.get_logger()
 
@@ -225,8 +225,8 @@ class ExecutionService:
             if not shutil.which("bwrap") or not os.access(self.agent_executor.runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Claude requires bubblewrap and the executable provider launcher")
         if any(getattr(profile, "provider", "claude") == "codex" for profile in native_profiles):
-            if version("openai-codex") != "0.160.0":
-                raise RuntimeError("Native Codex adapter requires the pinned SDK 0.160.0")
+            if version("openai-codex") != "0.170.0":
+                raise RuntimeError("Native Codex adapter requires the pinned SDK 0.170.0")
             if not shutil.which("bwrap") or not os.access(self.agent_executor.codex_runtime.launcher_path, os.X_OK):
                 raise RuntimeError("Native Codex requires bubblewrap and the executable provider launcher")
         local_ready = await asyncio.gather(*(

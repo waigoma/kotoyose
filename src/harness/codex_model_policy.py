@@ -6,6 +6,7 @@ from typing import Literal
 
 CodexEffort = Literal["low", "medium", "high", "xhigh", "max"]
 # Luna metadata: Codex rust-v0.160.0, commit a956835d020762cb2b570053af06f643a11c0ecc:
+# rust-v0.170.0 の同じ catalog で Luna の effort と既定値 medium の一致を確認済み。
 # codex-rs/models-manager/models.json:527,563-585. This pins metadata, not entitlement.
 _REVIEWED_EFFORTS = {
     "gpt-6-luna": ("low", "medium", "high", "xhigh", "max"),
