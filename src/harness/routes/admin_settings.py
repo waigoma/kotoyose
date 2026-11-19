@@ -53,7 +53,7 @@ from ..codex_login import (
     get_codex_login_status,
     start_codex_device_login,
 )
-from ..config import AgentRoute, Connection, PoolAlias, RiskAck, get_clients, get_config
+from ..config import AgentRoute, Connection, PoolAlias, ProviderOrder, RiskAck, get_clients, get_config
 from ..connection_state_store import default_connection_state, get_connection_state_store
 from ..connections_probe import (
     _CLI_VERSION_CACHE,  # noqa: F401
@@ -75,6 +75,18 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Depends(require_basic_auth)],
 )
+
+
+class ProviderOrderRequest(BaseModel):
+    provider_order: ProviderOrder
+
+
+@router.put("/settings/provider-order", summary="管理 UI の provider 表示順を更新する")
+async def update_provider_order(body: ProviderOrderRequest):
+    new_cfg = get_config().model_copy(deep=True)
+    new_cfg.settings.provider_order = body.provider_order
+    _save_config_or_422(new_cfg)
+    return {"status": "ok", "provider_order": body.provider_order}
 
 
 class RouteRenameRequest(BaseModel):

@@ -72,6 +72,9 @@ export const api = {
   session: () => request("GET", "/admin/session"),
   logout: () => request("POST", "/admin/logout", {}),
   config: () => request("GET", "/admin/config"),
+  saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", {
+    provider_order: providerOrder,
+  }),
   tools: () => request("GET", "/admin/tools"),
   installTool: (profile) => request("POST", `/admin/tools/${enc(profile)}/install`, {}),
   machine: () => request("GET", "/admin/machine"),

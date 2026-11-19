@@ -120,7 +120,7 @@ function quotaCard() {
   return { card, body };
 }
 
-/** Providers の「Show quota on card」を外した connection は Dashboard の残量にも出さない。 */
+/** Providers の「Show quota on Dashboard」を外した connection は Dashboard の残量にも出さない。 */
 export function quotaConnections(connections) {
   const subs = (connections || []).filter((conn) => conn && conn.kind === "subscription");
   const shown = subs.filter((conn) => conn.show_quota !== false);
@@ -131,7 +131,7 @@ function renderQuotaList(connections, setSecretNames = new Set()) {
   const { shown: subs, hidden } = quotaConnections(connections);
   const hiddenNote = hidden > 0
     ? el("p", { class: "small muted quota-hidden-note" },
-      `${hidden} hidden by “Show quota on card” in Providers.`)
+      `${hidden} hidden by “Show quota on Dashboard” in Providers.`)
     : null;
   if (subs.length === 0) {
     return el("div", { class: "card-body" },
@@ -140,7 +140,7 @@ function renderQuotaList(connections, setSecretNames = new Set()) {
         : "No subscription connections configured."),
       hiddenNote);
   }
-  // Providers のカードと同じ規則: 参照 (quota_from) と完全一致の残量は 1 行にまとめる。
+  // 参照 (quota_from) と完全一致の残量は 1 行にまとめる。
   const owners = new Map();
   return el("div", { class: "quota-list" }, hiddenNote, subs.map((conn) => {
     const state = conn.state || {};

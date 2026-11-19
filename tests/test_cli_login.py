@@ -908,7 +908,8 @@ await renderProviders(mainEl, {{
   refresh: async () => {{}},
 }});
 const loginBtns = findAll(doc.body, (n) => n.tagName === 'BUTTON' && n.textContent === 'Log in');
-assert.ok(loginBtns.length >= 2);
+// The list rows no longer carry actions (2026-11-19 accordion); the peek owns Log in.
+assert.ok(loginBtns.length >= 1);
 const peekLoginBtn = loginBtns.find((b) => b.classList.contains('btn-primary'));
 assert.ok(peekLoginBtn);
 peekLoginBtn.dispatch('click');

@@ -884,7 +884,7 @@ assert.ok(modelHint.textContent.includes('Claude CLI にログインしていな
 
 
 def test_console_providers_families_and_attention_in_node(tmp_path):
-    """providers.js: family mapping, attention rule, card sorting, filters, and collapsible sections."""
+    """Provider accordion rows, install, filters, persisted collapse and order."""
     import shutil
     import subprocess
 
@@ -960,6 +960,7 @@ class FakeNode {{
   replaceChildren(...items) {{
     for (const c of this.children) c.parentNode = null;
     this.children = [];
+    this._text = "";
     this.append(...items);
   }}
   set textContent(v) {{
@@ -982,14 +983,15 @@ class FakeNode {{
     this.listeners[name] = this.listeners[name].filter((f) => f !== fn);
   }}
   dispatch(name, ev = {{}}) {{
-    const event = {{ target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
+    const event = {{ type: name, target: this, preventDefault() {{}}, stopPropagation() {{}}, ...ev }};
     for (const fn of [...(this.listeners[name] || [])]) fn(event);
   }}
+  setPointerCapture(id) {{ this.capturedPointer = id; }}
   closest(sel) {{
     const tags = sel.split(',').map((s) => s.trim().toUpperCase());
     let cur = this;
     while (cur) {{
-      if (tags.includes(cur.tagName)) return cur;
+      if (tags.includes(cur.tagName) || (sel === '[data-provider]' && cur.getAttribute('data-provider'))) return cur;
       cur = cur.parentNode;
     }}
     return null;
@@ -1044,10 +1046,13 @@ globalThis.requestAnimationFrame = (cb) => cb();
 const inFuture = new Date(Date.now() + 4 * 86400 * 1000 + 3600 * 1000).toISOString();
 const inPast = new Date(Date.now() - 60 * 1000).toISOString();
 const config = {{
+  settings: {{ provider_order: ['codex', 'claude', 'print_cli', 'cli.print'] }},
   catalog: {{
     drivers: {{
       'claude.agent-sdk': {{ provider: 'claude', places: {{ isolated: ['read', 'write'] }} }},
       'codex.app-server': {{ provider: 'codex', places: {{ isolated: ['write'] }} }},
+      'plugin.driver': {{ provider: 'plugin-provider' }},
+      'cli.print': {{ provider: 'print_cli', places: {{ isolated: ['write'], host: ['write'] }} }},
       'gemini.cli': {{ provider: 'gemini', places: {{ host: ['read'] }} }},
     }},
   }},
@@ -1055,6 +1060,9 @@ const config = {{
   routes: {{
     'r-claude-1': {{ driver: 'claude.agent-sdk', connection: 'c-ok' }},
     'r-claude-2': {{ driver: 'claude.agent-sdk', connection: 'c-ok' }},
+    'r-print-1': {{ driver: 'cli.print', connection: 'agy-good', profile: 'agy' }},
+    'r-print-2': {{ driver: 'cli.print', connection: 'agy-good', profile: 'agy' }},
+    'r-print-3': {{ driver: 'cli.print', connection: 'cursor-good', profile: 'cursor' }},
     'r-claude-3': {{ driver: 'claude.agent-sdk', connection: 'c-hot' }},
   }},
   route_sanctions: {{}},
@@ -1063,7 +1071,7 @@ const config = {{
 const apiResponses = {{
   '/admin/config': config,
   '/admin/session': {{ user: 'admin' }},
-  '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/machine': {{ enabled: false, drivers: {{ 'gemini.cli': {{ cli_version: 'CLI 2026.11.17-f532c45' }} }} }},
   '/admin/connections': {{
     connections: [
       {{
@@ -1072,11 +1080,11 @@ const apiResponses = {{
         kind: 'subscription', data_policy: 'no_training',
         config_dir: '/tmp/claude-ok',
         routes: ['r-claude-1', 'r-claude-2'],
-        state: {{ auth: 'ok', plan: 'max', expires_at: inFuture, quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
+        state: {{ auth: 'ok', plan: 'max', cli_version: 'CLI 2.1.325 (Claude Code)', expires_at: inFuture, quota: [{{ label: 'Weekly', used_percent: 42, resets_at: inFuture }}] }},
       }},
       {{
         id: 'c-hot',
-        provider: 'anthropic',
+        provider: 'claude',
         kind: 'subscription', data_policy: 'no_training',
         quota_from: 'c-ok',
         routes: ['r-claude-3'],
@@ -1087,7 +1095,15 @@ const apiResponses = {{
         provider: 'codex',
         kind: 'subscription', data_policy: 'no_training',
         routes: [],
-        state: {{ auth: 'ok', plan: 'pro', quota: [{{ label: '5h', used_percent: 76, resets_at: inFuture }}] }},
+        state: {{ auth: 'ok', plan: 'pro', cli_version: 'CLI codex-cli 0.170.0', quota: [{{ label: '5h', used_percent: 76, resets_at: inFuture }}] }},
+      }},
+      {{
+        id: 'agy-good', provider: 'antigravity', profile: 'agy', kind: 'subscription',
+        data_policy: 'no_training', routes: ['r-print-1', 'r-print-2'], state: {{ auth: 'ok' }},
+      }},
+      {{
+        id: 'cursor-good', provider: 'cursor', profile: 'cursor', kind: 'subscription',
+        data_policy: 'no_training', routes: ['r-print-3'], state: {{ auth: 'ok' }},
       }},
       {{
         id: 'o-out',
@@ -1103,14 +1119,23 @@ const apiResponses = {{
 }};
 
 let finishInstall;
+let rejectOrder = false;
+const savedOrders = [];
 globalThis.fetch = async (url, init) => {{
   const key = new URL(String(url), 'http://localhost').pathname;
+  if (key === '/admin/settings/provider-order') {{
+    assert.equal(init.method, 'PUT');
+    const body = JSON.parse(init.body);
+    if (rejectOrder) return {{ ok: false, status: 500, text: async () => 'save failed' }};
+    savedOrders.push(body.provider_order);
+    config.settings.provider_order = body.provider_order;
+  }}
   if (key === '/admin/tools/grok/install') {{
     assert.equal(init.method, 'POST');
     assert.equal(init.headers['X-AHS-Admin'], '1');
     await new Promise((resolve) => {{ finishInstall = resolve; }});
     return {{ ok: true, status: 200, text: async () => JSON.stringify({{
-      profile: 'grok', version: '1.0.89', installed: true, binary_version: 'grok 1.0.89',
+      profile: 'grok', version: '1.0.89', installed: true, binary_version: 'grok 1.0.89 (28be5bb1bf65)',
     }}) }};
   }}
   const payload = apiResponses[key] || {{}};
@@ -1181,70 +1206,126 @@ const findAll = (root, pred, acc = []) => {{
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
 
-const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
-assert.deepEqual(sections.map((s) => s.getAttribute('aria-label')), ['Claude family', 'OpenAI family', 'Google family', 'Cursor family', 'Grok Build family']);
-const grokSection = sections.at(-1);
-const [install] = findAll(grokSection, (n) => n.tagName === 'BUTTON' && n.textContent === 'Install');
-assert.ok(grokSection.textContent.includes('Not installed — Install v1.0.89'));
+const sections = () => findAll(mainEl, (n) => n.classList?.contains('family-section'));
+const ids = () => sections().map((s) => s.getAttribute('data-provider'));
+assert.deepEqual(ids(), ['codex', 'claude', 'antigravity', 'gemini', 'cursor', 'grok', 'openai', 'plugin-provider']);
+const [codex, claude, antigravity, gemini, cursor, grok, openai, plugin] = sections();
+const byClass = (root, cls) => findAll(root, (n) => n.classList?.contains(cls));
+const assertVersion = (section, raw, version) => {{
+  const [label] = findAll(byClass(section, 'family-head')[0], (n) => n.getAttribute('title') === raw);
+  assert.ok(label, `Missing version tooltip: ${{raw}}`);
+  assert.equal(label.textContent, `CLI ${{version}}`);
+  assert.equal(label.className, 'small mono muted');
+}};
+assertVersion(claude, 'CLI 2.1.325 (Claude Code)', '2.1.325');
+assertVersion(codex, 'CLI codex-cli 0.170.0', '0.170.0');
+assertVersion(gemini, 'CLI 2026.11.17-f532c45', '2026.11.17-f532c45');
+assert.deepEqual(byClass(antigravity, 'driver-chip').map((chip) => chip.textContent), ['cli.print · host, isolated · 2 routes']);
+assert.deepEqual(byClass(cursor, 'driver-chip').map((chip) => chip.textContent), ['cli.print · host, isolated · 1 route']);
+assert.ok(!byClass(grok, 'driver-chip').some((chip) => chip.textContent.startsWith('cli.print')));
+assert.equal(byClass(mainEl, 'providers-seg').length, 0);
+assert.equal(findAll(mainEl, (n) => n.getAttribute('aria-label') === 'Filter by family').length, 0);
+const [toolbar] = byClass(mainEl, 'providers-toolbar');
+const [attention] = byClass(toolbar, 'providers-attention-toggle');
+assert.deepEqual(toolbar.children, [attention]);
+assert.equal(attention.getAttribute('aria-pressed'), 'false');
+attention.dispatch('click');
+assert.equal(location.hash, '#/providers?attention=1');
+
+assert.match(codex.textContent, /OpenAICodex1 connectionCLI 0.170.0/);
+assert.ok(byClass(codex, 'dot').some((n) => n.classList.contains('positive')));
+assert.match(claude.textContent, /AnthropicClaude2 connections/);
+assert.ok(byClass(byClass(claude, 'family-toggle')[0], 'dot')[0].classList.contains('negative'));
+assert.ok(byClass(byClass(openai, 'family-toggle')[0], 'dot')[0].classList.contains('negative'));
+assert.match(antigravity.textContent, /GoogleAntigravity/);
+assert.match(gemini.textContent, /GoogleGemini0 connections/);
+assert.match(plugin.textContent, /plugin-provider0 connections/);
+
+const [install] = findAll(byClass(grok, 'family-head')[0], (n) => n.tagName === 'BUTTON' && n.textContent === 'Install');
+assert.match(grok.textContent, /xAIGrok Build0 connectionsgrok 1.0.89Install/);
 const installing = install.listeners.click[0]();
 assert.equal(install.disabled, true);
-assert.ok(grokSection.textContent.includes('Installing v1.0.89'));
+assert.ok(grok.textContent.includes('Installing v1.0.89'));
 finishInstall();
 await installing;
 assert.equal(install.hidden, true);
-assert.ok(grokSection.textContent.includes('Installed v1.0.89'));
+assertVersion(grok, 'grok 1.0.89 (28be5bb1bf65)', '1.0.89');
 
-for (const section of sections) {{
-  const [toggle] = findAll(section, (n) => n.classList?.contains('family-toggle'));
-  const [body] = findAll(section, (n) => n.classList?.contains('family-body'));
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(body.hidden, false);
-  for (const details of findAll(section, (n) => n.classList?.contains('family-drivers'))) {{
-    assert.equal(details.getAttribute('open'), '');
-  }}
+for (const section of sections()) {{
+  const empty = [gemini, grok, plugin].includes(section);
+  assert.equal(byClass(section, 'family-toggle')[0].getAttribute('aria-expanded'), String(!empty));
+  assert.equal(byClass(section, 'family-body')[0].hidden, empty);
 }}
-assert.ok(findAll(sections[2], (n) => n.classList?.contains('family-drivers')).length);
+const claudeRows = byClass(byClass(claude, 'family-body')[0], 'connection-row');
+assert.deepEqual(claudeRows.map((row) => byClass(row, 'connection-name')[0].textContent), ['c-hot', 'c-ok']);
+assert.equal(claudeRows[0].getAttribute('href'), '#/providers/connection/c-hot');
+assert.equal(byClass(claudeRows[1], 'connection-kind')[0].textContent, 'subscription');
+assert.ok(gemini.textContent.includes('gemini.cli · host · 0 routes'));
+assert.equal(byClass(gemini, 'family-drivers')[0].getAttribute('open'), '');
+assert.equal(byClass(mainEl, 'quota-win').length, 0);
 
-// Claude section: attention card (c-hot) sorts before c-ok; via caption & 1 quota caption
-const claudeCards = findAll(sections[0], (n) => n.classList && n.classList.contains('conn-card'));
-assert.deepEqual(claudeCards.map((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent), ['c-hot', 'c-ok']);
-assert.ok(claudeCards[0].textContent.includes('via c-ok'));
-assert.ok(claudeCards[1].textContent.includes('1 quota'));
-assert.ok(!claudeCards[0].textContent.includes('Delete'));
+const [handle] = byClass(claude, 'provider-handle');
+handle.focus();
+handle.dispatch('keydown', {{ key: 'ArrowUp' }});
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(savedOrders, [['claude', 'codex', 'antigravity', 'gemini', 'cursor', 'grok', 'openai', 'plugin-provider']]);
+assert.deepEqual(ids(), savedOrders[0]);
+assert.equal(doc.activeElement, handle);
 
-// Card icon buttons have aria-label and title
-const iconBtns = findAll(claudeCards[1], (n) => n.classList && n.classList.contains('icon-btn'));
-assert.ok(iconBtns.length >= 2);
-for (const btn of iconBtns) {{
-  assert.ok(btn.getAttribute('aria-label'));
-  assert.ok(btn.getAttribute('title'));
-}}
+doc.elementFromPoint = () => byClass(gemini, 'family-toggle')[0];
+handle.dispatch('pointerdown', {{ pointerId: 1, button: 0 }});
+assert.equal(handle.capturedPointer, 1);
+handle.dispatch('pointermove', {{ pointerId: 1 }});
+assert.ok(gemini.classList.contains('is-drop-target'));
+handle.dispatch('pointercancel', {{ pointerId: 1 }});
+assert.ok(!gemini.classList.contains('is-drop-target'));
+assert.equal(savedOrders.length, 1);
 
-// Google section has driver and empty state
-assert.ok(sections[2].textContent.includes("No connection — this family's drivers use the machine's own login"));
-assert.ok(sections[2].textContent.includes('gemini.cli · host · 0 routes'));
+handle.dispatch('pointerdown', {{ pointerId: 2, button: 0 }});
+handle.dispatch('pointerup', {{ pointerId: 2 }});
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(savedOrders[1], ['codex', 'antigravity', 'gemini', 'claude', 'cursor', 'grok', 'openai', 'plugin-provider']);
+assert.deepEqual(ids(), savedOrders[1]);
 
-// Collapsible toggle updates aria-expanded & localStorage
-const claudeToggle = findAll(sections[0], (n) => n.classList && n.classList.contains('family-toggle'))[0];
-assert.equal(claudeToggle.getAttribute('aria-expanded'), 'true');
+rejectOrder = true;
+handle.dispatch('keydown', {{ key: 'ArrowUp' }});
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(ids(), savedOrders[1]);
+assert.match(mainEl.textContent, /Could not save provider order/);
+rejectOrder = false;
+
+const [claudeToggle] = byClass(claude, 'family-toggle');
 claudeToggle.dispatch('click');
 assert.equal(claudeToggle.getAttribute('aria-expanded'), 'false');
-assert.ok(storageMap.get('ahs.console.providers.collapsed').includes('claude'));
+assert.equal(byClass(claude, 'family-body')[0].hidden, true);
+const [pluginToggle] = byClass(plugin, 'family-toggle');
+pluginToggle.dispatch('click');
+assert.equal(pluginToggle.getAttribute('aria-expanded'), 'true');
+assert.equal(byClass(plugin, 'family-body')[0].hidden, false);
+assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.collapsed')), {{ claude: true, 'plugin-provider': false }});
+
+const [add] = byClass(plugin, 'provider-add');
+assert.equal(add.textContent, '+ New connection');
+assert.equal(byClass(plugin, 'family-body')[0].children.at(-1), add);
+const newRoute = parseHash(add.getAttribute('href'));
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, ...newRoute, refresh: async () => {{}} }});
+assert.deepEqual(ids(), savedOrders[1]);
+assert.equal(byClass(sections()[3], 'family-toggle')[0].getAttribute('aria-expanded'), 'false');
+assert.equal(byClass(sections().at(-1), 'family-toggle')[0].getAttribute('aria-expanded'), 'true');
+const [providerSelect] = findAll(doc.body, (n) => n.tagName === 'SELECT' && n.getAttribute('aria-label') === 'Provider');
+assert.equal(providerSelect.value, 'plugin-provider');
 
 mainEl.replaceChildren();
-await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
-const [rememberedToggle] = findAll(mainEl, (n) => n.getAttribute?.('aria-controls') === 'family-body-claude');
-assert.equal(rememberedToggle.getAttribute('aria-expanded'), 'false');
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams('attention=1'), refresh: async () => {{}} }});
+assert.deepEqual(ids(), ['claude', 'openai']);
+assert.deepEqual(byClass(mainEl, 'connection-name').map((n) => n.textContent), ['c-hot', 'o-out']);
+assert.match(sections()[0].textContent, /2 connections/);
 
-// Filter query: family=openai&attention=1 shows only OpenAI with o-out
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams('family=openai&attention=1'), refresh: async () => {{}} }});
-const filteredSections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
-assert.equal(filteredSections.length, 1);
-assert.equal(filteredSections[0].getAttribute('aria-label'), 'OpenAI family');
-const filteredCards = findAll(filteredSections[0], (n) => n.classList && n.classList.contains('conn-card'));
-assert.equal(filteredCards.length, 1);
-assert.ok(filteredCards[0].textContent.includes('Not logged in'));
+assert.deepEqual(ids(), ['openai']);
+assert.match(byClass(mainEl, 'connection-row')[0].textContent, /logged out/);
 assert.equal(providersHash({{ family: 'openai', attention: true }}), '#/providers?family=openai&attention=1');
 assert.equal(connectionHash('o-out', {{ family: 'openai', attention: true }}), '#/providers/connection/o-out?family=openai&attention=1');
 """
@@ -1285,7 +1366,7 @@ def test_console_quota_labels_are_normalized_across_providers(tmp_path):
 
 
 def test_console_providers_compact_duplicate_quota_and_google_family_in_node(tmp_path):
-    """providers.js: compact quota line for quota_from & identical-quota, click toggles full rows, peek shows full rows, Google empty state disappears."""
+    """Dashboard deduplicates quota rows and Providers shows full quota in the peek."""
     import shutil
     import subprocess
     from pathlib import Path
@@ -1425,6 +1506,7 @@ const doc = {{
   createElementNS: (_ns, tag) => new FakeNode(tag),
   createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
   getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  querySelector: () => null,
   addEventListener: () => {{}},
   removeEventListener: () => {{}},
 }};
@@ -1521,6 +1603,7 @@ globalThis.fetch = async (url) => {{
   }};
 }};
 
+const {{ renderDashboard }} = await import({repr((console_dir / "js/pages/dashboard.js").as_uri())});
 const {{ renderProviders }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
 
 const findAll = (root, pred, acc = []) => {{
@@ -1532,15 +1615,19 @@ const findAll = (root, pred, acc = []) => {{
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
 
-const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
-const claudeSection = sections.find((s) => s.getAttribute('aria-label') === 'Claude family');
-const googleSection = sections.find((s) => s.getAttribute('aria-label') === 'Google family');
+assert.equal(findAll(mainEl, (n) => n.classList?.contains('quota-win')).length, 0);
+assert.equal(findAll(mainEl, (n) => n.classList?.contains('quota-compact')).length, 0);
+assert.equal(findAll(mainEl, (n) => n.getAttribute?.('data-provider') === 'antigravity')[0]
+  .textContent.includes('2 connections'), true);
 
-// 1. quota_from card shows ONE compact line instead of full rows, with tightest tone (78% -> warning)
-const claudeCards = findAll(claudeSection, (n) => n.classList && n.classList.contains('conn-card'));
-const hostCard = claudeCards.find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === 'claude-host');
-const oauthCard = claudeCards.find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === 'claude-oauth');
+mainEl.replaceChildren();
+await renderDashboard(mainEl, {{ config, counts: {{}} }});
+const quotaRows = findAll(mainEl, (n) => n.classList?.contains('quota-row'));
+const quotaById = (id) => quotaRows.find((row) => findAll(row, (n) => n.classList?.contains('row-title'))[0].textContent === id);
+const hostCard = quotaById('claude-host');
+const oauthCard = quotaById('claude-oauth');
 
+// A quota reference on Dashboard begins with a compact line.
 assert.equal(findAll(hostCard, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
 assert.equal(findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
 const oauthCompact = findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-compact'))[0];
@@ -1557,15 +1644,8 @@ oauthCompact.dispatch('click');
 assert.equal(oauthCompact.getAttribute('aria-expanded'), 'false');
 assert.equal(findAll(oauthCard, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
 
-// 2. Google family: empty-state text disappears once an antigravity connection exists
-assert.ok(!googleSection.textContent.includes("No connection — this family's drivers use the machine's own login"));
-
-// 3. Identical quota on Google cards: agy-alpha (first) shows full rows; agy-beta (second) shows Same quota as agy-alpha
-const googleCards = findAll(googleSection, (n) => n.classList && n.classList.contains('conn-card'));
-assert.deepEqual(
-  googleCards.map((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent),
-  ['agy-alpha', 'agy-beta'],
-);
+// Equal quota windows are grouped on Dashboard.
+const googleCards = ['agy-alpha', 'agy-beta'].map(quotaById);
 assert.equal(findAll(googleCards[0], (n) => n.classList && n.classList.contains('quota-win')).length, 2);
 assert.ok(googleCards[0].textContent.includes('Gemini · Weekly'));
 assert.ok(googleCards[0].textContent.includes('Gemini · Session (5h)'));
@@ -1593,7 +1673,7 @@ assert.ok(peekPanel.textContent.includes('via claude-host'));
 
 
 def test_console_providers_show_quota_hiding_header_and_form_in_node(tmp_path):
-    """providers.js: show_quota=false hides card quota block & header tightest%, keeps auth attention & peek quota, and form submits show_quota."""
+    """Providers respects show_quota in attention, keeps the peek quota, and submits the setting."""
     import shutil
     import subprocess
     from pathlib import Path
@@ -1740,6 +1820,7 @@ const doc = {{
   createElementNS: (_ns, tag) => new FakeNode(tag),
   createTextNode: (t) => {{ const n = new FakeNode('#text'); n._text = String(t); return n; }},
   getElementById: (id) => (id === 'main' ? mainEl : id === 'app' ? appEl : null),
+  querySelector: () => null,
   addEventListener: () => {{}},
   removeEventListener: () => {{}},
 }};
@@ -1835,7 +1916,7 @@ const apiResponses = {{
         routes: [],
         state: {{ auth: 'ok', quota: [{{ label: '5h', used_percent: 25, resets_at: inFuture }}] }},
       }},
-      // Google family: identical quota where first card has show_quota:false -> second card shows full rows, third shows Same quota as second
+      // Antigravity: identical quota where first card has show_quota:false -> second card shows full rows, third shows Same quota as second
       {{
         id: 'agy-1-hidden',
         provider: 'antigravity',
@@ -1899,6 +1980,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
 
 const {{ connectionAttention, connectionBody, renderProviders }} =
   await import({repr((console_dir / "js/pages/providers.js").as_uri())});
+const {{ renderDashboard }} = await import({repr((console_dir / "js/pages/dashboard.js").as_uri())});
 const {{ routeBody }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
 const cursorConn = connectionBody({{
   provider: 'cursor', kind: 'subscription', configDir: '/tmp/cursor-home', dataPolicy: 'no_training',
@@ -1917,8 +1999,8 @@ const findAll = (root, pred, acc = []) => {{
   for (const c of root.children || []) findAll(c, pred, acc);
   return acc;
 }};
-const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('conn-card'))
-  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
+const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('connection-row'))
+  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('connection-name'))[0].textContent === id);
 
 // 1. Attention ignores hot quota when show_quota:false, but still flags auth problems & last_error
 const hiddenHot = {{ provider: 'claude', kind: 'subscription', data_policy: 'no_training', config_dir: '/d', show_quota: false, state: {{ auth: 'ok', quota: [{{ used_percent: 98 }}] }} }};
@@ -1936,61 +2018,38 @@ assert.equal(connectionAttention(hiddenError).needsAttention, true);
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''), refresh: async () => {{}} }});
 
-const sections = findAll(mainEl, (n) => n.classList && n.classList.contains('family-section'));
-const claudeSec = sections.find((s) => s.getAttribute('aria-label') === 'Claude family');
-const openaiSec = sections.find((s) => s.getAttribute('aria-label') === 'OpenAI family');
-const googleSec = sections.find((s) => s.getAttribute('aria-label') === 'Google family');
-const cursorSec = sections.find((s) => s.getAttribute('aria-label') === 'Cursor family');
+assert.equal(findAll(mainEl, (n) => n.classList?.contains('quota-win')).length, 0);
+assert.equal(findAll(mainEl, (n) => n.classList?.contains('quota-compact')).length, 0);
+assert.ok(!mainEl.textContent.includes('tightest'));
+assert.ok(cardById(mainEl, 'c-shown'));
+assert.ok(cardById(mainEl, 'c-hidden'));
+assert.ok(cardById(mainEl, 'cur-hidden'));
 
-// Claude header ignores c-hidden's 95% and reports tightest 42% (not attention, not 95%)
-const claudeSummary = findAll(claudeSec, (n) => n.classList && n.classList.contains('family-summary'))[0];
-assert.ok(claudeSummary);
-assert.match(claudeSummary.textContent, /^tightest 42%/);
+mainEl.replaceChildren();
+await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams('attention=1'), refresh: async () => {{}} }});
+assert.deepEqual(findAll(mainEl, (n) => n.classList?.contains('connection-name')).map((n) => n.textContent), ['o-expired']);
 
-// Claude cards with show_quota:false have NO quota rows, NO compact line, NO "Quota not available"
-for (const hiddenId of ['c-hidden', 'c-hidden-via', 'c-hidden-empty']) {{
-  const c = cardById(claudeSec, hiddenId);
-  assert.ok(c, hiddenId + ' card exists');
-  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
-  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('quota-win')).length, 0);
-  assert.equal(findAll(c, (n) => n.classList && n.classList.contains('quota-compact')).length, 0);
-  assert.ok(!c.textContent.includes('Quota not available'));
-  assert.ok(!c.textContent.includes('Quota via'));
-}}
-// c-shown still shows its quota rows
-assert.equal(findAll(cardById(claudeSec, 'c-shown'), (n) => n.classList && n.classList.contains('quota-win')).length, 1);
+mainEl.replaceChildren();
+await renderDashboard(mainEl, {{ config, counts: {{}} }});
+const dashboardRows = findAll(mainEl, (n) => n.classList?.contains('quota-row'));
+const dashboardRow = (id) => dashboardRows.find((row) =>
+  findAll(row, (n) => n.classList?.contains('row-title'))[0].textContent === id);
+assert.equal(dashboardRow('c-hidden'), undefined);
+assert.equal(dashboardRow('agy-1-hidden'), undefined);
+assert.equal(findAll(dashboardRow('c-shown'), (n) => n.classList?.contains('quota-win')).length, 1);
+assert.equal(findAll(dashboardRow('agy-2-shown'), (n) => n.classList?.contains('quota-win')).length, 2);
+assert.match(dashboardRow('agy-3-shown').textContent, /Same quota as agy-2-shown · tightest 62%/);
 
-// OpenAI header still counts o-expired (auth: expired with show_quota:false) as 1 needs attention
-const openaiSummary = findAll(openaiSec, (n) => n.classList && n.classList.contains('family-summary'))[0];
-assert.ok(openaiSummary);
-assert.equal(openaiSummary.textContent, '1 needs attention');
-
-// Cursor header has no summary at all because its only connection has show_quota:false
-assert.equal(findAll(cursorSec, (n) => n.classList && n.classList.contains('family-summary')).length, 0);
-assert.equal(findAll(cardById(cursorSec, 'cur-hidden'), (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
-assert.ok(!cardById(cursorSec, 'cur-hidden').textContent.includes('Quota not available'));
-
-// Google family: agy-1-hidden shows no quota, agy-2-shown shows full rows, agy-3-shown shows Same quota as agy-2-shown
-const agy1 = cardById(googleSec, 'agy-1-hidden');
-const agy2 = cardById(googleSec, 'agy-2-shown');
-const agy3 = cardById(googleSec, 'agy-3-shown');
-assert.equal(findAll(agy1, (n) => n.classList && n.classList.contains('conn-card-quota')).length, 0);
-assert.equal(findAll(agy2, (n) => n.classList && n.classList.contains('quota-win')).length, 2);
-assert.equal(findAll(agy2, (n) => n.classList && n.classList.contains('quota-compact')).length, 0);
-const agy3Compact = findAll(agy3, (n) => n.classList && n.classList.contains('quota-compact'))[0];
-assert.ok(agy3Compact);
-assert.match(agy3Compact.textContent, /^Same quota as agy-2-shown · tightest 62%/);
-
-// 3. Peek for c-hidden still shows full quota AND checkbox is unchecked, with hint, and submits show_quota=true when checked
+// Peek still shows quota when the Dashboard checkbox is unchecked.
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: ['connection', 'c-hidden'], query: new URLSearchParams(''), refresh: async () => {{}} }});
 let peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
 assert.ok(peekPanel);
 assert.equal(findAll(peekPanel, (n) => n.classList && n.classList.contains('quota-win')).length, 1);
-const editCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on card')[0];
-assert.ok(editCheck, 'Show quota on card checkbox present on edit form');
+const editCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on Dashboard')[0];
+assert.ok(editCheck, 'Show quota on Dashboard checkbox present on edit form');
 assert.equal(editCheck.checked, false);
-assert.ok(peekPanel.textContent.includes('Show quota on card'));
+assert.ok(peekPanel.textContent.includes('Show quota on Dashboard'));
 assert.ok(peekPanel.textContent.includes('The panel always shows quota.'));
 
 editCheck.checked = true;
@@ -2007,8 +2066,8 @@ assert.equal(requests[0].body.data_policy, 'no_training');
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: ['connection', 'new'], query: new URLSearchParams(''), refresh: async () => {{}} }});
 peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
-const newCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on card')[0];
-assert.ok(newCheck, 'Show quota on card checkbox present on new form');
+const newCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on Dashboard')[0];
+assert.ok(newCheck, 'Show quota on Dashboard checkbox present on new form');
 assert.equal(newCheck.checked, true);
 assert.ok(peekPanel.textContent.includes('The panel always shows quota.'));
 
@@ -2077,7 +2136,7 @@ def test_dashboard_quota_respects_show_quota(tmp_path):
 
 
 def test_console_providers_api_key_and_endpoint_states_and_check_now_in_node(tmp_path):
-    """providers.js: api_key / endpoint cards and peek show key ok / key rejected / unreachable / not checked, last_error, and Check now."""
+    """API key and endpoint rows show status, and peeks show diagnostics and Check now."""
     import shutil
     import subprocess
     from pathlib import Path
@@ -2325,8 +2384,8 @@ const findAll = (root, pred, acc = []) => {{
   for (const c of root.children || []) findAll(c, pred, acc);
   return acc;
 }};
-const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('conn-card'))
-  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('conn-card-id'))[0].textContent === id);
+const cardById = (root, id) => findAll(root, (n) => n.classList && n.classList.contains('connection-row'))
+  .find((c) => findAll(c, (n) => n.classList && n.classList.contains('connection-name'))[0].textContent === id);
 
 assert.equal(connectionAuthBadge({{ kind: 'api_key', data_policy: 'no_training', state: {{ auth: 'ok' }} }}).label, 'key ok');
 assert.equal(connectionAuthBadge({{ kind: 'endpoint', data_policy: 'no_training', state: {{ auth: 'logged_out' }} }}).label, 'key rejected');
@@ -2339,25 +2398,36 @@ await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams(''
 
 const okCard = cardById(mainEl, 'claude-key-ok');
 assert.equal(findAll(okCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'key ok');
-assert.ok(okCard.textContent.includes('12 models'));
+assert.match(okCard.textContent, /^api key/);
 assert.ok(!okCard.textContent.includes('Quota not available'));
 
 const badCard = cardById(mainEl, 'openai-key-bad');
 assert.equal(findAll(badCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'key rejected');
-assert.ok(badCard.textContent.includes('API key rejected (HTTP 401)'));
+assert.ok(!badCard.textContent.includes('API key rejected (HTTP 401)'));
 assert.ok(!badCard.textContent.includes('Not logged in'));
 
 const unreachCard = cardById(mainEl, 'gw-unreachable');
 assert.equal(findAll(unreachCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'unreachable');
-assert.ok(unreachCard.textContent.includes('endpoint unreachable'));
+assert.match(unreachCard.textContent, /^endpoint/);
 
 const uncheckedCard = cardById(mainEl, 'cursor-unchecked');
 assert.equal(findAll(uncheckedCard, (n) => n.classList && n.classList.contains('state-chip'))[0].textContent, 'not checked');
 
-// Check now icon button on api_key card triggers probe POST
-const cardCheckBtn = findAll(uncheckedCard, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Check now')[0];
-assert.ok(cardCheckBtn, 'Check now button present on api_key card');
-cardCheckBtn.dispatch('click');
+// API key probe and plan are available in the connection peek.
+const openConnection = async (id) => {{
+  mainEl.replaceChildren();
+  await renderProviders(mainEl, {{ config, rest: ['connection', id], query: new URLSearchParams(''), refresh: async () => {{ refreshCount += 1; }} }});
+  return doc.body.children.find((n) => n.classList?.contains('peek-root'));
+}};
+const okPeek = await openConnection('claude-key-ok');
+assert.ok(okPeek.textContent.includes('12 models'));
+assert.ok(okPeek.textContent.includes('Data policy'));
+const rejectedPeek = await openConnection('openai-key-bad');
+assert.ok(rejectedPeek.textContent.includes('API key rejected (HTTP 401)'));
+const uncheckedPeek = await openConnection('cursor-unchecked');
+const keyCheck = findAll(uncheckedPeek, (n) => n.tagName === 'BUTTON' && n.textContent === 'Check now')[0];
+assert.ok(keyCheck);
+keyCheck.dispatch('click');
 await new Promise((r) => setTimeout(r, 0));
 assert.deepEqual(probePosts, ['/admin/connections/cursor-unchecked/probe']);
 assert.equal(refreshCount, 1);

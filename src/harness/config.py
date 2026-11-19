@@ -13,11 +13,11 @@ from contextvars import ContextVar
 from datetime import date, datetime
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
 import structlog
 import yaml
 
@@ -957,11 +957,26 @@ class TrainingAck(OwnerAcknowledgement):
     capabilities: list[TrainingCapability] = Field(min_length=1)
 
 
+def _unique_provider_ids(values: list[str]) -> list[str]:
+    if len(values) != len(set(values)):
+        raise ValueError("provider IDs must be unique")
+    return values
+
+
+ProviderOrder = Annotated[
+    list[Annotated[str, Field(min_length=1)]],
+    Field(max_length=128),
+    AfterValidator(_unique_provider_ids),
+]
+
+
 class HarnessSettings(BaseModel):
     """管理 UI から更新できる provider 認証・接続設定。"""
 
     anthropic_auth_token: str | None = None
     anthropic_base_url: str | None = None
+
+    provider_order: ProviderOrder = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="before")
     @classmethod

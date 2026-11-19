@@ -4,10 +4,11 @@ import json
 from types import SimpleNamespace
 import yaml
 import pytest
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
 from harness.app import app
-from harness.config import Client, get_config, reload_config, save_config
+from harness.config import Client, HarnessSettings, get_config, reload_config, save_config
 
 client = TestClient(app)
 
@@ -197,6 +198,35 @@ def test_native_alias_admin_save_round_trip(isolated_config, expiry):
     saved = client.get("/admin/config").json()["models"]["native-review"]
     assert saved["execution"] == "legacy"
     assert saved["native"] == native
+
+
+def test_provider_order_persists_in_settings(isolated_config):
+    assert HarnessSettings().provider_order == []
+    assert client.get("/admin/config").json()["settings"]["provider_order"] == []
+    order = ["plugin-provider", "claude", "codex"]
+    response = client.put("/admin/settings/provider-order", json={"provider_order": order})
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "provider_order": order}
+    assert yaml.safe_load(isolated_config.read_text())["settings"]["provider_order"] == order
+    assert reload_config().settings.provider_order == order
+    assert client.get("/admin/config").json()["settings"]["provider_order"] == order
+
+    assert client.put("/admin/settings", json={"anthropic_base_url": "https://proxy.example/v1"}).status_code == 200
+    assert reload_config().settings.provider_order == order
+    assert client.put("/admin/settings/provider-order", json={"provider_order": []}).status_code == 200
+    assert reload_config().settings.provider_order == []
+    assert get_config().settings.anthropic_base_url == "https://proxy.example/v1"
+
+
+@pytest.mark.parametrize("order", [["claude", "claude"], [str(i) for i in range(129)], [""]])
+def test_provider_order_rejects_invalid_values(isolated_config, order):
+    original = isolated_config.read_text()
+    with pytest.raises(ValidationError):
+        HarnessSettings(provider_order=order)
+    response = client.put("/admin/settings/provider-order", json={"provider_order": order})
+    assert response.status_code == 422
+    assert isolated_config.read_text() == original
+    assert get_config().settings.provider_order == []
 
 
 def test_settings_api_masks_secrets_and_updates_partially(isolated_config):

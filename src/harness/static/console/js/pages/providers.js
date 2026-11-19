@@ -5,7 +5,6 @@ import { dot, el, errorLine, svgEl } from "../dom.js";
 import {
   authLabel,
   authTone,
-  bytesLabel,
   resetLabel,
   sanctionOf,
   trainingRiskLabel,
@@ -15,7 +14,16 @@ import {
 import { createDirtyTracker, createSettingsDisclosure, openPeek } from "../peek.js";
 
 const NEW_CONNECTION = "new";
-const KNOWN_PROVIDERS = ["claude", "codex", "cursor", "grok", "gemini", "antigravity"];
+const PROVIDER_NAMES = new Map([
+  ["claude", ["Anthropic", "Claude"]],
+  ["codex", ["OpenAI", "Codex"]],
+  ["antigravity", ["Google", "Antigravity"]],
+  ["gemini", ["Google", "Gemini"]],
+  ["cursor", ["Cursor", "Cursor"]],
+  ["grok", ["xAI", "Grok Build"]],
+]);
+const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
+const CONNECTION_KIND_LABELS = { subscription: "subscription", api_key: "api key", endpoint: "endpoint" };
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
 const PRINT_CLI_CONNECTIONS = new Map([
@@ -46,16 +54,10 @@ export const PROVIDER_FAMILIES = [
 ];
 
 const VALID_FAMILY_KEYS = new Set(PROVIDER_FAMILIES.map((f) => f.key));
-let pendingAutoAuth = null;
 
 export function familyForProvider(provider) {
   const key = String(provider || "").trim().toLowerCase();
-  return PROVIDER_TO_FAMILY[key] || "other";
-}
-
-function driverFamily(driver, catalogEntry) {
-  const provider = (catalogEntry && catalogEntry.provider) || String(driver || "").split(".")[0];
-  return familyForProvider(provider);
+  return Object.hasOwn(PROVIDER_TO_FAMILY, key) ? PROVIDER_TO_FAMILY[key] : "other";
 }
 
 function isClaudeSubscription(provider, kind) {
@@ -113,26 +115,25 @@ function parseFilterFromQuery(query) {
   return { family, attention, defaultProvider };
 }
 
-function loadCollapsedFamilies() {
+function loadCollapsedProviders() {
   try {
-    const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    const saved = JSON.parse(window.localStorage.getItem(COLLAPSED_STORAGE_KEY));
+    if (Array.isArray(saved)) return new Map(saved.map((id) => [String(id), true]));
+    return new Map(Object.entries(saved || {}).filter(([, collapsed]) => typeof collapsed === "boolean"));
   } catch {
-    return new Set();
+    return new Map();
   }
 }
 
-function saveCollapsedFamilies(collapsedSet) {
+function saveCollapsedProviders(collapsedProviders) {
   try {
-    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify([...collapsedSet]));
+    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(Object.fromEntries(collapsedProviders)));
   } catch {
     // Ignore storage failures (e.g. private browsing).
   }
 }
 
-function iconSvg(name) {
+function chevronIcon() {
   const props = {
     width: "16",
     height: "16",
@@ -145,35 +146,6 @@ function iconSvg(name) {
     "aria-hidden": "true",
     focusable: "false",
   };
-  if (name === "refresh") {
-    return svgEl("svg", props,
-      svgEl("path", { d: "M13.5 8a5.5 5.5 0 1 1-1.4-3.7" }),
-      svgEl("path", { d: "M13.5 2.5v3h-3" }));
-  }
-  if (name === "refreshToken") {
-    return svgEl("svg", props,
-      svgEl("path", { d: "M2.5 8a5.5 5.5 0 0 1 9.4-3.9l1.1 1.1" }),
-      svgEl("path", { d: "M13.5 2.8v2.4h-2.4" }),
-      svgEl("path", { d: "M13.5 8a5.5 5.5 0 0 1-9.4 3.9L3 10.8" }),
-      svgEl("path", { d: "M2.5 13.2v-2.4h2.4" }));
-  }
-  if (name === "login") {
-    return svgEl("svg", props,
-      svgEl("path", { d: "M6.5 3.5H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 12.5H6.5" }),
-      svgEl("path", { d: "M2.5 8h7" }),
-      svgEl("path", { d: "M7 5.5L9.5 8 7 10.5" }));
-  }
-  if (name === "token") {
-    return svgEl("svg", props,
-      svgEl("circle", { cx: "5.5", cy: "8", r: "2.75" }),
-      svgEl("path", { d: "M8.25 8H14" }),
-      svgEl("path", { d: "M11.5 8v2.25" }),
-      svgEl("path", { d: "M13.5 8v1.5" }));
-  }
-  if (name === "edit") {
-    return svgEl("svg", props,
-      svgEl("path", { d: "M11.2 2.6a1.5 1.5 0 0 1 2.1 2.1L5.6 12.4l-2.9.8.8-2.9z" }));
-  }
   return svgEl("svg", props,
     svgEl("path", { d: "M5 6.5L8 9.5l3-3" }));
 }
@@ -493,292 +465,35 @@ export function connectionAttention(conn, setSecretNames = new Set()) {
   };
 }
 
-function familyAttentionSummary(conns, setSecretNames) {
-  let attentionCount = 0;
-  let worstSeverity = null;
-  let tightestWin = null;
-  let tightestPct = -Infinity;
-
-  for (const conn of conns) {
-    const att = connectionAttention(conn, setSecretNames);
-    if (att.needsAttention) {
-      attentionCount += 1;
-      if (att.severity === "negative" || worstSeverity === null) {
-        worstSeverity = att.severity;
-      }
-    }
-    if (conn && conn.show_quota === false) continue;
-    const quota = (conn && conn.state && Array.isArray(conn.state.quota)) ? conn.state.quota : [];
-    for (const win of quota) {
-      if (!win || win.used_percent === null || win.used_percent === undefined) continue;
-      const pct = Number(win.used_percent);
-      if (Number.isFinite(pct) && pct > tightestPct) {
-        tightestPct = pct;
-        tightestWin = win;
-      }
-    }
-  }
-
-  if (attentionCount > 0) {
-    return {
-      attentionCount,
-      tone: worstSeverity === "negative" ? "negative" : "warning",
-      text: `${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`,
-      title: null,
-    };
-  }
-
-  if (tightestWin) {
-    const pct = Math.max(0, Math.min(100, Math.round(tightestPct)));
-    const reset = quotaResetInfo(tightestWin);
-    const resetPart = reset.text ? ` · resets ${reset.text}` : "";
-    return {
-      attentionCount: 0,
-      tone: "",
-      text: `tightest ${pct}%${resetPart}`,
-      title: reset.title,
-    };
-  }
-
-  return { attentionCount: 0, tone: "", text: "", title: null };
-}
-
-function cardStateAndExpires(conn, setSecretNames) {
-  const state = (conn && conn.state) || {};
-  const auth = state.auth || "unknown";
-  const badge = connectionAuthBadge(conn, setSecretNames);
-  const label = authLabel(state);
-  const expired = auth === "expired" || isExpiredByTimestamp(state);
-
-  let chipLabel = badge.label;
-  let expiresMeta = "";
-  if ((auth === "ok" || auth === "expiring") && !expired) {
-    if (state.expires_at && label.startsWith("expires in ")) {
-      expiresMeta = label;
-    }
-    if (!isKeyOrEndpointConnection(conn)) {
-      chipLabel = auth === "expiring" ? "expiring" : "ok";
-    }
-  }
-
-  return {
-    tone: expired ? "negative" : badge.tone,
-    chipLabel,
-    expiresMeta,
-  };
-}
-
-function primaryAuthSpec(conn) {
-  const state = (conn && conn.state) || {};
-  const auth = state.auth || "unknown";
-  const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
-  const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
-  const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
-  const usesPrintCliLogin = Boolean(isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
-  const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
-
-  if (isCodexSub) {
-    if (auth === "ok" || auth === "expiring") {
-      return { kind: "refresh", label: "Refresh now", icon: "refreshToken" };
-    }
-    return { kind: "login", label: "Log in", icon: "login" };
-  }
-  if (usesConfigDir) {
-    return { kind: "login", label: "Log in", icon: "login" };
-  }
-  if (usesPrintCliLogin) {
-    return { kind: "cli_login", label: "Log in", icon: "login" };
-  }
-  if (usesSecretStore) {
-    return { kind: "setup_token", label: "Issue token", icon: "token" };
-  }
-  return null;
-}
-
-function probeConnectionControl(id, refresh, statusEl, { iconOnly = false, onError = null } = {}) {
-  const button = el("button", {
-    class: iconOnly ? "icon-btn" : "btn btn-sm",
-    type: "button",
-    "aria-label": iconOnly ? "Check now" : null,
-    title: iconOnly ? "Check now" : null,
-  }, iconOnly ? iconSvg("refresh") : "Check now");
-
-  button.addEventListener("click", async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+function probeConnectionControl(id, refresh, statusEl) {
+  const button = el("button", { class: "btn btn-sm", type: "button" }, "Check now");
+  button.addEventListener("click", async () => {
     button.disabled = true;
-    if (iconOnly) {
-      button.classList.add("is-busy");
-    } else {
-      button.textContent = "Checking…";
-    }
-    if (statusEl) {
-      statusEl.textContent = "";
-      statusEl.hidden = true;
-    }
-    if (onError) onError(false);
+    button.textContent = "Checking…";
+    statusEl.textContent = "";
     try {
       await api.probeConnection(id);
       await refresh();
     } catch (failure) {
       button.disabled = false;
-      if (iconOnly) {
-        button.classList.remove("is-busy");
-      } else {
-        button.textContent = "Check now";
-      }
-      if (statusEl) {
-        statusEl.textContent = failure.message;
-        statusEl.hidden = false;
-      }
-      if (onError) onError(true);
+      button.textContent = "Check now";
+      statusEl.textContent = failure.message;
     }
   });
   return button;
 }
 
-function connectionCard(conn, selected, refresh, setSecretNames, filterState, { duplicateOf = null } = {}) {
-  const routes = conn.routes || [];
-  const state = conn.state || {};
-  const auth = state.auth || "unknown";
-  const { tone, chipLabel, expiresMeta } = cardStateAndExpires(conn, setSecretNames);
-  const attention = connectionAttention(conn, setSecretNames);
-  const peekHref = connectionHash(conn.id, filterState);
-  const metaParts = [conn.kind, state.plan, expiresMeta].filter(Boolean);
-  const actionError = el("p", { class: "error small conn-card-error", role: "alert", hidden: true });
-
-  const authSpec = primaryAuthSpec(conn);
-  let authIconBtn = null;
-  if (authSpec) {
-    authIconBtn = el("button", {
-      class: "icon-btn icon-btn--primary",
-      type: "button",
-      "aria-label": authSpec.label,
-      title: authSpec.label,
-    }, iconSvg(authSpec.icon));
-    authIconBtn.addEventListener("click", async (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (authSpec.kind === "refresh") {
-        authIconBtn.disabled = true;
-        authIconBtn.classList.add("is-busy");
-        actionError.textContent = "";
-        actionError.hidden = true;
-        try {
-          await api.refreshConnection(conn.id);
-          await refresh();
-        } catch (failure) {
-          authIconBtn.disabled = false;
-          authIconBtn.classList.remove("is-busy");
-          actionError.textContent = failure.message;
-          actionError.hidden = false;
-        }
-        return;
-      }
-      pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
-      location.hash = peekHref;
-    });
-  }
-
-  const editBtn = el("a", {
-    class: "icon-btn",
-    href: peekHref,
-    "aria-label": "Edit",
-    title: "Edit",
-  }, iconSvg("edit"));
-
-  const showQuota = conn.show_quota !== false;
-  const quota = Array.isArray(state.quota) ? state.quota : [];
-  const quotaVia = conn.quota_from || state.quota_via || null;
-  const compactSource = quotaVia || duplicateOf;
-  const compactEl = showQuota && compactSource
-    ? renderCompactQuota(quota, {
-        kind: quotaVia ? "via" : "same",
-        sourceId: compactSource,
-        via: quotaVia,
-      })
-    : null;
-  const bars = showQuota && !compactEl ? renderQuotaRows(quota, { via: null }) : null;
-
-  const isUnauthed = (
-    auth === "logged_out"
-    || auth === "login_required"
-    || auth === "expired"
-    || isExpiredByTimestamp(state)
-    || chipLabel === "token missing"
-  );
-
-  const isKeyOrEndpoint = isKeyOrEndpointConnection(conn);
-  let bodyContent = null;
-  if (showQuota && compactEl) {
-    bodyContent = el("div", { class: "conn-card-quota" }, compactEl);
-  } else if (showQuota && bars) {
-    bodyContent = el("div", { class: "conn-card-quota" },
-      el("div", { class: "conn-card-caption hint mono" }, `${quota.length} ${quota.length === 1 ? "quota" : "quotas"}`),
-      bars);
-  } else if (isUnauthed && !isKeyOrEndpoint) {
-    const loginInlineBtn = (authSpec && authSpec.kind !== "refresh")
-      ? el("button", {
-          class: "btn btn-sm",
-          type: "button",
-          onclick: (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            pendingAutoAuth = { connId: conn.id, mode: authSpec.kind };
-            location.hash = peekHref;
-          },
-        }, authSpec.label)
-      : null;
-    bodyContent = el("div", { class: "conn-card-empty" },
-      el("span", { class: "small muted" }, "Not logged in"),
-      loginInlineBtn);
-  } else if (showQuota && !isKeyOrEndpoint) {
-    bodyContent = el("p", { class: "small muted conn-card-empty-text" }, "Quota not available for this login");
-  }
-
-  const hasBody = Boolean(state.last_error || bodyContent);
-  const card = el("article", {
-    class: `conn-card${attention.needsAttention ? " is-attention" : ""}${selected ? " is-selected" : ""}`,
+function connectionRow(conn, selected, filterState) {
+  const { tone, label } = conn.badge;
+  return el("a", {
+    class: "connection-row",
+    href: connectionHash(conn.id, filterState),
     "aria-current": selected ? "true" : null,
   },
-  el("div", { class: "conn-card-head" },
-    el("div", { class: "conn-card-ident" },
-      el("div", { class: "conn-card-title-row" },
-        el("a", { class: "conn-card-id mono", href: peekHref }, conn.id),
-        el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` },
-          dot(tone),
-          chipLabel),
-        trainingRiskLabel(conn.effective_data_policy)
-          ? el("span", { class: "chip" }, trainingRiskLabel(conn.effective_data_policy)) : null),
-      metaParts.length ? el("span", { class: "conn-card-meta small muted" }, metaParts.join(" · ")) : null),
-    el("div", { class: "conn-card-actions" },
-      probeConnectionControl(conn.id, refresh, actionError, { iconOnly: true }),
-      authIconBtn,
-      editBtn)),
-  hasBody
-    ? el("div", { class: "conn-card-body" },
-        state.last_error
-          ? el("p", { class: "error small conn-card-error", title: state.last_error }, state.last_error)
-          : null,
-        bodyContent)
-    : null,
-  actionError,
-  routes.length
-    ? el("div", { class: "chips conn-card-foot" },
-        routes.map((r) => el("a", { class: "chip chip-link", href: `#/routes/${encodeURIComponent(r)}` }, r)))
-    : null);
-
-  card.addEventListener("click", (event) => {
-    const target = event.target;
-    if (target && typeof target.closest === "function" && target.closest("a, button, input, select, textarea")) {
-      return;
-    }
-    const selection = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
-    if (selection && String(selection).length > 0) return;
-    location.hash = peekHref;
-  });
-
-  return card;
+  el("span", { class: "connection-kind small muted" }, CONNECTION_KIND_LABELS[conn.kind] || conn.kind),
+  el("span", { class: "connection-name mono" }, conn.id),
+  el("span", { class: `state-chip mono small${tone ? ` is-${tone}` : ""}` }, dot(tone), label),
+  el("span", { class: "connection-chevron", "aria-hidden": "true" }, "›"));
 }
 
 function driverChip(driver, catalogEntry, install, routes, machineOk, selected, filterState) {
@@ -794,27 +509,31 @@ function driverChip(driver, catalogEntry, install, routes, machineOk, selected, 
   parts.join(" · "));
 }
 
-function managedToolRow(tool) {
-  const label = (value) => value.installed
-    ? `Installed v${value.version}`
-    : `Not installed — Install v${value.version}`;
-  const status = el("span", { class: "small mono", role: "status" }, label(tool));
+function cliVersionLabel(raw) {
+  const version = raw?.match(/\d+(?:\.\d+)+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?/i)?.[0];
+  return version ? el("span", { class: "small mono muted", title: raw }, `CLI ${version}`) : null;
+}
+
+function managedToolRow(tool, cliVersion) {
+  const label = (value) => cliVersionLabel(value.binary_version)
+    || cliVersionLabel(cliVersion)
+    || (value.installed ? cliVersionLabel(value.version) : null)
+    || `${value.profile} ${value.version}`;
+  const status = el("span", { class: "small mono muted", role: "status" }, label(tool));
   const error = el("span", { class: "error small", role: "alert" });
   const button = el("button", {
     class: "btn btn-sm", type: "button", hidden: tool.installed,
   }, "Install");
-  status.title = tool.binary_version || "";
   button.addEventListener("click", async () => {
     button.disabled = true;
     error.textContent = "";
     status.textContent = `Installing v${tool.version}…`;
     try {
-      const result = await api.installTool(tool.profile);
-      status.textContent = label(result);
-      status.title = result.binary_version || "";
+      const result = { ...tool, ...await api.installTool(tool.profile) };
+      status.replaceChildren(label(result));
       button.hidden = result.installed;
     } catch (failure) {
-      status.textContent = label(tool);
+      status.replaceChildren(label(tool));
       error.textContent = failure.message;
     } finally {
       button.disabled = false;
@@ -823,156 +542,162 @@ function managedToolRow(tool) {
   return el("div", { class: "chips" }, status, button, error);
 }
 
-function familySection(family, familyConns, familyDrivers, config, machine, machineOk, {
+function providerSection(entry, config, machine, machineOk, {
   selectedConnId,
   selectedDriver,
-  refresh,
-  setSecretNames,
   filterState,
-  collapsedSet,
-  tools,
+  collapsedProviders,
+  reorder,
 }) {
-  const bodyId = `family-body-${family.key}`;
-  const isCollapsed = collapsedSet.has(family.key);
-  const summary = familyAttentionSummary(familyConns, setSecretNames);
-  const connLabel = `${familyConns.length} ${familyConns.length === 1 ? "connection" : "connections"}`;
-  const driverLabel = `${familyDrivers.length} ${familyDrivers.length === 1 ? "driver" : "drivers"}`;
-  const addProvider = family.defaultProvider || (familyConns[0] && familyConns[0].provider) || "claude";
-  const addHref = connectionHash(NEW_CONNECTION, {
-    family: filterState.family,
-    attention: filterState.attention,
-    provider: addProvider,
-  });
+  const { id, connections, drivers, tools } = entry;
+  const [company, product] = PROVIDER_NAMES.get(id) || [id, ""];
+  const name = product && product !== company ? `${company} ${product}` : company;
+  const bodyId = `family-body-${id}`;
+  const isCollapsed = collapsedProviders.get(id) ?? (connections.length === 0);
+  const connLabel = `${connections.length} ${connections.length === 1 ? "connection" : "connections"}`;
+  const visibleConnections = filterState.attention
+    ? connections.filter((conn) => conn.attention.needsAttention)
+    : connections;
+  const status = ["negative", "warning", "", "positive"].find((tone) =>
+    connections.some((conn) => (conn.attention.severity || conn.badge.tone) === tone));
+  const signedOut = connections.some((conn) => ["logged_out", "login_required", "expired"].includes(conn.state?.auth));
+  const statusLabel = signedOut ? "Logged out"
+    : { negative: "Needs attention", warning: "Needs attention", positive: "OK" }[status] || "Unknown";
+  const cliVersion = connections.find((conn) => conn.state?.cli_version)?.state.cli_version
+    || [...drivers.keys()].filter((driver) => driver !== "cli.print")
+      .map((driver) => machine?.drivers?.[driver]?.cli_version).find(Boolean);
+  const addHref = connectionHash(NEW_CONNECTION, { ...filterState, provider: id });
 
-  const bodyEl = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed });
-  const toggleBtn = el("button", {
+  const body = el("div", { class: "family-body", id: bodyId, hidden: isCollapsed },
+    visibleConnections.map((conn) => connectionRow(conn, conn.id === selectedConnId, filterState)));
+  if (drivers.size) {
+    body.append(el("details", { class: "family-drivers", open: true },
+      el("summary", { class: "family-drivers-summary small muted" }, `Drivers (${drivers.size})`),
+      el("div", { class: "chips family-drivers-chips" },
+        [...drivers].map(([driver, routes]) => driverChip(
+          driver,
+          config.catalog?.drivers?.[driver],
+          machine?.drivers?.[driver],
+          routes,
+          machineOk,
+          driver === selectedDriver,
+          filterState,
+        )))));
+  }
+  body.append(el("a", { class: "provider-add", href: addHref }, "+ New connection"));
+
+  const handle = el("button", {
+    class: "provider-handle btn btn-sm", type: "button",
+    "aria-label": `Reorder ${name}`,
+    "aria-keyshortcuts": "ArrowUp ArrowDown",
+    title: "Drag or use ↑ and ↓ to reorder",
+  }, "⠿");
+  const toggle = el("button", {
     type: "button",
     class: "family-toggle",
-    "aria-expanded": isCollapsed ? "false" : "true",
+    "aria-expanded": String(!isCollapsed),
     "aria-controls": bodyId,
   },
-  el("span", { class: "family-chevron", "aria-hidden": "true" }, iconSvg("chevron")),
-  el("span", { class: `family-monogram family-monogram--${family.key}`, "aria-hidden": "true" }, family.monogram),
-  el("span", { class: "family-name" }, family.label),
-  el("span", { class: "family-counts mono small muted" }, `${connLabel} · ${driverLabel}`),
-  summary.text
-    ? el("span", {
-        class: `family-summary mono small${summary.tone ? ` is-${summary.tone}` : " muted"}`,
-        title: summary.title,
-      },
-      summary.tone ? dot(summary.tone) : null,
-      summary.text)
-    : null);
+  el("span", { class: "family-chevron", "aria-hidden": "true" }, chevronIcon()),
+  el("span", { role: "img", "aria-label": statusLabel, title: statusLabel }, dot(status)),
+  el("span", { class: "family-name" }, company),
+  product ? el("span", { class: "provider-product muted" }, product) : null,
+  el("span", { class: "family-counts mono small muted" }, connLabel));
 
   const section = el("section", {
     class: `family-section${isCollapsed ? " is-collapsed" : ""}`,
-    "aria-label": `${family.label} family`,
-  },
-  el("div", { class: "family-head" },
-    toggleBtn,
-    el("a", { class: "btn btn-sm family-add", href: addHref }, "+ Add")),
-  bodyEl);
+    "aria-label": name,
+    "data-provider": id,
+  }, el("div", { class: "family-head" }, handle, toggle,
+    tools.length ? tools.map((tool) => managedToolRow(tool, cliVersion)) : cliVersionLabel(cliVersion)), body);
 
-  toggleBtn.addEventListener("click", () => {
-    const nextCollapsed = !collapsedSet.has(family.key);
-    if (nextCollapsed) {
-      collapsedSet.add(family.key);
-    } else {
-      collapsedSet.delete(family.key);
-    }
-    saveCollapsedFamilies(collapsedSet);
-    toggleBtn.setAttribute("aria-expanded", nextCollapsed ? "false" : "true");
-    bodyEl.hidden = nextCollapsed;
-    section.classList.toggle("is-collapsed", nextCollapsed);
+  toggle.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+    collapsedProviders.set(id, body.hidden);
+    saveCollapsedProviders(collapsedProviders);
+    toggle.setAttribute("aria-expanded", String(!body.hidden));
+    section.classList.toggle("is-collapsed", body.hidden);
   });
-
-  for (const tool of tools) bodyEl.append(managedToolRow(tool));
-
-  if (familyConns.length > 0) {
-    const seenQuotaOwner = new Map();
-    bodyEl.append(
-      el("div", { class: "conn-grid" },
-        familyConns.map((conn) => {
-          const state = conn.state || {};
-          const quota = Array.isArray(state.quota) ? state.quota : [];
-          const quotaVia = conn.quota_from || state.quota_via || null;
-          const showQuota = conn.show_quota !== false;
-          let duplicateOf = null;
-          if (showQuota && !quotaVia && quota.length > 0) {
-            const sig = quotaSignature(quota);
-            if (sig) {
-              if (seenQuotaOwner.has(sig)) {
-                duplicateOf = seenQuotaOwner.get(sig);
-              } else {
-                seenQuotaOwner.set(sig, conn.id);
-              }
-            }
-          }
-          return connectionCard(conn, conn.id === selectedConnId, refresh, setSecretNames, filterState, { duplicateOf });
-        })),
-    );
-  } else {
-    const emptyText = familyDrivers.length > 0
-      ? "No connection — this family's drivers use the machine's own login"
-      : "No connections yet.";
-    bodyEl.append(
-      el("div", { class: "family-empty" },
-        el("span", { class: "small muted" }, emptyText)),
-    );
-  }
-
-  if (familyDrivers.length > 0) {
-    const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
-    const machineDrivers = (machine && machine.drivers) || {};
-    bodyEl.append(
-      el("details", { class: "family-drivers", open: true },
-        el("summary", { class: "family-drivers-summary small muted" },
-          `Drivers (${familyDrivers.length})`),
-        el("div", { class: "chips family-drivers-chips" },
-          familyDrivers.map((driver) => driverChip(
-            driver,
-            catalogDrivers[driver],
-            machineDrivers[driver],
-            routesForDriver(config, driver),
-            machineOk,
-            driver === selectedDriver,
-            filterState,
-          )))),
-    );
-  }
-
+  reorder(id, section, handle);
   return section;
 }
 
-function providersToolbar(familiesWithData, totalConns, totalAttention, filterState) {
-  const buttons = [
-    { key: "all", label: "All", count: totalConns },
-    ...familiesWithData
-      .filter((entry) => !entry.family.optional || entry.connections.length > 0 || entry.drivers.length > 0)
-      .map((entry) => ({
-        key: entry.family.key,
-        label: entry.family.label,
-        count: entry.connections.length,
-      })),
-  ];
+function providerReorder(list, status, orderedIds, visibleIds) {
+  const sections = new Map();
+  let saving = false;
+  let drag = null;
 
-  const segGroup = el("div", { class: "seg-group providers-seg", role: "group", "aria-label": "Filter by family" },
-    buttons.map((item) => {
-      const pressed = filterState.family === item.key;
-      const btn = el("button", {
-        type: "button",
-        class: "seg-btn",
-        "aria-pressed": pressed ? "true" : "false",
-      },
-      item.label,
-      el("span", { class: "seg-count mono" }, String(item.count)));
-      btn.addEventListener("click", () => {
-        if (filterState.family === item.key) return;
-        location.hash = providersHash({ family: item.key, attention: filterState.attention });
-      });
-      return btn;
-    }));
+  function dropTarget(event) {
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-provider]");
+    return target?.parentNode === list ? target : null;
+  }
 
+  async function move(id, index, handle) {
+    const from = visibleIds.indexOf(id);
+    if (saving || index < 0 || index >= visibleIds.length || from === index) return;
+    const nextVisible = visibleIds.slice();
+    nextVisible.splice(from, 1);
+    nextVisible.splice(index, 0, id);
+    const visible = new Set(visibleIds);
+    let cursor = 0;
+    const nextOrder = orderedIds.map((key) => visible.has(key) ? nextVisible[cursor++] : key);
+    saving = true;
+    status.textContent = "";
+    try {
+      await api.saveProviderOrder(nextOrder);
+      orderedIds = nextOrder;
+      visibleIds = nextVisible;
+      if (!list.isConnected) return;
+      const restoreFocus = document.activeElement === handle;
+      list.replaceChildren(...visibleIds.map((key) => sections.get(key)));
+      if (restoreFocus) handle.focus({ preventScroll: true });
+    } catch (failure) {
+      status.textContent = `Could not save provider order: ${failure.message}`;
+    } finally {
+      saving = false;
+    }
+  }
+
+  return (id, section, handle) => {
+    sections.set(id, section);
+    handle.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const direction = event.key === "ArrowUp" ? -1 : 1;
+      return move(id, visibleIds.indexOf(id) + direction, handle);
+    });
+    handle.addEventListener("pointerdown", (event) => {
+      if (saving || drag || event.button !== 0 || visibleIds.length < 2) return;
+      handle.setPointerCapture(event.pointerId);
+      drag = { id, pointerId: event.pointerId, target: null };
+      handle.classList.add("is-dragging");
+    });
+    const ownsPointer = (event) => drag?.id === id && drag.pointerId === event.pointerId;
+    handle.addEventListener("pointermove", (event) => {
+      if (!ownsPointer(event)) return;
+      const target = dropTarget(event);
+      const next = target === sections.get(id) ? null : target;
+      if (next === drag.target) return;
+      drag.target?.classList.remove("is-drop-target");
+      next?.classList.add("is-drop-target");
+      drag.target = next;
+    });
+    const finishDrag = (event) => {
+      if (!ownsPointer(event)) return;
+      drag.target?.classList.remove("is-drop-target");
+      drag = null;
+      handle.classList.remove("is-dragging");
+      if (event.type !== "pointerup") return;
+      const targetId = dropTarget(event)?.getAttribute("data-provider");
+      return move(id, visibleIds.indexOf(targetId), handle);
+    };
+    handle.addEventListener("pointerup", finishDrag);
+    handle.addEventListener("pointercancel", finishDrag);
+    handle.addEventListener("lostpointercapture", finishDrag);
+  };
+}
+
+function providersToolbar(totalAttention, filterState) {
   const attentionBtn = el("button", {
     type: "button",
     class: `btn btn-sm providers-attention-toggle${filterState.attention ? " is-active" : ""}`,
@@ -986,9 +711,7 @@ function providersToolbar(familiesWithData, totalConns, totalAttention, filterSt
     location.hash = providersHash({ family: filterState.family, attention: !filterState.attention });
   });
 
-  return el("div", { class: "providers-toolbar" },
-    segGroup,
-    attentionBtn);
+  return el("div", { class: "providers-toolbar" }, attentionBtn);
 }
 
 function deleteConnectionControl(id, setBusy, status, onDeleted, afterDeleteHash = "#/providers") {
@@ -1155,14 +878,14 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
   const showQuotaInput = el("input", {
     type: "checkbox",
     checked: start.show_quota !== false,
-    "aria-label": "Show quota on card",
+    "aria-label": "Show quota on Dashboard",
   });
   showQuotaInput.checked = start.show_quota !== false;
   const showQuotaField = el("div", { class: "field wide" },
     el("label", { class: "check" },
       showQuotaInput,
-      el("span", {}, "Show quota on card")),
-    el("span", { class: "hint" }, "The panel always shows quota."));
+      el("span", {}, "Show quota on Dashboard")),
+    el("span", { class: "hint" }, "Also controls quota alerts. The panel always shows quota."));
 
   const dataPolicySelect = el("select", { class: "input", name: "data_policy", required: true },
     el("option", { value: "", disabled: true }, "Choose…"),
@@ -1943,7 +1666,6 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
 
   const sections = [];
   let headerBadge = null;
-  let autoAuthAction = null;
   if (!isNew) {
     const state = conn.state || {};
     const badge = connectionAuthBadge(conn, setSecretNames);
@@ -1960,13 +1682,6 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
       : (usesSecretStore
           ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus)
           : (usesPrintCliLogin ? claudeAuthFlow(conn, "cli_login", refresh, checkStatus) : null));
-
-    if (pendingAutoAuth && pendingAutoAuth.connId === conn.id) {
-      const mode = pendingAutoAuth.mode;
-      pendingAutoAuth = null;
-      if (mode === "login" && codexLogin) autoAuthAction = codexLogin.start;
-      else if (claudeFlow) autoAuthAction = claudeFlow.start;
-    }
 
     const headControls = el("div", { class: "chips" },
       probeConnectionControl(conn.id, refresh, checkStatus),
@@ -1988,6 +1703,8 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
       ? [el("dt", {}, "Config dir"), el("dd", { class: "mono" }, conn.config_dir)]
       : null;
     const quotaVia = conn.quota_from || state.quota_via || null;
+    const effectivePolicy = conn.effective_data_policy || conn.data_policy || "unknown";
+    const dataPolicy = trainingRiskLabel(effectivePolicy) || "Not used for training";
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Status"),
@@ -2001,12 +1718,14 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         claudeSecretStatus,
         claudeDirStatus,
+        el("dt", {}, "Data policy"),
+        el("dd", {}, dataPolicy),
         el("dt", {}, "Expires at"),
         el("dd", { class: "mono" }, state.expires_at ? timeLabel(state.expires_at) : "—"),
         el("dt", {}, "Plan"),
         el("dd", { class: "mono" }, state.plan || "—"),
         el("dt", {}, "CLI version"),
-        el("dd", { class: "mono" }, state.cli_version || "—"),
+        el("dd", {}, cliVersionLabel(state.cli_version) || "—"),
         el("dt", {}, "Quota source"),
         el("dd", { class: "mono" }, quotaVia ? `${state.quota_source || "—"} (via ${quotaVia})` : (state.quota_source || "—")),
         el("dt", {}, "Last checked"),
@@ -2039,9 +1758,6 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     onClose,
     isDirty: () => formTracker.isDirty() || tokenTracker.isDirty(),
   });
-  if (typeof autoAuthAction === "function") {
-    autoAuthAction();
-  }
 }
 
 function collectDrivers(config, machine) {
@@ -2146,31 +1862,46 @@ function openDriverPeek(drivers, selected, config, machine, machineError, filter
   });
 }
 
-function groupByFamily(connections, drivers, config, setSecretNames) {
-  const catalogDrivers = (config.catalog && config.catalog.drivers) || {};
-  const byFamily = new Map(
-    PROVIDER_FAMILIES.map((family) => [family.key, { family, connections: [], drivers: [] }]),
-  );
-
+function groupByProvider(connections, drivers, tools, config, setSecretNames) {
+  const entries = new Map();
+  function entryFor(id) {
+    if (!entries.has(id)) entries.set(id, { id, connections: [], drivers: new Map(), tools: [] });
+    return entries.get(id);
+  }
+  for (const id of KNOWN_PROVIDERS) entryFor(id);
   for (const conn of connections) {
-    const key = familyForProvider(conn.provider);
-    byFamily.get(key).connections.push(conn);
-  }
-  for (const driver of drivers) {
-    const key = driverFamily(driver, catalogDrivers[driver]);
-    byFamily.get(key).drivers.push(driver);
-  }
-
-  for (const entry of byFamily.values()) {
-    entry.connections.sort((a, b) => {
-      const attA = connectionAttention(a, setSecretNames).needsAttention ? 0 : 1;
-      const attB = connectionAttention(b, setSecretNames).needsAttention ? 0 : 1;
-      if (attA !== attB) return attA - attB;
-      return String(a.id).localeCompare(String(b.id));
+    const badge = connectionAuthBadge(conn, setSecretNames);
+    if (isExpiredByTimestamp(conn.state)) {
+      badge.tone = "negative";
+      badge.label = "expired";
+    }
+    entryFor(conn.provider).connections.push({
+      ...conn, badge, attention: connectionAttention(conn, setSecretNames),
     });
   }
-
-  return PROVIDER_FAMILIES.map((family) => byFamily.get(family.key));
+  for (const tool of tools) entryFor(tool.provider).tools.push(tool);
+  for (const driver of drivers) {
+    const routes = routesForDriver(config, driver);
+    if (driver === "cli.print") {
+      const providersByConnection = new Map(connections.map((conn) => [conn.id, conn.provider]));
+      for (const route of routes) {
+        const entry = entries.get(providersByConnection.get(route.route.connection));
+        if (!entry) continue;
+        if (!entry.drivers.has(driver)) entry.drivers.set(driver, []);
+        entry.drivers.get(driver).push(route);
+      }
+      continue;
+    }
+    const provider = config.catalog?.drivers?.[driver]?.provider;
+    const entry = provider ? entryFor(provider) : entries.get(driver.split(".")[0]);
+    entry?.drivers.set(driver, routes);
+  }
+  for (const entry of entries.values()) {
+    entry.connections.sort((a, b) =>
+      Number(b.attention.needsAttention) - Number(a.attention.needsAttention)
+      || String(a.id).localeCompare(String(b.id)));
+  }
+  return entries;
 }
 
 export async function renderProviders(main, { config, rest, query, refresh }) {
@@ -2198,40 +1929,25 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
 
   const connections = normalizeConnections(config, connResponse);
   const drivers = collectDrivers(config, machine);
-  const familiesWithData = groupByFamily(connections, drivers, config, setSecretNames);
-  const totalAttention = connections.filter((conn) => connectionAttention(conn, setSecretNames).needsAttention).length;
-  const collapsedSet = loadCollapsedFamilies();
-
-  const visibleEntries = familiesWithData.filter((entry) => {
-    if (entry.family.optional && entry.connections.length === 0 && entry.drivers.length === 0) {
-      return false;
-    }
-    if (filterState.family !== "all" && entry.family.key !== filterState.family) {
-      return false;
-    }
-    return true;
+  const entries = groupByProvider(connections, drivers, tools, config, setSecretNames);
+  const orderedIds = [...new Set([...(config.settings?.provider_order || []), ...entries.keys()])]
+    .filter((id) => id !== "print_cli" && !drivers.includes(id));
+  const totalAttention = [...entries.values()].reduce((total, entry) =>
+    total + entry.connections.filter((conn) => conn.attention.needsAttention).length, 0);
+  const collapsedProviders = loadCollapsedProviders();
+  const visibleIds = orderedIds.filter((id) => {
+    const entry = entries.get(id);
+    return entry
+      && (filterState.family === "all" || familyForProvider(id) === filterState.family)
+      && (!filterState.attention || entry.connections.some((conn) => conn.attention.needsAttention));
   });
-
-  const renderedSections = [];
-  for (const entry of visibleEntries) {
-    const familyConns = filterState.attention
-      ? entry.connections.filter((conn) => connectionAttention(conn, setSecretNames).needsAttention)
-      : entry.connections;
-    if (filterState.attention && familyConns.length === 0) {
-      continue;
-    }
-    renderedSections.push(
-      familySection(entry.family, familyConns, entry.drivers, config, machine, !machineError, {
-        selectedConnId,
-        selectedDriver,
-        refresh,
-        setSecretNames,
-        filterState,
-        collapsedSet,
-        tools: tools.filter((tool) => familyForProvider(tool.provider) === entry.family.key),
-      }),
-    );
-  }
+  const list = el("div", { class: "families-list" });
+  const orderStatus = el("p", { class: "error provider-order-error", role: "alert" });
+  const reorder = providerReorder(list, orderStatus, orderedIds, visibleIds);
+  const renderedSections = visibleIds.map((id) =>
+    providerSection(entries.get(id), config, machine, !machineError, {
+      selectedConnId, selectedDriver, filterState, collapsedProviders, reorder,
+    }));
 
   const newConnFilter = { family: filterState.family, attention: filterState.attention };
   if (filterState.family !== "all") {
@@ -2252,6 +1968,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
           el("a", { class: "btn btn-sm", href: providersHash({ family: filterState.family, attention: false }) }, "Show all"))),
     ];
 
+  list.append(...bodyNodes);
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
@@ -2259,8 +1976,9 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
         el("p", { class: "page-sub" },
           "Manage account logins, API keys, and endpoints as Connections, and inspect installed machine drivers.")),
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")),
-    providersToolbar(familiesWithData, connections.length, totalAttention, filterState),
-    el("div", { class: "families-list" }, bodyNodes),
+    providersToolbar(totalAttention, filterState),
+    orderStatus,
+    list,
   );
 
   if (selectedConnId !== null) {
