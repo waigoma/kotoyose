@@ -136,6 +136,39 @@ class PrintCliLoginSpec:
 
 
 @dataclass(frozen=True)
+class PrintCliQuotaRpc:
+    """Ordered JSON-RPC requests with a named parser for the selected result."""
+
+    command: tuple[str, ...]
+    requests: tuple[Mapping[str, Any], ...]
+    result_id: int | str
+    parser: str
+    timeout_seconds: float = 20
+
+    def __post_init__(self) -> None:
+        ids = [request.get("id") for request in self.requests]
+        if (
+            any(type(request_id) not in (int, str) for request_id in ids)
+            or len(ids) != len(set(ids))
+            or type(self.result_id) not in (int, str)
+            or self.result_id not in ids
+        ):
+            raise ValueError("Quota RPC requires unique request IDs and a matching result ID")
+        if not self.command or not self.parser or not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
+            raise ValueError("Quota RPC requires a command, parser and positive timeout")
+        object.__setattr__(self, "requests", tuple(_freeze_value(request) for request in self.requests))
+
+    def to_canonical_dict(self) -> dict[str, Any]:
+        return {
+            "command": list(self.command),
+            "requests": [_thaw_value(request) for request in self.requests],
+            "result_id": self.result_id,
+            "parser": self.parser,
+            "timeout_seconds": self.timeout_seconds,
+        }
+
+
+@dataclass(frozen=True)
 class PrintCliProfile:
     """Declarative specification for a print-mode (`-p`) CLI binary."""
 
@@ -177,8 +210,11 @@ class PrintCliProfile:
     login_home_env_paths: Mapping[str, str] = field(default_factory=dict)
     login_env: Mapping[str, str] = field(default_factory=dict)
     install: CliInstallSpec | None = None
+    quota_rpc: PrintCliQuotaRpc | None = None
 
     def __post_init__(self) -> None:
+        if self.quota_rpc is not None and self.quota_command:
+            raise ValueError("quota_rpc and quota_command are mutually exclusive")
         if self.bundle_root not in (None, "realpath_parent"):
             raise ValueError("Unsupported print CLI bundle root")
         if self.api_key_env is not None and (
@@ -292,6 +328,7 @@ class PrintCliProfile:
             "max_prompt_bytes": self.max_prompt_bytes,
             "max_concurrent_per_home": self.max_concurrent_per_home,
             "quota_command": list(self.quota_command),
+            **({"quota_rpc": self.quota_rpc.to_canonical_dict()} if self.quota_rpc else {}),
             "models_command": list(self.models_command),
             "add_dir_flag": self.add_dir_flag,
             "env_allowlist": list(self.env_allowlist),

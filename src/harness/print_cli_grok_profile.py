@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 
 def grok_profile() -> PrintCliProfile:
-    from .print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, QuotaErrorPattern, SurfaceCliSpec
+    from .print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, PrintCliQuotaRpc, QuotaErrorPattern, SurfaceCliSpec
 
     return PrintCliProfile(
         id="grok",
@@ -56,6 +56,25 @@ def grok_profile() -> PrintCliProfile:
         models_command=("models",),
         parse_models="grok_models_v1",
         models_source="grok_cli_models",
+        quota_rpc=PrintCliQuotaRpc(
+            command=("agent", "stdio"),
+            requests=(
+                {
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": 1,
+                        "clientCapabilities": {
+                            "fs": {"readTextFile": False, "writeTextFile": False},
+                            "terminal": False,
+                        },
+                    },
+                },
+                {"jsonrpc": "2.0", "id": 2, "method": "_x.ai/billing", "params": {}},
+            ),
+            result_id=2,
+            parser="grok_billing_v1",
+        ),
+        quota_source="grok_acp_billing",
         login_home_env="GROK_HOME",
         login_home_env_paths={"HOME": "."},
         max_concurrent_per_home=1,

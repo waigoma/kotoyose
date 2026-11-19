@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -9,12 +10,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from harness import cli_login
-from harness.config import HarnessConfig
+from harness.config import Connection, HarnessConfig
+from harness.connection_state_store import ConnectionStateStore
+from harness.connections_probe import probe_print_cli_connection
 from harness.container_print import build_print_cli_container_plan
 from harness.execution_resources import AgentContainerConfig
 from harness.print_cli_agent import PrintCliJob, PrintCliWorker, _leader_exited
 from harness.print_cli_events import create_print_cli_parser
-from harness.print_cli_hooks import classify_stderr, get_models_parser
+from harness.print_cli_hooks import classify_stderr, get_models_parser, get_quota_parser
 from harness.print_cli_profiles import build_print_cli_env, get_print_cli_profile
 
 PROFILE = get_print_cli_profile("grok")
@@ -257,3 +260,191 @@ def test_parser_reads_the_measured_grok_stream_shape():
     assert outcome.usage["input_tokens"] == 4254
     assert outcome.usage["output_tokens"] == 20
     assert outcome.usage["cost"] == 0.012532
+
+
+_BILLING_RESULT = {
+    "config": {
+        "creditUsagePercent": 1.0,
+        "currentPeriod": {
+            "type": "USAGE_PERIOD_TYPE_WEEKLY",
+            "start": "2026-11-08T23:16:17.887+09:00",
+            "end": "2026-11-15T23:16:17.887+09:00",
+        },
+        "prepaidBalance": {"val": 0},
+        "isUnifiedBillingUser": True,
+    },
+    "subscription_tier": "SuperGrok",
+}
+_WEEKLY_QUOTA = {
+    "window": "7d", "label": "Weekly", "used_percent": 1.0,
+    "resets_at": "2026-11-15T14:16:17.887000+00:00", "source": "grok_acp_billing",
+}
+
+
+@pytest.mark.parametrize(("percent", "used"), [
+    (1.0, 1.0), ({"val": 3.5}, 3.5), (0, 0), (-1, 0), (101, 100),
+    (None, None), (True, None), ({"val": "2"}, None),
+])
+def test_grok_billing_parser(percent, used):
+    payload = {**_BILLING_RESULT, "config": dict(_BILLING_RESULT["config"])}
+    if percent is None:
+        payload["config"].pop("creditUsagePercent")
+    else:
+        payload["config"]["creditUsagePercent"] = percent
+    parse = get_quota_parser(PROFILE.quota_rpc.parser)
+    result = parse(json.dumps(payload).encode(), stderr=b"")
+    assert result == {
+        "auth": "ok",
+        "quota": [] if used is None else [{**_WEEKLY_QUOTA, "used_percent": used}],
+        "plan": "SuperGrok",
+        "last_error": None,
+    }
+
+
+def test_grok_quota_rpc_canonical_and_exclusive():
+    canonical = PROFILE.to_canonical_dict()["quota_rpc"]
+    assert canonical["command"] == ["agent", "stdio"]
+    assert canonical["parser"] == "grok_billing_v1"
+    assert canonical["result_id"] == 2
+    assert canonical["timeout_seconds"] == 20
+    assert [request["method"] for request in canonical["requests"]] == ["initialize", "_x.ai/billing"]
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        replace(PROFILE, quota_command=("usage",))
+
+
+def _fake_grok_billing(tmp_path, mode):
+    binary = tmp_path / "grok-fixture"
+    binary.write_text(
+        f"#!{sys.executable}\nMODE = {mode!r}\nBILLING = {_BILLING_RESULT!r}\n" + dedent("""
+        import json
+        import os
+        from pathlib import Path
+        import select
+        import sys
+        import time
+
+        def send(**fields):
+            print(json.dumps({"jsonrpc": "2.0", **fields}), flush=True)
+
+        if sys.argv[1:] == ["--version"]:
+            print("grok 1.0.89")
+            sys.exit()
+        if sys.argv[1:] == ["models"]:
+            assert MODE == "status"
+            print("You are not authenticated.")
+            sys.exit()
+        assert sys.argv[1:] == ["agent", "stdio"]
+        assert MODE != "status"
+        home = Path(os.environ["GROK_HOME"])
+        assert str(home) == os.environ["HOME"]
+        assert Path.cwd() != home
+        assert os.getsid(0) == os.getpid()
+
+        stdin = os.fdopen(0, "rb", buffering=0)
+        init = json.loads(stdin.readline())
+        assert init == {
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": 1, "clientCapabilities": {
+                "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+            }},
+        }
+        if MODE == "init_error":
+            send(id=1, error={"code": -32603, "message": "private diagnostics"})
+            sys.exit()
+        if MODE == "interleaved":
+            print("unrelated startup text", flush=True)
+            send(method="notification", params={})
+            send(id=True, result={})
+            send(id=99, result={})
+            os.write(2, b"private diagnostics" * 8192)
+        assert not select.select([stdin], [], [], 0.02)[0]
+        send(id=1, result={"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []})
+        billing = json.loads(stdin.readline())
+        assert billing == {"jsonrpc": "2.0", "id": 2, "method": "_x.ai/billing", "params": {}}
+
+        # Emulate the CLI suppressing its billing response when stdin closes early.
+        if select.select([stdin], [], [], 0.02)[0]:
+            sys.exit()
+        if MODE in ("helper", "cancel"):
+            child = os.fork()
+            if child == 0:
+                os.setpgid(0, 0)
+                pidfile = home / "helper.pid.tmp"
+                pidfile.write_text(str(os.getpid()))
+                pidfile.rename(home / "helper.pid")
+                time.sleep(30)
+                os._exit(0)
+            while not (home / "helper.pid").exists():
+                time.sleep(0.005)
+        if MODE in ("timeout", "cancel"):
+            stdin.read()
+            sys.exit()
+        if MODE in ("rpc_error", "signed_out"):
+            message = "You are not authenticated." if MODE == "signed_out" else "private diagnostics"
+            send(id=2, error={"code": -32603, "message": message})
+        elif MODE == "oversized":
+            print("x" * (1024 * 1024 + 1), flush=True)
+        elif MODE == "total_limit":
+            for _ in range(9):
+                print("x" * (512 * 1024), flush=True)
+        else:
+            if MODE == "interleaved":
+                send(method="notification", params={})
+                send(id=1, result={})
+                BILLING["config"]["creditUsagePercent"] = {"val": 1}
+            send(id=2, result=BILLING)
+        stdin.read()
+        """),
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    return binary
+
+
+@pytest.mark.parametrize(("mode", "auth", "error"), [
+    ("success", "ok", None),
+    ("interleaved", "ok", None),
+    ("helper", "ok", None),
+    ("init_error", "unknown", "Quota RPC returned an error"),
+    ("rpc_error", "unknown", "Quota RPC returned an error"),
+    ("signed_out", "logged_out", "Quota RPC requires authentication"),
+    ("timeout", "unknown", "Quota RPC timed out after 0.3s"),
+    ("oversized", "unknown", "Quota RPC output line exceeded its limit"),
+    ("total_limit", "unknown", "Quota RPC output exceeded its limit"),
+    ("status", "logged_out", None),
+])
+async def test_grok_quota_probe(tmp_path, mode, auth, error):
+    binary = _fake_grok_billing(tmp_path, mode)
+    conn = Connection(kind="subscription", provider="grok", data_policy="unknown", config_dir=tmp_path, show_quota=mode != "status")
+    state = await probe_print_cli_connection(
+        "fixture", conn, cli_binary=binary, store=ConnectionStateStore(),
+        profile=replace(PROFILE, quota_rpc=replace(PROFILE.quota_rpc, timeout_seconds=0.3 if mode == "timeout" else 5)),
+    )
+    assert state["auth"] == auth
+    assert state["last_error"] == error
+    assert state["quota_source"] == (None if mode == "status" else "grok_acp_billing")
+    assert state["plan"] == ("SuperGrok" if auth == "ok" else None)
+    assert state["quota"] == ([_WEEKLY_QUOTA] if auth == "ok" else [])
+    if mode == "helper":
+        async with asyncio.timeout(2):
+            while not _leader_exited(int((tmp_path / "helper.pid").read_text())):
+                await asyncio.sleep(0.01)
+
+
+async def test_grok_quota_probe_cancellation_stops_helper(tmp_path):
+    binary = _fake_grok_billing(tmp_path, "cancel")
+    conn = Connection(kind="subscription", provider="grok", data_policy="unknown", config_dir=tmp_path)
+    store = ConnectionStateStore()
+    task = asyncio.create_task(probe_print_cli_connection("fixture", conn, cli_binary=binary, store=store))
+    try:
+        async with asyncio.timeout(5):
+            while not (tmp_path / "helper.pid").exists():
+                await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await store.get("fixture") is None
+    async with asyncio.timeout(2):
+        while not _leader_exited(int((tmp_path / "helper.pid").read_text())):
+            await asyncio.sleep(0.01)

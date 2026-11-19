@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import tempfile
 from typing import Any
 import urllib.parse
@@ -24,11 +25,13 @@ from . import process_env
 from .agent_spec import driver_manifest
 from .codex_subscription import read_subscription_expiry
 from .config import Connection, HarnessConfig, get_config
+from .host_place import kill_session
 from .print_cli_events import parse_json_text
 from .print_cli_hooks import ParsedQuota, classify_stderr, get_quota_parser
 from .print_cli_home import use_login_home
 from .print_cli_profiles import (
     PrintCliProfile,
+    PrintCliQuotaRpc,
     build_print_cli_env,
     get_print_cli_profile,
     get_print_cli_profile_for_provider,
@@ -114,10 +117,10 @@ def reset_codex_refresh_history() -> None:
 
 
 async def _stop_probe_process(process: asyncio.subprocess.Process) -> None:
-    """Stop and reap a CLI version probe process after timeout or cancellation."""
+    """Stop and reap a CLI probe process."""
     with contextlib.suppress(ProcessLookupError):
         process.kill()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
+    with contextlib.suppress(Exception):
         async with asyncio.timeout(_CLI_PROBE_REAP_TIMEOUT_SECONDS):
             await process.wait()
 
@@ -946,6 +949,91 @@ async def probe_claude_connection(
     )
 
 
+_QUOTA_RPC_LINE_LIMIT = 1024 * 1024
+_QUOTA_RPC_OUTPUT_LIMIT = 4 * _QUOTA_RPC_LINE_LIMIT
+_QUOTA_RPC_STDERR_LIMIT = 16 * 1024
+_QUOTA_RPC_SIGNED_OUT = re.compile(
+    r"\b(?:unauthenticated|not authenticated|not logged in|not signed in|authentication required)\b",
+    re.IGNORECASE,
+)
+
+
+async def _drain_probe_output(
+    stream: asyncio.StreamReader, capture: bytearray, limit: int,
+) -> None:
+    while chunk := await stream.read(16 * 1024):
+        capture.extend(chunk[:limit - len(capture)])
+
+
+async def _exchange_quota_rpc(
+    process: asyncio.subprocess.Process, rpc: PrintCliQuotaRpc, timeout_seconds: float,
+) -> ParsedQuota:
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    stdin, stdout = process.stdin, process.stdout
+    stderr = bytearray()
+    stderr_task = asyncio.create_task(_drain_probe_output(process.stderr, stderr, _QUOTA_RPC_STDERR_LIMIT))
+    failure: ParsedQuota = {"auth": "unknown", "quota": [], "last_error": None}
+    total_bytes = 0
+    result = None
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            for request in rpc.to_canonical_dict()["requests"]:
+                request_id = request["id"]
+                stdin.write(json.dumps(request).encode() + b"\n")
+                await stdin.drain()
+                while True:
+                    line = await stdout.readline()
+                    if not line or not line.endswith(b"\n"):
+                        return {**failure, "last_error": "Quota RPC closed stdout before its response"}
+                    total_bytes += len(line)
+                    if total_bytes > _QUOTA_RPC_OUTPUT_LIMIT:
+                        return {**failure, "last_error": "Quota RPC output exceeded its limit"}
+                    try:
+                        reply = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or "method" in reply:
+                        continue
+                    reply_id = reply.get("id")
+                    if type(reply_id) is not type(request_id) or reply_id != request_id:
+                        continue
+                    if "error" in reply:
+                        error = reply["error"]
+                        message = error.get("message") if isinstance(error, dict) else None
+                        if isinstance(message, str) and _QUOTA_RPC_SIGNED_OUT.search(message):
+                            return {**failure, "auth": "logged_out", "last_error": "Quota RPC requires authentication"}
+                        return {**failure, "last_error": "Quota RPC returned an error"}
+                    if "result" not in reply:
+                        return {**failure, "last_error": "Quota RPC response omitted its result"}
+                    if request_id == rpc.result_id:
+                        result = reply["result"]
+                    break
+    except TimeoutError:
+        return {**failure, "last_error": f"Quota RPC timed out after {timeout_seconds:g}s"}
+    except ValueError:
+        return {**failure, "last_error": "Quota RPC output line exceeded its limit"}
+    except OSError:
+        return {**failure, "last_error": "Quota RPC communication failed"}
+    finally:
+        stdin.close()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        kill_session(process.pid)
+        stdout_task = asyncio.create_task(_drain_probe_output(stdout, bytearray(), 0))
+        try:
+            await _stop_probe_process(process)
+            async with asyncio.timeout(_CLI_PROBE_REAP_TIMEOUT_SECONDS):
+                await asyncio.gather(stdout_task, stderr_task)
+        except (TimeoutError, OSError):
+            pass
+        finally:
+            stdout_task.cancel()
+            stderr_task.cancel()
+            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+
+    return get_quota_parser(rpc.parser)(json.dumps(result).encode(), stderr=bytes(stderr))
+
+
 async def probe_print_cli_connection(
     conn_id: str,
     conn: Connection,
@@ -953,7 +1041,7 @@ async def probe_print_cli_connection(
     cli_binary: Path | str | None,
     profile: PrintCliProfile | None = None,
     store: ConnectionStateStore | None = None,
-    timeout_seconds: float = PRINT_CLI_QUOTA_PROBE_TIMEOUT_SECONDS,
+    timeout_seconds: float | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run the declared quota or auth status command with minimal env in a temp cwd."""
@@ -965,11 +1053,14 @@ async def probe_print_cli_connection(
     if profile is None:
         raise ValueError("Connection has no print CLI profile")
     label = profile.display_name or profile.id
+    rpc = profile.quota_rpc if conn.show_quota else None
+    if timeout_seconds is None:
+        timeout_seconds = rpc.timeout_seconds if rpc else PRINT_CLI_QUOTA_PROBE_TIMEOUT_SECONDS
     parse_quota = get_quota_parser(profile.parse_quota) if profile.quota_command and profile.parse_quota else None
     status_spec = profile.login
     status_command = status_spec.status_command if status_spec is not None else ()
-    command = profile.quota_command if parse_quota else status_command
-    quota_source = (profile.quota_source or "print_cli_usage") if parse_quota else None
+    command = rpc.command if rpc else profile.quota_command if parse_quota else status_command
+    quota_source = (profile.quota_source or "print_cli_usage") if rpc or parse_quota else None
     probe_label = "usage probe" if parse_quota else "status probe"
     target_store = store or get_connection_state_store()
     ref_now = now or datetime.now(timezone.utc)
@@ -997,7 +1088,7 @@ async def probe_print_cli_connection(
                 last_error=_cap_error(f"{label} CLI binary not found"),
             )
 
-        if parse_quota is None and (not cli_version or not profile.supports_version(cli_version)):
+        if not parse_quota and (not cli_version or not profile.supports_version(cli_version)):
             return await target_store.upsert(
                 conn_id, auth="unknown", quota=[], quota_source=None,
                 cli_version=cli_version, checked_at=ref_now,
@@ -1028,9 +1119,10 @@ async def probe_print_cli_connection(
                     *command,
                     cwd=tmpdir,
                     env=probe_env,
-                    stdin=asyncio.subprocess.DEVNULL,
+                    stdin=asyncio.subprocess.PIPE if rpc else asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    **({"start_new_session": True, "limit": _QUOTA_RPC_LINE_LIMIT} if rpc else {}),
                 )
             except OSError as exc:
                 parsed = {
@@ -1039,60 +1131,63 @@ async def probe_print_cli_connection(
                     "last_error": _cap_error(f"Could not launch {label} CLI: {type(exc).__name__}"),
                 }
             else:
-                try:
-                    stdout, stderr = await asyncio.wait_for(
-                        process.communicate(),
-                        timeout=timeout_seconds,
-                    )
-                except TimeoutError:
-                    await _stop_probe_process(process)
-                    parsed = {
-                        "auth": "unknown",
-                        "quota": [],
-                        "last_error": _cap_error(
-                            f"{label} {probe_label} timed out after {timeout_seconds:g}s"
-                        ),
-                    }
-                except asyncio.CancelledError:
-                    await _stop_probe_process(process)
-                    raise
-                except OSError as exc:
-                    await _stop_probe_process(process)
-                    parsed = {
-                        "auth": "unknown",
-                        "quota": [],
-                        "last_error": _cap_error(f"{label} {probe_label} failed: {type(exc).__name__}"),
-                    }
+                if rpc:
+                    parsed = await _exchange_quota_rpc(process, rpc, timeout_seconds)
                 else:
-                    if parse_quota is None:
-                        assert status_spec is not None
-                        output = stdout.decode("utf-8", errors="replace")
-                        payload = parse_json_text(_ANSI_ESCAPE_RE.sub("", output).strip())
-                        signed_in = status_spec.matches_status(process.returncode, payload, output)
-                        diagnostics = classify_stderr(
-                            profile.classify_stderr, stderr.decode("utf-8", errors="replace"),
+                    try:
+                        stdout, stderr = await asyncio.wait_for(
+                            process.communicate(),
+                            timeout=timeout_seconds,
                         )
-                        if signed_in:
-                            auth = "ok"
-                        elif (process.returncode == status_spec.success_exit_code
-                              or diagnostics.get("status") == "UNAUTHENTICATED"):
-                            auth = "logged_out"
-                        else:
-                            auth = "unknown"
-                        parsed = {
-                            "auth": auth, "quota": [],
-                            "last_error": f"{label} CLI status check failed" if auth == "unknown" else None,
-                        }
-                    else:
-                        parsed = parse_quota(stdout or b"", stderr=stderr or b"")
-                    if parse_quota and process.returncode != 0 and parsed["auth"] == "ok":
+                    except TimeoutError:
+                        await _stop_probe_process(process)
                         parsed = {
                             "auth": "unknown",
                             "quota": [],
                             "last_error": _cap_error(
-                                f"{label} CLI exited with status {process.returncode}"
+                                f"{label} {probe_label} timed out after {timeout_seconds:g}s"
                             ),
                         }
+                    except asyncio.CancelledError:
+                        await _stop_probe_process(process)
+                        raise
+                    except OSError as exc:
+                        await _stop_probe_process(process)
+                        parsed = {
+                            "auth": "unknown",
+                            "quota": [],
+                            "last_error": _cap_error(f"{label} {probe_label} failed: {type(exc).__name__}"),
+                        }
+                    else:
+                        if parse_quota is None:
+                            assert status_spec is not None
+                            output = stdout.decode("utf-8", errors="replace")
+                            payload = parse_json_text(_ANSI_ESCAPE_RE.sub("", output).strip())
+                            signed_in = status_spec.matches_status(process.returncode, payload, output)
+                            diagnostics = classify_stderr(
+                                profile.classify_stderr, stderr.decode("utf-8", errors="replace"),
+                            )
+                            if signed_in:
+                                auth = "ok"
+                            elif (process.returncode == status_spec.success_exit_code
+                                  or diagnostics.get("status") == "UNAUTHENTICATED"):
+                                auth = "logged_out"
+                            else:
+                                auth = "unknown"
+                            parsed = {
+                                "auth": auth, "quota": [],
+                                "last_error": f"{label} CLI status check failed" if auth == "unknown" else None,
+                            }
+                        else:
+                            parsed = parse_quota(stdout or b"", stderr=stderr or b"")
+                        if parse_quota and process.returncode != 0 and parsed["auth"] == "ok":
+                            parsed = {
+                                "auth": "unknown",
+                                "quota": [],
+                                "last_error": _cap_error(
+                                    f"{label} CLI exited with status {process.returncode}"
+                                ),
+                            }
 
         return await target_store.upsert(
             conn_id,
@@ -1102,6 +1197,7 @@ async def probe_print_cli_connection(
             cli_version=cli_version,
             checked_at=ref_now,
             last_error=_cap_error(parsed["last_error"]),
+            **({"plan": parsed["plan"]} if "plan" in parsed else {}),
         )
 
 
@@ -1509,9 +1605,7 @@ async def probe_connection(
             cli_binary=cli_binary,
             profile=profile,
             store=target_store,
-            timeout_seconds=(
-                timeout_seconds if timeout_seconds is not None else PRINT_CLI_QUOTA_PROBE_TIMEOUT_SECONDS
-            ),
+            timeout_seconds=timeout_seconds,
         )
 
     if conn.kind == "subscription" and conn.provider == "codex":

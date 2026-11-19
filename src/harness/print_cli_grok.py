@@ -1,14 +1,54 @@
-"""Output hooks for Grok Build streaming JSON and model discovery."""
+"""Output hooks for Grok Build streaming JSON, model discovery, and billing."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import math
 import re
 from typing import TYPE_CHECKING, Any
 
 from .print_cli_events import PrintCliStreamOutcome, _make_runtime_event, extract_usage, parse_json_text
 
 if TYPE_CHECKING:
+    from .print_cli_hooks import ParsedQuota
     from .runtime.base import RuntimeEvent
+
+
+def parse_grok_billing(stdout: bytes, *, stderr: bytes) -> ParsedQuota:
+    """Extract the plan and shared weekly usage from a Grok billing result."""
+    payload = parse_json_text(stdout.decode("utf-8"))
+    if not isinstance(payload, dict):
+        return {"auth": "unknown", "quota": [], "last_error": "Invalid Grok billing result"}
+
+    tier = payload.get("subscription_tier")
+    parsed: ParsedQuota = {
+        "auth": "ok", "quota": [], "last_error": None,
+        "plan": tier.strip()[:128] if isinstance(tier, str) and tier.strip() else None,
+    }
+    config = payload.get("config")
+    if not isinstance(config, dict):
+        return parsed
+    percent = config.get("creditUsagePercent")
+    if isinstance(percent, dict):
+        percent = percent.get("val")
+    if type(percent) not in (float, int) or (isinstance(percent, float) and not math.isfinite(percent)):
+        return parsed
+
+    resets_at = None
+    period = config.get("currentPeriod")
+    end = period.get("end") if isinstance(period, dict) else None
+    if isinstance(end, str):
+        try:
+            reset = datetime.fromisoformat(end)
+            if reset.tzinfo is not None:
+                resets_at = reset.astimezone(timezone.utc).isoformat()
+        except (ValueError, OverflowError):
+            pass
+    parsed["quota"].append({
+        "window": "7d", "label": "Weekly", "used_percent": float(max(0, min(100, percent))),
+        "resets_at": resets_at, "source": "grok_acp_billing",
+    })
+    return parsed
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ERROR_PATTERNS = (

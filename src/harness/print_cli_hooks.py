@@ -29,6 +29,7 @@ class ParsedQuota(TypedDict):
     quota: list[dict[str, Any]]
     last_error: str | None
     quota_source: NotRequired[str]
+    plan: NotRequired[str | None]
 
 
 class QuotaParser(Protocol):
@@ -104,11 +105,12 @@ def _register_builtins() -> None:
 
     from .print_cli_cursor import CursorStreamJsonParser, parse_cursor_error, parse_cursor_models
 
-    from .print_cli_grok import GrokStreamingJsonParser, parse_grok_error, parse_grok_models
+    from .print_cli_grok import GrokStreamingJsonParser, parse_grok_billing, parse_grok_error, parse_grok_models
 
     register_parser("grok_streaming_json_v1", GrokStreamingJsonParser)
     register_stderr_classifier("grok_error_v1", parse_grok_error)
     register_models_parser("grok_models_v1", parse_grok_models)
+    register_quota_parser("grok_billing_v1", parse_grok_billing)
     register_parser("cursor_stream_json_v1", CursorStreamJsonParser)
     register_stderr_classifier("cursor_error_v1", parse_cursor_error)
     register_models_parser("cursor_models_v1", parse_cursor_models)
