@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 CapabilityName = Literal[
-    "legacy_chat", "native_execution", "command_execution", "durable_attempts",
+    "direct_chat", "native_execution", "command_execution", "durable_attempts",
     "dispatch_idempotency", "durable_events", "confirmed_cancel", "safe_resume",
     "artifact_access", "workspace_refs", "execution_grants", "sandbox", "native",
     "credential_isolation", "operation_journal", "caller_controlled_compression",
@@ -77,7 +77,7 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
     "confirmed_cancel": "Disconnect does not prove process and child termination.",
     "safe_resume": "Session continuation does not establish safe redispatch.",
     "artifact_access": "Authorized immutable ArtifactRef access is not implemented.",
-    "workspace_refs": "Legacy cwd paths do not enforce workspace generations.",
+    "workspace_refs": "Plain cwd paths do not enforce workspace generations.",
     "execution_grants": "Caller-scoped immutable Execution Grants are not enforced.",
     "sandbox": "Platform sandbox and credential isolation are not yet verified.",
     "native": "Explicit native execution with Grant enforcement is not implemented.",
@@ -102,7 +102,7 @@ _UNSUPPORTED_REASONS: dict[CapabilityName, str] = {
 def capability_manifest() -> CapabilityManifest:
     """現在の共通境界で提供する能力を返す。SDK の名前から保証を推測しない。"""
     manifest = CapabilityManifest(capabilities={
-        "legacy_chat": CapabilitySupport(
+        "direct_chat": CapabilitySupport(
             status="supported",
             reason="OpenAI-compatible chat protocol; runtime availability is checked separately.",
         ),

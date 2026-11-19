@@ -112,7 +112,7 @@ async def test_grok_device_login_with_models_status(tmp_path, monkeypatch):
     """), encoding="utf-8")
     binary.chmod(0o755)
     cfg = HarnessConfig(connections={"grok-test": {
-        "kind": "subscription", "provider": "grok", "config_dir": home, "data_policy": "unknown",
+        "kind": "subscription", "provider": "grok", "profile": "grok", "config_dir": home, "data_policy": "unknown",
     }})
     service = SimpleNamespace(config=SimpleNamespace(drivers={"cli.print": {"profile_binaries": {"grok": binary}}}))
     try:
@@ -415,7 +415,7 @@ def _fake_grok_billing(tmp_path, mode):
 ])
 async def test_grok_quota_probe(tmp_path, mode, auth, error):
     binary = _fake_grok_billing(tmp_path, mode)
-    conn = Connection(kind="subscription", provider="grok", data_policy="unknown", config_dir=tmp_path, show_quota=mode != "status")
+    conn = Connection(kind="subscription", provider="grok", profile="grok", data_policy="unknown", config_dir=tmp_path, show_quota=mode != "status")
     state = await probe_print_cli_connection(
         "fixture", conn, cli_binary=binary, store=ConnectionStateStore(),
         profile=replace(PROFILE, quota_rpc=replace(PROFILE.quota_rpc, timeout_seconds=0.3 if mode == "timeout" else 5)),
@@ -433,7 +433,7 @@ async def test_grok_quota_probe(tmp_path, mode, auth, error):
 
 async def test_grok_quota_probe_cancellation_stops_helper(tmp_path):
     binary = _fake_grok_billing(tmp_path, "cancel")
-    conn = Connection(kind="subscription", provider="grok", data_policy="unknown", config_dir=tmp_path)
+    conn = Connection(kind="subscription", provider="grok", profile="grok", data_policy="unknown", config_dir=tmp_path)
     store = ConnectionStateStore()
     task = asyncio.create_task(probe_print_cli_connection("fixture", conn, cli_binary=binary, store=store))
     try:

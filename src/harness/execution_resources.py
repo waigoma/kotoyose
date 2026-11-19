@@ -192,7 +192,7 @@ class ExecutionGrant(ResourceBase):
     delegation: Literal["none"]
 
     @model_serializer(mode="wrap")
-    def preserve_legacy_shape(self, handler):
+    def omit_unset_optional_fields(self, handler):
         """旧 Grant にない model と復旧 binding を補完せず、保存済み wire 形状を維持する。"""
         data = handler(self)
         if "agent_models" not in self.model_fields_set:
@@ -400,7 +400,7 @@ class CallerPolicy(ContractModel):
         })
 
     @model_serializer(mode="wrap")
-    def preserve_legacy_shape(self, handler):
+    def omit_unset_optional_fields(self, handler):
         """旧 Caller 設定に存在しなかった agent_models は出力に追加しない。"""
         data = handler(self)
         if "agent_models" not in self.model_fields_set:
@@ -458,7 +458,7 @@ class DriverCell(ContractModel):
     @classmethod
     def explicit_egress_limits(cls, value):
         if value is None:
-            raise ValueError("Omit Codex egress limits for the legacy contract; null is invalid")
+            raise ValueError("Omit codex_egress_limits to leave limits unset, or provide a limits object")
         return value
 
     @model_validator(mode="after")
@@ -529,7 +529,7 @@ class NativeRuntimeProfile(ContractModel):
     @classmethod
     def explicit_egress_limits(cls, value):
         if value is None:
-            raise ValueError("Omit Codex egress limits for the legacy contract; null is invalid")
+            raise ValueError("Omit codex_egress_limits to leave limits unset, or provide a limits object")
         return value
 
     @model_validator(mode="after")
@@ -1084,6 +1084,9 @@ class NativeExecutionConfig(ContractModel):
                     raise ValueError(f"unknown driver: {name}") from exc
                 if not registry.driver_entry(name).builtin:
                     raise ValueError(f"drivers.{name}: plugin drivers have no isolated launch plan yet (TODO)")
+            print_cli = self.drivers.get("cli.print")
+            if print_cli is not None and "cli_binary" in print_cli.model_fields_set:
+                raise ValueError("Set drivers.cli.print.profile_binaries.<profile> instead of drivers.cli.print.cli_binary")
             claude = self.drivers.get("claude.agent-sdk")
             if claude is not None and claude.cli_binary is None:
                 # 書かれていなければ、今までどおり起動時に PATH の claude を実体へ解いて固定する。

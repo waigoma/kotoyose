@@ -60,6 +60,7 @@ def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile
                 "provider": "antigravity",
                 "kind": "subscription", "data_policy": "no_training",
                 "config_dir": str(login_home),
+                "profile": "agy",
             }
         },
         routes={
@@ -103,7 +104,7 @@ def _make_native_config(root: Path, fake_agy: Path) -> NativeExecutionConfig:
     return NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("0" * 64),
-        drivers={"cli.print": DriverInstall(cli_binary=fake_agy)},
+        drivers={"cli.print": DriverInstall(profile_binaries={"agy": fake_agy})},
         worker_capabilities={
             **default_worker_capabilities(),
             "local-print-cli": WorkerCapabilityConfig(
@@ -310,9 +311,20 @@ def test_config_route_and_connection_validation(tmp_path: Path) -> None:
     assert cfg.routes["agy-print"].profile == "agy"
     assert cfg.connections["agy-home-1"].config_dir == login_home
 
-    # Missing profile fails
+    # Route and subscription connection must each declare a profile.
     with pytest.raises(ValueError, match="profile is required"):
         _make_harness_config(login_home=login_home, profile=None)
+
+    connection = cfg.connections["agy-home-1"].model_dump(exclude={"profile"})
+    with pytest.raises(ValueError, match=r"set connections\.agy-home-1\.profile to 'agy'"):
+        HarnessConfig(connections={"agy-home-1": connection}, routes=cfg.routes)
+
+    with pytest.raises(ValueError, match=r"drivers\.cli\.print\.profile_binaries"):
+        NativeExecutionConfig(
+            schema_version="1",
+            image_id="sha256:" + ("0" * 64),
+            drivers={"cli.print": DriverInstall(cli_binary=tmp_path / "agy")},
+        )
 
     # Unknown profile fails
     with pytest.raises(ValueError, match="unknown print CLI profile"):
@@ -863,6 +875,7 @@ def _make_isolated_setup(
                 "provider": "antigravity",
                 "kind": "subscription", "data_policy": "no_training",
                 "config_dir": str(login_home),
+                "profile": "agy",
             }
         },
         routes={
@@ -930,7 +943,7 @@ def _make_isolated_setup(
     ncfg = NativeExecutionConfig(
         schema_version="1",
         image_id="sha256:" + ("0" * 64),
-        drivers={"cli.print": DriverInstall(cli_binary=fake_agy, cells=cells)},
+        drivers={"cli.print": DriverInstall(profile_binaries={"agy": fake_agy}, cells=cells)},
         agent_container=ac_cfg,
         worker_capabilities={
             **default_worker_capabilities(),

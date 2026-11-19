@@ -109,10 +109,21 @@ mkdir -p ~/harness-workspace
 
 ## マイグレーション
 
+### v1 の print CLI 設定
+
+`cli.print` の各 route と参照先の subscription connection に同じ `profile` を設定します。
+たとえば `connections.antigravity-cli.profile: agy` を追加します。
+`execution.json` の `drivers["cli.print"].cli_binary` に agy のパスを書いていた場合は、
+同じパスを `drivers["cli.print"].profile_binaries.agy` に移します。
+`antigravity.agy` は永続ストリームと既存セッションの再開を扱います。
+この driver の route の接続でコンソールの CLI ログインやクォータ確認を使う場合も、connection に `profile: agy` を設定します。
+上書きパスが `drivers["antigravity.agy"].cli_binary` にある場合は、print CLI 用にも同じパスを `drivers["cli.print"].profile_binaries.agy` に設定します。
+`GET /v1/capabilities` はチャット能力を `direct_chat` として公開します。Task Hub 側も同じ値を使うリリースに更新します。
+この更新で print CLI のプロファイルダイジェストが変わるため、旧ダイジェストで受理済みの未開始 attempt は更新前に処理を終えるか、更新後に新規リクエストとして受理し直します。
+
 ### 2026-11-20 の設定更新
 
-必要な `defaults` の値を各 alias に移してから、デプロイ前に `.venv/bin/python scripts/prepare-config-2026-11-20.py <config.yml のパス>` を実行します。
-このスクリプトはトップレベルの `defaults` と `clients.*.token_env` を削除し、
+必要な `defaults` の値を各 alias に移し、トップレベルの `defaults` と `clients.*.token_env` を削除します。
 `models.*.execution: legacy` を `direct` に書き換えます。
 機械側の `execution.json` からはトップレベルの `legacy_bearer` と `runtime_profiles` を削除します。
 旧設定からの移行の詳細は [運用ガイド](docs/usage-guide.md#2026-11-20-の更新前に必要な移行) を参照してください。

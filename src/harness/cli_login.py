@@ -575,7 +575,11 @@ def _validate_print_cli_connection(
     if conn.kind != "subscription":
         raise CliLoginNotSupportedError("CLI login is only supported for subscription connections")
     profile = cfg.print_cli_profile_for_connection(conn_id)
-    if profile is None or profile.login is None or profile.login_flow is None:
+    if profile is None:
+        raise CliLoginNotSupportedError(
+            f"Set connections.{conn_id}.profile to a print CLI profile with login support"
+        )
+    if profile.login is None or profile.login_flow is None:
         raise CliLoginNotSupportedError(
             f"CLI login is not supported for provider '{conn.provider}'"
         )
@@ -808,7 +812,9 @@ async def start_cli_login_session(
 
     cli_binary = resolve_print_cli_binary(profile, getattr(execution_service, "config", None))
     if cli_binary is None:
-        raise CliLoginNotSupportedError(f"{profile.binary} CLI binary is not configured or on PATH")
+        raise CliLoginNotSupportedError(
+            f"{profile.binary} CLI binary is unavailable; set drivers.cli.print.profile_binaries.{profile.id}"
+        )
 
     active_id = _ACTIVE_BY_CONNECTION.get(conn_id)
     if active_id is not None:

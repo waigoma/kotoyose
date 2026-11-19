@@ -1,7 +1,7 @@
 """Opt-in saved-PM selection for the existing full-featured Claude chat path.
 
 No Native Attempt/Grant or new runtime registry is involved. The owner policy
-and the actual legacy SDK options are checked and pinned before session reuse.
+and the actual direct SDK options are checked and pinned before session reuse.
 """
 
 from __future__ import annotations

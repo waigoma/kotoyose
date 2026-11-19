@@ -17,7 +17,7 @@ import asyncio
 
 
 async def start_execution_service() -> ExecutionService | None:
-    """設定なしは legacy 運用を維持し、設定不備は起動時に失敗させる。"""
+    """設定なしは direct chatを維持し、設定不備は起動時に失敗させる。"""
     config_path = resolve_execution_config_path()
     if config_path is None:
         return None

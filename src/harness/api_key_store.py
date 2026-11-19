@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS harness.api_keys (
     last_used_at timestamptz,
     revoked_at timestamptz
 );
-DROP TABLE IF EXISTS harness.api_key_legacy_usage;
 """
 
 

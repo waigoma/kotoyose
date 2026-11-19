@@ -81,7 +81,10 @@ async def create_execution(request: Request) -> JSONResponse:
     except ValidationError:
         return JSONResponse(status_code=422, content={"detail": "Invalid execution"})
     if body.execution.kind == "agent":
-        return JSONResponse(status_code=422, content={"detail": "Legacy agent execution is unsupported"})
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Set execution.schema_version to agent_execution_v1 for agent execution"},
+        )
     service = getattr(request.app.state, "execution_service", None)
     if service is not None:
         attempt_id = await service.dispatch(

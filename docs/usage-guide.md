@@ -57,8 +57,6 @@ DB 未設定時の API キーはメモリに保持され、再起動すると消
 
 旧管理 UI は 2026-11-20 に撤去しました。管理画面は `/admin/ui` のコンソールです。
 
-設定の移行には `.venv/bin/python scripts/prepare-config-2026-11-20.py <config.yml のパス>` を使えます。スクリプトが処理するのは `defaults` と `clients.<client>.token_env` の削除、および `execution` の値の書き換えです。必要な `defaults` の値は実行前に alias へ移してください。
-
 ---
 
 ## 3. curl からの呼び出し

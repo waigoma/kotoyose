@@ -169,17 +169,16 @@ def fake_binary(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("explicit_profile", "fake_profile"), [(False, "antigravity"), (True, "second-provider")],
+    "fake_profile", ["antigravity", "second-provider"],
     indirect=["fake_profile"],
 )
 async def test_second_profile_across_host_entry_points(
-    tmp_path, monkeypatch, fake_profile, fake_binary, explicit_profile,
+    tmp_path, monkeypatch, fake_profile, fake_binary,
 ):
     home = tmp_path / "login"
     home.mkdir(mode=0o700)
     connection = {"provider": fake_profile.provider, "kind": "subscription", "data_policy": "no_training", "config_dir": home}
-    if explicit_profile:
-        connection["profile"] = fake_profile.id
+    connection["profile"] = fake_profile.id
     cfg = HarnessConfig(
         connections={"fake": connection},
         routes={"fake": {
@@ -189,7 +188,6 @@ async def test_second_profile_across_host_entry_points(
         models={"fake": {"route": "fake", "agent": {"place": "host", "surface": "read"}}},
     )
     settings = SimpleNamespace(drivers={"cli.print": DriverInstall(
-        cli_binary=Path("/unused/legacy-binary"),
         profile_binaries={"agy": Path("/unused/agy-binary"), fake_profile.id: fake_binary},
     )})
     service = SimpleNamespace(config=settings)
@@ -276,7 +274,7 @@ async def test_profile_without_quota_hook_reports_unknown(tmp_path, fake_profile
 
 
 def test_route_rejects_different_profile_for_same_provider(tmp_path, fake_profile):
-    with pytest.raises(ValueError, match="cli.print profile"):
+    with pytest.raises(ValueError, match=r"connections\.fake\.profile"):
         HarnessConfig(
             connections={"fake": {
                 "provider": fake_profile.provider,
@@ -574,6 +572,6 @@ async def test_browser_login_completion_refreshes_connection_state(fake_profile,
         await cli_login.shutdown_cli_login_sessions()
 
 
-def test_provider_with_a_single_profile_resolves_without_explicit_profile():
+def test_provider_model_discovery_finds_a_unique_profile():
     assert print_cli_profiles.get_print_cli_profile_for_provider("cursor").id == "cursor"
     assert print_cli_profiles.get_print_cli_profile_for_provider("no-such-provider") is None

@@ -145,7 +145,7 @@ def build_print_cli_session(
     profile = get_print_cli_profile(route.profile)
     binary = resolve_print_cli_binary(profile, settings)
     if binary is None:
-        raise SDKConnectionError("cli.print executable is unavailable")
+        raise SDKConnectionError(f"Set drivers.cli.print.profile_binaries.{profile.id} to an available executable")
     instructions = "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
     return PrintCliRuntimeSession(
         profile, binary.absolute(), route.model, connection.config_dir.expanduser().absolute(),

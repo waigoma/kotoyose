@@ -202,10 +202,7 @@ export function connectionBody(values) {
     } else if (isPrintCliLogin(body.provider, values.kind)) {
       const configDir = (values.configDir || "").trim();
       if (configDir) body.config_dir = configDir;
-      if (values.profile) body.profile = values.profile;
-      else if (body.provider.toLowerCase() === "cursor") {
-        body.profile = PRINT_CLI_CONNECTIONS.get("cursor").profile;
-      }
+      body.profile = values.profile || PRINT_CLI_CONNECTIONS.get(body.provider.toLowerCase()).profile;
       const home = (values.home || "").trim();
       if (home) body.home = home;
     } else {

@@ -34,7 +34,6 @@ from .print_cli_profiles import (
     PrintCliQuotaRpc,
     build_print_cli_env,
     get_print_cli_profile,
-    get_print_cli_profile_for_provider,
     resolve_print_cli_binary,
 )
 from .secret_store import SecretStoreError, resolve_secret_async
@@ -1046,12 +1045,9 @@ async def probe_print_cli_connection(
 ) -> dict[str, Any]:
     """Run the declared quota or auth status command with minimal env in a temp cwd."""
     if profile is None:
-        profile = (
-            get_print_cli_profile(conn.profile) if conn.profile is not None
-            else get_print_cli_profile_for_provider(conn.provider)
-        )
-    if profile is None:
-        raise ValueError("Connection has no print CLI profile")
+        if conn.profile is None:
+            raise ValueError(f"Set connections.{conn_id}.profile to a registered print CLI profile")
+        profile = get_print_cli_profile(conn.profile)
     label = profile.display_name or profile.id
     rpc = profile.quota_rpc if conn.show_quota else None
     if timeout_seconds is None:

@@ -33,7 +33,6 @@ from .pool_strategies import KNOWN_REQUIRES, get_strategy
 from .print_cli_profiles import (
     PrintCliProfile,
     get_print_cli_profile,
-    get_print_cli_profile_for_provider,
     list_print_cli_profiles,
     validate_print_cli_connection,
 )
@@ -664,7 +663,7 @@ class ModelPreset(BaseModel):
 
     @model_validator(mode="after")
     def _validate_native_execution(self) -> "ModelPreset":
-        """Native alias の明示設定を必須とし、legacy 設定で代用しない。"""
+        """Native alias の明示設定を必須とし、direct chat 設定で代用しない。"""
         if self.execution == "native":
             message = native_execution_error(self.provider)
             if message:
@@ -1285,10 +1284,12 @@ class HarnessConfig(BaseModel):
         return None
 
     def print_cli_profile_for_connection(self, connection_id: str) -> PrintCliProfile | None:
-        """Resolve an explicit connection profile, its unique route profile, or a legacy default."""
+        """Resolve the configured profile or the unique profile of an API-key route."""
         conn = self.connections[connection_id]
         if conn.profile is not None:
             return get_print_cli_profile(conn.profile)
+        if conn.kind != "api_key":
+            return None
         route_profiles = {
             route.profile for route in self.routes.values()
             if route.connection == connection_id and route.profile is not None
@@ -1297,7 +1298,7 @@ class HarnessConfig(BaseModel):
             raise ValueError(f"Connection {connection_id!r} is shared by different print CLI profiles")
         if route_profiles:
             return get_print_cli_profile(route_profiles.pop())
-        return get_print_cli_profile_for_provider(conn.provider) if conn.kind == "subscription" else None
+        return None
 
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
@@ -1314,7 +1315,7 @@ class HarnessConfig(BaseModel):
                 try:
                     validate_print_cli_connection(cli_profile, conn)
                     if self.print_cli_profile_for_connection(route.connection) != cli_profile:
-                        raise ValueError(f"connection does not select cli.print profile '{cli_profile.id}'")
+                        raise ValueError(f"set connections.{route.connection}.profile to '{cli_profile.id}'")
                 except ValueError as exc:
                     raise ValueError(f"routes.{route_name}: connection '{route.connection}': {exc}") from exc
             elif conn.provider != driver_provider:

@@ -527,7 +527,7 @@ class ExecutionService:
         return {"schema_version": "1", "runtime_authentication": authentication}
 
     def resume_support(self, provider: str | None = None) -> ResumeSupport:
-        """Native の構成と明示申告を合わせ、legacy Session の能力から推測しない。"""
+        """Native の構成と明示申告を合わせ、direct Session の能力から推測しない。"""
         runtimes = ([self.agent_executor.runtime_for(provider)] if provider is not None else
                     [self.agent_executor.runtime, self.agent_executor.codex_runtime])
         support = ResumeSupport((), "adapter_unsupported")

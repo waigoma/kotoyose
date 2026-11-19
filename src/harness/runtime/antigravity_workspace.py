@@ -274,7 +274,7 @@ def _translate_mcp_server(server: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "Antigravity MCP server requires command (stdio) or URL (remote)"
             )
-        # Antigravity CLI intentionally rejects legacy `url` / `httpUrl` keys.
+        # Antigravity CLI intentionally rejects the `url` / `httpUrl` keys.
         result["serverUrl"] = url
 
     # CLI の sparse schema に存在すると公式に明記されたキーだけを出力する。

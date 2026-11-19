@@ -491,7 +491,7 @@ async def get_session_turns(
     if pool is None:
         return []
     deleted_filter = "" if include_deleted else " AND deleted_at IS NULL"
-    # provider だけが来る legacy UI 行も、ID 未記録の同一 provider に絞る。
+    # provider だけが指定された場合は、ID 未記録の同一 provider に絞る。
     # 両方未指定の従来 API 呼び出しだけは conversation 全体を返す。
     if runtime_session_id is not None or provider is not None:
         rows = await pool.fetch(
@@ -548,7 +548,7 @@ async def soft_delete_session(
     """指定 (conversation_key, provider, runtime_session_id) の interactions を soft-delete する。
 
     deleted_at を NOW() で印付けし、対象行数を返す。冪等 (再実行で 0 を返す)。
-    runtime_session_id=None の場合は legacy の ID 未記録行だけを対象にする。
+    runtime_session_id=None の場合は ID 未記録行だけを対象にする。
     """
     pool = _get_pool()
     if pool is None:

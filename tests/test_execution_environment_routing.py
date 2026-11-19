@@ -170,7 +170,7 @@ def test_agent_jail_rejects_non_read_only_sandbox(sandbox):
         resolve_agent_model("coding", agent_settings(), config=config)
 
 
-def test_host_environment_stays_on_the_legacy_chat_path():
+def test_host_environment_stays_on_the_direct_chat_path():
     config = HarnessConfig(models={"coding": preset(execution_environment="host")})
     with pytest.raises(ValueError, match="no agent binding"):
         resolve_agent_model("coding", agent_settings(), config=config)

@@ -56,7 +56,7 @@ class CompatibilityProfile(ContractModel):
     @model_serializer(mode="wrap")
     def serialize_expiry_mode(self, handler):
         # Old absolute profiles must retain their canonical request digest on upgrade.
-        # Do not use exclude_none globally: legacy null fields are part of that digest.
+        # Do not use exclude_none globally: explicit null fields are part of that digest.
         value = handler(self)
         if self.expires_after_seconds is None:
             value.pop("expires_after_seconds", None)
@@ -96,7 +96,7 @@ class CompatibilityConfig(ContractModel):
     callers: dict[str, dict[str, CompatibilityProfile]]
 
     def has_model(self, model: str) -> bool:
-        """他 Caller 専用の alias も Native と判定し、legacy への迂回を防ぐ。"""
+        """他 Caller 専用の alias も Native と判定し、direct chat への迂回を防ぐ。"""
         return any(model in profiles for profiles in self.callers.values())
 
     def profile(self, principal: str, model: str) -> CompatibilityProfile:

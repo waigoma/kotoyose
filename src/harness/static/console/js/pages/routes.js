@@ -220,8 +220,7 @@ function routeForm(config, name, route, refresh, tracker, { onError = null } = {
   const subscriptionInput = el("input", { type: "checkbox", "aria-label": "Subscription only" });
   subscriptionInput.checked = Boolean(start.subscription_only);
 
-  const printCliProfile = (conn) => conn?.profile
-    || (conn?.kind === "subscription" && conn.provider === "antigravity" ? "agy" : null);
+  const printCliProfile = (conn) => conn?.profile;
   const values = () => ({
     driver: driverSelect.value,
     model: modelInput.value,

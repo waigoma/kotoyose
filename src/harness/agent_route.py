@@ -162,7 +162,7 @@ def _resolve_print_cli(
 
     cli_binary = resolve_print_cli_binary(cli_profile, settings)
     if cli_binary is None:
-        raise ValueError(f"print CLI binary '{cli_profile.binary}' is not installed on this machine")
+        raise ValueError(f"print CLI binary '{cli_profile.binary}' is unavailable; set drivers.cli.print.profile_binaries.{cli_profile.id}")
 
     return PrintCliRuntimeProfile(
         profile=cli_profile.id,

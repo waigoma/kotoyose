@@ -65,7 +65,7 @@ def alias_data_policy(config, alias: str) -> AliasDataPolicy:
     connection_name = getattr(route, "connection", None)
     connection = (getattr(config, "connections", {}) or {}).get(connection_name) if connection_name else None
     if connection is None:
-        # Legacy direct presets have no Connection to which a policy can be bound.
+        # Route-less direct presets have no connection policy.
         return AliasDataPolicy(alias, "unknown", False)
     policy = connection_data_policy(connection)
     if policy == "no_training":

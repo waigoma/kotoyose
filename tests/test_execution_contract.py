@@ -142,17 +142,17 @@ async def test_execution_contract_rejects_invalid_requests(case, mutate):
 
 
 @pytest.mark.asyncio
-async def test_capabilities_expose_only_legacy_chat_as_supported():
-    """保証済み capability は legacy_chat だけで、他は unsupported と公開する。"""
+async def test_capabilities_expose_only_direct_chat_as_supported():
+    """保証済み capability は direct_chat だけで、他は unsupported と公開する。"""
     response = await _request("GET", "/v1/capabilities")
 
     assert response.status_code == 200
     capabilities = response.json()["capabilities"]
-    assert capabilities["legacy_chat"]["status"] == "supported"
+    assert capabilities["direct_chat"]["status"] == "supported"
     assert all(
         item["status"] == "unsupported"
         for name, item in capabilities.items()
-        if name != "legacy_chat"
+        if name != "direct_chat"
     )
 
 

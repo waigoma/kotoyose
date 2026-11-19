@@ -86,7 +86,7 @@ def _blob_kinds(blob: bytes | ArtifactFile) -> list[str]:
     tail = b""
     for chunk in blob.chunks():
         data = tail + chunk
-        # The first retained byte is context for the legacy key's left boundary.
+        # The first retained byte is context for the unquoted key's left boundary.
         kinds = credential_byte_kinds(data, start=1 if len(tail) > _ARTIFACT_OVERLAP else 0)
         if kinds:
             return kinds

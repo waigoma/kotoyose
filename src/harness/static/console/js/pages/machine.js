@@ -19,7 +19,7 @@ function summaryGrid(machine) {
     ? rowMeta(bytesLabel(container.workspace_memory_bytes), `${container.cpus} CPUs`, `${count(container.pids_limit)} PIDs`)
     : "No agent_container configured";
   return el("div", { class: "stat-grid" },
-    statCard("Execution config", machine.enabled ? "Active" : "Legacy mode",
+    statCard("Execution config", machine.enabled ? "Active" : "Disabled",
       machine.native_worker ? `worker: ${machine.native_worker}` : "No native worker"),
     statCard("Sanction enforcement", sanctionText,
       sanctionText === "all" ? "Blocks agent & chat" : sanctionText === "agent" ? "Blocks agent only" : "Warn only"),

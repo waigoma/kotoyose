@@ -68,8 +68,6 @@ ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence DROP DEFAULT
 -- 許す値 (limits_provider など) を足したとき既存の表にも届くよう、毎回作り直す。
 -- IF NOT EXISTS だと本番の古い CHECK が残り、新しい provider の記録が CheckViolation で落ちる。
 ALTER TABLE harness.execution_attempts DROP CONSTRAINT IF EXISTS execution_attempt_limits_valid;
-UPDATE harness.execution_attempts SET limits_state = 'unmeasured'
-WHERE limits_state = 'legacy_unmeasured';
 DO $$ BEGIN
 IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid') THEN
     ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid CHECK (

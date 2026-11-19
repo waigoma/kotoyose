@@ -142,7 +142,7 @@ async def test_opted_in_start_is_unknown_until_measured(tmp_path):
 
 async def test_database_rejects_invalid_observation(limits):
     store, _, _, attempt = limits
-    for assignment in ["limits_active_ms=-1", "limits_sequence=-1", "limits_output_bytes=-1", "limits_turns=-1",
+    for assignment in ["limits_state='legacy_unmeasured', limits_observed_at=now()", "limits_active_ms=-1", "limits_sequence=-1", "limits_output_bytes=-1", "limits_turns=-1",
                        "limits_state='unknown'", "limits_provider='codex'", "limits_observed_at=now()"]:
         with pytest.raises(asyncpg.CheckViolationError):
             await store.pool.execute(f'UPDATE harness.execution_attempts SET {assignment} WHERE id=$1', attempt['id'])
@@ -167,26 +167,3 @@ async def test_initialize_rebuilds_limits_check_for_new_providers(limits):
     await store.initialize()
     await store.initialize()  # 再起動ごとに走っても壊れない
     await store.pool.execute(update, attempt['id'])
-
-
-async def test_initialize_renames_unmeasured_rows_and_rejects_old_state(limits):
-    store, _, _, attempt = limits
-    pool = store.pool
-    constraint = await pool.fetchval(
-        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-        "WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid'"
-    )
-    old_constraint = constraint.replace("'unmeasured'", "'legacy_unmeasured'")
-    assert old_constraint != constraint
-    await pool.execute("ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid")
-    await pool.execute(f"ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid {old_constraint}")
-    await pool.execute(
-        "UPDATE harness.execution_attempts SET limits_state='legacy_unmeasured', "
-        "limits_active_ms=NULL, limits_observed_at=now() WHERE id=$1", attempt['id'],
-    )
-
-    await store.initialize()
-    await store.initialize()
-    assert await pool.fetchval("SELECT limits_state FROM harness.execution_attempts WHERE id=$1", attempt['id']) == 'unmeasured'
-    with pytest.raises(asyncpg.CheckViolationError):
-        await pool.execute("UPDATE harness.execution_attempts SET limits_state='legacy_unmeasured' WHERE id=$1", attempt['id'])

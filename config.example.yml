@@ -158,6 +158,7 @@ routes:
   #   model: grok-build-0.1
   #   connection: grok-cli-home
 
+# cli.print の route と参照先の subscription connection に同じ profile を指定する。
 # CLI の実行ファイルを上書きする場合は execution.json の
 # drivers["cli.print"].profile_binaries にプロファイル ID とパスを設定する。
 # 例: {"drivers": {"cli.print": {"profile_binaries": {"agy": "/opt/ahs/bin/agy"}}}}

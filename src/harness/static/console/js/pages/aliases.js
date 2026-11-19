@@ -60,7 +60,7 @@ function combosReferencing(config, alias) {
 }
 
 function aliasStatus(config, preset) {
-  if (!preset || !preset.route) return { label: "Legacy direct", tone: "" };
+  if (!preset || !preset.route) return { label: "Direct", tone: "" };
   const sanction = (config.route_sanctions || {})[preset.route];
   return sanctionOf(sanction && sanction.sanction);
 }
@@ -258,7 +258,7 @@ function aliasForm(config, name, preset, refresh, tracker) {
     if (!route) {
       routeHint.textContent = isNew
         ? "Create a route first before creating an alias."
-        : `Legacy direct (${start.provider || "unknown"}${start.model ? ` · ${start.model}` : ""}). Assign a route to switch.`;
+        : `Direct (${start.provider || "unknown"}${start.model ? ` · ${start.model}` : ""}). Assign a route to switch.`;
       return {};
     }
     const sanction = config.route_sanctions?.[routeName]?.sanction;

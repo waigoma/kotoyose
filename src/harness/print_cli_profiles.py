@@ -198,8 +198,6 @@ class PrintCliProfile:
     models_source: str | None = None
     quota_source: str | None = None
     display_name: str | None = None
-    legacy_connection_default: bool = False
-    legacy_binary_drivers: tuple[str, ...] = ()
     fixed_env: Mapping[str, str] = field(default_factory=dict)
     egress_idle_seconds: float = 300.0
     egress_hosts: tuple[str, ...] = ()
@@ -340,8 +338,6 @@ class PrintCliProfile:
             "models_source": self.models_source,
             "quota_source": self.quota_source,
             "display_name": self.display_name,
-            "legacy_connection_default": self.legacy_connection_default,
-            "legacy_binary_drivers": list(self.legacy_binary_drivers),
             "fixed_env": dict(self.fixed_env),
             "egress_idle_seconds": self.egress_idle_seconds,
             "egress_hosts": list(self.egress_hosts),
@@ -475,8 +471,6 @@ AGY_PROFILE = PrintCliProfile(
     models_source="agy_cli_models",
     quota_source="agy_cli_usage",
     display_name="Antigravity",
-    legacy_connection_default=True,
-    legacy_binary_drivers=("cli.print", "antigravity.agy"),
     login=PrintCliLoginSpec(
         command=("-p", "/usage", "--output-format", "json"),
         url_pattern=r"https://accounts\.google\.com/[^\s<>\"'\x00-\x1f\x7f]+",
@@ -509,8 +503,6 @@ def register_print_cli_profile(profile: PrintCliProfile) -> None:
     """Register a trusted print-CLI declaration by id."""
     if profile.id in _REGISTRY:
         raise ValueError(f"Print CLI profile already registered: {profile.id!r}")
-    if profile.legacy_connection_default and get_print_cli_profile_for_provider(profile.provider):
-        raise ValueError(f"Print CLI connection default already registered: {profile.provider!r}")
     _REGISTRY[profile.id] = profile
 
 
@@ -528,12 +520,8 @@ def list_print_cli_profiles() -> tuple[PrintCliProfile, ...]:
 
 
 def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
-    """Resolve the declared compatibility default for a legacy subscription."""
+    """Find a unique profile for provider-wide model discovery."""
     target = provider.strip().lower()
-    for profile in PRINT_CLI_PROFILES.values():
-        if profile.legacy_connection_default and profile.provider.lower() == target:
-            return profile
-    # A provider with exactly one print CLI profile needs no explicit `profile:` on the connection.
     candidates = [profile for profile in PRINT_CLI_PROFILES.values() if profile.provider.lower() == target]
     return candidates[0] if len(candidates) == 1 else None
 
@@ -567,7 +555,7 @@ def build_print_cli_env(
     return env
 
 def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> Path | None:
-    """Resolve the machine override, managed version, or legacy PATH binary."""
+    """Resolve the machine override, managed version, or PATH binary."""
     drivers = getattr(settings, "drivers", None) or {}
     install = drivers.get("cli.print")
     if install is not None:
@@ -577,11 +565,6 @@ def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> 
         )
         if profile.id in binaries:
             return Path(binaries[profile.id])
-    for driver in profile.legacy_binary_drivers:
-        install = drivers.get(driver)
-        legacy = install.get("cli_binary") if isinstance(install, Mapping) else getattr(install, "cli_binary", None)
-        if legacy is not None:
-            return Path(legacy)
     if profile.install is not None:
         path = install_path(profile.id, profile.install.version, profile.binary)
         return path if installed_binary_version(path) else None

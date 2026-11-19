@@ -83,7 +83,7 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
     })
     cfg = HarnessConfig.model_validate({
         "connections": {"local": {"provider": "cursor", "kind": "subscription", "on": "local",
-                                  "config_dir": str(login_home), "data_policy": "no_training"}},
+                                  "profile": "cursor", "config_dir": str(login_home), "data_policy": "no_training"}},
         "routes": {"print": {"driver": "cli.print", "profile": "cursor", "connection": "local",
                              "model": "cursor-test"}},
         "models": {"print-chat": {"route": "print", "place": "host", "allow": {}}},
