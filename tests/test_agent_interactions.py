@@ -12,7 +12,7 @@ from harness.runtime.base import RuntimeEvent
 def _attempt():
     return {
         "id": "attempt-1", "generation": 3, "principal": "caller",
-        "snapshot": {"model": "grok-test", "provider": "cursor", "inputs": [
+        "snapshot": {"model": "grok-test", "alias": "grok-coding", "provider": "cursor", "inputs": [
             {"kind": "text", "text": "Implement task"},
             {"kind": "image", "content": "must not persist"},
         ]},
@@ -43,6 +43,9 @@ async def test_agent_interaction_terminal_failures_and_bounded_activity(monkeypa
     assert received.await_args.kwargs["request_id"] == "native-agent:attempt-1:3"
     assert received.await_args.kwargs["conversation_key"] == "attempt:attempt-1"
     assert received.await_args.kwargs["source"] == "native-agent"
+    # Recent activity shows the alias, like chat; the provider model id is kept beside it.
+    assert received.await_args.kwargs["model"] == "grok-coding"
+    assert received.await_args.kwargs["metadata"]["provider_model"] == "grok-test"
     assert received.await_args.kwargs["idempotent"] is True
     assert received.await_args.kwargs["prompt"] == "[text]\nImplement task"
     event = queue.get_nowait()
@@ -130,3 +133,16 @@ def test_unresolved_input_uses_descriptive_fallback():
         {"kind": "image", "artifact_ref": "artifact:image", "size": 64, "text": "not sent to agent"},
     ]}) == "[repository_context: resource:missing (2048 bytes)]\n\n[image: artifact:image (64 bytes)]"
     assert agent_interactions._input_prompt({"inputs": []}) == "[agent attempt]"
+
+
+@pytest.mark.asyncio
+async def test_agent_interaction_without_alias_falls_back_to_provider_model(monkeypatch):
+    received = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_interactions, "record_received", received)
+    monkeypatch.setattr(agent_interactions.db, "_pool", None)
+    attempt = _attempt()
+    del attempt["snapshot"]["alias"]
+    interaction = agent_interactions.AgentInteraction(attempt)
+    interaction.finish("succeeded", "completed", "confirmed", b"", {"source": "unknown", "cost": None})
+    await asyncio.gather(*list(agent_interactions._tasks))
+    assert received.await_args.kwargs["model"] == "grok-test"

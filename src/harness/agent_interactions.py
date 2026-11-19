@@ -107,12 +107,18 @@ class AgentInteraction:
         interaction_id = await record_received(
             request_id=f"native-agent:{self.attempt['id']}:{self.attempt['generation']}",
             conversation_key=f"attempt:{self.attempt['id']}",
-            model=snapshot["model"],
+            # The interaction's model is the alias the caller asked for, as on the chat path;
+            # the provider-side model id stays in metadata.
+            model=snapshot.get("alias") or snapshot["model"],
             provider=snapshot.get("provider", "claude"),
             source="native-agent",
             prompt=prompt,
             streamed=True,
-            metadata={"principal": self.attempt["principal"], "generation": self.attempt["generation"]},
+            metadata={
+                "principal": self.attempt["principal"],
+                "generation": self.attempt["generation"],
+                "provider_model": snapshot["model"],
+            },
             idempotent=True,
             api_key_name=snapshot.get("api_key_name", "!internal"),
         )
