@@ -8,8 +8,9 @@ from pathlib import Path
 import sys
 
 import pytest
+from structlog.testing import capture_logs
 
-from kotoyose.acp_client import AcpClient
+from kotoyose.acp_client import AcpClient, AcpError
 from kotoyose.acp_spec import AcpSpec
 from kotoyose.acp_turn import AcpPermissionPolicy, acp_mcp_servers
 from kotoyose.print_cli_agent import _leader_exited
@@ -32,6 +33,61 @@ def make_runtime(tmp_path, scenario="normal", *, idle=120, mcp=None, timeout=8, 
         acp_mcp_servers(mcp or {}), AcpPermissionPolicy("read", "host", ("Read", "Bash")), None,
         idle_seconds=idle,
     )
+
+
+@pytest.mark.parametrize(("scenario", "model", "expected"), [
+    ("agy_native", "gemini-4-hydrogen-high", [("set_model", {"modelId": "gemini-4-hydrogen-high"})]),
+    ("agy_native", "gemini-4-hydrogen", [
+        ("set_config_option", {"configId": "model", "value": "gemini-4-hydrogen"}),
+    ]),
+    ("normal", "tEsT", [("set_config_option", {"configId": "model", "value": "model-x"})]),
+    ("cursor_native", "aUtO", []),
+    ("cursor_native", "GROK-4.6", [("set_model", {"modelId": "grok-4.6[effort=high,fast=true]"})]),
+    ("cursor_fallback", "grok-4.6[effort=high,fast=true]", [
+        ("set_model", {"modelId": "grok-4.6[effort=high,fast=true]"}),
+        ("set_config_option", {"configId": "model", "value": "grok-4.6[effort=high,fast=true]"}),
+    ]),
+    ("agy_fallback", "gemini-4-hydrogen-high", [
+        ("set_model", {"modelId": "gemini-4-hydrogen-high"}),
+        ("set_config_option", {"configId": "model", "value": "gemini-4-hydrogen"}),
+        ("set_config_option", {"configId": "thought_level", "value": "high"}),
+    ]),
+])
+async def test_resolves_advertised_model(tmp_path, scenario, model, expected):
+    spec = AcpSpec((str(FAKE_ACP), scenario), ())
+    client = await AcpClient.spawn([sys.executable, *spec.argv], cwd=tmp_path, env={})
+    try:
+        await client.start_session(spec, cwd=str(tmp_path), mcp_servers=[], model=model)
+        assert [(item["method"], item["params"]) for item in seen(tmp_path)[2:]] == [
+            (f"session/{method}", {"sessionId": "fake-session", **params}) for method, params in expected
+        ]
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(("scenario", "model", "agent_message", "model_requests"), [
+    ("cursor_ambiguous", "auto", None, 0),
+    ("cursor_native", "unknown", None, 0),
+    ("agy_error", "gemini-4-hydrogen-high", "Model unavailable", 1),
+    ("config_error", "model-x", "Config unavailable", 1),
+    ("config_unconfirmed", "model-x", None, 1),
+    ("agy_reset_model", "gemini-4-hydrogen-xhigh", None, 2),
+])
+async def test_rejects_unresolved_model_with_diagnostics(tmp_path, scenario, model, agent_message, model_requests):
+    spec = AcpSpec((str(FAKE_ACP), scenario), ())
+    client = await AcpClient.spawn([sys.executable, *spec.argv], cwd=tmp_path, env={})
+    try:
+        with capture_logs() as logs, pytest.raises(AcpError, match="^unsupported_acp_model$"):
+            await client.start_session(spec, cwd=str(tmp_path), mcp_servers=[], model=model)
+        diagnostic, = [entry for entry in logs if entry["event"] == "unsupported_acp_model"]
+        assert diagnostic["requested_model"] == model
+        assert diagnostic["agent_message"] == agent_message
+        if scenario.startswith("cursor_"):
+            assert diagnostic["available_models"]["default[]"] == "Auto"
+            assert "grok-4.6[effort=high,fast=true]" in diagnostic["available_config_models"]
+        assert len(seen(tmp_path)[2:]) == model_requests
+    finally:
+        await client.close()
 
 
 async def test_handshake_auth_mcp_streaming_and_reuse(tmp_path):

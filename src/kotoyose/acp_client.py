@@ -10,9 +10,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import structlog
+
 from .acp_spec import AcpSpec
 from .host_place import _shutdown
 from .print_cli_events import read_stderr_tail
+
+log = structlog.get_logger()
 
 LINE_LIMIT = 1024 * 1024
 CONTROL_TIMEOUT = 30.0
@@ -23,10 +27,36 @@ PermissionHandler = Callable[[dict], Awaitable[dict]]
 class AcpError(RuntimeError):
     """外部由来のメッセージ本文を含まない ACP エラー。"""
 
-    def __init__(self, reason: str, code: int | None = None) -> None:
+    def __init__(self, reason: str, code: int | None = None, *, agent_message: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.code = code
+        self.agent_message = agent_message
+
+
+def _objects(items: Any) -> list[dict]:
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _named_values(items: Any, key: str) -> dict[str, str | None]:
+    return {
+        item[key]: item["name"] if isinstance(item.get("name"), str) else None
+        for item in _objects(items) if isinstance(item.get(key), str)
+    }
+
+
+def _select_values(option: dict) -> dict[str, str | None]:
+    values = {}
+    for item in _objects(option.get("options")):
+        if isinstance(item.get("group"), str):
+            values.update(_named_values(item.get("options"), "value"))
+        else:
+            values.update(_named_values([item], "value"))
+    return values
+
+
+def _has_config_value(options: list[dict], config_id: str, value: str) -> bool:
+    return any(item.get("id") == config_id and item.get("currentValue") == value for item in options)
 
 
 class AcpClient:
@@ -121,7 +151,8 @@ class AcpClient:
                     if type(code) is not int:
                         raise AcpError("invalid_acp_message")
                     reason = "authentication_failed" if code == -32000 else "provider_error"
-                    raise AcpError(reason, code)
+                    detail = error.get("message")
+                    raise AcpError(reason, code, agent_message=detail if isinstance(detail, str) else None)
                 result = message.get("result")
                 if not isinstance(result, dict) or "error" in message:
                     raise AcpError("invalid_acp_message")
@@ -202,31 +233,91 @@ class AcpClient:
             raise AcpError("invalid_acp_message")
         self.session_id = sid
         if model is not None and not spec.model_at_launch:
-            # load では configOptions の省略が許される。保存済みモデル設定を引き継ぐ。
-            if not resumed or result.get("configOptions"):
+            # load で選択情報が省略された場合は、保存済みモデル設定を引き継ぐ。
+            if not resumed or result.get("configOptions") or result.get("models"):
                 await self._select_model(result, model)
         return resumed
 
     async def _select_model(self, session: dict, model: str) -> None:
-        options = session.get("configOptions")
-        if not isinstance(options, list):
-            raise AcpError("unsupported_acp_model")
-        option = next((item for item in options if isinstance(item, dict)
-                       and item.get("type") == "select"
-                       and (item.get("category") == "model"
-                            or (item.get("category") is None and item.get("id") == "model"))), None)
-        if option is None or not isinstance(option.get("id"), str):
-            raise AcpError("unsupported_acp_model")
-        if option.get("currentValue") != model:
-            response = await self._request("session/set_config_option", {
-                "sessionId": self.session_id, "configId": option["id"], "value": model,
-            })
-            confirmed = response.get("configOptions")
-            if not isinstance(confirmed, list) or not any(
-                isinstance(item, dict) and item.get("id") == option["id"] and item.get("currentValue") == model
-                for item in confirmed
-            ):
+        models = session.get("models")
+        models = models if isinstance(models, dict) else {}
+        advertised = _named_values(models.get("availableModels"), "modelId")
+        options = _objects(session.get("configOptions"))
+        model_option = next((item for item in options if item.get("type") == "select"
+                             and isinstance(item.get("id"), str)
+                             and (item.get("category") == "model" or item["id"] == "model")), {})
+        config_models = _select_values(model_option)
+        set_model_available = True
+
+        async def set_model(model_id: str) -> bool:
+            nonlocal set_model_available
+            if models.get("currentModelId") == model_id:
+                return True
+            if not set_model_available:
+                return False
+            try:
+                await self._request("session/set_model", {"sessionId": self.session_id, "modelId": model_id})
+            except AcpError as exc:
+                if exc.code != -32601:
+                    raise
+                log.debug("acp_set_model_unavailable", requested_model=model, agent_message=exc.agent_message)
+                set_model_available = False
+                return False
+            return True
+
+        try:
+            if model in advertised and await set_model(model):
+                return
+            if model in config_models:
+                await self._set_select_option(options, model_option["id"], model)
+                return
+
+            matches = {
+                model_id for choices in (advertised, config_models) for model_id, name in choices.items()
+                if isinstance(name, str) and name.casefold() == model.casefold()
+            }
+            if len(matches) > 1:
                 raise AcpError("unsupported_acp_model")
+            if matches:
+                model_id = matches.pop()
+                if model_id in advertised and await set_model(model_id):
+                    return
+                if model_id in config_models:
+                    await self._set_select_option(options, model_option["id"], model_id)
+                    return
+
+            base, separator, level = model.rpartition("-")
+            if separator and base in config_models:
+                thought = next((item for item in options if item.get("type") == "select"
+                                and item.get("category") == "thought_level"
+                                and isinstance(item.get("id"), str)
+                                and level in _select_values(item)), None)
+                if thought is not None:
+                    model_id = model_option["id"]
+                    options = await self._set_select_option(options, model_id, base)
+                    options = await self._set_select_option(options, thought["id"], level)
+                    if _has_config_value(options, model_id, base):
+                        return
+            raise AcpError("unsupported_acp_model")
+        except AcpError as exc:
+            if exc.code is None and exc.reason != "unsupported_acp_model":
+                raise
+            log.warning(
+                "unsupported_acp_model", requested_model=model, available_models=advertised,
+                available_config_models=config_models, agent_message=exc.agent_message,
+            )
+            raise AcpError("unsupported_acp_model") from None
+
+    async def _set_select_option(self, options: list[dict], config_id: str, value: str) -> list[dict]:
+        if _has_config_value(options, config_id, value):
+            return options
+        response = await self._request("session/set_config_option", {
+            "sessionId": self.session_id, "configId": config_id, "value": value,
+        })
+        confirmed = _objects(response.get("configOptions"))
+        if not _has_config_value(confirmed, config_id, value):
+            raise AcpError("unsupported_acp_model")
+        return confirmed
 
     async def prompt(
         self, text: str, *, timeout: float, update: UpdateHandler, permission: PermissionHandler,

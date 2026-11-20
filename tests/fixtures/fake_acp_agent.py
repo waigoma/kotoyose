@@ -81,6 +81,41 @@ def prompt(msg):
     reply(msg, stopReason="end_turn", usage={"inputTokens": 10, "outputTokens": 2})
 
 
+def select_option(config_id, current, choices, *, category=None, grouped=False):
+    options = [{"value": value, "name": name} for value, name in choices]
+    if grouped:
+        options = [{"group": "choices", "name": "Choices", "options": options}]
+    return {"id": config_id, "type": "select", "name": config_id, "category": category,
+            "currentValue": current, "options": options}
+
+
+def session_options():
+    mode = select_option("mode", "ask", [("ask", "Ask")], category="mode")
+    if SCENARIO.startswith("agy_"):
+        models = {"currentModelId": "gemini-4-neon-medium", "availableModels": [
+            {"modelId": "gemini-4-neon-medium", "name": "Neon Medium"},
+            {"modelId": "gemini-4-hydrogen-high", "name": "Hydrogen High"},
+        ]}
+        return [
+            select_option("model", "gemini-4-neon", [
+                ("gemini-4-neon", "Neon"), ("gemini-4-hydrogen", "Hydrogen"),
+            ], category="model", grouped=True),
+            select_option("thought_level", "high", [
+                (level, level.title()) for level in ("high", "xhigh", "medium", "low")
+            ], category="thought_level"),
+            mode,
+        ], models
+    if SCENARIO.startswith("cursor_"):
+        choices = [("default[]", "Auto"), ("grok-4.6[effort=high,fast=true]", "grok-4.6")]
+        if SCENARIO == "cursor_ambiguous":
+            choices[1] = (choices[1][0], "AUTO")
+        return [select_option("model", choices[0][0], choices), mode], {
+            "currentModelId": choices[0][0],
+            "availableModels": [{"modelId": value, "name": name} for value, name in choices],
+        }
+    return [select_option("model", "default", [("model-x", "Test")], category="model")], None
+
+
 def main():
     authenticated = False
     while True:
@@ -110,20 +145,44 @@ def main():
             if SCENARIO == "auth" and not authenticated:
                 send(id=msg["id"], error={"code": -32000, "message": "Login required"})
                 continue
-            config = [{"id": "model", "name": "Model", "category": "model", "type": "select",
-                       "currentValue": "default", "options": [{"value": "model-x", "name": "Test"}]}]
+            config, models = session_options()
+            state = {"configOptions": config}
+            if models is not None:
+                state["models"] = models
             if method == "session/load":
                 assert params["sessionId"] == SID
                 chunk("prior context must not be emitted")
-                reply(msg, configOptions=config)
+                reply(msg, **state)
             else:
-                reply(msg, sessionId=SID, configOptions=config)
+                reply(msg, sessionId=SID, **state)
+        elif method == "session/set_model":
+            assert params["sessionId"] == SID
+            assert params["modelId"] in {item["modelId"] for item in models["availableModels"]}
+            if SCENARIO.endswith("_fallback"):
+                send(id=msg["id"], error={"code": -32601, "message": "Method not found"})
+            elif SCENARIO.endswith("_error"):
+                send(id=msg["id"], error={"code": -32602, "message": "Model unavailable"})
+            else:
+                models["currentModelId"] = params["modelId"]
+                reply(msg)
         elif method == "session/set_config_option":
-            assert params == {"sessionId": SID, "configId": "model", "value": "model-x"}
-            reply(msg, configOptions=[{
-                "id": "model", "name": "Model", "category": "model", "type": "select",
-                "currentValue": "model-x", "options": [{"value": "model-x", "name": "Test"}],
-            }])
+            assert params.keys() == {"sessionId", "configId", "value"}
+            assert params["sessionId"] == SID
+            option = next(item for item in config if item["id"] == params["configId"])
+            choices = option["options"]
+            if "group" in choices[0]:
+                choices = [choice for group in choices for choice in group["options"]]
+            assert params["value"] in {choice["value"] for choice in choices}
+            if SCENARIO == "config_error":
+                send(id=msg["id"], error={"code": -32602, "message": "Config unavailable"})
+                continue
+            if SCENARIO != "config_unconfirmed":
+                option["currentValue"] = params["value"]
+            if SCENARIO.startswith("agy_") and option["id"] == "model":
+                config[1]["currentValue"] = "medium"
+            if SCENARIO == "agy_reset_model" and option["id"] == "thought_level":
+                config[0]["currentValue"] = "gemini-4-neon"
+            reply(msg, configOptions=config)
         elif method == "session/prompt":
             assert params["sessionId"] == SID
             assert params["prompt"][0]["type"] == "text"
