@@ -294,10 +294,28 @@ async def test_acp_route_reuses_live_session_across_http_completion_modes(print_
     cfg = print_chat.config
     cfg.routes["print"].driver = "cli.acp"
     cfg.routes["print"].model = "model-x"
-    cfg.models["print-chat"].cwd = str(tmp_path)
+    alias_cwd = tmp_path / "alias-cwd"
+    alias_cwd.mkdir()
+    cfg.models["print-chat"].cwd = str(alias_cwd)
     cfg.models["print-chat"].tools = ["Read"]
     print_chat.lookup.return_value = None
     monkeypatch.setattr("kotoyose.chat_session.sessions", session.sessions)
+    # Host chat runs in a private temporary cwd (like cli.print chat), never the alias cwd.
+    chat_dirs = []
+
+    class _ChatDir:
+        def __init__(self, prefix):
+            self.path = tmp_path / f"{prefix}{len(chat_dirs)}"
+
+        def __enter__(self):
+            self.path.mkdir()
+            chat_dirs.append(self.path)
+            return str(self.path)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr("kotoyose.runtime.acp.tempfile.TemporaryDirectory", lambda prefix: _ChatDir(prefix))
     monkeypatch.setattr("kotoyose.chat_session.session_cache_identities", session.session_cache_identities)
 
     binary = Path(print_chat.settings.drivers["cli.print"].profile_binaries["cursor"])
@@ -325,7 +343,9 @@ runpy.run_path({str(fixture)!r}, run_name="__main__")
         for active_session in session.sessions.values():
             await active_session.disconnect()
 
-    calls = [json.loads(line) for line in (tmp_path / "acp-requests.jsonl").read_text().splitlines()]
+    assert len(chat_dirs) == 1 and chat_dirs[0].name.startswith("kotoyose-acp-chat-")
+    assert not (alias_cwd / "acp-requests.jsonl").exists()
+    calls = [json.loads(line) for line in (chat_dirs[0] / "acp-requests.jsonl").read_text().splitlines()]
     assert [call["method"] for call in calls if "method" in call] == [
         "initialize", "session/new", "session/set_config_option", "session/prompt", "session/prompt",
     ]
