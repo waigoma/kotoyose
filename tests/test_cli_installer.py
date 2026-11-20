@@ -88,7 +88,7 @@ def test_brotli_publish_version_manifest_and_override(distribution, monkeypatch,
     monkeypatch.setattr(cli_installer.subprocess, "run", record_command)
     status = cli_installer.install_tool(profile)
     assert len(commands) == 2
-    assert commands[0][:2] == ["node", "-e"]
+    assert commands[0][0] == shutil.which("node") and commands[0][1] == "-e"
     assert Path(commands[1][0]).name == "fake"
     assert commands[1][1:] == ["--version"]
     path = Path(status.path)
@@ -155,3 +155,34 @@ def test_old_managed_version_in_use(distribution):
             process.terminate()
     assert old.is_file()
     assert resolve_print_cli_binary(profile) is None
+
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="brotli decompression runs the system node")
+def test_brotli_finds_node_outside_system_dirs(distribution, monkeypatch, tmp_path):
+    """node outside /bin:/usr/bin (nvm, user installs, CI tool caches) is still used (CI failure 2026-11-21)."""
+    profile = distribution(compression="brotli")
+    bindir = tmp_path / "elsewhere"
+    bindir.mkdir()
+    (bindir / "node").symlink_to(shutil.which("node"))
+    monkeypatch.setenv("PATH", str(bindir))
+    run = subprocess.run
+    commands = []
+
+    def record_command(argv, **kwargs):
+        commands.append(argv)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(cli_installer.subprocess, "run", record_command)
+    status = cli_installer.install_tool(profile)
+    assert status.installed
+    assert commands[0][0] == str(bindir / "node")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="brotli decompression runs the system node")
+def test_brotli_without_node_reports_a_clear_error(distribution, monkeypatch):
+    profile = distribution(compression="brotli")
+    monkeypatch.setattr(cli_installer.shutil, "which", lambda name: None)
+    with pytest.raises(cli_installer.CliInstallError, match="needs Node.js"):
+        cli_installer.install_tool(profile)
+    assert not install_path(profile.id, profile.install.version, profile.binary).parent.exists()

@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shutil
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
@@ -119,8 +120,13 @@ def _distribution(spec: CliInstallSpec) -> bytes:
         raise CliInstallError("CLI distribution integrity mismatch")
     binary = _extract(data, spec.member)
     if spec.compression == "brotli":
+        # Resolve node from the server's PATH (nvm, user installs, CI tool caches), then run it
+        # by absolute path with an empty environment: an empty env alone only searches /bin:/usr/bin.
+        node = shutil.which("node")
+        if node is None:
+            raise CliInstallError("Installing this CLI needs Node.js (node) on the server's PATH")
         binary = subprocess.run(
-            ["node", "-e", _BROTLI_SCRIPT, str(_MAX_BINARY)], input=binary,
+            [node, "-e", _BROTLI_SCRIPT, str(_MAX_BINARY)], input=binary,
             capture_output=True, check=True, timeout=30, env={},
         ).stdout
     if not binary:
