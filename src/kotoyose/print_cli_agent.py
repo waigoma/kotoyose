@@ -151,7 +151,7 @@ class PrintCliJob:
     connection_id: str = ""
     api_key_secret: str | None = None
     acp: bool = False
-    acp_tools: tuple[str, ...] = ()
+    acp_tools: tuple[str, ...] | None = None
     acp_deny: tuple[str, ...] = ()
 
 

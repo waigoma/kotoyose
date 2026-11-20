@@ -288,7 +288,7 @@ def build_acp_session(
         instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
     policy = AcpPermissionPolicy(
         preset.agent.surface if preset.agent is not None else "read", "host",
-        tuple(preset.tools or ()), tuple(preset.deny),
+        tuple(preset.tools) if preset.tools is not None else None, tuple(preset.deny),
     )
     return AcpRuntimeSession(
         profile, binary.absolute(), conn.config_dir.expanduser().resolve(),

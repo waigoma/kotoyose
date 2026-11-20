@@ -659,7 +659,7 @@ class AgentExecutor:
         job = PrintCliJob(
             profile_id=cli_profile.id,
             acp=snapshot.get("acp", False),
-            acp_tools=tuple(snapshot.get("acp_tools", ())),
+            acp_tools=tuple(tools) if (tools := snapshot.get("acp_tools")) is not None else None,
             acp_deny=tuple(snapshot.get("acp_deny", ())),
             cli_binary=binary,
             model=snapshot["model"],

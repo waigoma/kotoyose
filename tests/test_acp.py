@@ -203,6 +203,14 @@ async def test_unadvertised_http_fails_before_session_new(tmp_path):
     ("write", "isolated", "edit", ("Read",), ("Read",), "denied"),
     ("write", "isolated", "edit", (), (), "denied"),
     ("write", "isolated", "other", ("Read",), (), "denied"),
+    # tools not set (None): surface and place decide, like the other drivers (Task 82, 2026-11-21).
+    ("write", "isolated", "edit", None, (), "allowed"),
+    ("write", "isolated", "execute", None, (), "allowed"),
+    ("write", "isolated", "execute", None, ("execute",), "denied"),
+    ("write", "isolated", "edit", None, ("Read",), "denied"),
+    ("read", "host", "read", None, (), "allowed"),
+    ("read", "host", "edit", None, (), "denied"),
+    ("write", "host", "edit", None, (), "denied"),
 ])
 def test_policy_requires_explicit_tool_and_surface_permission(surface, place, kind, tools, deny, expected):
     policy = AcpPermissionPolicy(surface, place, tools, deny)

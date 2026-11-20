@@ -643,7 +643,8 @@ class PrintCliRuntimeProfile(ContractModel):
     backend: Literal["print_cli"] = "print_cli"
     provider: Literal["print_cli"] = "print_cli"
     acp: bool = Field(default=False, exclude_if=lambda value: not value)
-    acp_tools: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    # None: the alias did not restrict tools (surface and place decide). (): no tools at all.
+    acp_tools: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
     acp_deny: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     profile: str = Field(min_length=1)
     model: str = Field(min_length=1)

@@ -168,7 +168,7 @@ def _resolve_print_cli(
     return PrintCliRuntimeProfile(
         profile=cli_profile.id,
         acp=route.driver == "cli.acp",
-        acp_tools=tuple(preset.tools or ()) if route.driver == "cli.acp" else (),
+        acp_tools=(tuple(preset.tools) if preset.tools is not None else None) if route.driver == "cli.acp" else None,
         acp_deny=tuple(preset.deny) if route.driver == "cli.acp" else (),
         model=route.model,
         cli_binary=cli_binary,

@@ -20,7 +20,9 @@ class AcpPermissionPolicy:
 
     surface: str
     place: str
-    tools: tuple[str, ...] = ()
+    # None: the alias did not restrict tools, so surface and place decide (as for the other
+    # drivers). A tuple (even empty) is an allowlist matched against the tool kind or title.
+    tools: tuple[str, ...] | None = None
     deny: tuple[str, ...] = ()
 
     def decide(self, params: dict) -> tuple[dict, RuntimeEvent]:
@@ -28,7 +30,8 @@ class AcpPermissionPolicy:
         call = params.get("toolCall")
         call = call if isinstance(call, dict) else {}
         title, kind = call.get("title"), call.get("kind")
-        explicit = isinstance(title, str) and title in self.tools and title not in self.deny
+        named = {value for value in (title, kind) if isinstance(value, str)}
+        explicit = (self.tools is None or bool(named & set(self.tools))) and not (named & set(self.deny))
         allowed_kinds = _READ_KINDS if self.surface in {"read", "write"} else frozenset()
         if self.surface == "write" and self.place == "isolated":
             allowed_kinds = allowed_kinds | _WRITE_KINDS | {"execute"}
