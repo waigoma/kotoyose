@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness.execution_resources import ExecutionGrant
+from kotoyose.execution_resources import ExecutionGrant
 from tests.test_execution_agent import store  # noqa: F401
 from tests.test_execution_service import DATABASE_URL, IMAGE_ID, _terminal, native  # noqa: F401
 from tests.test_safe_resume import _post, _source

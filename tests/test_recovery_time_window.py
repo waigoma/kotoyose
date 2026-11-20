@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from harness.execution_service import ExecutionService
+from kotoyose.execution_service import ExecutionService
 
 
 async def test_soft_request_persists_progress_request_and_continues_without_stop():

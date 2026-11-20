@@ -2,8 +2,8 @@
 
 import pytest
 
-from harness.config import AgentPreset, HarnessConfig, ModelPreset
-from harness.runtime.claude_options import build_claude_options
+from kotoyose.config import AgentPreset, HarnessConfig, ModelPreset
+from kotoyose.runtime.claude_options import build_claude_options
 
 
 def test_build_claude_options_translates_preset_without_global_config():

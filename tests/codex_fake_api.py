@@ -4,7 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 
-from harness import codex_egress
+from kotoyose import codex_egress
 
 
 COMMAND = ['sh', '-c', 'test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /srv/sample-user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker']

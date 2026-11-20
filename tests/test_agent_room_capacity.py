@@ -6,16 +6,16 @@ from pathlib import Path
 import asyncpg
 import pytest
 
-from harness.agent_container import AgentRoomCapacity, filesystem_free_bytes, refuse_agent_room
-from harness.codex_coding_policy import HOST_MODE, READ_MODE
-from harness.execution_resources import AgentContainerConfig, ExecutionError
-from harness.execution_store import ExecutionStore
+from kotoyose.agent_container import AgentRoomCapacity, filesystem_free_bytes, refuse_agent_room
+from kotoyose.codex_coding_policy import HOST_MODE, READ_MODE
+from kotoyose.execution_resources import AgentContainerConfig, ExecutionError
+from kotoyose.execution_store import ExecutionStore
 from tests.test_execution_store import _TABLES, _admit_ready, _database_name
 
 
 def _limits(**overrides) -> AgentContainerConfig:
     values = dict(
-        agent_root="/opt/agent", home_root="/var/lib/ahs/home",
+        agent_root="/opt/agent", home_root="/var/lib/kotoyose/home",
         max_containers=2, min_free_disk_bytes=1000,
     )
     values.update(overrides)
@@ -38,11 +38,11 @@ def _capacity(running: int, free: int, **overrides) -> AgentRoomCapacity:
 
 
 def test_agent_room_defaults_are_two_cpus_and_six_gib_and_overridable():
-    config = AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/ahs/home")
+    config = AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/kotoyose/home")
     assert config.cpus == 2
     assert config.workspace_memory_bytes == 6 * 1024**3
     overridden = AgentContainerConfig(
-        agent_root="/opt/agent", home_root="/var/lib/ahs/home", cpus=3.5, workspace_memory_bytes=1024,
+        agent_root="/opt/agent", home_root="/var/lib/kotoyose/home", cpus=3.5, workspace_memory_bytes=1024,
     )
     assert overridden.cpus == 3.5
     assert overridden.workspace_memory_bytes == 1024
@@ -76,7 +76,7 @@ def test_refuse_agent_room_allows_below_both_limits():
 
 async def test_docker_listing_failure_is_containers_unknown():
     """docker の列挙に失敗したら、未分類の例外ではなく満杯と同じ待ちにする。"""
-    from harness.agent_container import AgentContainerError
+    from kotoyose.agent_container import AgentContainerError
 
     class _Listing:
         async def running_jobs(self):
@@ -97,7 +97,7 @@ async def test_statvfs_oserror_is_disk_unknown(monkeypatch):
     def broken(path):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr("harness.agent_container.os.statvfs", broken)
+    monkeypatch.setattr("kotoyose.agent_container.os.statvfs", broken)
     capacity = AgentRoomCapacity(_limits(), running=running)
     with pytest.raises(ExecutionError) as caught:
         await capacity("/workspace")
@@ -107,21 +107,21 @@ async def test_statvfs_oserror_is_disk_unknown(monkeypatch):
 
 @pytest.fixture
 async def store():
-    url = os.environ.get("HARNESS_EXECUTION_TEST_DATABASE_URL")
+    url = os.environ.get("KOTOYOSE_EXECUTION_TEST_DATABASE_URL")
     if not url:
-        pytest.skip("HARNESS_EXECUTION_TEST_DATABASE_URL is not set")
+        pytest.skip("KOTOYOSE_EXECUTION_TEST_DATABASE_URL is not set")
     database = _database_name(url)
     if not database.startswith("ahs_execution_test"):
         pytest.fail("refusing to connect: database name must start with ahs_execution_test")
     pool = await asyncpg.create_pool(url, min_size=1, max_size=4)
     try:
-        await pool.execute("CREATE SCHEMA IF NOT EXISTS harness")
+        await pool.execute("CREATE SCHEMA IF NOT EXISTS kotoyose")
         result = ExecutionStore(pool)
         await result.initialize()
-        await pool.execute("TRUNCATE " + ", ".join(f"harness.{name}" for name in _TABLES) + " CASCADE")
+        await pool.execute("TRUNCATE " + ", ".join(f"kotoyose.{name}" for name in _TABLES) + " CASCADE")
         yield result
     finally:
-        await pool.execute("DROP TABLE IF EXISTS " + ", ".join(f"harness.{name}" for name in _TABLES) + " CASCADE")
+        await pool.execute("DROP TABLE IF EXISTS " + ", ".join(f"kotoyose.{name}" for name in _TABLES) + " CASCADE")
         await pool.close()
 
 
@@ -130,7 +130,7 @@ def _host_snapshot(snapshot: dict) -> dict:
 
 
 async def _attempt_count(store: ExecutionStore) -> int:
-    return await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts")
+    return await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts")
 
 
 async def test_full_containers_refuse_before_an_attempt_row(store, tmp_path):
@@ -142,7 +142,7 @@ async def test_full_containers_refuse_before_an_attempt_row(store, tmp_path):
         "capacity_exhausted", 429, "containers")
     assert await _attempt_count(store) == 0
     assert await store.pool.fetchval(
-        "SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", registered["id"],
+        "SELECT writer_attempt FROM kotoyose.execution_workspaces WHERE id=$1", registered["id"],
     ) is None
     assert store.agent_room_capacity.seen["path"] == registered["path"]
 

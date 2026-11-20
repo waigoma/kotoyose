@@ -1,13 +1,13 @@
-# Agent Harness Server
+# Kotoyose
 
-**Define an AI's working environment once. Call the same AI from anywhere.**
+**One word summons the AI you already use.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
 [日本語](README.md)
 
-Agent Harness Server (AHS) is a self-hosted server that brings official AI CLIs and SDKs such as Claude Code and OpenAI Codex together. You bundle a system prompt, skills, MCP servers, allowed tools and a place to run into one `alias`, then call it through an OpenAI-compatible API or a task execution API. Your subscriptions' allowances are tracked and shared out, and the same working environment is available to any chat UI or automation tool.
+Kotoyose is a self-hosted server that brings official AI CLIs and SDKs such as Claude Code and OpenAI Codex together. You bundle a system prompt, skills, MCP servers, allowed tools and a place to run into one `alias`, then call it through an OpenAI-compatible API or a task execution API. Your subscriptions' allowances are tracked and shared out, and the same working environment is available to any chat UI or automation tool.
 
 ## Why
 
@@ -15,14 +15,14 @@ The way we use AI today scatters configuration across every caller: a chat UI, n
 
 Going the other way and loading every skill and MCP server into one environment puts descriptions of unrelated tools into the context, so every call spends tokens it does not need.
 
-On top of that, subscriptions mostly work only inside each vendor's own app, and many tools that reach them from outside pull out the login token and call private endpoints, which risks the terms of service and the account. AHS keeps the definition of each working environment in one place on the server, and lets you reach the official CLI or SDK from outside while still using it the official way.
+On top of that, subscriptions mostly work only inside each vendor's own app, and many tools that reach them from outside pull out the login token and call private endpoints, which risks the terms of service and the account. Kotoyose keeps the definition of each working environment in one place on the server, and lets you reach the official CLI or SDK from outside while still using it the official way.
 
 ## What you get
 
 - **Define the environment once, use the same AI everywhere.** Bundle a system prompt (prompt files), skills, MCP servers, subagent definitions, allowed tools (`tools` / `deny`) and the place to run (`host` / `isolated`) under an `alias`. Whether the call comes from a chat UI, n8n, a Discord bot, your own task manager or curl, the same name gives you the same environment. Prompts, skills and MCP servers are registered once and shared by many aliases.
 - **Only what the job needs, so fewer tokens.** Skills and MCP servers are chosen per alias. Only the pieces that use case needs reach the context, so you do not pay for descriptions of unrelated tools.
-- **Make the most of the subscriptions you pay for.** AHS runs each vendor's official CLI or SDK, so work is billed to your subscription allowance rather than separate API pricing. Remaining 5-hour and weekly allowances come from the official surfaces and show up on the dashboard. A `combo` groups several aliases: it skips a candidate whose allowance is used up until it resets, or spreads load across subscriptions.
-- **No token extraction.** Sign in from the console with each vendor's own flow (paste a code, browser, device code). The CLI keeps its own credentials in an AHS-dedicated directory; AHS never reads or forwards them.
+- **Make the most of the subscriptions you pay for.** Kotoyose runs each vendor's official CLI or SDK, so work is billed to your subscription allowance rather than separate API pricing. Remaining 5-hour and weekly allowances come from the official surfaces and show up on the dashboard. A `combo` groups several aliases: it skips a candidate whose allowance is used up until it resets, or spreads load across subscriptions.
+- **No token extraction.** Sign in from the console with each vendor's own flow (paste a code, browser, device code). The CLI keeps its own credentials in an Kotoyose-dedicated directory; Kotoyose never reads or forwards them.
 - **Agents stay in a jail.** Coding agents run inside a jail (bubblewrap or a container) that can only reach allow-listed hosts. Output that would leak a credential is stopped before it leaves.
 - **Training routes need explicit consent.** Every connection declares whether its input is used for training. On routes that are, or might be, MCP servers and tools are off by default and must be acknowledged per alias.
 - **OpenAI-compatible API and a task execution API.** `POST /v1/chat/completions` supports streaming and image input and works unchanged from Open WebUI, n8n, the OpenAI SDK or curl. With `POST /v1/executions`, an external task manager can run a coding agent in the jail and get the diff back, with time limits, waiting for allowances to recover, cancellation and resume.
@@ -55,7 +55,7 @@ flowchart LR
         A[Chat UI / n8n / bots]
         B[Task manager / curl]
     end
-    subgraph ahs[Agent Harness Server]
+    subgraph kotoyose[Kotoyose]
         ALIAS["alias<br/>prompt · skills · MCP · tools · place"]
         ROUTE[route] --> CONN["connection<br/>sign-in · data policy · allowance"]
         ALIAS --> ROUTE
@@ -92,8 +92,8 @@ What actually works depends on your plan, your OS and the CLI version you instal
 ## Important
 
 - You are responsible for complying with each AI service's terms of service.
-- The AHS repository does not bundle any vendor CLI or binary.
-- AHS is not affiliated with any vendor listed above.
+- The Kotoyose repository does not bundle any vendor CLI or binary.
+- Kotoyose is not affiliated with any vendor listed above.
 - Company, product and service names are trademarks or registered trademarks of their owners.
 
 ## Getting started
@@ -101,21 +101,21 @@ What actually works depends on your plan, your OS and the CLI version you instal
 You need Linux, Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). Persistent API keys and the task execution API need PostgreSQL; the jail needs `bwrap` and Linux namespaces (or Docker for container workers).
 
 ```sh
-git clone '<PUBLIC_REPOSITORY_URL>' agent-harness-server
-cd agent-harness-server
+git clone '<PUBLIC_REPOSITORY_URL>' kotoyose
+cd kotoyose
 uv sync
 cp .env.example .env
 cp config.example.yml config.yml
-mkdir -p ~/harness-workspace
+mkdir -p ~/kotoyose-workspace
 ```
 
-Set the admin password `HARNESS_TOKEN` in `.env`, then start the server.
+Set the admin password `KOTOYOSE_TOKEN` in `.env`, then start the server.
 
 ```sh
-uv run uvicorn harness.app:app --host localhost --port 8000
+uv run uvicorn kotoyose.app:app --host localhost --port 8000
 ```
 
-Sign in to [the console](http://localhost:8000/admin/ui) with `HARNESS_BASIC_USER` (default `harness-service`) and `HARNESS_TOKEN`. Create a connection under **Providers** and sign in with the vendor's flow, create the name to call under **Routes** and **Aliases**, then issue an API key under **Endpoint**:
+Sign in to [the console](http://localhost:8000/admin/ui) with `KOTOYOSE_BASIC_USER` (default `kotoyose-service`) and `KOTOYOSE_TOKEN`. Create a connection under **Providers** and sign in with the vendor's flow, create the name to call under **Routes** and **Aliases**, then issue an API key under **Endpoint**:
 
 ```sh
 curl http://localhost:8000/v1/chat/completions \

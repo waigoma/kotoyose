@@ -15,23 +15,23 @@ from openai_codex import ImageInput
 from openai_codex.generated.v2_all import TurnStartParams
 import pytest
 
-from harness import config as config_module
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.codex_egress import CodexEgress, parse_request
-from harness.codex_images import image_data_uris
-from harness.compatibility_inputs import validate_chat_images
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import AgentExecution, ExecutionInput
-from harness.execution_images import MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES
-from harness.execution_resources import (
+from kotoyose import config as config_module
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.codex_egress import CodexEgress, parse_request
+from kotoyose.codex_images import image_data_uris
+from kotoyose.compatibility_inputs import validate_chat_images
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import AgentExecution, ExecutionInput
+from kotoyose.execution_images import MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, MAX_IMAGE_TOTAL_BYTES
+from kotoyose.execution_resources import (
     AgentDefinition, DriverInstall, ExecutionError, NativeExecutionConfig,
 )
-from harness.input_artifacts import InputArtifactLimits
-from harness.models import ChatCompletionRequest
-from harness.native_codex import NativeCodexWorker, _CONFIG, _Protocol
-from harness.runtime.base import RuntimeImageInput, RuntimeTextInput
-from harness.runtime.codex import _codex_turn_input
+from kotoyose.input_artifacts import InputArtifactLimits
+from kotoyose.models import ChatCompletionRequest
+from kotoyose.native_codex import NativeCodexWorker, _CONFIG, _Protocol
+from kotoyose.runtime.base import RuntimeImageInput, RuntimeTextInput
+from kotoyose.runtime.codex import _codex_turn_input
 from tests.test_codex_egress import header
 from tests.test_codex_images import image, payload
 from tests.test_execution_resources import _MemoryStore, _manifest, _policy, _resources
@@ -63,7 +63,7 @@ def case(tmp_path, images):
         "agent_models": ["profile"],
         "resource_refs": ["budget", "timeout", "definition", *(item.artifact_ref for item in images)],
     })
-    from harness.config import Client
+    from kotoyose.config import Client
     config_module._config = HarnessConfig(
         connections={"unused-conn": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:UNUSED_FIXTURE_KEY")},
         routes={"profile": AgentRoute(
@@ -108,7 +108,7 @@ async def test_images_reach_renderer_and_codex_wire_in_exact_order(tmp_path, mon
     images = tuple(image(png(index)) for index in range(count))
     admission, policy, request, executor = case(tmp_path, images)
     # Only the unrelated reviewed-rootfs availability check is replaced; no CLI is launched.
-    monkeypatch.setattr("harness.codex_rootfs.validate_rootfs", lambda *args, **kwargs: tmp_path)
+    monkeypatch.setattr("kotoyose.codex_rootfs.validate_rootfs", lambda *args, **kwargs: tmp_path)
     plan = await admission.resolve("caller-a", policy, request)
     assert plan["provider"] == "codex" and plan["isolation"] == "sandbox"
     assert plan["definition"]["max_turns"] == 1
@@ -129,9 +129,9 @@ async def test_images_reach_renderer_and_codex_wire_in_exact_order(tmp_path, mon
     assert tuple(part.url for part in sdk_input[1:]) == uris
     answer = '{"passed":true,"summary":"offline transport fixture","checks":[]}'
     responses = [
-        {"id": "ahs-1", "result": {}},
-        {"id": "ahs-2", "result": {"thread": {"id": "thread"}, "model": "fixture-model", "modelProvider": "ahs_native"}},
-        {"id": "ahs-3", "result": {"turn": {"id": "turn"}}},
+        {"id": "kotoyose-1", "result": {}},
+        {"id": "kotoyose-2", "result": {"thread": {"id": "thread"}, "model": "fixture-model", "modelProvider": "kotoyose_native"}},
+        {"id": "kotoyose-3", "result": {"turn": {"id": "turn"}}},
         {"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn",
             "item": {"type": "agentMessage", "id": "answer", "phase": "final_answer", "text": answer}}},
         {"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn", "status": "completed"}}},

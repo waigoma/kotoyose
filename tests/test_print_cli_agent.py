@@ -12,8 +12,8 @@ import textwrap
 
 import pytest
 
-from harness.agent_deadlines import AgentStartRejected
-from harness.print_cli_agent import _HOME_SEMAPHORES, PrintCliJob, PrintCliWorker, has_print_cli_home_capacity
+from kotoyose.agent_deadlines import AgentStartRejected
+from kotoyose.print_cli_agent import _HOME_SEMAPHORES, PrintCliJob, PrintCliWorker, has_print_cli_home_capacity
 
 
 def _write_fake_agy(bin_dir: Path, body: str) -> Path:
@@ -85,7 +85,7 @@ async def test_worker_env_allowlist_no_workspace_overlays_and_never_opens_login_
         """,
     )
 
-    monkeypatch.setenv("AHS_SENTINEL_SECRET", "must-not-leak")
+    monkeypatch.setenv("KOTOYOSE_SENTINEL_SECRET", "must-not-leak")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk\x2dant-must-not-leak")
     monkeypatch.setenv("LANG", "C.UTF-8")
 
@@ -142,7 +142,7 @@ async def test_worker_env_allowlist_no_workspace_overlays_and_never_opens_login_
     captured = json.loads(capture_file.read_text(encoding="utf-8"))
     child_env = captured["env"]
     assert child_env["HOME"] == str(login_home)
-    assert "AHS_SENTINEL_SECRET" not in child_env
+    assert "KOTOYOSE_SENTINEL_SECRET" not in child_env
     assert "ANTHROPIC_API_KEY" not in child_env
     assert set(child_env) <= {"PATH", "LANG", "TERM", "HOME"}
     assert captured["cwd"] == str(workspace)

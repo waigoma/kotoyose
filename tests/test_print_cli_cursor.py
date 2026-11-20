@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import cli_login, model_discovery
-from harness.agent_route import resolve_declared_agent
-from harness.config import HarnessConfig
-from harness.connection_state_store import ConnectionStateStore
-from harness.connections_probe import probe_connection
-from harness.execution_resources import DriverInstall
-from harness.print_cli_agent import PrintCliJob, PrintCliWorker
-from harness.print_cli_events import create_print_cli_parser
-from harness.print_cli_hooks import classify_stderr
-from harness.print_cli_profiles import get_print_cli_profile
+from kotoyose import cli_login, model_discovery
+from kotoyose.agent_route import resolve_declared_agent
+from kotoyose.config import HarnessConfig
+from kotoyose.connection_state_store import ConnectionStateStore
+from kotoyose.connections_probe import probe_connection
+from kotoyose.execution_resources import DriverInstall
+from kotoyose.print_cli_agent import PrintCliJob, PrintCliWorker
+from kotoyose.print_cli_events import create_print_cli_parser
+from kotoyose.print_cli_hooks import classify_stderr
+from kotoyose.print_cli_profiles import get_print_cli_profile
 
 
 @pytest.fixture
@@ -216,8 +216,8 @@ def test_parser_reads_the_measured_cursor_stream_shape():
     """2026.11.13 の本物の出力の形 (id は偽): system/init、user、thinking、assistant、result (camelCase の usage)。"""
     import json
 
-    from harness import print_cli_hooks
-    import harness.print_cli_cursor  # noqa: F401  (registers the hooks)
+    from kotoyose import print_cli_hooks
+    import kotoyose.print_cli_cursor  # noqa: F401  (registers the hooks)
 
     sid = "00000000-0000-4000-8000-000000000000"
     lines = [

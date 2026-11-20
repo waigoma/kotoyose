@@ -14,23 +14,23 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
-from harness import auth as auth_module
-from harness import db as db_module
-from harness.app import app
-from harness.config import Connection, HarnessConfig, reload_config, save_config
-from harness.connection_state_store import (
+from kotoyose import auth as auth_module
+from kotoyose import db as db_module
+from kotoyose.app import app
+from kotoyose.config import Connection, HarnessConfig, reload_config, save_config
+from kotoyose.connection_state_store import (
     VALID_QUOTA_SOURCES,
     ConnectionStateStore,
     _constraint_ddl,
     set_connection_state_store,
 )
-from harness.connections_probe import (
+from kotoyose.connections_probe import (
     _CLI_VERSION_CACHE,
     probe_all_connections,
     probe_print_cli_connection,
 )
-from harness.model_discovery import clear_connection_discovery_cache, discover_models
-from harness.print_cli_agy import parse_antigravity_usage_output
+from kotoyose.model_discovery import clear_connection_discovery_cache, discover_models
+from kotoyose.print_cli_agy import parse_antigravity_usage_output
 
 SAMPLE_AGY_USAGE_PAYLOAD = {
     "conversation_id": "",
@@ -186,8 +186,8 @@ def _write_fake_agy(
 def isolated_s5e_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.setattr("harness.app.configure_logging", lambda: None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.setattr("kotoyose.app.configure_logging", lambda: None)
     monkeypatch.setattr(auth_module, "API_KEY", None)
     monkeypatch.setattr(auth_module, "BASIC_AUTH_USER", None)
     monkeypatch.setattr(db_module, "_pool", None)
@@ -416,8 +416,8 @@ def test_admin_check_now_probes_antigravity_via_driver_install(isolated_s5e_env)
     )
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             resp = client.post("/admin/connections/agy-main/probe")
@@ -440,7 +440,7 @@ async def test_antigravity_connection_model_discovery_and_cache(
 
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
     clock = {"now": 1000.0}
-    monkeypatch.setattr("harness.model_discovery.time.monotonic", lambda: clock["now"])
+    monkeypatch.setattr("kotoyose.model_discovery.time.monotonic", lambda: clock["now"])
 
     cfg = HarnessConfig.model_validate(
         {
@@ -453,8 +453,8 @@ async def test_antigravity_connection_model_discovery_and_cache(
 
     # lifespan の probe loop も偽の agy を呼ぶと、呼び出し回数の数え方が競合する。
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
         TestClient(app) as client,
     ):
         r1 = client.get("/admin/providers/antigravity/models", params={"connection": "agy-main"})

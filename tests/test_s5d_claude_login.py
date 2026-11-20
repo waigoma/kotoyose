@@ -17,11 +17,11 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
-from harness import auth as auth_module
-from harness import claude_login as claude_login_mod
-from harness import db as db_module
-from harness.app import app
-from harness.claude_login import (
+from kotoyose import auth as auth_module
+from kotoyose import claude_login as claude_login_mod
+from kotoyose import db as db_module
+from kotoyose.app import app
+from kotoyose.claude_login import (
     DEFAULT_CLAUDE_LOGIN_TTL_SECONDS,
     ClaudeLoginSession,
     extract_claude_oauth_url,
@@ -30,10 +30,10 @@ from harness.claude_login import (
     strip_ansi,
     validate_claude_code,
 )
-from harness.config import Connection, HarnessConfig, reload_config, save_config
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import _CLI_VERSION_CACHE, probe_claude_connection
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.config import Connection, HarnessConfig, reload_config, save_config
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import _CLI_VERSION_CACHE, probe_claude_connection
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 AUTH_USER = "admin"
 AUTH_PASS = "test-s5d-admin-secret"
@@ -219,8 +219,8 @@ def isolated_s5d_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     key_file.write_bytes(os.urandom(32))
     os.chmod(key_file, 0o600)
 
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.setenv("AHS_MASTER_KEY_FILE", str(key_file))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_MASTER_KEY_FILE", str(key_file))
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     monkeypatch.setattr(auth_module, "API_KEY", AUTH_PASS)
     monkeypatch.setattr(auth_module, "BASIC_AUTH_USER", AUTH_USER)
@@ -366,7 +366,7 @@ def test_claude_login_full_flow_env_no_shell_no_config_open_and_audit_logs(
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never open files inside config_dir: {resolved}")
+            raise AssertionError(f"Kotoyose must never open files inside config_dir: {resolved}")
         return real_open(file, *args, **kwargs)
 
     def guarded_os_open(path, flags, *args, **kwargs):
@@ -375,7 +375,7 @@ def test_claude_login_full_flow_env_no_shell_no_config_open_and_audit_logs(
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never os.open files inside config_dir: {resolved}")
+            raise AssertionError(f"Kotoyose must never os.open files inside config_dir: {resolved}")
         return real_os_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", guarded_open)
@@ -383,8 +383,8 @@ def test_claude_login_full_flow_env_no_shell_no_config_open_and_audit_logs(
 
     with (
         patch("asyncio.create_subprocess_shell", side_effect=AssertionError("shell must never be used")),
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # Auth required
@@ -510,8 +510,8 @@ def test_claude_login_bad_code_cancel_and_expiry_kills_process(
     monkeypatch.setattr(claude_login_mod, "log", _RecordingLog())
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # 1) Bad code -> failed
@@ -573,8 +573,8 @@ def test_claude_setup_token_stores_secret_cleans_tempdir_and_never_leaks(
     _install_path_and_config(tmp_path, monkeypatch, bin_dir=bin_dir, cfg_dir=cfg_dir)
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # Incompatible connections rejected
@@ -660,8 +660,8 @@ def test_claude_setup_token_missing_token_returns_failed(
     _install_path_and_config(tmp_path, monkeypatch, bin_dir=bin_dir, cfg_dir=cfg_dir)
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             sid = client.post("/admin/connections/claude-oauth/claude-setup-token", auth=BASIC_AUTH).json()["session_id"]
@@ -754,8 +754,8 @@ async def test_s5c_probe_records_claude_auth_status_without_email_or_org(
 
 def test_console_providers_ui_contains_s5d_login_and_issue_token_controls(isolated_s5d_env):
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             ui_html = client.get("/admin/ui", auth=BASIC_AUTH).text
@@ -793,8 +793,8 @@ def test_claude_login_app_shutdown_kills_active_pty_process(
     _install_path_and_config(tmp_path, monkeypatch, bin_dir=bin_dir, cfg_dir=cfg_dir)
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             started = client.post("/admin/connections/claude-host/claude-login", auth=BASIC_AUTH)

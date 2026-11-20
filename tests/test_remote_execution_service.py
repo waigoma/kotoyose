@@ -16,24 +16,24 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from harness.app import app
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker
-from harness.remote_worker_identity import certificate_file_fingerprint
-from harness.remote_worker_contract import RemoteWorkerRef
-from harness.remote_worker_journal import RemoteWorkerJournal
-from harness.remote_worker_server import RemoteWorkerServer
-from harness.execution_resources import (
+from kotoyose.app import app
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_worker import DockerLocalWorker
+from kotoyose.remote_worker_identity import certificate_file_fingerprint
+from kotoyose.remote_worker_contract import RemoteWorkerRef
+from kotoyose.remote_worker_journal import RemoteWorkerJournal
+from kotoyose.remote_worker_server import RemoteWorkerServer
+from kotoyose.execution_resources import (
     RemoteWorkerConnection,
     SharedWorkspaceBinding,
 )
-from harness.execution_resources import ExecutionError
+from kotoyose.execution_resources import ExecutionError
 
 
-DATABASE_URL = os.environ.get("HARNESS_REMOTE_EXECUTION_TEST_DATABASE_URL")
-IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+DATABASE_URL = os.environ.get("KOTOYOSE_REMOTE_EXECUTION_TEST_DATABASE_URL")
+IMAGE_ID = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(
     not DATABASE_URL or not IMAGE_ID,
     reason="Remote execution integration requires an explicitly isolated test DB and Docker image",
@@ -50,7 +50,7 @@ def _make_pki(root: Path) -> dict[str, Path | str]:
     _run(
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt"),
-        "-subj", "/CN=ahs-remote-test-ca", "-days", "1",
+        "-subj", "/CN=kotoyose-remote-test-ca", "-days", "1",
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
     )
@@ -95,14 +95,14 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=8, command_timeout=15)
     database = await pool.fetchval("SELECT current_database()")
     assert database.startswith("ahs_execution_test_remote"), "Refusing a non-dedicated remote DB"
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
 
     pki = _make_pki(tmp_path / "pki")
     shared_root = tmp_path / "shared-root"
     workspace = shared_root / "workspace"
     workspace.mkdir(parents=True)
     challenge = os.urandom(32)
-    (workspace / ".ahs-binding").write_bytes(challenge)
+    (workspace / ".kotoyose-binding").write_bytes(challenge)
     server_journal = RemoteWorkerJournal(tmp_path / "worker.sqlite")
     worker_ref = RemoteWorkerRef(
         worker_id="remote-1", generation=1, principal="gateway",
@@ -115,11 +115,11 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         key_file=Path(pki["root"]) / "server.key",
     )
     server.enroll_worker(worker_ref)
-    server.register_workspace("remote-workspace", workspace, 0, ".ahs-binding")
+    server.register_workspace("remote-workspace", workspace, 0, ".kotoyose-binding")
     server.start()
     binding = SharedWorkspaceBinding(
         caller_workspace_ref="caller-workspace", remote_workspace_ref="remote-workspace",
-        local_path=workspace, challenge_relative=".ahs-binding",
+        local_path=workspace, challenge_relative=".kotoyose-binding",
         challenge_digest=hashlib.sha256(challenge).hexdigest(), remote_workspace_generation=0,
     )
     connection = RemoteWorkerConnection(
@@ -127,7 +127,7 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ca_file=Path(pki["root"]) / "ca.crt", certificate_file=Path(pki["root"]) / "gateway.crt",
         key_file=Path(pki["root"]) / "gateway.key", journal_path=tmp_path / "gateway.sqlite",
     )
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
     from tests.fixtures.api_keys import fixture_key_store
 
     clients = {"caller-a": {
@@ -135,7 +135,7 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 16,
             "max_cpus": 1, "max_concurrent_runs": 2, "places": ["isolated"],
         }}
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients=clients))
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'caller-a': 'remote-test-token'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID,
@@ -152,7 +152,7 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer ahs_remote-test-token"},
+            headers={"Authorization": "Bearer kys_remote-test-token"},
         ) as client:
             yield client, workspace, service, server, worker_ref
     finally:
@@ -160,13 +160,13 @@ async def remote_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         await service.close()
         server.close()
         server_journal.close()
-        for row in await pool.fetch("SELECT id, generation FROM harness.execution_attempts"):
+        for row in await pool.fetch("SELECT id, generation FROM kotoyose.execution_attempts"):
             process = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", f"ahs-{row['id']}-{row['generation']}",
+                "docker", "rm", "-f", f"kotoyose-{row['id']}-{row['generation']}",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await process.wait()
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE")
         await pool.close()
 
 
@@ -297,7 +297,7 @@ async def test_remote_gateway_restart_reconciles_same_pg_attempt_without_redispa
     operation = service._remote_journals[worker_ref.worker_id].operation(operation_id)
     assert operation is not None and operation.state == "confirmed"
     assert await service.store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_operations WHERE attempt_id=$1 AND kind='local_execution'",
+        "SELECT count(*) FROM kotoyose.execution_operations WHERE attempt_id=$1 AND kind='local_execution'",
         attempt_id,
     ) == 1
 
@@ -314,11 +314,11 @@ async def test_remote_requirements_are_rejected_before_attempt(remote_runtime):
         invalid = {"execution": {**body["execution"], "idempotency_key": str(uuid.uuid4()), "requirements": requirements}}
         response = await client.post("/v1/executions", json=invalid)
         assert response.status_code == 501, response.text
-    (workspace / ".ahs-binding").write_bytes(b"different-challenge")
+    (workspace / ".kotoyose-binding").write_bytes(b"different-challenge")
     invalid = {"execution": {**body["execution"], "idempotency_key": str(uuid.uuid4())}}
     response = await client.post("/v1/executions", json=invalid)
     assert response.status_code == 409, response.text
-    count = await remote_runtime[2].store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts")
+    count = await remote_runtime[2].store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts")
     assert count == 0
 
 

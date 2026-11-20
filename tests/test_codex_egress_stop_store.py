@@ -5,14 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.admission_quarantine import count_admission_reservations
-from harness.codex_stop_evidence import (
+from kotoyose.admission_quarantine import count_admission_reservations
+from kotoyose.codex_stop_evidence import (
     STAGES, StopComponents, make_egress_stop_evidence, make_stop_evidence, stop_evidence_context,
 )
-from harness.coordinator_lease import PREDECESSOR_EXIT_BOUND_SECONDS
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.process_identity import ProcessIdentity
+from kotoyose.coordinator_lease import PREDECESSOR_EXIT_BOUND_SECONDS
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.process_identity import ProcessIdentity
 from tests.test_codex_stop_store import journal as journal  # noqa: F401
 
 RECOVERED_BY = {"pid": 4242, "start_ticks": 99, "boot_id": "synthetic"}
@@ -34,7 +34,7 @@ async def egress_terminal(journal):
 @pytest.fixture(autouse=True)
 def same_boot(monkeypatch):
     """journal の provider は boot "synthetic" で起動した。判断する process も同じ boot に置く。"""
-    monkeypatch.setattr("harness.process_identity.capture_process_identity",
+    monkeypatch.setattr("kotoyose.process_identity.capture_process_identity",
                         lambda pid: ProcessIdentity(pid, 99, "synthetic", 1000))
 
 
@@ -77,7 +77,7 @@ async def test_invalid_or_premature_receipt_never_commits(journal, drift):
     store, attempt, operation, source, evidence = await egress_terminal(journal)
     raw = evidence.model_dump()
     if drift == "running":
-        await store.pool.execute("UPDATE harness.execution_attempts SET finished_at=NULL WHERE id=$1", attempt["id"])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET finished_at=NULL WHERE id=$1", attempt["id"])
     elif drift == "digest":
         raw["digest"] = "0" * 64
     else:
@@ -90,7 +90,7 @@ async def test_invalid_or_premature_receipt_never_commits(journal, drift):
 
 async def test_successor_coordinator_releases_capacity_and_writer_after_the_exit_bound(journal):
     store, attempt, operation, source, _ = await egress_terminal(journal)
-    created = await store.pool.fetchval("SELECT created_at FROM harness.execution_attempts WHERE id=$1", attempt["id"])
+    created = await store.pool.fetchval("SELECT created_at FROM kotoyose.execution_attempts WHERE id=$1", attempt["id"])
     acquired = created + timedelta(minutes=30)
     assert await count_admission_reservations(store.pool, "caller-a") == 1
 
@@ -108,14 +108,14 @@ async def test_successor_coordinator_releases_capacity_and_writer_after_the_exit
     assert saved["result"]["codex_stop_evidence"] == source.model_dump()
     receipt = saved["result"]["codex_egress_stop_evidence"]
     assert receipt["basis"] == "previous_coordinator" and receipt["source_stop_digest"] == source.digest
-    workspace = await store.pool.fetchrow("SELECT writer_attempt,generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+    workspace = await store.pool.fetchrow("SELECT writer_attempt,generation FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"])
     assert workspace["writer_attempt"] is None and workspace["generation"] == 1
     assert await count_admission_reservations(store.pool, "caller-a") == 0
 
 
 async def test_same_coordinator_without_its_own_settled_egress_stays_unconfirmed(journal):
     store, attempt, operation, _, _ = await egress_terminal(journal)
-    created = await store.pool.fetchval("SELECT created_at FROM harness.execution_attempts WHERE id=$1", attempt["id"])
+    created = await store.pool.fetchval("SELECT created_at FROM kotoyose.execution_attempts WHERE id=$1", attempt["id"])
     service = successor_service(store, created - timedelta(seconds=1), 10 ** 6)
     result = await service.reconcile("caller-a", attempt["id"])
     assert result["stop_confirmation"] == "unconfirmed"

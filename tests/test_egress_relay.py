@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import egress_relay
+from kotoyose import egress_relay
 
 RELAY = Path(egress_relay.__file__)
 

@@ -1,6 +1,6 @@
 """OpenAI 互換エラーレスポンスモデルのテスト。"""
 
-from harness.models import ErrorDetail, ErrorResponse
+from kotoyose.models import ErrorDetail, ErrorResponse
 
 
 def test_error_response_structure():

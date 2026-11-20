@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.execution_resources import ExecutionError
+from kotoyose.execution_resources import ExecutionError
 from tests.test_execution_store import store  # noqa: F401
 
 
@@ -20,12 +20,12 @@ async def test_recycled_inode_at_different_path_does_not_resurrect_old_registrat
     info = fresh.stat()
     # 再利用される inode の値だけを決定的に再現し、OS の allocator 順序には依存しない。
     await store.pool.execute(
-        'UPDATE harness.execution_workspaces SET device=$2,inode=$3,lifecycle_state=$4 WHERE id=$1',
+        'UPDATE kotoyose.execution_workspaces SET device=$2,inode=$3,lifecycle_state=$4 WHERE id=$1',
         old['id'], info.st_dev, info.st_ino, state,
     )
     new = await store.register_workspace('caller-a', 'new', fresh)
     assert new['id'] != old['id'] and new['generation'] == 0
-    prior = await store.pool.fetchrow('SELECT * FROM harness.execution_workspaces WHERE id=$1', old['id'])
+    prior = await store.pool.fetchrow('SELECT * FROM kotoyose.execution_workspaces WHERE id=$1', old['id'])
     assert prior['path'] == str(original) and prior['generation'] == 0
     with pytest.raises(ExecutionError):
         await store.register_workspace('caller-a', 'old', fresh)
@@ -61,13 +61,13 @@ async def test_deleting_or_active_writer_keeps_physical_identity_fenced(store, t
     fresh.mkdir()
     info = fresh.stat()
     await store.pool.execute(
-        "UPDATE harness.execution_workspaces SET device=$2,inode=$3,lifecycle_state='deleting' WHERE id=$1",
+        "UPDATE kotoyose.execution_workspaces SET device=$2,inode=$3,lifecycle_state='deleting' WHERE id=$1",
         row['id'], info.st_dev, info.st_ino,
     )
     with pytest.raises(ExecutionError, match='reserved'):
         await store.register_workspace('caller-a', 'new', fresh)
     await store.pool.execute(
-        "UPDATE harness.execution_workspaces SET lifecycle_state='active',writer_attempt='writer:unknown' WHERE id=$1", row['id'],
+        "UPDATE kotoyose.execution_workspaces SET lifecycle_state='active',writer_attempt='writer:unknown' WHERE id=$1", row['id'],
     )
     with pytest.raises(ExecutionError, match='reserved'):
         await store.register_workspace('caller-a', 'new', fresh)
@@ -81,7 +81,7 @@ async def test_unreadable_old_path_cannot_be_assumed_gone(store, tmp_path, monke
     fresh = tmp_path / 'fresh'
     fresh.mkdir()
     info = fresh.stat()
-    await store.pool.execute('UPDATE harness.execution_workspaces SET device=$2,inode=$3 WHERE id=$1', row['id'], info.st_dev, info.st_ino)
+    await store.pool.execute('UPDATE kotoyose.execution_workspaces SET device=$2,inode=$3 WHERE id=$1', row['id'], info.st_dev, info.st_ino)
     original = Path.stat
     def denied(path, *args, **kwargs):
         if path == prior:

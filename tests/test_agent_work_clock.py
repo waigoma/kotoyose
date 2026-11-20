@@ -3,7 +3,7 @@ import shutil
 
 import pytest
 
-from harness.agent_work_clock import AgentWorkClock
+from kotoyose.agent_work_clock import AgentWorkClock
 from tests.fixtures.clients import clients, set_client
 
 _needs_bwrap = pytest.mark.skipif(
@@ -24,13 +24,13 @@ class FakeTime:
 async def test_checkpoint_failures_do_not_change_attempt_result(tmp_path, monkeypatch, caplog):
     import asyncio
     import os
-    from harness.native_claude import NativeAgentResult
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
@@ -71,11 +71,11 @@ async def test_overlapping_approval_bridge_waits_exclude_union(tmp_path, monkeyp
     import asyncio
     import os
     from uuid import uuid4
-    from harness.client_tool_bridge import ClientToolCallOutcome
+    from kotoyose.client_tool_bridge import ClientToolCallOutcome
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, _ = await _service_for_admission(store, tmp_path)
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
@@ -122,8 +122,8 @@ async def test_overlapping_approval_bridge_waits_exclude_union(tmp_path, monkeyp
 async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_path, monkeypatch):
     import asyncio
     import os
-    from harness import agent_work_clock
-    from harness.native_claude import NativeAgentResult
+    from kotoyose import agent_work_clock
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
@@ -140,9 +140,9 @@ async def test_unconfirmed_finish_and_waiting_limits_read_remain_unknown(tmp_pat
             await release.wait()
             raise
     monkeypatch.setattr(agent_work_clock.WorkClockTracker, '_periodic', periodic)
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
@@ -204,10 +204,10 @@ async def test_restart_marks_unmeasured_tail(tmp_path, monkeypatch):
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _service_for_admission
     from tests.test_execution_store import _admit_ready
-    from harness.agent_work_clock import WorkClockTracker
-    from harness.execution_limits import project_limits
+    from kotoyose.agent_work_clock import WorkClockTracker
+    from kotoyose.execution_limits import project_limits
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'agent'
@@ -222,7 +222,7 @@ async def test_restart_marks_unmeasured_tail(tmp_path, monkeypatch):
         tracker._task.cancel()
         await asyncio.gather(tracker._task, return_exceptions=True)
         service, _ = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'fixture-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_CALLER_TOKEN', 'fixture-token')
         stop = AsyncMock(return_value='confirmed')
         monkeypatch.setattr(service, '_stop_attempt', stop)
         await service.start()
@@ -242,7 +242,7 @@ async def test_command_has_no_agent_time(tmp_path):
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'command'
@@ -259,7 +259,7 @@ async def test_blocking_approval_keeps_existing_wait_semantics(tmp_path, monkeyp
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, _ = await _service_for_admission(store, tmp_path)
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
@@ -289,16 +289,16 @@ async def test_cancel_during_approval_releases_clock_and_tracker(tmp_path, monke
     import asyncio
     import os
     from uuid import uuid4
-    from harness import agent_work_clock
-    from harness.native_claude import NativeAgentResult
+    from kotoyose import agent_work_clock
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
     now = FakeTime()
     monkeypatch.setattr(agent_work_clock, 'AgentWorkClock', lambda: AgentWorkClock(monotonic=now))
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=['builtin:request-approval@1'])
         approval_id = str(uuid4())
@@ -342,17 +342,17 @@ async def test_runtime_persists_work_and_excludes_approval_and_cleanup(tmp_path,
     import asyncio
     import os
     from uuid import uuid4
-    from harness import agent_work_clock
-    from harness.execution_jobs import WorkerResult
-    from harness.native_claude import NativeAgentResult
+    from kotoyose import agent_work_clock
+    from kotoyose.execution_jobs import WorkerResult
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
     now = FakeTime()
     monkeypatch.setattr(agent_work_clock, 'AgentWorkClock', lambda: AgentWorkClock(monotonic=now))
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace',
             tool_refs=['builtin:sandbox-exec@1', 'builtin:request-approval@1'])
@@ -405,11 +405,11 @@ async def test_runtime_persists_work_and_excludes_approval_and_cleanup(tmp_path,
 async def test_running_checkpoint_is_persisted_every_second(tmp_path):
     import asyncio
     import os
-    from harness.agent_work_clock import WorkClockTracker
+    from kotoyose.agent_work_clock import WorkClockTracker
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'agent'
@@ -438,7 +438,7 @@ async def test_prestart_failure_records_zero(tmp_path):
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'agent'
@@ -446,7 +446,7 @@ async def test_prestart_failure_records_zero(tmp_path):
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
         from datetime import timedelta
         expired = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
-        await store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload, '{expires_at}', to_jsonb($3::text)) WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'], expired)
+        await store.pool.execute("UPDATE kotoyose.execution_resources SET payload=jsonb_set(payload, '{expires_at}', to_jsonb($3::text)) WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'], expired)
         grant = await store.resource('caller-a', request['execution_grant_ref'])
         assert grant.expires_at < datetime.now(timezone.utc)
         import asyncio
@@ -464,14 +464,14 @@ async def test_claude_clock_requires_aggregate_tool_stop_evidence(tmp_path, monk
     import asyncio
     import os
     import asyncpg
-    from harness.execution_jobs import WorkerResult
-    from harness.native_claude import NativeAgentResult
+    from kotoyose.execution_jobs import WorkerResult
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         request, _, _ = await _resources(service, clients()['caller-a'], tmp_path / 'workspace')
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
         snapshot = await service.admission.resolve('caller-a', clients()['caller-a'], request)
@@ -526,13 +526,13 @@ async def test_claude_clock_requires_aggregate_tool_stop_evidence(tmp_path, monk
 async def test_poll_before_process_notice_preserves_unknown(tmp_path, monkeypatch):
     import asyncio
     import os
-    from harness.native_claude import NativeAgentResult
+    from kotoyose.native_claude import NativeAgentResult
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_agent import _resources, _service_for_admission
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         service, worker = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-token')
         request, _, _ = await _resources(service, clients()['caller-a'], tmp_path / 'workspace', tool_refs=[])
         request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
         snapshot = await service.admission.resolve('caller-a', clients()['caller-a'], request)
@@ -543,7 +543,7 @@ async def test_poll_before_process_notice_preserves_unknown(tmp_path, monkeypatc
                 tracker = service.agent_executor.work_clocks[attempt['id']]
                 await store.limits.save_time('caller-a', attempt['id'], tracker.clock.sample())
                 assert (await store.attempt('caller-a', attempt['id']))['limits_state'] == 'unknown'
-                await store.pool.execute("UPDATE harness.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
+                await store.pool.execute("UPDATE kotoyose.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
                 observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
                 assert (observed['state'], observed['active_ms']) == ('unknown', 0)
                 await on_process_started(os.getpid())
@@ -563,15 +563,15 @@ async def test_restart_recovers_previously_running_not_started_clock(tmp_path, m
     from tests.test_execution_agent import _service_for_admission
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot['kind'] = 'agent'
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
         await store.mark_running(attempt['id'])
-        await store.pool.execute("UPDATE harness.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET limits_state='not_started' WHERE id=$1", attempt['id'])
         service, _ = await _service_for_admission(store, tmp_path)
-        monkeypatch.setenv('AHS_AGENT_CALLER_TOKEN', 'fixture-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_CALLER_TOKEN', 'fixture-token')
         monkeypatch.setattr(service, '_stop_attempt', AsyncMock(return_value='confirmed'))
         await service.start()
         try:

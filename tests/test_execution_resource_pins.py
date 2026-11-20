@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness import config as config_module
-from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_contract import AgentExecution, ExecutionInput
-from harness.execution_resources import (
+from kotoyose import config as config_module
+from kotoyose.capabilities import CapabilitySupport, capability_manifest
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_contract import AgentExecution, ExecutionInput
+from kotoyose.execution_resources import (
     AgentDefinition,
     CallerPolicy,
     DriverInstall,

@@ -4,19 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from harness.agent_spec import (
+from kotoyose.agent_spec import (
     DRIVERS, agent_workspace_tool_error, requests_room, resolve_saved_sandbox, runtime_for,
 )
-from harness.codex_coding_policy import (
+from kotoyose.codex_coding_policy import (
     EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF,
 )
 
 READ_MODE = "room_read_v1"
 READ_TOOL_REF = "builtin:workspace-read@1"
 READ_SANDBOX_POLICY = "workspace_read_sandbox_v1"
-from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
+from kotoyose.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
 
 
 def _codex():
@@ -95,9 +95,9 @@ def test_resume_refuses_read_write_swap():
 
 def test_models_publish_isolated_read_surface(tmp_path):
     """codex.app-server の isolated/read alias は /v1/models に surface read を出す。"""
-    from harness.agent_route import published_agent
-    from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-    from harness.execution_resources import CallerPolicy, DriverInstall
+    from kotoyose.agent_route import published_agent
+    from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+    from kotoyose.execution_resources import CallerPolicy, DriverInstall
 
     config = HarnessConfig(
         connections={"codex-chatgpt": Connection(provider="codex", kind="subscription", data_policy="no_training", auth_file=Path("/tmp/auth.json"))},

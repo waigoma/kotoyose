@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.execution_resources import ExecutionError, content_digest
-from harness.execution_contract import AgentExecution, ResumeRequest
-from harness.codex_coding_policy import HOST_MODE, TOOL_POLICY_DIGEST, EXTERNAL_TOOL_POLICY_DIGEST, EXTERNAL_SANDBOX_POLICY
-from harness.execution_resume import build_resume_manifest
-from harness.runtime.resume import ResumeSupport
+from kotoyose.execution_resources import ExecutionError, content_digest
+from kotoyose.execution_contract import AgentExecution, ResumeRequest
+from kotoyose.codex_coding_policy import HOST_MODE, TOOL_POLICY_DIGEST, EXTERNAL_TOOL_POLICY_DIGEST, EXTERNAL_SANDBOX_POLICY
+from kotoyose.execution_resume import build_resume_manifest
+from kotoyose.runtime.resume import ResumeSupport
 
 
 @pytest.mark.parametrize("changed", [

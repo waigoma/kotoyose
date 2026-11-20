@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from harness.config import (
+from kotoyose.config import (
     AgentPreset,
     HarnessConfig,
     McpDefinition,
@@ -14,7 +14,7 @@ from harness.config import (
     PromptFileDefinition,
     SkillDefinition,
 )
-from harness.runtime.translation import apply_common_timeout, translate_runtime_config
+from kotoyose.runtime.translation import apply_common_timeout, translate_runtime_config
 
 
 def _make_bundle(base, name: str, skills: tuple[str, ...]):

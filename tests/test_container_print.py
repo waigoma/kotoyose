@@ -12,12 +12,12 @@ import textwrap
 
 import pytest
 
-from harness.agent_container import AgentContainer, AgentContainerSpec
-from harness.agent_deadlines import AgentStartRejected
-from harness.container_print import build_print_cli_container_plan
-from harness.execution_resources import AgentContainerConfig
-from harness.print_cli_agent import _HOME_SEMAPHORES, PrintCliJob, PrintCliWorker, compose_print_cli_prompt
-from harness.print_cli_profiles import AGY_PROFILE, get_print_cli_profile
+from kotoyose.agent_container import AgentContainer, AgentContainerSpec
+from kotoyose.agent_deadlines import AgentStartRejected
+from kotoyose.container_print import build_print_cli_container_plan
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.print_cli_agent import _HOME_SEMAPHORES, PrintCliJob, PrintCliWorker, compose_print_cli_prompt
+from kotoyose.print_cli_profiles import AGY_PROFILE, get_print_cli_profile
 
 
 def _write_fake_cli(path: Path, body: str) -> Path:
@@ -299,8 +299,8 @@ class _FakeAgentContainer:
         # Replace HOME=/home/agent only for running host fake script, while passing proxy env through
         proc_env = {
             **env,
-            "AHS_TEST_ORIG_HOME": env["HOME"],
-            "AHS_TEST_EGRESS_SOCK_EXISTS": "1" if Path(host_sock).exists() else "0",
+            "KOTOYOSE_TEST_ORIG_HOME": env["HOME"],
+            "KOTOYOSE_TEST_EGRESS_SOCK_EXISTS": "1" if Path(host_sock).exists() else "0",
         }
         return await asyncio.create_subprocess_exec(
             sys.executable,
@@ -337,11 +337,11 @@ async def test_isolated_worker_executes_through_relay_and_preserves_login_home(
         tmp_path / "bin" / "agy",
         """
         import json, os, sys
-        assert os.environ["AHS_TEST_ORIG_HOME"] == "/home/agent"
+        assert os.environ["KOTOYOSE_TEST_ORIG_HOME"] == "/home/agent"
         assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:18080"
         assert os.environ["HTTP_PROXY"] == "http://127.0.0.1:18080"
         assert os.environ["NO_PROXY"] == ""
-        assert os.environ["AHS_TEST_EGRESS_SOCK_EXISTS"] == "1"
+        assert os.environ["KOTOYOSE_TEST_EGRESS_SOCK_EXISTS"] == "1"
         print(json.dumps({"event": "init", "conversation_id": "c-iso", "init": {"model": "gemini-4-hydrogen-high"}}))
         print(json.dumps({"event": "result", "result": {"conversation_id": "c-iso", "status": "SUCCESS", "response": "isolated ok", "num_turns": 1, "usage": {"input_tokens": 5, "output_tokens": 3}}}))
         """,

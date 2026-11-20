@@ -7,13 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from harness.execution_service import ExecutionService, NATIVE_CLAUDE_SDK_VERSION
+from kotoyose.execution_service import ExecutionService, NATIVE_CLAUDE_SDK_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_pyproject_and_lock_pin_the_native_claude_sdk():
-    """2026-09-27 に SDK だけ上げた lock が配備され、Native の起動検査で AHS が落ちた。"""
+    """2026-09-27 に SDK だけ上げた lock が配備され、Native の起動検査で Kotoyose が落ちた。"""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert f"claude-agent-sdk=={NATIVE_CLAUDE_SDK_VERSION}" in project["project"]["dependencies"]
     lock = tomllib.loads((ROOT / "uv.lock").read_text())
@@ -24,11 +24,11 @@ def test_pyproject_and_lock_pin_the_native_claude_sdk():
 @pytest.mark.parametrize("sdk_version", ["0.2.163", "0.2.186", NATIVE_CLAUDE_SDK_VERSION])
 async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, monkeypatch):
     """実 worker / DB がなくても旧版・未検証版の拒否を退行させない。"""
-    from harness import config, execution_service, provider_jail
-    from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
-    from harness.execution_resources import DriverInstall
+    from kotoyose import config, execution_service, provider_jail
+    from kotoyose.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+    from kotoyose.execution_resources import DriverInstall
 
-    harness = HarnessConfig(
+    kotoyose = HarnessConfig(
         connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")},
         routes={"claude": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="claude-oauth")},
         models={"claude": ModelPreset(
@@ -49,7 +49,7 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
         worker_capabilities={},
     )
     monkeypatch.setattr(provider_jail, "build_jail_command", lambda *args: [])
-    monkeypatch.setattr(config, "get_config", lambda: harness)
+    monkeypatch.setattr(config, "get_config", lambda: kotoyose)
     monkeypatch.setattr(execution_service, "version", lambda package: sdk_version)
     monkeypatch.setattr(execution_service.shutil, "which", lambda executable: None)
 
@@ -61,9 +61,9 @@ async def test_native_start_checks_sdk_before_worker_or_database(sdk_version, mo
 
 def test_native_resume_rejects_a_snapshot_from_the_previous_sdk():
     """SDK 更新で旧 Attempt の provider session を暗黙に再利用しない。"""
-    from harness.execution_resources import ExecutionError, content_digest
-    from harness.execution_resume import build_resume_manifest
-    from harness.runtime.resume import ResumeSupport
+    from kotoyose.execution_resources import ExecutionError, content_digest
+    from kotoyose.execution_resume import build_resume_manifest
+    from kotoyose.runtime.resume import ResumeSupport
 
     old = {"kind": "agent", "provider": "claude", "sdk_version": "0.2.163"}
     previous = {

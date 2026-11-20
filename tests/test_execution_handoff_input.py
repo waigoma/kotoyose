@@ -6,20 +6,20 @@ import os
 
 import pytest
 
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_contract import ExecutionInput
-from harness.execution_resources import ExecutionError
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_contract import ExecutionInput
+from kotoyose.execution_resources import ExecutionError
 from tests.test_execution_agent_images import _case, _config, _manifest, store  # noqa: F401
 from tests.fixtures.clients import clients, set_client
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL"),
+    not os.environ.get("KOTOYOSE_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL"),
     reason="requires an explicitly isolated image-agent PostgreSQL database",
 )
 
 
 async def _resolve(store, tmp_path, monkeypatch, *, content, mutate=None):
-    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
+    monkeypatch.setenv("KOTOYOSE_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path)
     _, ref, request, _, _ = await _case(store, tmp_path, content=content)
     if mutate is not None:
@@ -63,7 +63,7 @@ async def test_oversized_handoff_artifact_is_refused(store, tmp_path, monkeypatc
 async def test_other_principals_artifact_is_refused(store, tmp_path, monkeypatch):
     async def to_other_principal(ref):
         attempt_id = ref.split(":")[1]
-        await store.pool.execute("UPDATE harness.execution_attempts SET principal='caller-b' WHERE id=$1", attempt_id)
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET principal='caller-b' WHERE id=$1", attempt_id)
     with pytest.raises(ExecutionError) as caught:
         await _resolve(store, tmp_path, monkeypatch, content=b"secret", mutate=to_other_principal)
     assert caught.value.status in {403, 404}

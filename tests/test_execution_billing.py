@@ -7,17 +7,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_billing import require_runtime_selection
-from harness.execution_contract import ExecutionEnvelope
-from harness.execution_resources import (
+from kotoyose.capabilities import CapabilitySupport, capability_manifest
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_billing import require_runtime_selection
+from kotoyose.execution_contract import ExecutionEnvelope
+from kotoyose.execution_resources import (
     AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError, ExecutionGrant,
     DriverInstall, InputText, NativeExecutionConfig, TimeoutPolicy,
 )
-from harness.execution_service import ExecutionService
-from harness.native_claude import NativeAgentResult, _unknown_usage
+from kotoyose.execution_service import ExecutionService
+from kotoyose.native_claude import NativeAgentResult, _unknown_usage
 
 
 def envelope(**updates):
@@ -87,7 +87,7 @@ def admission_fixture(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     info = workspace.stat()
-    from harness.config import Client
+    from kotoyose.config import Client
     config = HarnessConfig(
         connections={"pm-conn": Connection(
             provider="claude", kind="endpoint", endpoint="http://127.0.0.1:19999/v1", secret="env:NEVER_READ_FIXTURE_TOKEN",
@@ -103,7 +103,7 @@ def admission_fixture(tmp_path, monkeypatch):
             max_processes=32, max_cpus=1, max_concurrent_runs=1,
         )},
     )
-    monkeypatch.setattr("harness.config._config", config)
+    monkeypatch.setattr("kotoyose.config._config", config)
     policy = CallerPolicy(workspace_roots=[tmp_path], agent_models=["taskhub-pm"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,
         max_pids=32, max_cpus=1, max_concurrent=1)
@@ -227,7 +227,7 @@ def test_owner_route_assertion_requires_explicit_valid_source(updates):
 
 
 def test_owner_route_false_is_omitted_from_existing_config_wire():
-    from harness.execution_resources import NativeRuntimeProfile
+    from kotoyose.execution_resources import NativeRuntimeProfile
     assert "subscription_only" not in AgentRoute(driver="claude.agent-sdk", model="explicit-model", connection="claude-oauth").model_dump(mode="json")
     profile = NativeRuntimeProfile(provider="claude", model="explicit-model", cli_binary=Path("/usr/bin/true"),
                                    credential_mode="runtime_managed")
@@ -242,7 +242,7 @@ def test_owner_route_false_is_omitted_from_existing_config_wire():
     {"credential_mode": "runtime_managed", "credential_env": None},
 ])
 def test_explicit_owner_profile_assertion_requires_same_strict_route(updates):
-    from harness.execution_resources import NativeRuntimeProfile
+    from kotoyose.execution_resources import NativeRuntimeProfile
     body = {"provider": "claude", "model": "opaque-model", "cli_binary": "/usr/bin/true",
             "subscription_only": True, "base_url": "http://127.0.0.1:19999/v1",
             "credential_mode": "environment", "credential_name": "ANTHROPIC_AUTH_TOKEN",
@@ -255,7 +255,7 @@ def test_explicit_owner_profile_assertion_requires_same_strict_route(updates):
     {"subscription_only": True}, {"runtime_billing": {"mode": "subscription"}},
 ])
 def test_caller_cannot_assert_owner_route_trust(extra):
-    from harness.execution_resources import ResourceEnvelope
+    from kotoyose.execution_resources import ResourceEnvelope
     with pytest.raises(ValueError):
         ExecutionEnvelope.model_validate(envelope(**extra))
     with pytest.raises(ValueError):
@@ -264,9 +264,9 @@ def test_caller_cannot_assert_owner_route_trust(extra):
 
 
 async def test_confirmed_route_admits_same_resolved_plan_and_public_receipt(admission_fixture, monkeypatch):
-    import harness.execution_admission as module
-    from harness.execution_resources import content_digest
-    from harness.execution_snapshot import resolved_attempt_snapshot
+    import kotoyose.execution_admission as module
+    from kotoyose.execution_resources import content_digest
+    from kotoyose.execution_snapshot import resolved_attempt_snapshot
     admission, policy, config = admission_fixture
     config.routes["taskhub-pm"].subscription_only = True
     original_resolve = module.resolve_agent_model
@@ -342,8 +342,8 @@ async def test_confirmed_route_cannot_expand_alias_authority(admission_fixture, 
 
 async def test_known_confirmed_receipt_replays_after_route_policy_removed(admission_fixture):
     from copy import deepcopy
-    from harness.execution_resources import content_digest
-    from harness.execution_snapshot import resolved_attempt_snapshot
+    from kotoyose.execution_resources import content_digest
+    from kotoyose.execution_snapshot import resolved_attempt_snapshot
     admission, policy, config = admission_fixture
     config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
@@ -405,9 +405,9 @@ def test_owner_policy_digest_is_bound_to_actual_plan(field, value):
 
 async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admission_fixture, monkeypatch, tmp_path):
     import asyncio
-    from harness.execution_agent import AgentExecutor
-    from harness.native_claude import _build_options
-    from harness.provider_jail import provider_environment
+    from kotoyose.execution_agent import AgentExecutor
+    from kotoyose.native_claude import _build_options
+    from kotoyose.provider_jail import provider_environment
     admission, policy, config = admission_fixture
     config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
@@ -417,7 +417,7 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
     monkeypatch.setenv("NEVER_READ_FIXTURE_TOKEN", "synthetic-route-token")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-forbidden-alternative")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-forbidden-alternative")
-    monkeypatch.setattr("harness.execution_resources.resolve_agent_model", lambda *a, **k: pytest.fail("alias re-resolved"))
+    monkeypatch.setattr("kotoyose.execution_resources.resolve_agent_model", lambda *a, **k: pytest.fail("alias re-resolved"))
     worker = AsyncMock(return_value=NativeAgentResult(
         status="failed", reason="provider_error", content=b"", stop_confirmation="confirmed", usage=_unknown_usage(),
     ))
@@ -452,7 +452,7 @@ async def test_admitted_alias_job_uses_pinned_route_after_registry_removal(admis
 ])
 async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admission_fixture, updates):
     import asyncio
-    from harness.execution_agent import AgentExecutor
+    from kotoyose.execution_agent import AgentExecutor
     admission, policy, config = admission_fixture
     config.routes["taskhub-pm"].subscription_only = True
     request = ExecutionEnvelope.model_validate(envelope(required_provider="claude", required_billing_mode="subscription")).execution
@@ -469,7 +469,7 @@ async def test_explicit_profile_cannot_mix_new_source_with_admitted_route(admiss
 
 
 def test_claude_oauth_subscription_route_validation_and_profile():
-    from harness.execution_resources import NativeRuntimeProfile
+    from kotoyose.execution_resources import NativeRuntimeProfile
     cfg = HarnessConfig(
         connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-setup-token")},
         routes={"claude-sub": AgentRoute(
@@ -492,9 +492,9 @@ def test_claude_oauth_subscription_route_validation_and_profile():
 
 
 async def test_claude_oauth_subscription_route_admits_subscription_billing(tmp_path, monkeypatch):
-    from harness.config import Client
-    from harness.execution_snapshot import resolved_attempt_snapshot
-    from harness.execution_resources import content_digest
+    from kotoyose.config import Client
+    from kotoyose.execution_snapshot import resolved_attempt_snapshot
+    from kotoyose.execution_resources import content_digest
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -511,7 +511,7 @@ async def test_claude_oauth_subscription_route_admits_subscription_billing(tmp_p
             max_processes=32, max_cpus=1, max_concurrent_runs=1,
         )},
     )
-    monkeypatch.setattr("harness.config._config", config)
+    monkeypatch.setattr("kotoyose.config._config", config)
     policy = CallerPolicy(
         workspace_roots=[tmp_path], agent_models=["taskhub-review"],
         provenance=["trusted"], max_seconds=60, max_memory_bytes=128 * 1024 * 1024,

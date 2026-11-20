@@ -6,28 +6,28 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.capabilities import CapabilityManifest, CapabilitySupport
-from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
-from harness.codex_coding_policy import (
+from kotoyose.capabilities import CapabilityManifest, CapabilitySupport
+from kotoyose.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+from kotoyose.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, HOST_MODE, HOST_TOOL_REF, TOOL_POLICY_DIGEST,
 )
-from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_contract import AgentExecution
-from harness.execution_resources import (
+from kotoyose.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_contract import AgentExecution
+from kotoyose.execution_resources import (
     AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionBudget, ExecutionError, ExecutionGrant,
     InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, codex_authentication_binding,
     codex_profile_authentication, default_worker_capabilities,
 )
-from harness.execution_service import ExecutionService
-from harness.codex_rootfs import rootfs_digest
+from kotoyose.execution_service import ExecutionService
+from kotoyose.codex_rootfs import rootfs_digest
 from tests.test_codex_host_coding import reviewed_tree
 from tests.codex_subscription_fixture import subscription_auth
 
 
 @pytest.fixture
 def admitted(tmp_path, monkeypatch):
-    from harness import config as config_module
+    from kotoyose import config as config_module
     root = reviewed_tree(tmp_path, True)
     auth, _ = subscription_auth(tmp_path)
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
@@ -153,13 +153,13 @@ def test_provider_descriptor_does_not_change_command_registry():
 @pytest.mark.parametrize("pid_proof,scope_proof,expected", [("confirmed", "confirmed", "confirmed"),
     ("confirmed", "unconfirmed", "unconfirmed"), ("unconfirmed", "confirmed", "unconfirmed")])
 async def test_restart_requires_pid_and_scope_evidence(monkeypatch, pid_proof, scope_proof, expected):
-    import harness.codex_stop_recovery as recovery_module
+    import kotoyose.codex_stop_recovery as recovery_module
     pid_stop = AsyncMock(return_value=pid_proof)
     scope_stop = AsyncMock(return_value=scope_proof)
     monkeypatch.setattr(recovery_module, "stop_codex_process", pid_stop)
     monkeypatch.setattr(recovery_module, "stop_recovered_provider_scope", scope_stop)
     identity = {"pid": 42, "start_ticks": 7, "uid": 1000, "boot_id": "fixture-boot"}
-    scope = {"unit": "ahs-native-attempt-1-provider-7.scope", "control_group": "/fixture", "device": 1, "inode": 2}
+    scope = {"unit": "kotoyose-native-attempt-1-provider-7.scope", "control_group": "/fixture", "device": 1, "inode": 2}
     service = ExecutionService.__new__(ExecutionService)
     service.store = SimpleNamespace(operations=AsyncMock(return_value=[{"id": "operation", "kind": "provider_process",
         "state": "unknown", "result": {**identity, "codex_provider_scope": scope}}]), resolve_operation=AsyncMock())
@@ -172,7 +172,7 @@ async def test_restart_requires_pid_and_scope_evidence(monkeypatch, pid_proof, s
 
 @pytest.mark.parametrize("pin", [None, "future-mode"])
 async def test_saved_attempt_mode_is_never_inferred_from_current_alias(admitted, pin):
-    from harness.execution_agent import AgentExecutor
+    from kotoyose.execution_agent import AgentExecutor
     plan = await admitted.admission.resolve("fixture", admitted.policy, admitted.request)
     if pin is None:
         plan.pop("codex_execution_mode")
@@ -190,10 +190,10 @@ async def test_saved_attempt_mode_is_never_inferred_from_current_alias(admitted,
 
 
 def _room_capacity(running: int, free: int, *, max_containers: int = 2, min_free_disk_bytes: int = 50):
-    from harness.agent_container import AgentRoomCapacity
-    from harness.execution_resources import AgentContainerConfig
+    from kotoyose.agent_container import AgentRoomCapacity
+    from kotoyose.execution_resources import AgentContainerConfig
     limits = AgentContainerConfig(
-        agent_root="/opt/agent", home_root="/var/lib/ahs/home",
+        agent_root="/opt/agent", home_root="/var/lib/kotoyose/home",
         max_containers=max_containers, min_free_disk_bytes=min_free_disk_bytes,
     )
     async def count():

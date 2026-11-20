@@ -7,16 +7,16 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from harness.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
+from kotoyose.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
 from tests.test_execution_store import _admit_ready
 
 
 @pytest.fixture
 async def journal(tmp_path):
-    url = os.environ.get("HARNESS_RUNTIME_IDENTITY_TEST_DATABASE_URL")
+    url = os.environ.get("KOTOYOSE_RUNTIME_IDENTITY_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Isolated CI test database is not configured")
     assert urlparse(url).path.lstrip("/").startswith("ahs_execution_test"), "refusing a non-test database"
@@ -26,17 +26,17 @@ async def journal(tmp_path):
     try:
         await admin.execute(f'CREATE DATABASE "{database}"')
         pool = await asyncpg.create_pool(urlparse(url)._replace(path="/" + database).geturl(), min_size=1, max_size=2)
-        await pool.execute("CREATE SCHEMA harness")
+        await pool.execute("CREATE SCHEMA kotoyose")
         store = ExecutionStore(pool)
         await store.initialize()
         workspace, _, request, snapshot = await _admit_ready(store, tmp_path)
         snapshot.update(kind="agent", backend="native", provider="codex", codex_execution_mode="host_native_coding_v1",
                         workspace_device=workspace["device"], workspace_inode=workspace["inode"])
         attempt, _ = await store.admit("caller-a", request, snapshot, 4)
-        await pool.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt["id"])
+        await pool.execute("UPDATE kotoyose.execution_attempts SET status='running' WHERE id=$1", attempt["id"])
         operation = await store.prepare_operation(attempt["id"], "provider_process")
         ownership = {"pid": 11, "start_ticks": 12, "boot_id": "synthetic", "uid": 1000,
-                     "codex_provider_scope": {"unit": f"ahs-native-{attempt['id']}-provider-0.scope",
+                     "codex_provider_scope": {"unit": f"kotoyose-native-{attempt['id']}-provider-0.scope",
                         "control_group": "/synthetic-owned-scope", "device": 31, "inode": 32,
                         "namespace_init": {"pid": 21, "start_ticks": 22, "boot_id": "synthetic", "uid": 1000}}}
         await store.record_process(operation, ownership)
@@ -72,9 +72,9 @@ async def test_wrong_ownership_or_corrupt_receipt_never_commits(journal, drift):
     store, attempt, operation, proof = journal
     raw = proof.model_dump()
     if drift == "writer":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1", attempt["workspace_id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET writer_attempt=NULL WHERE id=$1", attempt["workspace_id"])
     elif drift == "generation":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", attempt["workspace_id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET generation=generation+1 WHERE id=$1", attempt["workspace_id"])
     else:
         raw["digest"] = "0" * 64
     with pytest.raises(ExecutionError): await store.record_codex_stop(operation, raw)
@@ -98,17 +98,17 @@ async def test_restart_regular_reconcile_preserves_verdict_and_only_releases_set
     service.describe = describe
     result = await service.reconcile("caller-a", attempt["id"])
     assert (result["status"], result["reason"], result["stop_confirmation"]) == ("timeout", "soft_timeout", "confirmed")
-    workspace = await store.pool.fetchrow("SELECT * FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+    workspace = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"])
     if external_pending:
         assert result["side_effect_resolution"] == "unresolved"
         assert workspace["writer_attempt"] == attempt["id"] and workspace["generation"] == 0
         await store.resolve_operation(external, "confirmed")
         result = await service.reconcile("caller-a", attempt["id"])
     assert result["side_effect_resolution"] == "resolved"
-    workspace = await store.pool.fetchrow("SELECT * FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+    workspace = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"])
     assert workspace["writer_attempt"] is None and workspace["generation"] == 1
     await service.reconcile("caller-a", attempt["id"])
-    assert await store.pool.fetchval("SELECT generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"]) == 1
+    assert await store.pool.fetchval("SELECT generation FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"]) == 1
 
 
 async def test_diagnostic_failure_rolls_back_receipt_in_same_transaction(journal, monkeypatch):

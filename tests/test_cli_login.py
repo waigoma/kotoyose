@@ -20,22 +20,22 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
-from harness import auth as auth_module
-from harness import cli_login as cli_login_mod
-from harness import db as db_module
-from harness.app import app
-from harness.cli_login import (
+from kotoyose import auth as auth_module
+from kotoyose import cli_login as cli_login_mod
+from kotoyose import db as db_module
+from kotoyose.app import app
+from kotoyose.cli_login import (
     PtyLoginSession,
     extract_matching_url,
     shutdown_cli_login_sessions,
     strip_ansi,
     validate_login_code,
 )
-from harness.config import Connection, HarnessConfig, reload_config, save_config
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import _CLI_VERSION_CACHE, probe_print_cli_connection
-from harness.model_discovery import clear_connection_discovery_cache, discover_models
-from harness.print_cli_profiles import AGY_PROFILE
+from kotoyose.config import Connection, HarnessConfig, reload_config, save_config
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import _CLI_VERSION_CACHE, probe_print_cli_connection
+from kotoyose.model_discovery import clear_connection_discovery_cache, discover_models
+from kotoyose.print_cli_profiles import AGY_PROFILE
 from tests.test_s5e_agy_quota import SAMPLE_AGY_MODELS_TEXT, SAMPLE_AGY_USAGE_PAYLOAD
 
 AUTH_USER = "admin"
@@ -179,7 +179,7 @@ def _write_fake_agy_cli(
 def isolated_p1b_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
     monkeypatch.setattr(auth_module, "API_KEY", AUTH_PASS)
     monkeypatch.setattr(auth_module, "BASIC_AUTH_USER", AUTH_USER)
     monkeypatch.setattr(db_module, "_pool", None)
@@ -272,9 +272,9 @@ def test_cli_login_helpers_and_config_dir_tilde_expansion(tmp_path: Path, monkey
     conn = Connection(
         provider="antigravity",
         kind="subscription", data_policy="no_training",
-        config_dir=Path("~/.local/share/agent-harness/agy-home"),
+        config_dir=Path("~/.local/share/kotoyose/agy-home"),
     )
-    assert conn.config_dir == fake_home / ".local/share/agent-harness/agy-home"
+    assert conn.config_dir == fake_home / ".local/share/kotoyose/agy-home"
     assert conn.config_dir.is_absolute()
 
     with pytest.raises(ValidationError):
@@ -316,7 +316,7 @@ def test_cli_login_full_flow_env_no_shell_no_home_open_and_probe_rerun(
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never open files inside login home: {resolved}")
+            raise AssertionError(f"Kotoyose must never open files inside login home: {resolved}")
         return real_open(file, *args, **kwargs)
 
     def guarded_os_open(path, flags, *args, **kwargs):
@@ -325,7 +325,7 @@ def test_cli_login_full_flow_env_no_shell_no_home_open_and_probe_rerun(
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never os.open files inside login home: {resolved}")
+            raise AssertionError(f"Kotoyose must never os.open files inside login home: {resolved}")
         return real_os_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", guarded_open)
@@ -333,8 +333,8 @@ def test_cli_login_full_flow_env_no_shell_no_home_open_and_probe_rerun(
 
     with (
         patch("asyncio.create_subprocess_shell", side_effect=AssertionError("shell must never be used")),
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # Auth required
@@ -466,8 +466,8 @@ def test_cli_login_bad_code_cancel_cli_timeout_and_non_success(
     monkeypatch.setattr(cli_login_mod, "log", _RecordingLog())
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # 1) Bad code -> failed
@@ -540,8 +540,8 @@ def test_cli_login_app_shutdown_kills_active_pty_process(
     _install_agy_env(tmp_path, monkeypatch, bin_dir=bin_dir, cfg_dir=cfg_dir)
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             started = client.post("/admin/connections/agy-dedicated/cli-login", auth=BASIC_AUTH)
@@ -649,8 +649,8 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
     monkeypatch.setenv("HOME", str(fake_home))
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             # Create antigravity subscription with tilde config_dir -> expanded server-side
@@ -661,12 +661,12 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
                     "provider": "antigravity",
                     "profile": "agy",
                     "kind": "subscription", "data_policy": "no_training",
-                    "config_dir": "~/.local/share/agent-harness/agy-home",
+                    "config_dir": "~/.local/share/kotoyose/agy-home",
                 },
             )
             assert created.status_code == 200
             conn_json = created.json()["connection"]
-            assert conn_json["config_dir"] == str(fake_home / ".local/share/agent-harness/agy-home")
+            assert conn_json["config_dir"] == str(fake_home / ".local/share/kotoyose/agy-home")
 
             ui_html = client.get("/admin/ui", auth=BASIC_AUTH).text
             ver_match = re.search(r"/admin/ui/console/([0-9a-f]{12})/", ui_html)
@@ -678,7 +678,7 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
             text = providers_js.text
             assert "Expires in " in text
             assert "Start again" in text
-            assert "~/.local/share/agent-harness/agy-home" in text
+            assert "~/.local/share/kotoyose/agy-home" in text
             assert ".innerHTML" not in text
 
             api_js = client.get(f"{prefix}/js/api.js", auth=BASIC_AUTH)
@@ -688,7 +688,7 @@ def test_console_ui_and_tilde_expansion_api_and_node_dom(
     if shutil.which("node") is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -825,7 +825,7 @@ const apiResponses = {{
         provider: 'antigravity',
         kind: 'subscription',
         data_policy: 'no_training',
-        config_dir: '/srv/operator/.local/share/agent-harness/agy-home',
+        config_dir: '/srv/operator/.local/share/kotoyose/agy-home',
         routes: [],
         state: {{ auth: 'logged_out', quota: [] }},
       }},
@@ -885,7 +885,7 @@ function findAll(root, pred, out = []) {{
 const {{ renderProviders, connectionBody }} = await import({repr((console_dir / "js/pages/providers.js").as_uri())});
 const {{ destroyPeek }} = await import({repr((console_dir / "js/peek.js").as_uri())});
 
-// 1. New connection form for antigravity subscription prefills ~/.local/share/agent-harness/agy-home
+// 1. New connection form for antigravity subscription prefills ~/.local/share/kotoyose/agy-home
 await renderProviders(mainEl, {{
   config: apiResponses['/admin/config'],
   rest: ['connection', 'new'],
@@ -894,10 +894,10 @@ await renderProviders(mainEl, {{
 }});
 const configDirInput = findAll(doc.body, (n) => n.getAttribute && n.getAttribute('aria-label') === 'Config dir')[0];
 assert.ok(configDirInput);
-assert.equal(configDirInput.value, '~/.local/share/agent-harness/agy-home');
+assert.equal(configDirInput.value, '~/.local/share/kotoyose/agy-home');
 assert.deepEqual(
   connectionBody({{ provider: 'antigravity', kind: 'subscription', configDir: configDirInput.value, home: '', showQuota: true, dataPolicy: 'no_training' }}),
-  {{ provider: 'antigravity', kind: 'subscription', profile: 'agy', config_dir: '~/.local/share/agent-harness/agy-home', show_quota: true, data_policy: 'no_training' }},
+  {{ provider: 'antigravity', kind: 'subscription', profile: 'agy', config_dir: '~/.local/share/kotoyose/agy-home', show_quota: true, data_policy: 'no_training' }},
 );
 
 // 2. Peek for agy-google shows Log in, 60s countdown, and Start again after expiry

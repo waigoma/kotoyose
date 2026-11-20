@@ -17,11 +17,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
-from harness import auth as auth_module
-from harness import db as db_module
-from harness.agent_route import _resolve_claude
-from harness.app import app
-from harness.config import (
+from kotoyose import auth as auth_module
+from kotoyose import db as db_module
+from kotoyose.agent_route import _resolve_claude
+from kotoyose.app import app
+from kotoyose.config import (
     ClaudeSubscriptionAuthError,
     Connection,
     HarnessConfig,
@@ -30,16 +30,16 @@ from harness.config import (
     resolve_claude_subscription_token_sync,
     save_config,
 )
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import (
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import (
     _CLI_VERSION_CACHE,
     parse_claude_usage_output,
     probe_all_connections,
     probe_claude_connection,
 )
-from harness.execution_resources import AliasRuntimeProfile, resolve_runtime_profile
-from harness.runtime.claude_auth import build_auth_env
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.execution_resources import AliasRuntimeProfile, resolve_runtime_profile
+from kotoyose.runtime.claude_auth import build_auth_env
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 SAMPLE_USAGE_TEXT = """You are currently using your subscription to power your Claude Code usage
 
@@ -135,8 +135,8 @@ def _write_fake_claude(
 def isolated_s5c_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.setattr("harness.app.configure_logging", lambda: None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.setattr("kotoyose.app.configure_logging", lambda: None)
     monkeypatch.setattr(auth_module, "API_KEY", None)
     monkeypatch.setattr(auth_module, "BASIC_AUTH_USER", None)
     monkeypatch.setattr(db_module, "_pool", None)
@@ -362,7 +362,7 @@ def test_build_auth_env_and_build_options_with_config_dir(tmp_path: Path, monkey
         }
     )
 
-    # Inherited token env vars must be stripped/blanked and never forwarded from AHS
+    # Inherited token env vars must be stripped/blanked and never forwarded from Kotoyose
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-oauth-sentinel")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "inherited-api-sentinel")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "inherited-auth-sentinel")
@@ -384,7 +384,7 @@ def test_build_auth_env_and_build_options_with_config_dir(tmp_path: Path, monkey
     assert clean_env == {"CLAUDE_CONFIG_DIR": str(cfg_dir)}
 
     # End-to-end via build_options()
-    import harness.config as cfg_mod
+    import kotoyose.config as cfg_mod
 
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "inherited-again")
     monkeypatch.setattr(cfg_mod, "_config", cfg)
@@ -521,7 +521,7 @@ async def test_probe_claude_connection_uses_minimal_env_temp_cwd_and_never_opens
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "should-not-leak")
     monkeypatch.setenv("UNRELATED_SECRET", "top-secret-value")
 
-    # Guard: fail if AHS Python process opens ANY path under cfg_dir
+    # Guard: fail if Kotoyose Python process opens ANY path under cfg_dir
     real_open = builtins.open
     real_os_open = os.open
 
@@ -531,7 +531,7 @@ async def test_probe_claude_connection_uses_minimal_env_temp_cwd_and_never_opens
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never open files inside config_dir: {resolved}")
+            raise AssertionError(f"Kotoyose must never open files inside config_dir: {resolved}")
         return real_open(file, *args, **kwargs)
 
     def guarded_os_open(path, flags, *args, **kwargs):
@@ -540,7 +540,7 @@ async def test_probe_claude_connection_uses_minimal_env_temp_cwd_and_never_opens
         except (TypeError, OSError):
             resolved = None
         if resolved is not None and (resolved == cfg_dir.resolve() or cfg_dir.resolve() in resolved.parents):
-            raise AssertionError(f"AHS must never os.open files inside config_dir: {resolved}")
+            raise AssertionError(f"Kotoyose must never os.open files inside config_dir: {resolved}")
         return real_os_open(path, flags, *args, **kwargs)
 
     cfg = HarnessConfig.model_validate(
@@ -662,8 +662,8 @@ def test_admin_connections_quota_from_and_console_assets(isolated_s5c_env):
     )
 
     with (
-        patch("harness.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)),
-        patch("harness.app.connection_probe_loop", new=AsyncMock()),
+        patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)),
+        patch("kotoyose.app.connection_probe_loop", new=AsyncMock()),
     ):
         with TestClient(app) as client:
             probe_resp = client.post("/admin/connections/claude-host/probe")

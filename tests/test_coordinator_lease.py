@@ -15,11 +15,11 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from harness.app import app
-from harness.config import HarnessConfig
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_service import ExecutionService
-from harness.execution_shutdown import CloseTiming
+from kotoyose.app import app
+from kotoyose.config import HarnessConfig
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_shutdown import CloseTiming
 
 
 class LeaseConnection:
@@ -45,8 +45,8 @@ class LeaseConnection:
 
 def make_service(root):
     """外部 worker と DB のみを差し替えた実 ExecutionService を作る。"""
-    import harness.config as config_module
-    from harness.config import Client
+    import kotoyose.config as config_module
+    from kotoyose.config import Client
     current = config_module.get_config()
     config_module._config = current.model_copy(update={
         "clients": {
@@ -74,8 +74,8 @@ def make_service(root):
 
 @pytest.fixture
 async def coordinator(tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={}))
-    monkeypatch.setenv("AHS_LEASE_TEST_TOKEN", "fixture-only")
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={}))
+    monkeypatch.setenv("KOTOYOSE_LEASE_TEST_TOKEN", "fixture-only")
     service, lease = make_service(tmp_path)
     # 修正前にも同じ試験を走らせ、heartbeat の待機間隔だけを短縮する。
     sleep = asyncio.sleep
@@ -89,7 +89,7 @@ async def coordinator(tmp_path, monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", fast_sleep)
     exit_called = asyncio.Event()
     if hasattr(service, "_coordinator"):
-        monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exit_called.set)
+        monkeypatch.setattr("kotoyose.coordinator_lease.exit_for_restart", exit_called.set)
     from tests.fixtures.api_keys import fixture_key_store
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(caller="fixture-only"))
     monkeypatch.setattr(app.state, "execution_service", service, raising=False)
@@ -105,7 +105,7 @@ async def coordinator(tmp_path, monkeypatch):
 
 async def request(path, *, method="GET", body=None):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        return await client.request(method, path, json=body, headers={"Authorization": "Bearer ahs_fixture-only"})
+        return await client.request(method, path, json=body, headers={"Authorization": "Bearer kys_fixture-only"})
 
 
 async def wait_for_loss(service):
@@ -131,7 +131,7 @@ async def test_ready_healthy_has_no_database_or_worker_side_effects(coordinator)
 @pytest.mark.parametrize("pool", ["absent", None])
 async def test_store_without_pool_has_no_coordinator_and_is_not_native_ready(tmp_path, monkeypatch, pool):
     """pool のない store は構築でき、native 無効と同じ readiness を返す。"""
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={}))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={}))
     template, _ = make_service(tmp_path)
     store = template.store
     if pool == "absent":
@@ -150,7 +150,7 @@ async def test_store_without_pool_has_no_coordinator_and_is_not_native_ready(tmp
 
 async def test_db_backed_service_before_start_has_not_created_a_coordinator(tmp_path, monkeypatch):
     """DB 構成でも start 前は lease を作らず、starting として受付不可を返す。"""
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={}))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={}))
     service, _ = make_service(tmp_path)
     assert service._coordinator is None
     service.store.pool.acquire.assert_not_awaited()
@@ -204,7 +204,7 @@ async def test_heartbeat_timeout_closes_admission_and_close_is_bounded(coordinat
     lease.execute.side_effect = stuck
     service.store.pool.release.side_effect = stuck
     timing = CloseTiming(0.025, 0.01, 0.05)
-    monkeypatch.setattr("harness.coordinator_lease.LEASE_LOST_CLOSE_TIMING", timing)
+    monkeypatch.setattr("kotoyose.coordinator_lease.LEASE_LOST_CLOSE_TIMING", timing)
     lease.stalled = True
     service._test_heartbeat_tick.set()
     await wait_for_loss(service)
@@ -354,15 +354,15 @@ from pathlib import Path
 import runpy
 import uvicorn
 from unittest.mock import AsyncMock
-import harness.app as app_module
-import harness.config as config_module
-import harness.coordinator_lease as lease_module
-from harness.config import HarnessConfig
-from harness.execution_shutdown import CloseTiming
+import kotoyose.app as app_module
+import kotoyose.config as config_module
+import kotoyose.coordinator_lease as lease_module
+from kotoyose.config import HarnessConfig
+from kotoyose.execution_shutdown import CloseTiming
 
 helpers = runpy.run_path("tests/test_coordinator_lease.py")
 config_module._config = HarnessConfig(models={})
-os.environ["AHS_LEASE_TEST_TOKEN"] = "fixture-only"
+os.environ["KOTOYOSE_LEASE_TEST_TOKEN"] = "fixture-only"
 service, lease = helpers["make_service"](Path(os.environ["LEASE_TEST_ROOT"]))
 lease_module.LEASE_LOST_CLOSE_TIMING = CloseTiming(0.04, 0.02, 0.08)
 cleanup_entered = asyncio.Event()

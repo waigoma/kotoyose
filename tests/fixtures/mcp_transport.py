@@ -1,4 +1,4 @@
-"""TaskHub → AHS → MCP の実 HTTP と未知効果の照合をつなぐ loopback fixture。"""
+"""TaskHub → Kotoyose → MCP の実 HTTP と未知効果の照合をつなぐ loopback fixture。"""
 
 import asyncio
 from uuid import uuid4
@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from harness.mcp_contract import ExternalMcpServerConfig, McpPinRequest
+from kotoyose.mcp_contract import ExternalMcpServerConfig, McpPinRequest
 from tests.fixtures.client_tool_transport import app
 from tests.test_execution_agent import _resources
 from tests.test_mcp_transport import TOOL

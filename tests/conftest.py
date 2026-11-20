@@ -13,7 +13,7 @@ def _structlog_without_logger_cache(monkeypatch):
     capture_logs を使う試験が何も捕まえられなくなる (試験の順番で落ちる)。本番の
     設定はそのまま使い、cache だけ切る。
     """
-    import harness.app as app_module
+    import kotoyose.app as app_module
 
     original = app_module.configure_logging
 
@@ -33,7 +33,7 @@ def _reset_process_env():
     """
     import os
 
-    from harness import process_env
+    from kotoyose import process_env
 
     process_env._reset_for_tests(restore_environ=False)
     before = dict(os.environ)
@@ -48,7 +48,7 @@ def _reset_process_env():
 def _isolated_xdg_config_home(tmp_path_factory, monkeypatch):
     """XDG の設定ディレクトリを試験ごとの空ディレクトリへ向ける。
 
-    開発機には本物の ~/.config/agent-harness/execution.json があり、HARNESS_EXECUTION_CONFIG を
+    開発機には本物の ~/.config/kotoyose/execution.json があり、KOTOYOSE_EXECUTION_CONFIG を
     外した試験が既定パス経由でそれを読んでしまう。試験が自分で XDG を設定する場合はそちらが勝つ。
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))
@@ -58,17 +58,17 @@ def _isolated_xdg_config_home(tmp_path_factory, monkeypatch):
 @pytest.fixture
 def configured_chat_alias(monkeypatch):
     """Use an explicit model alias in tests that exercise the chat HTTP route."""
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"harness-chat": {}}))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"kotoyose-chat": {}}))
 
 
 @pytest.fixture
 def client_api_key(monkeypatch):
     """Authenticate chat/contract tests using a wildcard test client."""
-    from harness import config
-    from harness.app import app
-    from harness.config import Client
+    from kotoyose import config
+    from kotoyose.app import app
+    from kotoyose.config import Client
     from tests.fixtures.api_keys import sync_fixture_key_store
 
     clients = config.get_clients
@@ -77,4 +77,4 @@ def client_api_key(monkeypatch):
     })
     store = sync_fixture_key_store(**{"test-client": "test-api-key"})
     monkeypatch.setattr(app.state, "api_key_store", store)
-    monkeypatch.setattr("harness.app.ApiKeyStore", lambda pool=None: store)
+    monkeypatch.setattr("kotoyose.app.ApiKeyStore", lambda pool=None: store)

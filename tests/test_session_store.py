@@ -1,10 +1,10 @@
-"""harness.claude_session_store テーブル DDL と PostgresSessionStore のテスト。
+"""kotoyose.claude_session_store テーブル DDL と PostgresSessionStore のテスト。
 
 実 Postgres conformance は dev 環境で別途実行する想定:
 
     import asyncpg
     from claude_agent_sdk.testing import run_session_store_conformance
-    from harness.session_store import PostgresSessionStore
+    from kotoyose.session_store import PostgresSessionStore
     pool = await asyncpg.create_pool("postgresql://...")
     store = PostgresSessionStore(pool=pool)
     await store.create_schema()
@@ -16,8 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from harness import db
-from harness.config import build_options
+from kotoyose import db
+from kotoyose.config import build_options
 
 
 @pytest.fixture(autouse=True)
@@ -36,14 +36,14 @@ async def test_init_db_creates_claude_session_store_table():
     fake_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("harness.db.DATABASE_URL", "postgresql://fake/url"),
-        patch("harness.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
+        patch("kotoyose.db.DATABASE_URL", "postgresql://fake/url"),
+        patch("kotoyose.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
     ):
         await db.init_db()
 
     sql_executed = " ".join(call.args[0] for call in fake_conn.execute.await_args_list)
     # 列・キーワードの存在確認
-    assert "harness.claude_session_store" in sql_executed
+    assert "kotoyose.claude_session_store" in sql_executed
     assert "project_key" in sql_executed
     assert "session_id" in sql_executed
     assert "subpath" in sql_executed
@@ -60,7 +60,7 @@ async def test_init_db_creates_claude_session_store_table():
     assert "WHERE subpath = ''" in normalized
 
 
-from harness.session_store import PostgresSessionStore
+from kotoyose.session_store import PostgresSessionStore
 
 
 @pytest.fixture
@@ -72,15 +72,15 @@ def fake_pool():
 
 
 @pytest.mark.asyncio
-async def test_postgres_session_store_create_schema_uses_harness_schema(fake_pool):
-    """create_schema() で harness schema 配下のテーブルを CREATE する SQL が発行される。"""
+async def test_postgres_session_store_create_schema_uses_kotoyose_schema(fake_pool):
+    """create_schema() で kotoyose schema 配下のテーブルを CREATE する SQL が発行される。"""
     store = PostgresSessionStore(pool=fake_pool)
     await store.create_schema()
 
     args = fake_pool.execute.await_args_list
     assert len(args) >= 1
     sql = args[0].args[0]
-    assert "harness.claude_session_store" in sql
+    assert "kotoyose.claude_session_store" in sql
     assert "CREATE TABLE IF NOT EXISTS" in sql
 
 
@@ -95,7 +95,7 @@ async def test_postgres_session_store_append_inserts_entries(fake_pool):
 
     fake_pool.execute.assert_awaited_once()
     sql = fake_pool.execute.await_args.args[0]
-    assert "INSERT INTO harness.claude_session_store" in sql
+    assert "INSERT INTO kotoyose.claude_session_store" in sql
     assert "unnest" in sql.lower()
     # entries が JSON 文字列化されて第 4 引数で渡されている
     json_args = fake_pool.execute.await_args.args[4]
@@ -160,7 +160,7 @@ async def test_postgres_session_store_delete_with_subpath_targets_only_that_row(
 
     fake_pool.execute.assert_awaited_once()
     sql = fake_pool.execute.await_args.args[0]
-    assert "DELETE FROM harness.claude_session_store" in sql
+    assert "DELETE FROM kotoyose.claude_session_store" in sql
     assert "subpath = $3" in sql
     args = fake_pool.execute.await_args.args
     assert args[1] == "p"
@@ -176,7 +176,7 @@ async def test_postgres_session_store_delete_without_subpath_cascades(fake_pool)
 
     fake_pool.execute.assert_awaited_once()
     sql = fake_pool.execute.await_args.args[0]
-    assert "DELETE FROM harness.claude_session_store" in sql
+    assert "DELETE FROM kotoyose.claude_session_store" in sql
     assert "subpath" not in sql  # WHERE 句に subpath が含まれない (cascade)
     args = fake_pool.execute.await_args.args
     assert args[1] == "p"
@@ -227,16 +227,16 @@ async def test_postgres_session_store_list_subkeys_excludes_main_transcript(fake
 def test_build_options_passes_session_store_when_pool_available():
     """db._pool が利用可能ならば build_options() が ClaudeAgentOptions に session_store を注入する。"""
     fake_pool = MagicMock()
-    with patch("harness.session_store._pool_provider", return_value=fake_pool):
-        options = build_options("harness-chat")
+    with patch("kotoyose.session_store._pool_provider", return_value=fake_pool):
+        options = build_options("kotoyose-chat")
     assert options.session_store is not None
 
 
 @pytest.mark.usefixtures("configured_chat_alias")
 def test_build_options_session_store_none_when_pool_missing():
     """db._pool が None なら session_store も None (現状互換動作)。"""
-    with patch("harness.session_store._pool_provider", return_value=None):
-        options = build_options("harness-chat")
+    with patch("kotoyose.session_store._pool_provider", return_value=None):
+        options = build_options("kotoyose-chat")
     assert options.session_store is None
 
 
@@ -248,14 +248,14 @@ def test_build_options_session_store_none_when_pool_missing():
 @pytest.mark.asyncio
 async def test_app_startup_logs_session_store_state(capsys):
     """init_db 後、session_store が利用可能か起動ログに残す。"""
-    from harness import app as app_module
+    from kotoyose import app as app_module
 
     fake_pool = MagicMock()
     with (
-        patch("harness.db._pool", fake_pool),
-        patch("harness.app.init_db", new=AsyncMock()),
-        patch("harness.app.close_db", new=AsyncMock()),
-        patch("harness.app.evict_expired_sessions", new=AsyncMock()),
+        patch("kotoyose.db._pool", fake_pool),
+        patch("kotoyose.app.init_db", new=AsyncMock()),
+        patch("kotoyose.app.close_db", new=AsyncMock()),
+        patch("kotoyose.app.evict_expired_sessions", new=AsyncMock()),
     ):
         # lifespan の startup フェーズだけ走らせる
         async with app_module.lifespan(app_module.app):

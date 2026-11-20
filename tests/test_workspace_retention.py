@@ -10,11 +10,11 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from harness.app import app
-from harness.checkpoint_contract import CheckpointRelease
-from harness.execution_resources import ExecutionError
-from harness.workspace_gc import WorkspaceCollector
-from harness.workspace_retention import WorkspaceRetentionChange
+from kotoyose.app import app
+from kotoyose.checkpoint_contract import CheckpointRelease
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.workspace_gc import WorkspaceCollector
+from kotoyose.workspace_retention import WorkspaceRetentionChange
 from tests.test_checkpoint_store import source
 from tests.test_execution_agent import _config
 from tests.test_execution_store import store  # noqa: F401
@@ -84,13 +84,13 @@ async def test_gc_keeps_workspace_while_any_condition_is_unmet(store, tmp_path, 
         kwargs['expires_at'] = datetime.now(timezone.utc) + timedelta(days=1)
     await store.workspace_retention.change('caller-a', capture.workspace_ref, policy(capture.workspace_ref, **kwargs))
     if guard == 'generation':
-        await store.pool.execute('UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1', workspace['id'])
+        await store.pool.execute('UPDATE kotoyose.execution_workspaces SET generation=generation+1 WHERE id=$1', workspace['id'])
     if guard == 'stop':
-        await store.pool.execute("UPDATE harness.execution_attempts SET stop_confirmation='unconfirmed' WHERE id=$1", attempt['id'])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET stop_confirmation='unconfirmed' WHERE id=$1", attempt['id'])
     if guard == 'operation':
-        await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'fixture','unknown')", str(uuid4()), attempt['id'])
+        await store.pool.execute("INSERT INTO kotoyose.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'fixture','unknown')", str(uuid4()), attempt['id'])
     if guard == 'approval':
-        await store.pool.execute("UPDATE harness.execution_attempts SET required_action='{\"call_id\":\"call:pending\"}'::jsonb WHERE id=$1", attempt['id'])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET required_action='{\"call_id\":\"call:pending\"}'::jsonb WHERE id=$1", attempt['id'])
     assert await collector(store, tmp_path).gc() == 0
     assert Path(workspace['path']).is_dir()
     if guard == 'approval':
@@ -106,7 +106,7 @@ async def test_failed_delete_is_fenced_reconciled_and_checkpoint_cannot_be_relea
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = policy(capture.workspace_ref, recovery={'mode': 'checkpoint', 'checkpoint_ref': checkpoint['checkpoint_ref'], 'acknowledged_coverage': 'selected_files'})
     await store.workspace_retention.change('caller-a', capture.workspace_ref, request)
-    import harness.workspace_gc as implementation
+    import kotoyose.workspace_gc as implementation
     original = implementation.delete_owned_workspace
     def interrupted(*args):
         raise OSError('fixture disk failure')
@@ -123,10 +123,10 @@ async def test_failed_delete_is_fenced_reconciled_and_checkpoint_cannot_be_relea
     assert await WorkspaceCollector(store.workspace_retention, {}).reconcile() == 0
     assert Path(workspace['path']).exists()
     saved = await store.artifact('caller-a', checkpoint['artifact']['ref'])
-    await store.pool.execute('UPDATE harness.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], b'corrupt after restart')
+    await store.pool.execute('UPDATE kotoyose.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], b'corrupt after restart')
     assert await collector(store, tmp_path).reconcile() == 0
     assert Path(workspace['path']).exists()
-    await store.pool.execute('UPDATE harness.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], saved['content'])
+    await store.pool.execute('UPDATE kotoyose.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], saved['content'])
     assert await collector(store, tmp_path).reconcile() == 1
     # 回復 bytes は workspace と独立して存在し、削除完了後に限り明示解除できる。
     assert (await store.artifact('caller-a', checkpoint['artifact']['ref']))['content']
@@ -143,7 +143,7 @@ async def test_released_or_corrupt_recovery_point_blocks_gc_and_discard_requires
     if unavailable == 'released':
         await store.checkpoints.release('caller-a', checkpoint['checkpoint_ref'], CheckpointRelease(schema_version='1', request_id=uuid4()))
     else:
-        await store.pool.execute('UPDATE harness.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], b'corrupt')
+        await store.pool.execute('UPDATE kotoyose.execution_artifacts SET content=$2 WHERE ref=$1', checkpoint['artifact']['ref'], b'corrupt')
     assert await collector(store, tmp_path).gc() == 0
     assert Path(workspace['path']).exists()
     await store.workspace_retention.change('caller-a', capture.workspace_ref, policy(capture.workspace_ref, expected_version=1))
@@ -154,7 +154,7 @@ async def test_released_or_corrupt_recovery_point_blocks_gc_and_discard_requires
 async def test_deletion_receipt_loss_converges_from_verified_missing_path(store, tmp_path, monkeypatch):
     workspace, _, capture = await source(store, tmp_path)
     await store.workspace_retention.change('caller-a', capture.workspace_ref, policy(capture.workspace_ref))
-    import harness.workspace_gc as implementation
+    import kotoyose.workspace_gc as implementation
     original = implementation.delete_owned_workspace
     def interrupted(*args):
         original(*args)
@@ -171,7 +171,7 @@ async def test_deletion_receipt_loss_converges_from_verified_missing_path(store,
 async def test_admission_racing_gc_never_starts_writer_on_deleted_generation(store, tmp_path):
     workspace, _, capture = await source(store, tmp_path)
     await store.workspace_retention.change('caller-a', capture.workspace_ref, policy(capture.workspace_ref))
-    prior = await store.pool.fetchrow('SELECT request,snapshot FROM harness.execution_attempts LIMIT 1')
+    prior = await store.pool.fetchrow('SELECT request,snapshot FROM kotoyose.execution_attempts LIMIT 1')
     import json
     request, snapshot = json.loads(prior['request']), json.loads(prior['snapshot'])
     request.update(idempotency_key=str(uuid4()), workspace_ref=capture.workspace_ref)
@@ -198,7 +198,7 @@ async def test_http_retention_auth_and_roundtrip(store, tmp_path, monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             url = f'/v1/workspaces/{capture.workspace_ref}/retention'
             assert (await client.get(url)).status_code == 401
-            headers = {'Authorization': 'Bearer ahs_workspace-retention-fixture'}
+            headers = {'Authorization': 'Bearer kys_workspace-retention-fixture'}
             assert (await client.get(url, headers=headers)).json()['version'] == 0
             result = await client.put(url, headers=headers, json=policy(capture.workspace_ref).model_dump(mode='json'))
             assert result.status_code == 200, result.text

@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from harness import codex_egress
-from harness.codex_egress import CodexEgress
-from harness.execution_resources import NativeRuntimeProfile
+from kotoyose import codex_egress
+from kotoyose.codex_egress import CodexEgress
+from kotoyose.execution_resources import NativeRuntimeProfile
 from tests.test_codex_egress import header
 from tests.test_codex_host_broker import tools as builtin_tools
 

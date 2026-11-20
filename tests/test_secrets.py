@@ -14,14 +14,14 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from harness import auth, config
-from harness.config import HarnessConfig, build_options, get_config, reload_config, save_config
-from harness.mcp_probe import run_mcp_probe
-from harness.routes import admin, admin_secrets, admin_settings, health
-from harness.runtime.claude_auth import build_auth_env
-from harness.runtime.cursor import CursorRuntimeSession
-from harness.runtime.translation import translate_runtime_config
-from harness.secret_store import (
+from kotoyose import auth, config
+from kotoyose.config import HarnessConfig, build_options, get_config, reload_config, save_config
+from kotoyose.mcp_probe import run_mcp_probe
+from kotoyose.routes import admin, admin_secrets, admin_settings, health
+from kotoyose.runtime.claude_auth import build_auth_env
+from kotoyose.runtime.cursor import CursorRuntimeSession
+from kotoyose.runtime.translation import translate_runtime_config
+from kotoyose.secret_store import (
     SecretDecryptionError,
     SecretKeyError,
     SecretNotFoundError,
@@ -45,7 +45,7 @@ def _load_script_module(rel_path: str, name: str):
 @pytest.fixture
 def isolated_harness(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
     monkeypatch.setattr(auth, "API_KEY", "test-admin-secret")
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
 
@@ -138,7 +138,7 @@ def test_master_key_file_permissions_and_precedence(tmp_path):
     # Mode 0644 must be rejected loudly.
     os.chmod(key_file, 0o644)
     with pytest.raises(SecretKeyError, match="permissions"):
-        load_master_key_from_env({"AHS_MASTER_KEY_FILE": str(key_file)})
+        load_master_key_from_env({"KOTOYOSE_MASTER_KEY_FILE": str(key_file)})
 
     # Wrong size must be rejected.
     os.chmod(key_file, 0o600)
@@ -146,25 +146,25 @@ def test_master_key_file_permissions_and_precedence(tmp_path):
     short_file.write_bytes(b"too-short")
     os.chmod(short_file, 0o600)
     with pytest.raises(SecretKeyError, match="32 bytes"):
-        load_master_key_from_env({"AHS_MASTER_KEY_FILE": str(short_file)})
+        load_master_key_from_env({"KOTOYOSE_MASTER_KEY_FILE": str(short_file)})
 
     # Valid 0600 file loads.
-    loaded, source = load_master_key_from_env({"AHS_MASTER_KEY_FILE": str(key_file)})
+    loaded, source = load_master_key_from_env({"KOTOYOSE_MASTER_KEY_FILE": str(key_file)})
     assert loaded == key_bytes
     assert source == str(key_file)
 
-    # Systemd credential directory takes precedence over AHS_MASTER_KEY_FILE.
+    # Systemd credential directory takes precedence over KOTOYOSE_MASTER_KEY_FILE.
     creds_dir = tmp_path / "systemd-creds"
     creds_dir.mkdir()
     systemd_key = os.urandom(32)
-    systemd_path = creds_dir / "ahs-master"
+    systemd_path = creds_dir / "kotoyose-master"
     systemd_path.write_bytes(systemd_key)
     os.chmod(systemd_path, 0o400)
 
     loaded_cred, cred_source = load_master_key_from_env(
         {
             "CREDENTIALS_DIRECTORY": str(creds_dir),
-            "AHS_MASTER_KEY_FILE": str(key_file),
+            "KOTOYOSE_MASTER_KEY_FILE": str(key_file),
         }
     )
     assert loaded_cred == systemd_key
@@ -449,7 +449,7 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
     assert translated.mcp_servers["local-stdio"]["env"]["SERVICE_TOKEN"] == "fake-mcp-env-v1"
 
     # 3. Cursor connection secret resolves cleanly.
-    from harness.secret_store import resolve_secret_async
+    from kotoyose.secret_store import resolve_secret_async
     assert await resolve_secret_async(get_config().cursor_connection().secret_name) == "fake-cursor-token-v1"
 
     # 4. Replace secrets via Admin API and verify immediate effect WITHOUT restart.
@@ -484,7 +484,7 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
         raise RuntimeError("stop-after-secret")
 
     session = CursorRuntimeSession(model="default", cwd=str(Path.cwd()), config={})
-    with patch("harness.runtime.cursor.AsyncClient.launch_bridge", side_effect=fake_launch_bridge):
+    with patch("kotoyose.runtime.cursor.AsyncClient.launch_bridge", side_effect=fake_launch_bridge):
         with pytest.raises(RuntimeError, match="stop-after-secret"):
             await session._ensure_agent()
     # Secret resolution succeeded before reaching launch_bridge; now test missing secret failure:
@@ -520,8 +520,8 @@ async def test_route_mcp_and_cursor_resolution_and_replace_without_restart(isola
     async def fake_spawn(*args, **kwargs):
         return FakeProc()
 
-    with patch("harness.mcp_probe.asyncio.create_subprocess_exec", side_effect=fake_spawn):
-        with patch("harness.mcp_probe.os.killpg", side_effect=ProcessLookupError):
+    with patch("kotoyose.mcp_probe.asyncio.create_subprocess_exec", side_effect=fake_spawn):
+        with patch("kotoyose.mcp_probe.os.killpg", side_effect=ProcessLookupError):
             probe_result = await run_mcp_probe(
                 {
                     "type": "http",
@@ -622,7 +622,7 @@ async def test_scripts_create_and_rotate_master_key(tmp_path):
     assert count == 2
     assert old_id == compute_key_id(old_key)
     assert new_id == compute_key_id(new_key)
-    assert executed_queries[0] == "LOCK TABLE harness.secrets IN ACCESS EXCLUSIVE MODE"
+    assert executed_queries[0] == "LOCK TABLE kotoyose.secrets IN ACCESS EXCLUSIVE MODE"
 
     # Help text must warn operators to stop the server first and restart after.
     with pytest.raises(SystemExit) as help_exc:
@@ -665,7 +665,7 @@ async def test_scripts_create_and_rotate_master_key(tmp_path):
 @pytest.mark.asyncio
 async def test_cached_session_rebuilds_when_secret_version_changes(isolated_harness):
     from unittest.mock import AsyncMock, MagicMock
-    from harness import session as session_module
+    from kotoyose import session as session_module
 
     store, _, _ = isolated_harness
     await store.set("route-token", "fake-route-secret-v1")
@@ -724,8 +724,8 @@ async def test_cached_session_rebuilds_when_secret_version_changes(isolated_harn
     session_module.session_cache_identities.clear()
     try:
         with (
-            patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-            patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+            patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
+            patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
         ):
             client_v1, _ = await session_module.get_or_resume_client("conv:sec", "sec-alias")
             assert len(created_clients) == 1
@@ -765,7 +765,7 @@ async def test_cached_session_rebuilds_when_secret_version_changes(isolated_harn
 
 @pytest.mark.asyncio
 async def test_mask_last4_threshold_16_chars(isolated_harness):
-    from harness.secret_store import _mask_last4
+    from kotoyose.secret_store import _mask_last4
 
     assert _mask_last4("a") == ""
     assert _mask_last4("short-15-chars!") == ""
@@ -811,7 +811,7 @@ async def test_mask_last4_threshold_16_chars(isolated_harness):
 
 
 def test_master_key_file_rejects_symlink_o_nofollow(tmp_path):
-    from harness.secret_store import load_master_key_file
+    from kotoyose.secret_store import load_master_key_file
 
     real_key = tmp_path / "real.key"
     real_key.write_bytes(os.urandom(32))
@@ -825,16 +825,16 @@ def test_master_key_file_rejects_symlink_o_nofollow(tmp_path):
 
 
 def test_create_master_key_checks_written_byte_count(tmp_path):
-    from harness.secret_store import create_master_key_file
+    from kotoyose.secret_store import create_master_key_file
 
     target = tmp_path / "short-write.key"
-    with patch("harness.secret_store.os.write", side_effect=[10, 0]):
+    with patch("kotoyose.secret_store.os.write", side_effect=[10, 0]):
         with pytest.raises(OSError, match="short write"):
             create_master_key_file(target)
     assert not target.exists()
 
     target2 = tmp_path / "mismatched-write.key"
-    with patch("harness.secret_store.os.write", return_value=10):
+    with patch("kotoyose.secret_store.os.write", return_value=10):
         with pytest.raises(OSError, match="32"):
             create_master_key_file(target2)
     assert not target2.exists()
@@ -843,30 +843,30 @@ def test_create_master_key_checks_written_byte_count(tmp_path):
 @pytest.mark.asyncio
 async def test_startup_refuses_secret_store_when_admin_auth_disabled(tmp_path, monkeypatch, capsys):
     from unittest.mock import AsyncMock
-    from harness import app as app_module
+    from kotoyose import app as app_module
 
     key_file = tmp_path / "master.key"
     key_file.write_bytes(os.urandom(32))
     os.chmod(key_file, 0o600)
 
     monkeypatch.setattr(auth, "API_KEY", None)
-    monkeypatch.setenv("AHS_MASTER_KEY_FILE", str(key_file))
+    monkeypatch.setenv("KOTOYOSE_MASTER_KEY_FILE", str(key_file))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
 
     orig_store = app_module.app.state.secret_store
     try:
         with (
-            patch("harness.db._pool", None),
-            patch("harness.app.init_db", new=AsyncMock()),
-            patch("harness.app.close_db", new=AsyncMock()),
-            patch("harness.app.create_conversations", return_value=None),
-            patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-            patch("harness.app.evict_expired_sessions", new=AsyncMock()),
+            patch("kotoyose.db._pool", None),
+            patch("kotoyose.app.init_db", new=AsyncMock()),
+            patch("kotoyose.app.close_db", new=AsyncMock()),
+            patch("kotoyose.app.create_conversations", return_value=None),
+            patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+            patch("kotoyose.app.evict_expired_sessions", new=AsyncMock()),
         ):
             async with app_module.lifespan(app_module.app):
                 assert app_module.app.state.secret_store.is_configured is False
-                assert "HARNESS_TOKEN" in (app_module.app.state.secret_store.key_error or "")
+                assert "KOTOYOSE_TOKEN" in (app_module.app.state.secret_store.key_error or "")
 
                 async with AsyncClient(
                     transport=ASGITransport(app=app_module.app),
@@ -893,27 +893,27 @@ async def test_startup_refuses_secret_store_when_admin_auth_disabled(tmp_path, m
 @pytest.mark.asyncio
 async def test_default_master_key_created_on_startup_in_temp_xdg(tmp_path, monkeypatch, capsys):
     from unittest.mock import AsyncMock
-    from harness import app as app_module
+    from kotoyose import app as app_module
 
     xdg_dir = tmp_path / "xdg-data"
     monkeypatch.setattr(auth, "API_KEY", "test-admin-secret")
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg_dir))
-    monkeypatch.delenv("AHS_MASTER_KEY_FILE", raising=False)
+    monkeypatch.delenv("KOTOYOSE_MASTER_KEY_FILE", raising=False)
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
 
-    expected_dir = xdg_dir / "agent-harness"
+    expected_dir = xdg_dir / "kotoyose"
     expected_key = expected_dir / "master.key"
     assert not expected_key.exists()
 
     orig_store = app_module.app.state.secret_store
     try:
         with (
-            patch("harness.db._pool", None),
-            patch("harness.app.init_db", new=AsyncMock()),
-            patch("harness.app.close_db", new=AsyncMock()),
-            patch("harness.app.create_conversations", return_value=None),
-            patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)),
-            patch("harness.app.evict_expired_sessions", new=AsyncMock()),
+            patch("kotoyose.db._pool", None),
+            patch("kotoyose.app.init_db", new=AsyncMock()),
+            patch("kotoyose.app.close_db", new=AsyncMock()),
+            patch("kotoyose.app.create_conversations", return_value=None),
+            patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)),
+            patch("kotoyose.app.evict_expired_sessions", new=AsyncMock()),
         ):
             async with app_module.lifespan(app_module.app):
                 assert expected_key.exists()

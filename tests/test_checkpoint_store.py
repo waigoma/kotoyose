@@ -9,13 +9,13 @@ import httpx
 
 import pytest
 
-from harness.artifact_blob_store import ArtifactBlobRegistry, ArtifactStorageError
-from harness.app import app
-from harness.checkpoint_contract import CheckpointRestore, CheckpointRelease
-from harness.checkpoint_restore import CheckpointRestorer
-from harness.execution_resources import ExecutionError
-from harness.execution_store import ExecutionStore
-from harness.local_artifact_store import LocalArtifactStore
+from kotoyose.artifact_blob_store import ArtifactBlobRegistry, ArtifactStorageError
+from kotoyose.app import app
+from kotoyose.checkpoint_contract import CheckpointRestore, CheckpointRelease
+from kotoyose.checkpoint_restore import CheckpointRestorer
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_artifact_store import LocalArtifactStore
 from tests.test_checkpoint_archive import capture_request, entry
 from tests.test_execution_agent import _config
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
@@ -44,8 +44,8 @@ async def test_checkpoint_saved_once_restores_new_workspace_and_preserves_origin
     workspace, attempt, capture = await source(store, tmp_path)
     first, second = await asyncio.gather(store.checkpoints.capture('caller-a', capture), store.checkpoints.capture('caller-a', capture))
     assert first == second
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoints') == 1
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_artifacts') == 1
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_checkpoints') == 1
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_artifacts') == 1
     assert (await store.checkpoints.get('caller-a', first['checkpoint_ref']))['retention']['pins'] == ['caller-policy-pending']
     policy = clients(_config(tmp_path))['caller-a']
     request = restoration(tmp_path, first)
@@ -79,10 +79,10 @@ async def test_unconfirmed_stop_stale_generation_and_unknown_operations_prevent_
     await store.confirm_stop(attempt['id'])
     with pytest.raises(ExecutionError):
         await store.checkpoints.capture('caller-a', capture.model_copy(update={'workspace_ref': f"workspace:{workspace['id']}:0"}))
-    await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'fixture','unknown')", str(uuid4()), attempt['id'])
+    await store.pool.execute("INSERT INTO kotoyose.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'fixture','unknown')", str(uuid4()), attempt['id'])
     with pytest.raises(ExecutionError):
         await store.checkpoints.capture('caller-a', capture)
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoints') == 0
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_checkpoints') == 0
 
 
 @pytest.mark.asyncio
@@ -98,7 +98,7 @@ async def test_storage_failure_cannot_publish_checkpoint_and_local_backend_round
     monkeypatch.setattr(backend, 'put', unavailable)
     with pytest.raises(ArtifactStorageError):
         await store.checkpoints.capture('caller-a', capture)
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoints') == 0
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_checkpoints') == 0
     monkeypatch.setattr(backend, 'put', original)
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     result = await CheckpointRestorer(store).restore('caller-a', clients(_config(tmp_path))['caller-a'], checkpoint['checkpoint_ref'], restoration(tmp_path, checkpoint))
@@ -115,9 +115,9 @@ async def test_existing_path_is_never_overwritten_and_incomplete_restore_is_rese
     Path(request.path).mkdir()
     with pytest.raises(ExecutionError):
         await restorer.restore('caller-a', policy, checkpoint['checkpoint_ref'], request)
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_checkpoint_restores') == 0
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_checkpoint_restores') == 0
     Path(request.path).rmdir()
-    import harness.checkpoint_restore as implementation
+    import kotoyose.checkpoint_restore as implementation
     original = implementation.write_checkpoint
     def interrupted(*args):
         original(*args)
@@ -174,7 +174,7 @@ async def test_restore_and_gc_race_either_restores_verified_bytes_or_refuses_bef
     assert deleted in (0, 1)
     if isinstance(restored, ExecutionError):
         assert restored.status in (409, 410, 503)
-        assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_workspaces WHERE caller_ref=$1', request.caller_workspace_ref) == 0
+        assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_workspaces WHERE caller_ref=$1', request.caller_workspace_ref) == 0
     else:
         assert isinstance(restored, dict)
         assert (Path(request.path) / 'input.txt').read_bytes() == b'checkpoint input'
@@ -193,7 +193,7 @@ async def test_http_auth_capture_replay_after_workspace_loss_and_fresh_restore(t
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             body = capture.model_dump(mode='json')
             assert (await client.post('/v1/checkpoints', json=body)).status_code == 401
-            headers = {'Authorization': 'Bearer ahs_checkpoint-test-token'}
+            headers = {'Authorization': 'Bearer kys_checkpoint-test-token'}
             response = await client.post('/v1/checkpoints', json=body, headers=headers)
             assert response.status_code == 201, response.text
             checkpoint = response.json()

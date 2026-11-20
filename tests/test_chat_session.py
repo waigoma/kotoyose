@@ -2,15 +2,15 @@
 
 from types import SimpleNamespace
 
-from harness.chat_session import is_session_cache_hit
+from kotoyose.chat_session import is_session_cache_hit
 
 
 def test_session_cache_hit_requires_matching_identity(monkeypatch):
     """Cache identity が request 境界と一致する session だけを再利用する。"""
     client = SimpleNamespace(invalidated=False)
-    monkeypatch.setattr("harness.chat_session.sessions", {"key": client})
+    monkeypatch.setattr("kotoyose.chat_session.sessions", {"key": client})
     monkeypatch.setattr(
-        "harness.chat_session.session_cache_identities",
+        "kotoyose.chat_session.session_cache_identities",
         {"key": ("claude", "model", "digest")},
     )
 
@@ -21,9 +21,9 @@ def test_session_cache_hit_requires_matching_identity(monkeypatch):
 def test_session_cache_hit_rejects_invalidated_client(monkeypatch):
     """Identity が一致しても invalidated session は再利用しない。"""
     client = SimpleNamespace(invalidated=True)
-    monkeypatch.setattr("harness.chat_session.sessions", {"key": client})
+    monkeypatch.setattr("kotoyose.chat_session.sessions", {"key": client})
     monkeypatch.setattr(
-        "harness.chat_session.session_cache_identities",
+        "kotoyose.chat_session.session_cache_identities",
         {"key": ("claude", "model", "digest")},
     )
 

@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import execution_agent
-from harness.execution_agent import AgentExecutor
-from harness.local_worker import DockerLocalWorker
+from kotoyose import execution_agent
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.local_worker import DockerLocalWorker
 from tests.test_local_worker import IMAGE_ID, _FakeProcess, _inspect_output, _job
 
 
@@ -43,8 +43,8 @@ class _DockerBoundary:
         command = args[0]
         if command == "create":
             labels = [args[index + 1] for index, value in enumerate(args) if value == "--label"]
-            self.operation = next(value.split("=", 1)[1] for value in labels if value.startswith("ahs.attempt_id="))
-            self.generation = next(value.split("=", 1)[1] for value in labels if value.startswith("ahs.generation="))
+            self.operation = next(value.split("=", 1)[1] for value in labels if value.startswith("kotoyose.attempt_id="))
+            self.generation = next(value.split("=", 1)[1] for value in labels if value.startswith("kotoyose.generation="))
             self.exists = True
             if self.evidence == "running":
                 self.status = "running"
@@ -63,11 +63,11 @@ class _DockerBoundary:
                 raise OSError("fixture inspect unavailable")
             if not self.exists or self.evidence == "missing":
                 return _FakeProcess(returncode=1, stderr=[b"No such container"])
-            labels = {"ahs.attempt_id": self.operation, "ahs.generation": self.generation}
+            labels = {"kotoyose.attempt_id": self.operation, "kotoyose.generation": self.generation}
             if self.evidence == "foreign":
-                labels["ahs.attempt_id"] = "foreign-operation"
+                labels["kotoyose.attempt_id"] = "foreign-operation"
             if self.evidence == "wrong_generation":
-                labels["ahs.generation"] = "99"
+                labels["kotoyose.generation"] = "99"
             return _FakeProcess(stdout=[_inspect_output(
                 self.status == "running", 137 if self.status == "exited" else None, self.status,
                 container_id="container-id", labels=labels,

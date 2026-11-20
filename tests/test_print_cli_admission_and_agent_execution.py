@@ -15,13 +15,13 @@ from uuid import uuid4
 
 import pytest
 
-from harness.agent_spec import HOST_CODING
-from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.config import Client, HarnessConfig, get_client, get_config
-from harness.execution_admission import ExecutionAdmission, validate_print_request
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import AgentExecution
-from harness.execution_resources import (
+from kotoyose.agent_spec import HOST_CODING
+from kotoyose.capabilities import CapabilitySupport, capability_manifest
+from kotoyose.config import Client, HarnessConfig, get_client, get_config
+from kotoyose.execution_admission import ExecutionAdmission, validate_print_request
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import AgentExecution
+from kotoyose.execution_resources import (
     AgentContainerConfig,
     AgentDefinition,
     ClientToolSpec,
@@ -37,12 +37,12 @@ from harness.execution_resources import (
     default_worker_capabilities,
     resolve_agent_model,
 )
-from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.agent_execution_digest import agent_utc, agent_work_digest
-from harness.agent_execution_runner import AgentExecutionRunner
-from harness.print_cli_agent import _HOME_SEMAPHORES
-from harness.print_cli_profiles import AGY_PROFILE
-from harness.routes.agent_executions import agent_execution_error_response
+from kotoyose.execution_snapshot import resolved_attempt_snapshot
+from kotoyose.agent_execution_digest import agent_utc, agent_work_digest
+from kotoyose.agent_execution_runner import AgentExecutionRunner
+from kotoyose.print_cli_agent import _HOME_SEMAPHORES
+from kotoyose.print_cli_profiles import AGY_PROFILE
+from kotoyose.routes.agent_executions import agent_execution_error_response
 
 
 def _write_fake_agy(path: Path, body: str) -> Path:
@@ -81,7 +81,7 @@ def _make_harness_config(*, login_home: Path, driver: str = "cli.print", profile
 
 
 def _make_native_config(root: Path, fake_agy: Path) -> NativeExecutionConfig:
-    from harness import config as config_module
+    from kotoyose import config as config_module
 
     ws_root = root / "workspaces"
     ws_root.mkdir(parents=True, exist_ok=True)
@@ -240,10 +240,10 @@ def _setup_admission_Fixture(
         """,
     )
     hcfg = _make_harness_config(login_home=login_home, surface=alias_surface)
-    monkeypatch.setattr("harness.config._config", hcfg)
+    monkeypatch.setattr("kotoyose.config._config", hcfg)
     ncfg = _make_native_config(tmp_path, fake_agy)
     hcfg = get_config()
-    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
+    monkeypatch.setattr("kotoyose.config.get_config", lambda: hcfg)
     ws_path = tmp_path / "workspaces" / "proj"
     ws_path.mkdir(parents=True, exist_ok=True)
     store = _MemoryStore(ws_path)
@@ -610,11 +610,11 @@ def _setup_agent_execution_harness(
             return _Tx()
 
         async def fetchrow(self, sql: str, *args):
-            if "FROM harness.agent_execution_activations" in sql:
+            if "FROM kotoyose.agent_execution_activations" in sql:
                 return act_row
-            if "FROM harness.agent_execution_authorizations" in sql:
+            if "FROM kotoyose.agent_execution_authorizations" in sql:
                 return {"body": auth_body}
-            if "FROM harness.agent_executions" in sql:
+            if "FROM kotoyose.agent_executions" in sql:
                 return exec_row
             return None
 
@@ -630,14 +630,14 @@ def _setup_agent_execution_harness(
             return None
 
         async def execute(self, sql: str, *args):
-            if "UPDATE harness.agent_execution_activations SET state='ended'" in sql:
+            if "UPDATE kotoyose.agent_execution_activations SET state='ended'" in sql:
                 _, _, launch, meas, active_ms, turns, out_bytes, rej_only, started_at, finished_at = args
                 act_row.update(
                     state="ended", launch=launch, measurement=meas, active_ms=active_ms,
                     turns=turns, output_bytes=out_bytes, provider_rejected_only=rej_only,
                     started_at=started_at, finished_at=finished_at,
                 )
-            elif "UPDATE harness.agent_executions SET workspace_generation" in sql:
+            elif "UPDATE kotoyose.agent_executions SET workspace_generation" in sql:
                 exec_row["workspace_generation"] = args[1]
                 exec_row["workspace_ref"] = args[2]
 
@@ -919,8 +919,8 @@ def _make_isolated_setup(
             ),
         },
     })
-    monkeypatch.setattr("harness.config._config", hcfg)
-    monkeypatch.setattr("harness.config.get_config", lambda: hcfg)
+    monkeypatch.setattr("kotoyose.config._config", hcfg)
+    monkeypatch.setattr("kotoyose.config.get_config", lambda: hcfg)
 
     image_id = "sha256:" + ("e" * 64)
     ac_cfg = None
@@ -1126,8 +1126,8 @@ async def test_executor_runs_isolated_print_cli_and_records_container_identity(
 
 @pytest.mark.asyncio
 async def test_training_policy_refuses_and_admits_print_cli_execution(tmp_path, monkeypatch):
-    from harness.config import TrainingAck
-    from harness.data_policy import training_digest
+    from kotoyose.config import TrainingAck
+    from kotoyose.data_policy import training_digest
 
     request, admission, _, _, cfg, _, _ = _setup_admission_Fixture(tmp_path, monkeypatch)
     cfg.connections["agy-home-1"].data_policy = "trains"

@@ -1,9 +1,9 @@
-# Agent Harness Server のデプロイを独立した cgroup で走らせるためのユニット。
+# Kotoyose のデプロイを独立した cgroup で走らせるためのユニット。
 # 手動起動のみ。[Install] は持たない。
 #   systemctl start --no-block deploy-harness.service
 
 [Unit]
-Description=Deploy Agent Harness Server (git pull + restart)
+Description=Deploy Kotoyose (git pull + restart)
 
 [Service]
 Type=oneshot
@@ -15,4 +15,4 @@ Environment=PATH=__SERVICE_PATH__
 ExecStart=__REPO_ROOT__/scripts/deploy.sh
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=deploy-harness
+SyslogIdentifier=deploy-kotoyose

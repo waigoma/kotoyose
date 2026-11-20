@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.execution_jobs import WorkerResult
-from harness.native_codex import NativeCodexWorker
+from kotoyose.execution_jobs import WorkerResult
+from kotoyose.native_codex import NativeCodexWorker
 from tests.codex_fake_api import COMMAND, fake_api
 from tests.test_native_codex import job, provider  # noqa: F401
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_subscription_fixture import subscription_job
-from harness import codex_egress
+from kotoyose import codex_egress
 
 
-BINARY = os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY")
+BINARY = os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY")
 pytestmark = pytest.mark.skipif(not BINARY, reason="Explicit reviewed 0.170.0 CLI fixture required")
 
 
@@ -36,7 +36,7 @@ async def test_real_cli_uses_only_admitted_provider_auth_model_and_dynamic_tools
     assert len(calls) == (2 if tool else 1)
     for request, body in calls:
         if authentication == "subscription":
-            from harness.codex_subscription import read_subscription
+            from kotoyose.codex_subscription import read_subscription
             token = read_subscription(credentials["codex_auth_file"]).access_token
             assert request.startswith(b"POST /backend-api/codex/responses HTTP/1.1\r\n")
             assert b"host: chatgpt.com\r\n" in request and b"chatgpt-account-id: fixture-account\r\n" in request
@@ -79,7 +79,7 @@ async def test_real_cli_stops_at_subscription_auth_or_quota_failure(provider, tm
 
 
 async def test_real_cli_never_receives_reflected_subscription_secret(provider, tmp_path, monkeypatch, caplog):
-    from harness.codex_subscription import read_subscription
+    from kotoyose.codex_subscription import read_subscription
     credentials = subscription_job(tmp_path)
     token = read_subscription(credentials["codex_auth_file"]).access_token
     async with fake_api(monkeypatch, tool=False, reflected_secret=token):
@@ -91,7 +91,7 @@ async def test_real_cli_never_receives_reflected_subscription_secret(provider, t
 
 async def test_real_cli_rereads_revoked_login_before_tool_followup(provider, tmp_path, monkeypatch):
     from tests.codex_subscription_fixture import subscription_auth
-    from harness.execution_jobs import WorkerResult
+    from kotoyose.execution_jobs import WorkerResult
     import time
     credentials = subscription_job(tmp_path)
     authorize = AsyncMock()

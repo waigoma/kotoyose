@@ -3,9 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.config import HarnessConfig
-from harness.runtime.base import RuntimeResult
-from harness.runtime.cursor import CursorRuntimeSession, _is_recoverable_auth_error
+from kotoyose.config import HarnessConfig
+from kotoyose.runtime.base import RuntimeResult
+from kotoyose.runtime.cursor import CursorRuntimeSession, _is_recoverable_auth_error
 
 
 _AUTH_ERROR = "Authentication error If you are logged in, try logging out and back in"
@@ -109,15 +109,15 @@ async def test_pre_send_auth_error_recycles_bridge_and_retries_once(monkeypatch)
         assert options.api_key == "test-key"
         return agents.pop(0)
 
-    from harness.config import Connection
+    from kotoyose.config import Connection
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "test-key")
     monkeypatch.setattr(
-        "harness.runtime.cursor.get_config",
+        "kotoyose.runtime.cursor.get_config",
         lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.resume", resume)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.resume", resume)
 
     session = CursorRuntimeSession(None, "/tmp/work")
     values = [item async for item in session.stream("hello")]
@@ -146,14 +146,14 @@ async def test_auth_error_after_visible_output_is_not_retried(monkeypatch):
     async def create(options, *, client, api_key=None):
         return agent
 
-    from harness.config import Connection
+    from kotoyose.config import Connection
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "test-key")
     monkeypatch.setattr(
-        "harness.runtime.cursor.get_config",
+        "kotoyose.runtime.cursor.get_config",
         lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", create)
 
     session = CursorRuntimeSession(None, "/tmp/work")
     seen = []

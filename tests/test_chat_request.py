@@ -3,15 +3,15 @@
 import pytest
 from starlette.datastructures import Headers
 
-from harness.chat_policy import ChatPolicyViolation
-from harness.chat_request import RequestPreparationPorts, prepare_chat_request
-from harness.config import ModelPreset
-from harness.models import ChatCompletionRequest
+from kotoyose.chat_policy import ChatPolicyViolation
+from kotoyose.chat_request import RequestPreparationPorts, prepare_chat_request
+from kotoyose.config import ModelPreset
+from kotoyose.models import ChatCompletionRequest
 
 
 def _request(messages: list[dict]) -> ChatCompletionRequest:
     return ChatCompletionRequest.model_validate({
-        "model": "harness-chat",
+        "model": "kotoyose-chat",
         "messages": messages,
     })
 
@@ -20,7 +20,7 @@ def _ports(*, cache_hit: bool = False) -> RequestPreparationPorts:
     return RequestPreparationPorts(
         resolve_session_identity=lambda *args: (
             "claude",
-            "harness-chat",
+            "kotoyose-chat",
             "digest",
         ),
         is_cache_hit=lambda lookup_key, identity: cache_hit,
@@ -54,7 +54,7 @@ def test_prepare_chat_request_uses_resolved_identity_and_cache_result():
     )
 
     assert prepared.lookup_key == "conversation-1"
-    assert prepared.session_identity == ("claude", "harness-chat", "digest")
+    assert prepared.session_identity == ("claude", "kotoyose-chat", "digest")
     assert prepared.cache_hit is True
     assert prepared.latest_text == "hello"
 

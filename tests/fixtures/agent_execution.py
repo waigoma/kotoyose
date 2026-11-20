@@ -15,15 +15,15 @@ import pytest
 import httpx
 from fastapi import Depends, FastAPI
 
-from harness.execution_http import authorize_execution
-from harness.execution_resources import ClientToolSpec
-from harness.execution_limits import ProviderUsageLimit
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.agent_execution_digest import agent_utc, agent_work_digest
-from harness.routes.agent_executions import AgentExecutionRoute, agent_execution_create, router
-from harness.native_claude import NativeAgentResult
-from harness.runtime.resume import ResumeSupport
+from kotoyose.execution_http import authorize_execution
+from kotoyose.execution_resources import ClientToolSpec
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.agent_execution_digest import agent_utc, agent_work_digest
+from kotoyose.routes.agent_executions import AgentExecutionRoute, agent_execution_create, router
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.runtime.resume import ResumeSupport
 from tests.fixtures.api_keys import fixture_key_store
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.fixtures.clients import clients
@@ -142,9 +142,9 @@ class AgentExecutionHarness:
         service = ExecutionService(self.service.config, self.store, _NoopWorker())
         service.agent_executor.runtime = runtime
         runtime.launcher_path = Path('/bin/sh')
-        from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION
-        self.monkeypatch.setattr('harness.execution_service.version', lambda _: NATIVE_CLAUDE_SDK_VERSION)
-        self.monkeypatch.setattr('harness.execution_service.shutil.which', lambda _: '/bin/sh')
+        from kotoyose.execution_service import NATIVE_CLAUDE_SDK_VERSION
+        self.monkeypatch.setattr('kotoyose.execution_service.version', lambda _: NATIVE_CLAUDE_SDK_VERSION)
+        self.monkeypatch.setattr('kotoyose.execution_service.shutil.which', lambda _: '/bin/sh')
         self.service, self.agent_executions = service, service.agent_executions
         self.app.state.execution_service = service
         self.crashed = False
@@ -220,8 +220,8 @@ class AgentExecutionHarness:
         root.mkdir()
         _, refs, request, snapshot = await _admit_ready(self.store, root, key=str(uuid4()))
         attempt, _ = await self.store.admit('caller-a', request, snapshot, 1)
-        await self.store.pool.execute("UPDATE harness.execution_attempts SET api_operation='agent_activation',status='running' WHERE id=$1", attempt['id'])
-        await self.store.pool.execute("UPDATE harness.agent_execution_activations SET attempt_id=$2,state='running',launch='started' WHERE execution_id=$1", execution_id, attempt['id'])
+        await self.store.pool.execute("UPDATE kotoyose.execution_attempts SET api_operation='agent_activation',status='running' WHERE id=$1", attempt['id'])
+        await self.store.pool.execute("UPDATE kotoyose.agent_execution_activations SET attempt_id=$2,state='running',launch='started' WHERE execution_id=$1", execution_id, attempt['id'])
         return attempt, refs
 
 
@@ -237,16 +237,16 @@ async def isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, 
         await admin.execute(f'CREATE DATABASE "{name}"')
         created = True
         pool = await asyncpg.create_pool(urlparse(database_url)._replace(path='/' + name).geturl(), min_size=1, max_size=8)
-        await pool.execute('CREATE SCHEMA harness')
+        await pool.execute('CREATE SCHEMA kotoyose')
         store = ExecutionStore(pool)
         await store.initialize()
         config = _config(tmp_path)
-        from harness import config as config_module
+        from kotoyose import config as config_module
         previous_config = config_module.get_config()
         monkeypatch.setattr(config_module, '_config', previous_config.model_copy(update={
             'clients': {**previous_config.clients, 'caller-b': clients()['caller-a'].model_copy(deep=True)},
         }))
-        monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'test-provider-token')
+        monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'test-provider-token')
         service = ExecutionService(config, store, _NoopWorker())
         if not execute:
             service.agent_executions.runner.kick = AsyncMock()
@@ -258,14 +258,14 @@ async def isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, 
         app.router.add_api_route('/v1/executions', agent_execution_create, methods=['POST'], dependencies=[Depends(authorize_execution)],
                                  route_class_override=AgentExecutionRoute)
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
-        async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer ahs_caller-a'}) as client:
-            async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer ahs_caller-b'}) as client_b:
-                harness = AgentExecutionHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
+        async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer kys_caller-a'}) as client:
+            async with httpx.AsyncClient(transport=transport, base_url='http://test', headers={'Authorization': 'Bearer kys_caller-b'}) as client_b:
+                kotoyose = AgentExecutionHarness(store, service, app, client, client_b, tmp_path, monkeypatch)
                 try:
-                    yield harness
+                    yield kotoyose
                 finally:
-                    if harness.service._coordinator is not None:
-                        await harness.service.close()
+                    if kotoyose.service._coordinator is not None:
+                        await kotoyose.service.close()
     finally:
         if pool is not None:
             await pool.close()

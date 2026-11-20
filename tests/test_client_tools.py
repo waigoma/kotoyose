@@ -10,8 +10,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from harness.app import app
-from harness.execution_resources import ClientToolSpec, ExecutionError
+from kotoyose.app import app
+from kotoyose.execution_resources import ClientToolSpec, ExecutionError
 from tests.test_execution_agent import DATABASE_URL, IMAGE_ID, _resources, _service_for_admission, store
 from tests.fixtures.clients import clients, set_client
 
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedica
 @pytest_asyncio.fixture
 async def client_attempt(store, tmp_path, monkeypatch):
     service, _ = await _service_for_admission(store, tmp_path)
-    monkeypatch.setenv("AHS_AGENT_CALLER_TOKEN", "client-test-caller")
+    monkeypatch.setenv("KOTOYOSE_AGENT_CALLER_TOKEN", "client-test-caller")
     policy = clients()["caller-a"]
     tool = await service.register_resource("caller-a", policy, ClientToolSpec(
         schema_version="1", kind="client_tool", name="expression_set", description="Set expression.",
@@ -89,7 +89,7 @@ async def test_delivery_replay_result_identity_and_no_duplicate_operation(client
     assert response.status_code == 200, response.text
     assert (await result(h, call)).json() == response.json()
     assert (await result(h, call, value={"expression": "sad"})).status_code == 409
-    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_operations WHERE kind='client_tool'") == 1
+    assert await h.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_operations WHERE kind='client_tool'") == 1
 
 
 @pytest.mark.asyncio
@@ -104,7 +104,7 @@ async def test_generation_fences_old_results_and_moves_only_unsent_calls(client_
     calls = (await delivery(h, 1)).json()["calls"]
     assert [call["id"] for call in calls] == [pending["id"]]
     assert calls[0]["generation"] == 1
-    assert await h.store.pool.fetchval("SELECT state FROM harness.execution_operations WHERE id=$1", sent["operation_id"]) == "unknown"
+    assert await h.store.pool.fetchval("SELECT state FROM kotoyose.execution_operations WHERE id=$1", sent["operation_id"]) == "unknown"
 
 
 @pytest.mark.asyncio
@@ -137,8 +137,8 @@ async def test_pending_cancel_and_sent_cancel_have_distinct_effect_certainty(cli
     await delivery(h)
     unsent = await create(h)
     await h.tools.cancel_attempt("caller-a", h.id)
-    assert await h.store.pool.fetchval("SELECT state FROM harness.execution_operations WHERE id=$1", sent["operation_id"]) == "unknown"
-    assert await h.store.pool.fetchval("SELECT state FROM harness.execution_operations WHERE id=$1", unsent["operation_id"]) == "confirmed"
+    assert await h.store.pool.fetchval("SELECT state FROM kotoyose.execution_operations WHERE id=$1", sent["operation_id"]) == "unknown"
+    assert await h.store.pool.fetchval("SELECT state FROM kotoyose.execution_operations WHERE id=$1", unsent["operation_id"]) == "confirmed"
 
 
 @pytest.mark.asyncio
@@ -153,7 +153,7 @@ async def test_tool_schema_and_grant_are_rechecked_before_delivery(client_attemp
     attempt = await h.store.attempt("caller-a", h.id)
     await h.store.revoke_grant("caller-a", attempt["request"]["execution_grant_ref"])
     assert (await delivery(h)).status_code == 403
-    assert await h.store.pool.fetchval("SELECT state FROM harness.execution_client_calls WHERE id=$1", call["id"]) == "pending"
+    assert await h.store.pool.fetchval("SELECT state FROM kotoyose.execution_client_calls WHERE id=$1", call["id"]) == "pending"
 
 
 @pytest.mark.asyncio
@@ -209,7 +209,7 @@ async def test_call_is_persisted_even_before_client_connects(client_attempt):
     operation = asyncio.create_task(h.tools.call("caller-a", h.id, h.tool, {"value": "happy"}, datetime.now(timezone.utc) + timedelta(seconds=2)))
     try:
         for _ in range(100):
-            if await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_client_calls"):
+            if await h.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_client_calls"):
                 break
             await asyncio.sleep(0.01)
         await connect(h)
@@ -240,7 +240,7 @@ async def test_new_generation_can_reconcile_unknown_without_reexecuting_tool(cli
     assert (await h.client.post(url, json={**payload, "evidence_ref": "different-proof"})).status_code == 409
     assert (await result(h, call)).status_code == 401
     assert (await h.service.reconcile("caller-a", h.id))["side_effect_resolution"] == "resolved"
-    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_operations WHERE kind='client_tool'") == 1
+    assert await h.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_operations WHERE kind='client_tool'") == 1
 
 
 @pytest.mark.asyncio
@@ -251,7 +251,7 @@ async def test_approval_wait_expires_mechanically_when_caller_is_disconnected(cl
     outcome = await asyncio.wait_for(h.tools.wait("caller-a", h.id, call["id"]), timeout=3)
     assert outcome.required_action["approval_id"] == h.approval_id
     assert outcome.result["reason"] == "blocking_wait_elapsed"
-    assert await h.store.pool.fetchval("SELECT state FROM harness.execution_operations WHERE id=$1", call["operation_id"]) == "confirmed"
+    assert await h.store.pool.fetchval("SELECT state FROM kotoyose.execution_operations WHERE id=$1", call["operation_id"]) == "confirmed"
     events = await h.store.events("caller-a", h.id, 0, 100)
     control = next(event for event in events if event["type"] == "client_tool_result")["payload"]["control"]
     assert control["outcome"] == "approval_required"

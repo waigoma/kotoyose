@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.remote_worker_cli import load_admin_config
+from kotoyose.remote_worker_cli import load_admin_config
 
 
 def _write(path: Path, value: object) -> Path:

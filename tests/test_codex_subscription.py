@@ -8,12 +8,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_egress
-from harness.codex_egress import CodexEgress, parse_request
-from harness.codex_subscription import read_subscription
-from harness.execution_resources import ExecutionError, NativeRuntimeProfile
-from harness.native_codex import NativeCodexWorker
-from harness.provider_jail import provider_environment
+from kotoyose import codex_egress
+from kotoyose.codex_egress import CodexEgress, parse_request
+from kotoyose.codex_subscription import read_subscription
+from kotoyose.execution_resources import ExecutionError, NativeRuntimeProfile
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.provider_jail import provider_environment
 from tests.codex_fake_api import fake_api
 from tests.codex_subscription_fixture import subscription_auth, subscription_job
 from tests.test_codex_egress import header
@@ -32,7 +32,7 @@ def test_subscription_snapshot_uses_identity_and_never_contains_secrets(tmp_path
 
 
 def test_safe_atomic_same_account_renewal_preserves_binding(tmp_path):
-    from harness.execution_resources import codex_authentication_binding, content_digest
+    from kotoyose.execution_resources import codex_authentication_binding, content_digest
     path, token = subscription_auth(tmp_path)
     identity = read_subscription(path).identity
     original = path.stat().st_ino
@@ -126,9 +126,9 @@ def test_subscription_profile_never_implies_api_or_host_fallback(tmp_path, chang
 
 
 def test_subscription_capability_environment_excludes_all_host_credentials():
-    env = provider_environment({"AHS_CODEX_BROKER_CAPABILITY": "ephemeral-fake", "CODEX_ACCESS_TOKEN": "host",
+    env = provider_environment({"KOTOYOSE_CODEX_BROKER_CAPABILITY": "ephemeral-fake", "CODEX_ACCESS_TOKEN": "host",
         "GH_TOKEN": "host", "HTTPS_PROXY": "host", "CODEX_HOME": "/host"}, provider="codex")
-    assert set(env) == {"AHS_CODEX_BROKER_CAPABILITY", "CODEX_HOME", "OPENAI_BASE_URL", "PATH", "HOME", "LANG"}
+    assert set(env) == {"KOTOYOSE_CODEX_BROKER_CAPABILITY", "CODEX_HOME", "OPENAI_BASE_URL", "PATH", "HOME", "LANG"}
     with pytest.raises(ValueError):
         provider_environment({**env, "OPENAI_API_KEY": "fake-paid"}, provider="codex")
 

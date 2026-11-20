@@ -1,6 +1,6 @@
 // 49-harness-manage.rules
 //
-// __DEPLOY_USER__ に対し、harness 関連のユニットに限って start/stop/restart を
+// __DEPLOY_USER__ に対し、kotoyose 関連のユニットに限って start/stop/restart を
 // 認証なしで許可する。scripts/install.sh がユーザー名を差し込んで
 // /etc/polkit-1/rules.d/ へ配置する。
 polkit.addRule(function (action, subject) {

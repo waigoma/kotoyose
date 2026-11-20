@@ -12,9 +12,9 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-from harness.app import app
-from harness.config import HarnessConfig, ModelPreset, reload_config
-from harness.session import session_cache_identities, session_last_used, sessions
+from kotoyose.app import app
+from kotoyose.config import HarnessConfig, ModelPreset, reload_config
+from kotoyose.session import session_cache_identities, session_last_used, sessions
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -53,19 +53,19 @@ def _patch_preset(
         memory_force=memory_force,
         fixed_conversation_key=fixed_conversation_key,
     )
-    fake_config = HarnessConfig(models={"harness-chat": fake_preset})
-    return patch("harness.routes.chat.get_config", return_value=fake_config)
+    fake_config = HarnessConfig(models={"kotoyose-chat": fake_preset})
+    return patch("kotoyose.routes.chat.get_config", return_value=fake_config)
 
 
 @pytest.mark.asyncio
 async def test_no_header_with_fixed_key_uses_v1_path():
     """ヘッダなし + preset.fixed_conversation_key 設定 → 固定キーで get_or_resume_client が呼ばれる。"""
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key="example-client:default"),
-        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_resume,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
@@ -77,7 +77,7 @@ async def test_no_header_with_fixed_key_uses_v1_path():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -94,11 +94,11 @@ async def test_no_header_with_fixed_key_uses_v1_path():
 async def test_header_overrides_fixed_conversation_key():
     """ヘッダがあれば preset.fixed_conversation_key より優先される (ヘッダ値で get_or_resume_client)。"""
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key="example-client:default"),
-        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_resume,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
     ):
@@ -110,7 +110,7 @@ async def test_header_overrides_fixed_conversation_key():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -128,14 +128,14 @@ async def test_header_overrides_fixed_conversation_key():
 async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
     """ヘッダなし + preset.fixed_conversation_key=None → messages ハッシュ由来 lookup_key で get_or_resume_client。"""
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         _patch_preset(fixed_conversation_key=None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_resume,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
-        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("kotoyose.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
 
@@ -145,7 +145,7 @@ async def test_no_header_no_fixed_key_falls_back_to_v2_hash():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -165,8 +165,8 @@ def clean_admin(tmp_path, monkeypatch):
     """admin ルート系テスト用: 隔離 config + 認証バイパス + sessions dict をクリア。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {review: {}}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     sessions.clear()
     session_cache_identities.clear()

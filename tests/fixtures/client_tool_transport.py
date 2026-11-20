@@ -10,19 +10,19 @@ from pathlib import Path
 from uuid import uuid4
 import asyncpg
 from fastapi import FastAPI
-from harness.app import execution_exception_handler
-from harness.execution_resources import ClientToolSpec, ExecutionError
-from harness.execution_store import ExecutionStore
-from harness.routes.executions import router
+from kotoyose.app import execution_exception_handler
+from kotoyose.execution_resources import ClientToolSpec, ExecutionError
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.routes.executions import router
 from tests.test_execution_agent import _resources, _service_for_admission
 from tests.fixtures.clients import clients, set_client
 
-os.environ['AHS_AGENT_CALLER_TOKEN'] = 'client-transport-fixture'
+os.environ['KOTOYOSE_AGENT_CALLER_TOKEN'] = 'client-transport-fixture'
 
 @asynccontextmanager
 async def lifespan(app):
     """専用 DB と repository 内の一時 workspace だけを初期化する。"""
-    database_url = os.environ['HARNESS_CLIENT_TRANSPORT_TEST_DATABASE_URL']
+    database_url = os.environ['KOTOYOSE_CLIENT_TRANSPORT_TEST_DATABASE_URL']
     name = unquote(urlparse(database_url).path.lstrip('/'))
     if not name.startswith('ahs_execution_test_agent_client_transport'):
         raise ValueError('Dedicated client transport DB required')
@@ -33,7 +33,7 @@ async def lifespan(app):
     pool = await asyncpg.create_pool(database_url)
     if await pool.fetchval('SELECT current_database()') != name:
         raise ValueError('Test DB identity differs')
-    await pool.execute('DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness')
+    await pool.execute('DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose')
     store = ExecutionStore(pool)
     await store.initialize()
     service, _ = await _service_for_admission(store, root)

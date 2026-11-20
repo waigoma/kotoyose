@@ -1,7 +1,7 @@
 """Regression tests for generic verification artifact media."""
 import pytest
-from harness.artifact_media import validate_artifact_media_type
-from harness.execution_artifacts import ArtifactCaptureSpec, ArtifactSpecEntry, collect_execution_artifacts
+from kotoyose.artifact_media import validate_artifact_media_type
+from kotoyose.execution_artifacts import ArtifactCaptureSpec, ArtifactSpecEntry, collect_execution_artifacts
 
 @pytest.mark.parametrize("value", ["application/xml", "application/vnd.junit+xml", "text/csv", "application/x-lcov", "image/png", "video/webm"])
 def test_generic_types(value):

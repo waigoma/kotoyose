@@ -10,15 +10,15 @@ from fastapi.testclient import TestClient
 import pytest
 from structlog.testing import capture_logs
 
-from harness import auth
-from harness.app import app
-from harness.config import reload_config
-from harness.routes import admin_ui
+from kotoyose import auth
+from kotoyose.app import app
+from kotoyose.config import reload_config
+from kotoyose.routes import admin_ui
 
 
-_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+_CONSOLE_DIR = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
 _FAKE_USER = "admin-test-user"
-_FAKE_TOKEN = "fake-test-harness-token"
+_FAKE_TOKEN = "fake-test-kotoyose-token"
 
 
 @contextmanager
@@ -31,9 +31,9 @@ def _client(**kwargs):
 def secured_env(tmp_path, monkeypatch):
     cfg = tmp_path / "config.yml"
     cfg.write_text("models: {}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg))
-    monkeypatch.setattr("harness.auth.API_KEY", _FAKE_TOKEN)
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", _FAKE_USER)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", _FAKE_TOKEN)
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", _FAKE_USER)
     auth.clear_admin_auth_state()
     reload_config()
     yield cfg
@@ -45,8 +45,8 @@ def secured_env(tmp_path, monkeypatch):
 def dev_env(tmp_path, monkeypatch):
     cfg = tmp_path / "config.yml"
     cfg.write_text("models: {}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     auth.clear_admin_auth_state()
     reload_config()
     yield cfg
@@ -57,7 +57,7 @@ def dev_env(tmp_path, monkeypatch):
 @pytest.fixture
 def fake_clock(monkeypatch):
     now = [1_700_000_000.0]
-    monkeypatch.setattr("harness.auth._now", lambda: now[0])
+    monkeypatch.setattr("kotoyose.auth._now", lambda: now[0])
     return now
 
 
@@ -66,7 +66,7 @@ def _cookie_value(res) -> str:
 
 
 def _csrf_headers(origin: str = "http://testserver") -> dict[str, str]:
-    return {"X-AHS-Admin": "1", "Origin": origin}
+    return {"X-Kotoyose-Admin": "1", "Origin": origin}
 
 
 def test_login_page_serves_console_style_and_css(secured_env):
@@ -255,32 +255,32 @@ def test_csrf_enforced_for_cookie_auth_and_basic_unaffected(secured_env):
 
         payload = {"model_id": "m1", "preset": {"provider": "claude", "model": "claude-sonnet"}}
 
-        # Missing X-AHS-Admin header -> 403.
+        # Missing X-Kotoyose-Admin header -> 403.
         assert client.post("/admin/models", json=payload, headers={"Origin": "http://testserver"}).status_code == 403
 
-        # Wrong X-AHS-Admin header -> 403.
+        # Wrong X-Kotoyose-Admin header -> 403.
         assert client.post(
             "/admin/models",
             json=payload,
-            headers={"X-AHS-Admin": "0", "Origin": "http://testserver"},
+            headers={"X-Kotoyose-Admin": "0", "Origin": "http://testserver"},
         ).status_code == 403
 
         # Missing both Origin and Referer -> 403.
-        assert client.post("/admin/models", json=payload, headers={"X-AHS-Admin": "1"}).status_code == 403
+        assert client.post("/admin/models", json=payload, headers={"X-Kotoyose-Admin": "1"}).status_code == 403
 
         # Wrong Origin -> 403.
         for bad_origin in ("http://evil.example", "https://testserver", "http://testserver:9999", "null"):
             assert client.post(
                 "/admin/models",
                 json=payload,
-                headers={"X-AHS-Admin": "1", "Origin": bad_origin},
+                headers={"X-Kotoyose-Admin": "1", "Origin": bad_origin},
             ).status_code == 403
 
         # Wrong Referer -> 403.
         assert client.post(
             "/admin/models",
             json=payload,
-            headers={"X-AHS-Admin": "1", "Referer": "https://evil.example/attack.html"},
+            headers={"X-Kotoyose-Admin": "1", "Referer": "https://evil.example/attack.html"},
         ).status_code == 403
 
         # Valid header + matching Origin -> succeeds.
@@ -289,7 +289,7 @@ def test_csrf_enforced_for_cookie_auth_and_basic_unaffected(secured_env):
         # Valid header + matching Referer (without Origin) -> succeeds.
         assert client.delete(
             "/admin/models/m1",
-            headers={"X-AHS-Admin": "1", "Referer": "http://testserver/admin/ui#/aliases"},
+            headers={"X-Kotoyose-Admin": "1", "Referer": "http://testserver/admin/ui#/aliases"},
         ).status_code == 200
 
     # Basic auth is unaffected by CSRF checks.
@@ -346,7 +346,7 @@ def test_dev_mode_without_token_keeps_no_auth_behaviour(dev_env):
 
 def test_console_js_sends_csrf_header_handles_401_and_shows_session_footer():
     api_js = (_CONSOLE_DIR / "js/api.js").read_text(encoding="utf-8")
-    assert '"X-AHS-Admin": "1"' in api_js
+    assert '"X-Kotoyose-Admin": "1"' in api_js
     assert 'credentials: "same-origin"' in api_js
     assert "response.status === 401" in api_js
     assert "/admin/login" in api_js
@@ -400,7 +400,7 @@ def test_console_requests_get_401_without_basic_challenge(secured_env):
     assert plain.status_code == 401
     assert plain.headers.get("www-authenticate", "").startswith("Basic")
 
-    console = client.get("/admin/config", headers={"X-AHS-Admin": "1"})
+    console = client.get("/admin/config", headers={"X-Kotoyose-Admin": "1"})
     assert console.status_code == 401
     assert "www-authenticate" not in console.headers
 

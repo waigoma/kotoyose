@@ -4,8 +4,8 @@ import pytest
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.test_native_codex_protocol_worker import worker  # noqa: F401
 
-from harness.agent_deadlines import validate_agent_start
-from harness.execution_resources import ExecutionError
+from kotoyose.agent_deadlines import validate_agent_start
+from kotoyose.execution_resources import ExecutionError
 
 
 def test_expiring_grant_never_shortens_hard():
@@ -25,9 +25,9 @@ def test_expiring_grant_never_shortens_hard():
 
 def test_native_required_never_becomes_durable_state():
     from types import SimpleNamespace
-    from harness.execution_resume import build_resume_manifest
-    from harness.execution_resources import content_digest
-    from harness.runtime.resume import ResumeSupport
+    from kotoyose.execution_resume import build_resume_manifest
+    from kotoyose.execution_resources import content_digest
+    from kotoyose.runtime.resume import ResumeSupport
 
     old = {'kind': 'agent', 'provider': 'claude'}
     previous = {'id': 'old', 'snapshot': old, 'request': {'caller_run_ref': 'run'},
@@ -47,7 +47,7 @@ async def test_revoked_grant_never_starts(tmp_path):
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         _, refs, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot.update(kind='agent', limits_mode='agent_work_v1')
@@ -67,7 +67,7 @@ async def test_insufficient_budget_is_proven_unstarted(tmp_path):
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         _, refs, request, snapshot = await _admit_ready(store, tmp_path)
         grant = await store.resource('caller-a', refs['grant'])
         now = datetime.now(timezone.utc)
@@ -85,9 +85,9 @@ async def test_insufficient_budget_is_proven_unstarted(tmp_path):
 
 
 def test_legacy_resume_request_digest_is_unchanged():
-    from harness.execution_contract import AgentExecution, ResumeRequest
-    from harness.execution_resources import content_digest
-    from harness.execution_resume import resume_request_digest
+    from kotoyose.execution_contract import AgentExecution, ResumeRequest
+    from kotoyose.execution_resources import content_digest
+    from kotoyose.execution_resume import resume_request_digest
 
     request = ResumeRequest(schema_version='1', predecessor_snapshot_digest='a' * 64, execution=AgentExecution(
         schema_version='1', kind='agent', caller_run_ref='run', idempotency_key='key', workspace_ref='workspace',
@@ -100,9 +100,9 @@ def test_legacy_resume_request_digest_is_unchanged():
 
 
 async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkeypatch):
-    from harness.agent_work_clock import AgentWorkClock
-    from harness.agent_deadlines import AgentStartRejected
-    from harness.native_claude import NativeClaudeWorker
+    from kotoyose.agent_work_clock import AgentWorkClock
+    from kotoyose.agent_deadlines import AgentStartRejected
+    from kotoyose.native_claude import NativeClaudeWorker
     from tests.test_native_claude import _Client, _job, _result_message, _successful_tool
     from unittest.mock import AsyncMock, Mock
     import asyncio
@@ -114,7 +114,7 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
         async def connect(self):
             await asyncio.sleep(0.15)
 
-    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', SlowConnect)
+    monkeypatch.setattr('kotoyose.native_claude.ClaudeSDKClient', SlowConnect)
     clock = AgentWorkClock()
     hard = 0.1
     async def started(_pid):
@@ -129,7 +129,7 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
 
 
     client = Mock()
-    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', client)
+    monkeypatch.setattr('kotoyose.native_claude.ClaudeSDKClient', client)
     async def reject():
         raise AgentStartRejected('grant_expired_before_start', 'insufficient time')
     job = _job(tmp_path, limits_mode='agent_work_v1', validate_start=reject)
@@ -141,7 +141,7 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
         async def connect(self):
             await asyncio.sleep(0)
             raise AgentStartRejected('grant_expired_before_start', 'fixture')
-    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', FailsAfterLaunchAttempt)
+    monkeypatch.setattr('kotoyose.native_claude.ClaudeSDKClient', FailsAfterLaunchAttempt)
     async def pending_action(_worker, invocation, _owner):
         invocation.required_action = {'fixture': 'pending'}
         await asyncio.Future()
@@ -151,7 +151,7 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
                                                      _successful_tool, on_process_started=AsyncMock())
     assert (result.status, result.reason, result.launch_outcome) == ('failed', 'sdk_error', 'unknown')
     assert result.required_action is None
-    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', _Client)
+    monkeypatch.setattr('kotoyose.native_claude.ClaudeSDKClient', _Client)
     result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(),
         _successful_tool, on_process_started=AsyncMock(
             side_effect=AgentStartRejected('grant_expired_before_start', 'fixture')))
@@ -168,9 +168,9 @@ async def test_claude_preparation_does_not_consume_work_timeout(tmp_path, monkey
 async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypatch, codex_rootfs, worker, cleanup):
     import asyncio
     from unittest.mock import AsyncMock
-    from harness.native_codex import NativeCodexWorker
-    from harness import native_codex
-    from harness.agent_work_clock import AgentWorkClock
+    from kotoyose.native_codex import NativeCodexWorker
+    from kotoyose import native_codex
+    from kotoyose.agent_work_clock import AgentWorkClock
     from tests.test_native_codex import job
 
     class Egress:
@@ -194,8 +194,8 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
         instances.append(obj)
         return obj
     real_egress = native_codex.CodexEgress
-    monkeypatch.setattr('harness.native_codex.CodexEgress', create)
-    from harness.agent_deadlines import AgentStartRejected
+    monkeypatch.setattr('kotoyose.native_codex.CodexEgress', create)
+    from kotoyose.agent_deadlines import AgentStartRejected
     async def expired():
         raise AgentStartRejected('grant_expired_before_start', 'fixture')
     result = await NativeCodexWorker().execute(job(tmp_path, limits_mode='agent_work_v1',
@@ -205,7 +205,7 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
     assert (result.status, result.reason, result.stop_confirmation) == ('failed', 'grant_expired_before_start', cleanup)
     assert (result.output_bytes, result.turns) == (0, 0)
 
-    monkeypatch.setattr('harness.native_codex.CodexEgress', real_egress)
+    monkeypatch.setattr('kotoyose.native_codex.CodexEgress', real_egress)
     original_start = real_egress.start
     now = [0.0]
     clock = AgentWorkClock(monotonic=lambda: now[0])
@@ -244,7 +244,7 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
     not_started.assert_not_awaited()
     async def uncertain_spawn(*args, **kwargs):
         raise TimeoutError
-    monkeypatch.setattr('harness.native_codex.asyncio.create_subprocess_exec', uncertain_spawn)
+    monkeypatch.setattr('kotoyose.native_codex.asyncio.create_subprocess_exec', uncertain_spawn)
     ambiguous = await runtime.execute(job(tmp_path, limits_mode='agent_work_v1',
         codex_rootfs=rootfs[0], codex_rootfs_digest=rootfs[1],
         timeout_seconds=2, deadline_monotonic=asyncio.get_running_loop().time() + 60,
@@ -254,5 +254,5 @@ async def test_codex_prestart_expiry_waits_for_egress_cleanup(tmp_path, monkeypa
 
 
 def test_capabilities_advertise_complete_contract():
-    from harness.capabilities import capability_manifest
+    from kotoyose.capabilities import capability_manifest
     assert capability_manifest().capabilities['agent_execution_v1'].status == 'unsupported'

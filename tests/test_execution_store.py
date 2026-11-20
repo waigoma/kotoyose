@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlparse
 import asyncpg
 import pytest
 
-from harness.execution_resources import (
+from kotoyose.execution_resources import (
     ArgumentList,
     CommandSpec,
     Environment,
@@ -24,8 +24,8 @@ from harness.execution_resources import (
     ExecutionError,
     schema_digest_for,
 )
-from harness.execution_artifacts import CapturedArtifact
-from harness.execution_store import ExecutionStore
+from kotoyose.execution_artifacts import CapturedArtifact
+from kotoyose.execution_store import ExecutionStore
 
 
 _TABLES = (
@@ -46,22 +46,22 @@ def _database_name(url: str) -> str:
 @pytest.fixture
 async def store():
     """明示された test DB だけを使い、各 test の台帳を完全に消去する。"""
-    url = os.environ.get("HARNESS_EXECUTION_TEST_DATABASE_URL")
+    url = os.environ.get("KOTOYOSE_EXECUTION_TEST_DATABASE_URL")
     if not url:
-        pytest.skip("HARNESS_EXECUTION_TEST_DATABASE_URL is not set")
+        pytest.skip("KOTOYOSE_EXECUTION_TEST_DATABASE_URL is not set")
     database = _database_name(url)
     if not database.startswith("ahs_execution_test"):
         pytest.fail("refusing to connect: database name must start with ahs_execution_test")
 
     pool = await asyncpg.create_pool(url, min_size=1, max_size=8)
     try:
-        await pool.execute("CREATE SCHEMA IF NOT EXISTS harness")
+        await pool.execute("CREATE SCHEMA IF NOT EXISTS kotoyose")
         result = ExecutionStore(pool)
         await result.initialize()
-        await pool.execute("TRUNCATE " + ", ".join(f"harness.{name}" for name in _TABLES) + " CASCADE")
+        await pool.execute("TRUNCATE " + ", ".join(f"kotoyose.{name}" for name in _TABLES) + " CASCADE")
         yield result
     finally:
-        await pool.execute("DROP TABLE IF EXISTS " + ", ".join(f"harness.{name}" for name in _TABLES) + " CASCADE")
+        await pool.execute("DROP TABLE IF EXISTS " + ", ".join(f"kotoyose.{name}" for name in _TABLES) + " CASCADE")
         await pool.close()
 
 
@@ -115,16 +115,16 @@ async def test_provider_request_guard_rechecks_workspace_and_current_grant(store
     registered, refs, request, snapshot = await _admit_ready(store, tmp_path)
     attempt, _ = await store.admit("caller-a", request, snapshot, 1)
     attempt_id = attempt["id"]
-    await store.pool.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt_id)
+    await store.pool.execute("UPDATE kotoyose.execution_attempts SET status='running' WHERE id=$1", attempt_id)
     await store.authorize_provider_request(attempt_id, "caller-a")
     if drift == "generation":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", registered["id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET generation=generation+1 WHERE id=$1", registered["id"])
     elif drift == "writer":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1", registered["id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET writer_attempt=NULL WHERE id=$1", registered["id"])
     elif drift == "revoked":
         await store.revoke_grant("caller-a", refs["grant"])
     elif drift == "expired":
-        await store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs["grant"])
+        await store.pool.execute("UPDATE kotoyose.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs["grant"])
     elif drift == "unknown":
         operation = await store.prepare_operation(attempt_id, "provider_process")
         await store.resolve_operation(operation, "unconfirmed")
@@ -142,7 +142,7 @@ async def test_dispatch_cancellation_closes_admission_across_restart(store, tmp_
     assert await reopened.cancel_dispatch("caller-a", request["idempotency_key"]) is None
     with pytest.raises(ExecutionError, match="admission was cancelled"):
         await reopened.admit("caller-a", request, snapshot, 1)
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,7 @@ async def test_concurrent_cancellation_and_admission_cannot_leave_a_runnable_dis
     )
     if isinstance(admitted, ExecutionError):
         assert cancelled is None
-        assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+        assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
     else:
         attempt, _ = admitted
         assert cancelled == attempt["id"]
@@ -238,8 +238,8 @@ async def test_grant_identity_cannot_change_or_reactivate_revoked_version(store)
 @pytest.mark.asyncio
 async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, tmp_path, monkeypatch):
     """別 coordinator の二重起動と、停止不明の workspace 解放を防ぎ、後日の証拠だけを反映する。"""
-    from harness.execution_resources import NativeExecutionConfig
-    from harness.execution_service import ExecutionService
+    from kotoyose.execution_resources import NativeExecutionConfig
+    from kotoyose.execution_service import ExecutionService
 
     class Worker:
         confirmation = "unconfirmed"
@@ -254,14 +254,14 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
             pytest.fail("Recovery must not redispatch an execution")
 
     registered, _, request, snapshot = await _admit_ready(store, tmp_path)
-    from harness.execution_resources import default_worker_capabilities
+    from kotoyose.execution_resources import default_worker_capabilities
     snapshot.update({"kind": "command", "worker_id": "local-docker",
                      "worker_capabilities": default_worker_capabilities()["local-docker"].public_snapshot()})
     attempt, _ = await store.admit("caller-a", request, snapshot, 1)
     await store.mark_running(attempt["id"])
-    from harness import config as config_module
-    from harness.config import Client, HarnessConfig
-    monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "test-only")
+    from kotoyose import config as config_module
+    from kotoyose.config import Client, HarnessConfig
+    monkeypatch.setenv("KOTOYOSE_COORDINATOR_TEST_TOKEN", "test-only")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(clients={"caller-a": Client(
         workspace_roots=[tmp_path],
         max_run_seconds=60, max_memory_bytes=64 * 1024 * 1024,
@@ -273,11 +273,11 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
     second = ExecutionService(config, store, worker)
     await first.start()
     try:
-        with pytest.raises(RuntimeError, match="Another AHS coordinator"):
+        with pytest.raises(RuntimeError, match="Another Kotoyose coordinator"):
             await second.start()
         unknown = await store.attempt("caller-a", attempt["id"])
         assert (unknown["status"], unknown["stop_confirmation"]) == ("worker_lost", "unconfirmed")
-        workspace = await store.pool.fetchrow("SELECT * FROM harness.execution_workspaces WHERE id=$1", registered["id"])
+        workspace = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_workspaces WHERE id=$1", registered["id"])
         assert workspace["writer_attempt"] == attempt["id"]
         assert workspace["generation"] == 0
     finally:
@@ -289,7 +289,7 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
         assert (confirmed["status"], confirmed["stop_confirmation"]) == ("worker_lost", "confirmed")
         events = await store.events("caller-a", attempt["id"], 0, 100)
         assert events[-1]["type"] == "stop_confirmed"
-        workspace = await store.pool.fetchrow("SELECT * FROM harness.execution_workspaces WHERE id=$1", registered["id"])
+        workspace = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_workspaces WHERE id=$1", registered["id"])
         assert workspace["writer_attempt"] is None
         assert workspace["generation"] == 1
     finally:
@@ -299,14 +299,14 @@ async def test_coordinator_lease_and_recovery_keep_unknown_writer_fenced(store, 
 @pytest.mark.parametrize("loss", ["released_lock", "terminated_session"])
 async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeypatch, loss):
     """F1/F3: 自分の test session だけを対象に、再入取得せず喪失を検出する。"""
-    from harness import config as config_module
-    from harness.config import Client, HarnessConfig
-    from harness.coordinator_lease import CoordinatorLease
-    from harness.execution_resources import NativeExecutionConfig
-    from harness.execution_service import ExecutionService
+    from kotoyose import config as config_module
+    from kotoyose.config import Client, HarnessConfig
+    from kotoyose.coordinator_lease import CoordinatorLease
+    from kotoyose.execution_resources import NativeExecutionConfig
+    from kotoyose.execution_service import ExecutionService
     from unittest.mock import AsyncMock
 
-    monkeypatch.setenv("AHS_COORDINATOR_TEST_TOKEN", "fixture-only")
+    monkeypatch.setenv("KOTOYOSE_COORDINATOR_TEST_TOKEN", "fixture-only")
     monkeypatch.setattr(config_module, "_config", HarnessConfig(
         models={},
         clients={"caller": Client(
@@ -332,15 +332,15 @@ async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeyp
                 heartbeat_ready.set()
 
     monkeypatch.setattr(CoordinatorLease, "_verify", verify_lease)
-    monkeypatch.setattr("harness.coordinator_lease.HEARTBEAT_INTERVAL_SECONDS", 0.01)
-    monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exited.set)
+    monkeypatch.setattr("kotoyose.coordinator_lease.HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr("kotoyose.coordinator_lease.exit_for_restart", exited.set)
     await service.start()
     try:
         # 起動時の確認と正常 heartbeat 2 回を待つ。故障注入は監視と同じ接続を使う。
         await asyncio.wait_for(heartbeat_ready.wait(), timeout=2)
         async with lease_queries:
             if loss == "released_lock":
-                assert await service._lease.fetchval("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
+                assert await service._lease.fetchval("SELECT pg_advisory_unlock(hashtextextended('kotoyose-local-worker',0))")
                 assert await service._lease.fetchval("SELECT 1") == 1
             else:
                 # fixture の専用 test DB に作った、この coordinator 自身の PID だけを終了する。
@@ -366,9 +366,9 @@ async def test_same_key_race_creates_one_attempt_one_event_and_one_writer(store,
     assert len(attempt_ids) == 1
     attempt_id = next(iter(attempt_ids))
     counts = await store.pool.fetchrow(
-        "SELECT (SELECT count(*) FROM harness.execution_attempts WHERE id=$1) AS attempts, "
-        "(SELECT count(*) FROM harness.execution_events WHERE attempt_id=$1) AS events, "
-        "(SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$2) AS writer",
+        "SELECT (SELECT count(*) FROM kotoyose.execution_attempts WHERE id=$1) AS attempts, "
+        "(SELECT count(*) FROM kotoyose.execution_events WHERE attempt_id=$1) AS events, "
+        "(SELECT writer_attempt FROM kotoyose.execution_workspaces WHERE id=$2) AS writer",
         attempt_id, registered["id"],
     )
     assert counts["attempts"] == 1
@@ -423,8 +423,8 @@ async def test_finish_atomically_persists_artifacts_terminal_event_operation_and
     attempt, _ = await store.admit("caller-a", request, snapshot, 2)
     await store.finish(attempt["id"], "completed", "ok", "confirmed", 0, {"stdout": b"done"})
     row = await store.attempt("caller-a", attempt["id"])
-    operation = await store.pool.fetchrow("SELECT * FROM harness.execution_operations WHERE attempt_id=$1", attempt["id"])
-    workspace = await store.pool.fetchrow("SELECT * FROM harness.execution_workspaces WHERE id=$1", registered["id"])
+    operation = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_operations WHERE attempt_id=$1", attempt["id"])
+    workspace = await store.pool.fetchrow("SELECT * FROM kotoyose.execution_workspaces WHERE id=$1", registered["id"])
     events = await store.events("caller-a", attempt["id"], 0, 100)
     assert row["status"] == "completed"
     assert len(row["artifacts"]) == 1
@@ -489,13 +489,13 @@ async def test_revoke_and_cancel_are_idempotent_and_record_one_transition(store,
     attempt, _ = await store.admit("caller-a", request, snapshot, 2)
     first = await store.revoke_grant("caller-a", refs["grant"])
     events_after_revoke = await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_events WHERE attempt_id=$1", attempt["id"]
+        "SELECT count(*) FROM kotoyose.execution_events WHERE attempt_id=$1", attempt["id"]
     )
     second = await store.revoke_grant("caller-a", refs["grant"])
     await store.cancel("caller-a", attempt["id"])
     row = await store.attempt("caller-a", attempt["id"])
     event_count = await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_events WHERE attempt_id=$1", attempt["id"]
+        "SELECT count(*) FROM kotoyose.execution_events WHERE attempt_id=$1", attempt["id"]
     )
     assert first == second == [attempt["id"]]
     assert row["status"] == "cancelling"

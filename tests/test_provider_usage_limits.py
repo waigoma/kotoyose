@@ -1,6 +1,6 @@
 from datetime import datetime, timezone, timedelta
 
-from harness.provider_usage_limits import normalize_provider_usage_limit
+from kotoyose.provider_usage_limits import normalize_provider_usage_limit
 from tests.test_native_codex import provider, attempt_counter_fixture  # noqa: F401
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 
@@ -55,8 +55,8 @@ async def test_resume_resource_counters_are_attempt_local(tmp_path, provider, mo
     import os
     from tests.fixtures.loop_limits import isolated_limits
     from tests.test_execution_store import _admit_ready
-    from harness.execution_limits import AgentResourceUsage
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    from kotoyose.execution_limits import AgentResourceUsage
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         async with attempt_counter_fixture(provider, tmp_path, monkeypatch) as (execute, ref, calls):
             _, _, request, snapshot = await _admit_ready(store, tmp_path)
             request['limits_mode'] = 'agent_work_v1'
@@ -75,10 +75,10 @@ async def test_resume_resource_counters_are_attempt_local(tmp_path, provider, mo
             assert observed['execution_time']['active_ms'] == 0
             predecessor = await store.attempt('caller-a', first['id'])
             assert predecessor['reason'] == 'provider_usage_limit'
-            from harness.execution_resources import content_digest
-            from harness.execution_resume import operations_digest
+            from kotoyose.execution_resources import content_digest
+            from kotoyose.execution_resume import operations_digest
             import json
-            grant = await store.pool.fetchval("SELECT payload FROM harness.execution_resources WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'])
+            grant = await store.pool.fetchval("SELECT payload FROM kotoyose.execution_resources WHERE principal=$1 AND ref=$2", 'caller-a', request['execution_grant_ref'])
             generation = predecessor['generation'] + 1
             manifest = {
                 'schema_version': '1', 'predecessor_attempt_id': first['id'],

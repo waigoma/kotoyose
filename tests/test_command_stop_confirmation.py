@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import execution_agent
-from harness.command_worker import CommandCancelledError
-from harness.execution_agent import AgentExecutor
-from harness.local_worker import DockerLocalWorker
+from kotoyose import execution_agent
+from kotoyose.command_worker import CommandCancelledError
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.local_worker import DockerLocalWorker
 from tests.test_local_worker import IMAGE_ID, _FakeProcess, _inspect_output, _job
 
 
@@ -194,14 +194,14 @@ async def test_stop_never_touches_foreign_container(tmp_path, monkeypatch, statu
 
 @pytest.mark.parametrize("change", ["operation", "generation", "container_id"])
 async def test_stop_revalidates_final_immutable_identity(tmp_path, monkeypatch, change):
-    from harness.local_worker import _ContainerState
-    labels = {"ahs.attempt_id": "attempt-1", "ahs.generation": "3"}
+    from kotoyose.local_worker import _ContainerState
+    labels = {"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "3"}
     initial = _ContainerState(True, None, "running", "container-id", labels)
     final_labels = dict(labels)
     if change == "operation":
-        final_labels["ahs.attempt_id"] = "foreign"
+        final_labels["kotoyose.attempt_id"] = "foreign"
     elif change == "generation":
-        final_labels["ahs.generation"] = "4"
+        final_labels["kotoyose.generation"] = "4"
     final = _ContainerState(False, 0, "exited", "other-id" if change == "container_id" else "container-id", final_labels)
     worker = DockerLocalWorker(IMAGE_ID)
     monkeypatch.setattr(worker, "_inspect", AsyncMock(side_effect=[initial, final]))
@@ -210,7 +210,7 @@ async def test_stop_revalidates_final_immutable_identity(tmp_path, monkeypatch, 
     assert await worker.stop("attempt-1", 3, 0) == "unconfirmed"
     assert spawn.await_count == 1
     assert spawn.call_args.args == ("stop", "--time", "0", "container-id")
-    assert [call.args[0] for call in worker._inspect.call_args_list] == ["ahs-attempt-1-3", "container-id"]
+    assert [call.args[0] for call in worker._inspect.call_args_list] == ["kotoyose-attempt-1-3", "container-id"]
 
 
 async def test_fallback_stop_error_leaves_operation_unresolved(tmp_path, monkeypatch):

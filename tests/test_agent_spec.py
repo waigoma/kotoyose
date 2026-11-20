@@ -4,12 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.agent_spec import (
+from kotoyose.agent_spec import (
     DRIVERS, accepted_runs, agent_workspace_tool_error, coding_profile_allowed, egress_limits_allowed,
     execution_environment_error, may_be_isolated, published_agent_execution, requests_room,
     resolve_saved_sandbox, rootfs_digest_is_coding, runtime_for,
 )
-from harness.codex_coding_policy import CODEX_SANDBOXES, HOST_MODE, HOST_TOOL_REF, DEFAULT_CODEX_MODE
+from kotoyose.codex_coding_policy import CODEX_SANDBOXES, HOST_MODE, HOST_TOOL_REF, DEFAULT_CODEX_MODE
 
 
 def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
@@ -135,7 +135,7 @@ def test_coding_rootfs_and_egress_follow_the_write_cell():
 
 def test_undeclared_native_driver_or_mode_is_refused() -> None:
     """表に無い provider や mode は、道具の判定を素通りせず断る (plugin の行の書き忘れで広げない)。"""
-    from harness.agent_spec import UNDECLARED_DRIVER_REJECTION, agent_workspace_tool_error
+    from kotoyose.agent_spec import UNDECLARED_DRIVER_REJECTION, agent_workspace_tool_error
 
     common = dict(isolation="sandbox", tool_refs=[], has_mcp=False, has_approval=False, agent_container=True)
     assert (
@@ -151,8 +151,8 @@ def test_every_codex_execution_mode_has_an_admitted_cell() -> None:
     """codex_execution_mode の Literal に値を足したら、表にも cell を足すこと。"""
     import typing
 
-    from harness.agent_spec import DRIVERS
-    from harness.execution_resources import NativeRuntimeProfile
+    from kotoyose.agent_spec import DRIVERS
+    from kotoyose.execution_resources import NativeRuntimeProfile
 
     modes = typing.get_args(NativeRuntimeProfile.model_fields["codex_execution_mode"].annotation)
     codex = next(m for m in DRIVERS if m.provider == "codex")

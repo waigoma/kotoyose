@@ -12,24 +12,24 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness import config as config_module, codex_rootfs, codex_subscription, execution_agent
-from harness.config import PromptFileDefinition, resolve_prompt_texts
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import ExecutionInput, ResumeRequest, RuntimeAuthenticationResolution
-from harness.execution_resources import (
+from kotoyose import config as config_module, codex_rootfs, codex_subscription, execution_agent
+from kotoyose.config import PromptFileDefinition, resolve_prompt_texts
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import ExecutionInput, ResumeRequest, RuntimeAuthenticationResolution
+from kotoyose.execution_resources import (
     ExecutionError, InputText, agent_execution_mode, codex_authentication_binding, content_digest, resolve_agent_model,
 )
-from harness.execution_resume import build_resume_manifest
-from harness.execution_service import ExecutionService
-from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.execution_store import ExecutionStore
-from harness.native_claude import NativeAgentResult
-from harness.native_codex import NativeCodexWorker
-from harness.preset_prompts import (
+from kotoyose.execution_resume import build_resume_manifest
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_snapshot import resolved_attempt_snapshot
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.preset_prompts import (
     MAX_PRESET_PROMPT_FILES, MAX_PRESET_PROMPT_FILE_BYTES, MAX_PRESET_PROMPT_TOTAL_BYTES,
     stored_preset_prompts,
 )
-from harness.runtime.resume import ResumeSupport
+from kotoyose.runtime.resume import ResumeSupport
 from tests.test_coding_preset_effort import FakeRPC, setup_alias
 from tests.test_execution_resource_pins import _admission
 
@@ -61,7 +61,7 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
     if subscription:
         # No authentication file is created or read. This only exercises the
         # registered subscription route's existing binding contract.
-        from harness.config import Connection
+        from kotoyose.config import Connection
         profile = profile.model_copy(update={"credential_mode": "chatgpt_subscription", "credential_env": None,
             "credential_name": "CODEX_CHATGPT_AUTH", "codex_auth_file": Path("/fixture-never-read/auth.json")})
         config.connections["codex-chatgpt"] = Connection(
@@ -85,7 +85,7 @@ async def case(tmp_path, monkeypatch, texts=("FIRST_PRIVATE_INSTRUCTION", "SECON
         ExecutionInput(kind="instructions", provenance="trusted", content_ref="capabilities"),
     ]})
     if subscription:
-        from harness.execution_resources import codex_profile_authentication
+        from kotoyose.execution_resources import codex_profile_authentication
         binding = codex_authentication_binding(codex_profile_authentication(profile))
         request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
             "expected_authentication_binding_digest": binding["binding_digest"]})

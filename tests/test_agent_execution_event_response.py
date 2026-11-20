@@ -5,9 +5,9 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from harness.agent_execution_service import AgentExecutionService
-from harness.execution_http import authorize_execution
-from harness.routes.agent_executions import router
+from kotoyose.agent_execution_service import AgentExecutionService
+from kotoyose.execution_http import authorize_execution
+from kotoyose.routes.agent_executions import router
 
 
 @pytest.mark.asyncio

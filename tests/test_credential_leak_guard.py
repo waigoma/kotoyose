@@ -13,21 +13,21 @@ from httpx import ASGITransport, AsyncClient
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
-from harness import activity, agent_interactions, interactions
-from harness.app import app
-from harness.artifact_file import ArtifactFile
-from harness.compatibility_execution import CompatibilityExecution
-from harness.compatibility_http import _stream as native_chat_stream
-from harness.config import HarnessConfig
-from harness.credential_leak_guard import Finding, find_credential_shapes
-from harness.execution_agent import _ProgressWriter
-from harness.execution_artifacts import CapturedArtifact
-from harness.execution_output_guard import check_artifacts, check_workspace, workspace_state
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.native_claude import NativeAgentResult
-from harness.runtime.base import RuntimeEvent
+from kotoyose import activity, agent_interactions, interactions
+from kotoyose.app import app
+from kotoyose.artifact_file import ArtifactFile
+from kotoyose.compatibility_execution import CompatibilityExecution
+from kotoyose.compatibility_http import _stream as native_chat_stream
+from kotoyose.config import HarnessConfig
+from kotoyose.credential_leak_guard import Finding, find_credential_shapes
+from kotoyose.execution_agent import _ProgressWriter
+from kotoyose.execution_artifacts import CapturedArtifact
+from kotoyose.execution_output_guard import check_artifacts, check_workspace, workspace_state
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.runtime.base import RuntimeEvent
 
 
 def fake_key():
@@ -97,14 +97,14 @@ async def test_chat_blocks_output_and_redacts_activity(monkeypatch, ledger, stre
         finally:
             runtime_closed.set()
 
-    monkeypatch.setattr("harness.auth.API_KEY", None)
-    monkeypatch.setattr("harness.routes.chat.get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
-    monkeypatch.setattr("harness.routes.chat.ask_claude", ask)
-    monkeypatch.setattr("harness.routes.chat.stream_claude", stream_runtime)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.routes.chat.get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
+    monkeypatch.setattr("kotoyose.routes.chat.ask_claude", ask)
+    monkeypatch.setattr("kotoyose.routes.chat.stream_claude", stream_runtime)
     with structlog.testing.capture_logs() as logs:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as client:
             response = await client.post("/v1/chat/completions", json={
-                "model": "harness-chat", "messages": [{"role": "user", "content": "hello"}], "stream": stream,
+                "model": "kotoyose-chat", "messages": [{"role": "user", "content": "hello"}], "stream": stream,
             })
         await asyncio.gather(*activity._event_writer_tasks)
     assert response.status_code == (200 if stream else 502)
@@ -118,7 +118,7 @@ async def test_chat_blocks_output_and_redacts_activity(monkeypatch, ledger, stre
     writes = ledger.execute.await_args_list
     assert any("status = 'failed'" in call.args[0] for call in writes)
     assert all("status = 'completed'" not in call.args[0] for call in writes)
-    assert any("INSERT INTO harness.interaction_events" in call.args[0] for call in writes)
+    assert any("INSERT INTO kotoyose.interaction_events" in call.args[0] for call in writes)
     assert "[redacted: suspected credential]" in repr(writes)
     assert value not in repr(writes)
 
@@ -184,7 +184,7 @@ async def test_jail_output_is_checked_before_persistence(tmp_path, monkeypatch, 
     service.store = store
     service.config = SimpleNamespace(artifact_disk_limits=None)
     if surface == "disabled":
-        monkeypatch.setattr("harness.config._config", HarnessConfig(credential_leak_guard=False))
+        monkeypatch.setattr("kotoyose.config._config", HarnessConfig(credential_leak_guard=False))
 
     with structlog.testing.capture_logs() as logs:
         await service._execute(attempt, asyncio.Event())
@@ -193,7 +193,7 @@ async def test_jail_output_is_checked_before_persistence(tmp_path, monkeypatch, 
 
     writes = [call.args for call in conn.execute.await_args_list]
     finish = next(args for args in writes if "SET status=$2,reason=$3" in args[0])
-    artifacts = [args for args in writes if "INSERT INTO harness.execution_artifacts" in args[0]]
+    artifacts = [args for args in writes if "INSERT INTO kotoyose.execution_artifacts" in args[0]]
     if surface in {"events", "disabled"}:
         assert finish[2:5] == ("succeeded", "completed", "confirmed")
         assert len(artifacts) == 1
@@ -235,7 +235,7 @@ def test_workspace_only_reads_changed_text_under_its_root(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("offset", [0, 30])
 def test_streamed_artifact_is_checked_across_read_boundaries(tmp_path, monkeypatch, offset):
-    monkeypatch.setattr("harness.artifact_file.CHUNK_BYTES", 32)
+    monkeypatch.setattr("kotoyose.artifact_file.CHUNK_BYTES", 32)
     path = tmp_path / "artifact.txt"
     path.write_text(" " * offset + fake_key())
     with path.open("rb") as source:
@@ -284,12 +284,12 @@ async def test_chat_stream_keeps_streaming_with_only_a_bounded_holdback(monkeypa
         for piece in pieces:
             yield piece
 
-    monkeypatch.setattr("harness.auth.API_KEY", None)
-    monkeypatch.setattr("harness.routes.chat.get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
-    monkeypatch.setattr("harness.routes.chat.stream_claude", stream_runtime)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.routes.chat.get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
+    monkeypatch.setattr("kotoyose.routes.chat.stream_claude", stream_runtime)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as client:
         response = await client.post("/v1/chat/completions", json={
-            "model": "harness-chat", "messages": [{"role": "user", "content": "hello"}], "stream": True,
+            "model": "kotoyose-chat", "messages": [{"role": "user", "content": "hello"}], "stream": True,
         })
     contents = [
         json.loads(line[6:])["choices"][0]["delta"].get("content")
@@ -307,7 +307,7 @@ def test_workspace_scan_never_runs_git(tmp_path, monkeypatch):
     # The workspace is agent-writable; host-side git would honour its config/attributes.
     import subprocess
 
-    from harness import execution_output_guard
+    from kotoyose import execution_output_guard
 
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text('[filter "x"]\n\tclean = touch pwned\n')

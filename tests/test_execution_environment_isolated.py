@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import config as config_module
-from harness.config import AliasAgent
-from harness.codex_coding_policy import (
+from kotoyose import config as config_module
+from kotoyose.config import AliasAgent
+from kotoyose.codex_coding_policy import (
     EXTERNAL_SANDBOX_POLICY, EXTERNAL_TOOL_POLICY_DIGEST, protected_workspace_entries,
 )
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.native_codex import NativeCodexWorker
-from harness.provider_jail import build_jail_command
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.provider_jail import build_jail_command
 from tests.test_codex_host_admission import admitted as admitted, pinned
 from tests.test_codex_host_coding import job, reviewed_tree
 from tests.test_codex_sandbox_settings import SettingsRPC
@@ -213,7 +213,7 @@ async def test_invalid_or_early_effect_messages_never_start_model_input(tmp_path
 async def test_saved_attempt_cannot_switch_execution_environment_before_launch(admitted):
     from types import SimpleNamespace
     from unittest.mock import Mock
-    from harness.execution_agent import AgentExecutor
+    from kotoyose.execution_agent import AgentExecutor
     preset = config_module._config.models["saved-coding"]
     workspace = Path(admitted.admission.store.workspace.return_value["path"])
     prepare(workspace)
@@ -262,9 +262,9 @@ async def test_host_switch_rejects_unsupported_codex_agent_backend(admitted):
 
 async def test_actual_resume_keeps_environment_and_external_policy_immutable(admitted):
     from datetime import datetime, timezone
-    from harness.execution_contract import ResumeRequest
-    from harness.execution_resources import content_digest
-    from harness.runtime.resume import ResumeSupport
+    from kotoyose.execution_contract import ResumeRequest
+    from kotoyose.execution_resources import content_digest
+    from kotoyose.runtime.resume import ResumeSupport
     preset = config_module._config.models["saved-coding"]
     prepare(Path(admitted.admission.store.workspace.return_value["path"]))
     preset.execution_environment = None
@@ -305,7 +305,7 @@ async def test_read_room_also_delegates_to_external_sandbox(tmp_path):
     """閲覧部屋も容器が境界。SDK の read-only では容器内で command が動かないので externalSandbox へ委譲する。"""
     from dataclasses import replace
 
-    from harness.codex_coding_policy import READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST
+    from kotoyose.codex_coding_policy import READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST
 
     current = replace(job(tmp_path), codex_execution_mode="room_read_v1",
                       tool_refs=["builtin:workspace-read@1"], execution_environment="isolated",

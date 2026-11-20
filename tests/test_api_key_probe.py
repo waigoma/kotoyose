@@ -13,12 +13,12 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from harness import auth as auth_module
-from harness import db as db_module
-from harness.app import app
-from harness.config import Connection, HarnessConfig, reload_config, save_config
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import (
+from kotoyose import auth as auth_module
+from kotoyose import db as db_module
+from kotoyose.app import app
+from kotoyose.config import Connection, HarnessConfig, reload_config, save_config
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import (
     ANTHROPIC_MODELS_URL,
     API_KEY_PROBE_TIMEOUT_SECONDS,
     OPENAI_MODELS_URL,
@@ -29,15 +29,15 @@ from harness.connections_probe import (
     probe_connection,
     probe_endpoint_connection,
 )
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 
 @pytest.fixture
 def isolated_probe_env(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.setattr("harness.app.configure_logging", lambda: None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.setattr("kotoyose.app.configure_logging", lambda: None)
     monkeypatch.setattr(auth_module, "API_KEY", None)
     monkeypatch.setattr(db_module, "_pool", None)
     store = ConnectionStateStore(None)
@@ -68,7 +68,7 @@ def _install_mock_http(monkeypatch, handler):
         kwargs["transport"] = transport
         return real_async_client(**kwargs)
 
-    monkeypatch.setattr("harness.connections_probe.httpx.AsyncClient", fake_async_client)
+    monkeypatch.setattr("kotoyose.connections_probe.httpx.AsyncClient", fake_async_client)
     return recorded
 
 
@@ -414,8 +414,8 @@ async def test_cursor_api_key_probe_via_fake_sdk_bridge(isolated_probe_env, monk
             raise TimeoutError("bridge timed out")
         raise RuntimeError("bridge crashed")
 
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
-    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_models_list)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCursor.models.list", fake_models_list)
 
     # Success
     st_ok = await probe_api_key_connection("cursor-1", conn, store=store)
@@ -500,8 +500,8 @@ async def test_key_never_appears_in_logs_stored_state_or_admin_api_responses(
         assert all_results["missing-api"]["last_error"] == "secret 'MISSING_API_KEY_BETA' is not set"
 
         fake_exec = SimpleNamespace(config=SimpleNamespace(drivers={}), close=AsyncMock())
-        with patch("harness.app.start_execution_service", new=AsyncMock(return_value=fake_exec)):
-            with patch("harness.app.connection_probe_loop", new=AsyncMock()):
+        with patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=fake_exec)):
+            with patch("kotoyose.app.connection_probe_loop", new=AsyncMock()):
                 with TestClient(app) as client:
                     list_resp = client.get("/admin/connections")
                     assert list_resp.status_code == 200

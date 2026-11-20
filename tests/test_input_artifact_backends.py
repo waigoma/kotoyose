@@ -13,16 +13,16 @@ import pytest_asyncio
 pytest.importorskip("boto3", reason="S3 adapter tests require the s3 extra")
 from botocore.exceptions import ClientError, ReadTimeoutError
 
-from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactMissingError, ArtifactStorageError
-from harness.artifact_storage_config import S3ArtifactStorageConfig
-from harness.execution_store import ExecutionStore
-from harness.execution_resources import ExecutionError
-from harness.input_artifacts import InputArtifactLimits, InputArtifactUpload
-from harness.local_artifact_store import LocalArtifactStore
-from harness.s3_artifact_store import S3ArtifactStore
+from kotoyose.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactMissingError, ArtifactStorageError
+from kotoyose.artifact_storage_config import S3ArtifactStorageConfig
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.input_artifacts import InputArtifactLimits, InputArtifactUpload
+from kotoyose.local_artifact_store import LocalArtifactStore
+from kotoyose.s3_artifact_store import S3ArtifactStore
 
 
-DATABASE_URL = os.environ.get("HARNESS_INPUT_ARTIFACT_BACKENDS_TEST_DATABASE_URL")
+DATABASE_URL = os.environ.get("KOTOYOSE_INPUT_ARTIFACT_BACKENDS_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
     not DATABASE_URL, reason="Set a dedicated input-artifact backend test database URL",
 )
@@ -44,7 +44,7 @@ async def backend_runtime(request, tmp_path: Path):
     assert DATABASE_URL is not None
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=4, command_timeout=10)
     assert (await pool.fetchval("SELECT current_database()")).startswith("ahs_execution_test")
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
     raw = None
     bucket = None
     if request.param == "postgres":
@@ -53,13 +53,13 @@ async def backend_runtime(request, tmp_path: Path):
         raw = LocalArtifactStore(tmp_path / "artifact-root")
         registry = ArtifactBlobRegistry("local", {"local": raw})
     else:
-        endpoint = os.environ.get("HARNESS_S3_TEST_ENDPOINT", "http://127.0.0.1:32773")
-        if not os.environ.get("HARNESS_S3_TEST_ACCESS_KEY") or not os.environ.get("HARNESS_S3_TEST_SECRET_KEY"):
+        endpoint = os.environ.get("KOTOYOSE_S3_TEST_ENDPOINT", "http://127.0.0.1:32773")
+        if not os.environ.get("KOTOYOSE_S3_TEST_ACCESS_KEY") or not os.environ.get("KOTOYOSE_S3_TEST_SECRET_KEY"):
             await pool.close()
             pytest.skip("Explicit MinIO test credentials are required")
         config = S3ArtifactStorageConfig(
-            kind="s3", endpoint=endpoint, bucket=f"ahs-input-test-{uuid4().hex}",
-            access_key_env="HARNESS_S3_TEST_ACCESS_KEY", secret_key_env="HARNESS_S3_TEST_SECRET_KEY",
+            kind="s3", endpoint=endpoint, bucket=f"kotoyose-input-test-{uuid4().hex}",
+            access_key_env="KOTOYOSE_S3_TEST_ACCESS_KEY", secret_key_env="KOTOYOSE_S3_TEST_SECRET_KEY",
             allow_insecure_http=endpoint.startswith("http://"), request_timeout_seconds=2,
         )
         raw = S3ArtifactStore(config)
@@ -76,7 +76,7 @@ async def backend_runtime(request, tmp_path: Path):
             for item in raw.client.list_objects_v2(Bucket=bucket).get("Contents", []):
                 raw.client.delete_object(Bucket=bucket, Key=item["Key"])
             raw.client.delete_bucket(Bucket=bucket)
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE")
         await pool.close()
 
 
@@ -87,11 +87,11 @@ async def test_backend_expiry_gc_tombstones_and_releases_bytes(backend_runtime):
     result = await store.put_input_artifact("caller-a", upload, limits)
     ref = result["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     assert await store.gc_expired_input_artifacts() == 1
     row = await store.pool.fetchrow(
-        "SELECT state,content FROM harness.execution_input_artifacts WHERE ref=$1", ref,
+        "SELECT state,content FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref,
     )
     assert row["state"] == "tombstone" and row["content"] is None
     if raw is not None:
@@ -115,14 +115,14 @@ async def test_missing_storage_root_is_not_proof_that_the_artifact_was_deleted(b
         with pytest.raises(ArtifactStorageError) as error:
             await raw.read(ArtifactBlob.from_content(ref, PNG, "image/png"))
         assert not isinstance(error.value, ArtifactMissingError)
-        await store.pool.execute("UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref)
+        await store.pool.execute("UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref)
         assert await store.gc_expired_input_artifacts() == 0
         assert await store.reconcile_input_artifacts() == 0
-        assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
+        assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
     finally:
         moved.rename(raw.root)
     assert await store.reconcile_input_artifacts() == 1
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
 
 
 @pytest.mark.asyncio
@@ -131,29 +131,29 @@ async def test_retention_and_unresolved_attempt_pins_block_gc(backend_runtime):
     pinned = await store.put_input_artifact("caller-a", _upload(pin=True), limits)
     unpinned = await store.put_input_artifact("caller-a", _upload(PNG + b"-attempt"), limits)
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=ANY($1::text[])",
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=ANY($1::text[])",
         [pinned["ref"], unpinned["ref"]],
     )
     workspace_id, attempt_id = str(uuid4()), str(uuid4())
     await store.pool.execute(
-        "INSERT INTO harness.execution_workspaces(id,principal,caller_ref,path,device,inode) "
+        "INSERT INTO kotoyose.execution_workspaces(id,principal,caller_ref,path,device,inode) "
         "VALUES($1,'caller-a','caller-workspace','/tmp',0,0)", workspace_id,
     )
     await store.pool.execute(
-        "INSERT INTO harness.execution_attempts(id,principal,idempotency_key,request_digest,request,snapshot,workspace_id,generation,status) "
+        "INSERT INTO kotoyose.execution_attempts(id,principal,idempotency_key,request_digest,request,snapshot,workspace_id,generation,status) "
         "VALUES($1,'caller-a',$2,'digest','{}'::jsonb,'{}'::jsonb,$3,0,'running')",
         attempt_id, str(uuid4()), workspace_id,
     )
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET pin_count=1 WHERE ref=$1", unpinned["ref"],
+        "UPDATE kotoyose.execution_input_artifacts SET pin_count=1 WHERE ref=$1", unpinned["ref"],
     )
     await store.pool.execute(
-        "INSERT INTO harness.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) VALUES($1,$2,'caller-a')",
+        "INSERT INTO kotoyose.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) VALUES($1,$2,'caller-a')",
         attempt_id, unpinned["ref"],
     )
     assert await store.gc_expired_input_artifacts() == 0
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", pinned["ref"]) == "active"
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", unpinned["ref"]) == "active"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", pinned["ref"]) == "active"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", unpinned["ref"]) == "active"
 
 
 @pytest.mark.asyncio
@@ -163,20 +163,20 @@ async def test_unresolved_attempt_pin_keeps_expired_bytes_readable(backend_runti
     result = await store.put_input_artifact("caller-a", _upload(), limits)
     workspace_id, attempt_id = str(uuid4()), str(uuid4())
     await store.pool.execute(
-        "INSERT INTO harness.execution_workspaces(id,principal,caller_ref,path,device,inode) "
+        "INSERT INTO kotoyose.execution_workspaces(id,principal,caller_ref,path,device,inode) "
         "VALUES($1,'caller-a','caller-workspace','/tmp',0,0)", workspace_id,
     )
     await store.pool.execute(
-        "INSERT INTO harness.execution_attempts(id,principal,idempotency_key,request_digest,request,snapshot,workspace_id,generation,status) "
+        "INSERT INTO kotoyose.execution_attempts(id,principal,idempotency_key,request_digest,request,snapshot,workspace_id,generation,status) "
         "VALUES($1,'caller-a',$2,'digest','{}'::jsonb,'{}'::jsonb,$3,0,'running')",
         attempt_id, str(uuid4()), workspace_id,
     )
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second',pin_count=1 WHERE ref=$1",
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second',pin_count=1 WHERE ref=$1",
         result["ref"],
     )
     await store.pool.execute(
-        "INSERT INTO harness.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) VALUES($1,$2,'caller-a')",
+        "INSERT INTO kotoyose.execution_attempt_input_artifacts(attempt_id,artifact_ref,principal) VALUES($1,$2,'caller-a')",
         attempt_id, result["ref"],
     )
     artifact = await store.artifact("caller-a", result["ref"], attempt_id=attempt_id)
@@ -191,7 +191,7 @@ async def test_service_maintenance_loop_runs_and_cancels_bounded():
     """明示 interval の保守 task が一回実行され、close 相当の cancel で回収できる。"""
     from types import SimpleNamespace
 
-    from harness.execution_service import ExecutionService
+    from kotoyose.execution_service import ExecutionService
 
     calls: list[tuple[str, int]] = []
 
@@ -225,7 +225,7 @@ async def test_external_delete_failure_stays_deleting_and_reconcile_retries(back
     result = await store.put_input_artifact("caller-a", _upload(), limits)
     ref = result["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     original_delete = raw.delete
     original_client_delete = raw.client.delete_object if isinstance(raw, S3ArtifactStore) else None
@@ -243,13 +243,13 @@ async def test_external_delete_failure_stays_deleting_and_reconcile_retries(back
 
         monkeypatch.setattr(raw, "delete", fail_delete)
     assert await store.gc_expired_input_artifacts() == 0
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
     if isinstance(raw, S3ArtifactStore):
         monkeypatch.setattr(raw.client, "delete_object", original_client_delete)
     else:
         monkeypatch.setattr(raw, "delete", original_delete)
     assert await store.reconcile_input_artifacts() == 1
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
 
 
 @pytest.mark.asyncio
@@ -261,7 +261,7 @@ async def test_delete_response_loss_is_reconciled_without_second_upload(backend_
     result = await store.put_input_artifact("caller-a", _upload(), limits)
     ref = result["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     if isinstance(raw, S3ArtifactStore):
         original = raw.client.delete_object
@@ -280,10 +280,10 @@ async def test_delete_response_loss_is_reconciled_without_second_upload(backend_
 
         monkeypatch.setattr(raw, "delete", delete_then_error)
     assert await store.gc_expired_input_artifacts() == 0
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "deleting"
     monkeypatch.undo()
     assert await store.reconcile_input_artifacts() == 1
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
 
 
 @pytest.mark.asyncio
@@ -292,9 +292,9 @@ async def test_concurrent_gc_and_reconcile_have_one_terminal_tombstone(backend_r
     result = await store.put_input_artifact("caller-a", _upload(), limits)
     ref = result["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     await __import__("asyncio").gather(
         store.gc_expired_input_artifacts(), store.reconcile_input_artifacts(),
     )
-    assert await store.pool.fetchval("SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"
+    assert await store.pool.fetchval("SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref) == "tombstone"

@@ -5,12 +5,12 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from harness.agent_execution_contract import (
+from kotoyose.agent_execution_contract import (
     AgentExecutionAck, AgentExecutionAction, AgentExecutionAllow, AgentExecutionCancel,
     AgentExecutionClosed, AgentExecutionCreate, AgentExecutionDeny, AgentExecutionError,
     AgentExecutionReceipt, AgentExecutionSnapshot, AgentExecutionErrorEnvelope, AgentExecutionTerminal, validate_create,
 )
-from harness.agent_execution_digest import agent_canonical_json, agent_digest, agent_request_digest, agent_work_digest, read_agent_json
+from kotoyose.agent_execution_digest import agent_canonical_json, agent_digest, agent_request_digest, agent_work_digest, read_agent_json
 
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures/agent_execution_v1.json').read_text())
 MODELS = {'acks': AgentExecutionAck, 'snapshots': AgentExecutionSnapshot, 'allows': AgentExecutionAllow,
@@ -86,8 +86,8 @@ def test_additional_contract_rules():
 
 def test_authorization_bounds_and_shape():
     from datetime import timedelta
-    from harness.agent_execution_contract import validate_allow_bounds
-    from harness.agent_execution_digest import agent_utc, parse_agent_utc
+    from kotoyose.agent_execution_contract import validate_allow_bounds
+    from kotoyose.agent_execution_digest import agent_utc, parse_agent_utc
 
     raw = copy.deepcopy(FIXTURE['creates'][0]['value'])
     create = AgentExecutionCreate.model_validate(raw)
@@ -134,7 +134,7 @@ LEASE_VECTORS = [
 def _lease_expiry(run_hard_ms, grace_ms, ceiling):
     """表の式そのもの: min(issued + 3 * run_hard + grace, ceiling - grace)。"""
     from datetime import timedelta
-    from harness.agent_execution_digest import parse_agent_utc
+    from kotoyose.agent_execution_digest import parse_agent_utc
     issued = parse_agent_utc(LEASE_ISSUED)
     cap = issued + timedelta(milliseconds=3 * run_hard_ms + grace_ms)
     if ceiling is None:
@@ -144,7 +144,7 @@ def _lease_expiry(run_hard_ms, grace_ms, ceiling):
 
 @pytest.mark.parametrize(('run_hard_ms', 'grace_ms', 'ceiling', 'expires'), LEASE_VECTORS)
 def test_lease_expiry_fixed_vectors(run_hard_ms, grace_ms, ceiling, expires):
-    from harness.agent_execution_digest import agent_utc, parse_agent_utc
+    from kotoyose.agent_execution_digest import agent_utc, parse_agent_utc
     assert agent_utc(_lease_expiry(run_hard_ms, grace_ms, ceiling)) == expires
     assert parse_agent_utc(expires) == _lease_expiry(run_hard_ms, grace_ms, ceiling)
 
@@ -152,8 +152,8 @@ def test_lease_expiry_fixed_vectors(run_hard_ms, grace_ms, ceiling, expires):
 @pytest.mark.parametrize(('run_hard_ms', 'grace_ms', 'ceiling', 'expires'), LEASE_VECTORS)
 def test_lease_expiry_vectors_through_validator(run_hard_ms, grace_ms, ceiling, expires):
     from datetime import timedelta
-    from harness.agent_execution_digest import agent_utc, parse_agent_utc
-    from harness.agent_execution_contract import validate_allow_bounds
+    from kotoyose.agent_execution_digest import agent_utc, parse_agent_utc
+    from kotoyose.agent_execution_contract import validate_allow_bounds
 
     raw = copy.deepcopy(FIXTURE['creates'][0]['value'])
     raw['execution']['time'] = {'run_hard_ms': run_hard_ms, 'grace_ms': grace_ms}
@@ -192,7 +192,7 @@ def test_g17_values_are_rejected():
 
 
 def test_event_cursor_is_fixed_width_and_monotonic():
-    from harness.agent_execution_contract import EVENT_CURSOR_START, AgentExecutionEvents, event_cursor, parse_event_cursor
+    from kotoyose.agent_execution_contract import EVENT_CURSOR_START, AgentExecutionEvents, event_cursor, parse_event_cursor
 
     assert EVENT_CURSOR_START == event_cursor(0, 0) == '000000:0000000000'
     pairs = [(1, 1), (1, 2), (1, 10), (2, 1), (2, 9), (10, 0), (10, 1)]
@@ -205,7 +205,7 @@ def test_event_cursor_is_fixed_width_and_monotonic():
 
 
 def test_event_wire_model_is_strict():
-    from harness.agent_execution_contract import AgentExecutionEvents
+    from kotoyose.agent_execution_contract import AgentExecutionEvents
 
     event = {'cursor': '000001:0000000001', 'activation_ordinal': 1, 'attempt_id': 'attempt-1', 'sequence': 1,
              'type': 'provider_progress', 'payload': {'kind': 'text'}, 'created_at': '2026-11-12T00:00:00.000Z'}

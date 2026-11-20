@@ -13,4 +13,4 @@ pip install --upgrade pip
 pip install -e .
 
 # Run the application
-uvicorn harness.app:app --host 0.0.0.0 --port 8000 --reload
+uvicorn kotoyose.app:app --host 0.0.0.0 --port 8000 --reload

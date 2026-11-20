@@ -8,15 +8,15 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from harness import config as config_module
-from harness.app import execution_exception_handler
-from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
-from harness.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
-from harness.execution_resources import (
+from kotoyose import config as config_module
+from kotoyose.app import execution_exception_handler
+from kotoyose.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_contract import ExecutionEnvelope, RuntimeAuthenticationResolution
+from kotoyose.execution_resources import (
     CallerPolicy, DriverInstall, ExecutionError, NativeExecutionConfig, codex_authentication_binding, content_digest,
 )
-from harness.execution_service import ExecutionService
-from harness.routes.executions import router
+from kotoyose.execution_service import ExecutionService
+from kotoyose.routes.executions import router
 from tests.codex_subscription_fixture import subscription_auth
 from tests.test_execution_contract import _agent_execution
 
@@ -69,7 +69,7 @@ def binding_service(tmp_path, monkeypatch):
 async def test_authenticated_resolution_is_hash_only_without_process_or_provider(binding_service, monkeypatch):
     service, policy, path, token = binding_service
     monkeypatch.setattr("asyncio.create_subprocess_exec", AsyncMock(side_effect=AssertionError("no process")))
-    monkeypatch.setattr("harness.codex_egress.connect_subscription_endpoint", AsyncMock(side_effect=AssertionError("no network")))
+    monkeypatch.setattr("kotoyose.codex_egress.connect_subscription_endpoint", AsyncMock(side_effect=AssertionError("no network")))
     app = FastAPI()
     app.state.execution_service = service
     from tests.fixtures.api_keys import fixture_key_store
@@ -80,7 +80,7 @@ async def test_authenticated_resolution_is_hash_only_without_process_or_provider
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
         unauthenticated = await client.post("/v1/runtime-authentication/resolve", json={"schema_version": "1", "model": "reviewed-alias"})
         assert unauthenticated.status_code == 401
-        headers = {"Authorization": "Bearer ahs_false-caller-token"}
+        headers = {"Authorization": "Bearer kys_false-caller-token"}
         response = await client.post("/v1/runtime-authentication/resolve", headers=headers,
             json={"schema_version": "1", "model": "reviewed-alias"})
         denied = await client.post("/v1/runtime-authentication/resolve", headers=headers,

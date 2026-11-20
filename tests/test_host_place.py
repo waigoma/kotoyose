@@ -9,16 +9,16 @@ from pathlib import Path
 from claude_agent_sdk import ClaudeAgentOptions
 import pytest
 
-from harness import process_env
-from harness.config import HarnessConfig, ModelPreset
-from harness.config_paths import (
+from kotoyose import process_env
+from kotoyose.config import HarnessConfig, ModelPreset
+from kotoyose.config_paths import (
     default_config_dir,
     default_data_dir,
     default_execution_config_path,
     resolve_config_file_path,
 )
-from harness.host_place import HostPlace, shutdown_process_group, watch_work_timeout
-from harness.runtime.claude_options import build_claude_options
+from kotoyose.host_place import HostPlace, shutdown_process_group, watch_work_timeout
+from kotoyose.runtime.claude_options import build_claude_options
 
 
 def test_host_place_validate_driver_allows_only_conformant_without_host_tools() -> None:
@@ -99,8 +99,8 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
     env_home = {"HOME": "/tmp/example-home"}
     cfg_dir = default_config_dir(env_home)
     data_dir = default_data_dir(env_home)
-    assert cfg_dir == Path("/tmp/example-home/.config/agent-harness")
-    assert data_dir == Path("/tmp/example-home/.local/share/agent-harness")
+    assert cfg_dir == Path("/tmp/example-home/.config/kotoyose")
+    assert data_dir == Path("/tmp/example-home/.local/share/kotoyose")
     assert ".task-hub" not in str(cfg_dir) and "sample-user" not in str(cfg_dir)
     assert ".task-hub" not in str(data_dir) and "sample-user" not in str(data_dir)
 
@@ -109,19 +109,19 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
         "XDG_CONFIG_HOME": "/tmp/custom-xdg-cfg",
         "XDG_DATA_HOME": "/tmp/custom-xdg-data",
     }
-    assert default_config_dir(env_xdg) == Path("/tmp/custom-xdg-cfg/agent-harness")
-    assert default_data_dir(env_xdg) == Path("/tmp/custom-xdg-data/agent-harness")
+    assert default_config_dir(env_xdg) == Path("/tmp/custom-xdg-cfg/kotoyose")
+    assert default_data_dir(env_xdg) == Path("/tmp/custom-xdg-data/kotoyose")
 
     monkeypatch.chdir(tmp_path)
-    xdg_cfg_file = tmp_path / "xdg-cfg" / "agent-harness" / "config.yml"
+    xdg_cfg_file = tmp_path / "xdg-cfg" / "kotoyose" / "config.yml"
     xdg_cfg_file.parent.mkdir(parents=True)
     xdg_cfg_file.write_text("models: {}\n", encoding="utf-8")
 
-    # 1. Explicit HARNESS_CONFIG wins.
-    assert resolve_config_file_path({"HARNESS_CONFIG": "/explicit/config.yml"}) == "/explicit/config.yml"
+    # 1. Explicit KOTOYOSE_CONFIG wins.
+    assert resolve_config_file_path({"KOTOYOSE_CONFIG": "/explicit/config.yml"}) == "/explicit/config.yml"
     # 2. XDG config.yml is selected when local ./config.yml does not exist.
     assert resolve_config_file_path({"XDG_CONFIG_HOME": str(tmp_path / "xdg-cfg")}) == str(xdg_cfg_file)
-    # 3. Local ./config.yml wins over XDG config.yml when HARNESS_CONFIG is unset.
+    # 3. Local ./config.yml wins over XDG config.yml when KOTOYOSE_CONFIG is unset.
     local_cfg = tmp_path / "config.yml"
     local_cfg.write_text("models: {}\n", encoding="utf-8")
     assert resolve_config_file_path({"XDG_CONFIG_HOME": str(tmp_path / "xdg-cfg")}) == "config.yml"
@@ -129,8 +129,8 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
     # 4. Execution config defaults to XDG config directory without .task-hub or personal paths.
     exec_from_home = default_execution_config_path(env_home)
     exec_from_xdg = default_execution_config_path(env_xdg)
-    assert exec_from_home == Path("/tmp/example-home/.config/agent-harness/execution.json")
-    assert exec_from_xdg == Path("/tmp/custom-xdg-cfg/agent-harness/execution.json")
+    assert exec_from_home == Path("/tmp/example-home/.config/kotoyose/execution.json")
+    assert exec_from_xdg == Path("/tmp/custom-xdg-cfg/kotoyose/execution.json")
     assert ".task-hub" not in str(exec_from_home) and "sample-user" not in str(exec_from_home)
 
 
@@ -157,30 +157,30 @@ async def test_watch_work_timeout_and_shutdown_process_group() -> None:
 
 
 def test_execution_config_path_prefers_env_then_existing_xdg_default(tmp_path):
-    from harness.config_paths import resolve_execution_config_path
+    from kotoyose.config_paths import resolve_execution_config_path
 
     xdg = tmp_path / "xdg"
     env = {"XDG_CONFIG_HOME": str(xdg), "HOME": str(tmp_path / "home")}
     # 既定ファイルが無ければ実行は未設定。
     assert resolve_execution_config_path(env) is None
-    default = xdg / "agent-harness" / "execution.json"
+    default = xdg / "kotoyose" / "execution.json"
     default.parent.mkdir(parents=True)
     default.write_text("{}")
     assert resolve_execution_config_path(env) == str(default)
     # env の明示が既定より勝つ。空白だけの値は未設定と同じ。
-    assert resolve_execution_config_path({**env, "HARNESS_EXECUTION_CONFIG": "/etc/explicit.json"}) == "/etc/explicit.json"
-    assert resolve_execution_config_path({**env, "HARNESS_EXECUTION_CONFIG": "  "}) == str(default)
+    assert resolve_execution_config_path({**env, "KOTOYOSE_EXECUTION_CONFIG": "/etc/explicit.json"}) == "/etc/explicit.json"
+    assert resolve_execution_config_path({**env, "KOTOYOSE_EXECUTION_CONFIG": "  "}) == str(default)
 
 
 @pytest.mark.asyncio
 async def test_execution_bootstrap_reads_xdg_default_when_env_is_unset(tmp_path, monkeypatch):
-    from harness import execution_bootstrap
+    from kotoyose import execution_bootstrap
 
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert await execution_bootstrap.start_execution_service() is None
 
-    default = tmp_path / "agent-harness" / "execution.json"
+    default = tmp_path / "kotoyose" / "execution.json"
     default.parent.mkdir(parents=True)
     default.write_text("not json")
     # 既定ファイルがあれば読みに行く (壊れていれば起動時に失敗させる)。

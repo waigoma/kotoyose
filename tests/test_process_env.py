@@ -14,11 +14,11 @@ from unittest.mock import AsyncMock
 from claude_agent_sdk import ClaudeSDKClient
 import pytest
 
-from harness import app as app_module
-from harness import config as config_module
-from harness import execution_agent, process_env
-from harness.artifact_storage_config import LocalArtifactStorageConfig, S3ArtifactStorageConfig
-from harness.config import (
+from kotoyose import app as app_module
+from kotoyose import config as config_module
+from kotoyose import execution_agent, process_env
+from kotoyose.artifact_storage_config import LocalArtifactStorageConfig, S3ArtifactStorageConfig
+from kotoyose.config import (
     AgentRoute,
     Client,
     Connection,
@@ -28,18 +28,18 @@ from harness.config import (
     resolve_claude_subscription_token_async,
     resolve_claude_subscription_token_sync,
 )
-from harness.connections_probe import _resolve_connection_secret_for_probe
-from harness.execution_resources import NativeExecutionConfig
-from harness.mcp_contract import ExternalMcpServerConfig, McpToolCeiling
-from harness.model_discovery import _resolve_connection_secret
-from harness.runtime.antigravity import AntigravityRuntimeSession, _cli_env_for
-from harness.runtime.antigravity_probe import probe_antigravity_cli
-from harness.runtime.claude_auth import build_auth_env
-from harness.runtime.claude_options import build_claude_options
-from harness.runtime.codex import CodexRuntimeSession
-from harness.runtime.cursor import CursorRunError, CursorRuntimeSession
-from harness.s3_artifact_store import S3ArtifactStore
-from harness.secret_store import SecretStore, create_master_key_file
+from kotoyose.connections_probe import _resolve_connection_secret_for_probe
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.mcp_contract import ExternalMcpServerConfig, McpToolCeiling
+from kotoyose.model_discovery import _resolve_connection_secret
+from kotoyose.runtime.antigravity import AntigravityRuntimeSession, _cli_env_for
+from kotoyose.runtime.antigravity_probe import probe_antigravity_cli
+from kotoyose.runtime.claude_auth import build_auth_env
+from kotoyose.runtime.claude_options import build_claude_options
+from kotoyose.runtime.codex import CodexRuntimeSession
+from kotoyose.runtime.cursor import CursorRunError, CursorRuntimeSession
+from kotoyose.s3_artifact_store import S3ArtifactStore
+from kotoyose.secret_store import SecretStore, create_master_key_file
 
 
 @pytest.fixture(autouse=True)
@@ -72,21 +72,21 @@ def _write_env_dump_cli(path: Path, dump_path: Path, body: str = "") -> Path:
 
 
 def test_scrub_moves_secrets_and_keeps_allowlist(monkeypatch):
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-token-value-123")
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "sentinel-token-value-123")
     monkeypatch.setenv("POSTGRES_PASSWORD", "sentinel-db-pass-456")
     monkeypatch.setenv("CUSTOM_API_KEY", "sentinel-api-key-789")
     monkeypatch.setenv("ACCESS_KEY_ALT", "sentinel-access-key")
     monkeypatch.setenv("MY_PRIVATE_SIGNING_KEY", "sentinel-private-key")
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/tmp/fake-creds-dir")
-    monkeypatch.setenv("AHS_MASTER_KEY_FILE", "/tmp/fake-master.key")
+    monkeypatch.setenv("KOTOYOSE_MASTER_KEY_FILE", "/tmp/fake-master.key")
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/fake-ssh-agent.sock")
-    monkeypatch.setenv("HARNESS_CONFIG", "/tmp/fake-config.yml")
-    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", "/tmp/fake-exec.json")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", "/tmp/fake-config.yml")
+    monkeypatch.setenv("KOTOYOSE_EXECUTION_CONFIG", "/tmp/fake-exec.json")
     monkeypatch.setenv("SESSION_TTL_SECONDS", "1800")
     monkeypatch.setenv("LC_ALL", "C.UTF-8")
     monkeypatch.setenv("XDG_DATA_HOME", "/tmp/xdg-data")
     monkeypatch.setenv("PYTHONUNBUFFERED", "1")
-    monkeypatch.setenv("HARNESS_BASIC_USER", "owner")
+    monkeypatch.setenv("KOTOYOSE_BASIC_USER", "owner")
 
     captured_logs: list[tuple[str, dict]] = []
     monkeypatch.setattr(
@@ -98,38 +98,38 @@ def test_scrub_moves_secrets_and_keeps_allowlist(monkeypatch):
     process_env.scrub()
 
     for secret_name in (
-        "AHS_TEST_SENTINEL_TOKEN",
+        "KOTOYOSE_TEST_SENTINEL_TOKEN",
         "POSTGRES_PASSWORD",
         "CUSTOM_API_KEY",
         "ACCESS_KEY_ALT",
         "MY_PRIVATE_SIGNING_KEY",
         "CREDENTIALS_DIRECTORY",
-        "AHS_MASTER_KEY_FILE",
+        "KOTOYOSE_MASTER_KEY_FILE",
         "SSH_AUTH_SOCK",
     ):
         assert secret_name not in os.environ
         assert process_env.get(secret_name) is not None
         assert secret_name in process_env.names()
 
-    assert process_env.require("AHS_TEST_SENTINEL_TOKEN") == "sentinel-token-value-123"
+    assert process_env.require("KOTOYOSE_TEST_SENTINEL_TOKEN") == "sentinel-token-value-123"
     with pytest.raises(KeyError):
-        process_env.require("AHS_DEFINITELY_NOT_SET_VAR")
+        process_env.require("KOTOYOSE_DEFINITELY_NOT_SET_VAR")
 
     for allowed_name in (
         "PATH",
-        "HARNESS_CONFIG",
-        "HARNESS_EXECUTION_CONFIG",
+        "KOTOYOSE_CONFIG",
+        "KOTOYOSE_EXECUTION_CONFIG",
         "SESSION_TTL_SECONDS",
         "LC_ALL",
         "XDG_DATA_HOME",
         "PYTHONUNBUFFERED",
-        "HARNESS_BASIC_USER",
+        "KOTOYOSE_BASIC_USER",
     ):
         if allowed_name in os.environ:
             assert allowed_name not in process_env.names()
 
     assert "SESSION_TTL_SECONDS" in os.environ
-    assert "HARNESS_CONFIG" in os.environ
+    assert "KOTOYOSE_CONFIG" in os.environ
     assert "SSH_AUTH_SOCK" not in os.environ
 
     scrub_events = [kw for event, kw in captured_logs if event == "process_env.scrubbed"]
@@ -137,7 +137,7 @@ def test_scrub_moves_secrets_and_keeps_allowlist(monkeypatch):
     payload = scrub_events[0]
     assert payload["count"] == len(payload["names"])
     assert payload["names"] == sorted(payload["names"])
-    assert "AHS_TEST_SENTINEL_TOKEN" in payload["names"]
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" in payload["names"]
     assert "SSH_AUTH_SOCK" in payload["names"]
 
     serialized = json.dumps(captured_logs)
@@ -230,7 +230,7 @@ def test_scrub_moves_innocent_names_referenced_by_configs(monkeypatch, tmp_path)
 async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
     config_module.reload_config()
     exec_cfg_path = tmp_path / "exec.json"
     exec_cfg_path.write_text(
@@ -241,14 +241,14 @@ async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(exec_cfg_path))
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "top-secret-app-token")
+    monkeypatch.setenv("KOTOYOSE_EXECUTION_CONFIG", str(exec_cfg_path))
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "top-secret-app-token")
     monkeypatch.setenv("INNOCENT_EXEC_MCP", "mcp-secret")
 
     scrubbed_during_init: dict[str, bool] = {}
 
     async def fake_init_db():
-        scrubbed_during_init["sentinel_in_environ"] = "AHS_TEST_SENTINEL_TOKEN" in os.environ
+        scrubbed_during_init["sentinel_in_environ"] = "KOTOYOSE_TEST_SENTINEL_TOKEN" in os.environ
         scrubbed_during_init["mcp_in_environ"] = "INNOCENT_EXEC_MCP" in os.environ
 
     monkeypatch.setattr(app_module, "configure_logging", lambda: None)
@@ -268,7 +268,7 @@ async def test_app_lifespan_scrubs_at_startup(monkeypatch, tmp_path):
             "sentinel_in_environ": False,
             "mcp_in_environ": False,
         }
-        assert process_env.get("AHS_TEST_SENTINEL_TOKEN") == "top-secret-app-token"
+        assert process_env.get("KOTOYOSE_TEST_SENTINEL_TOKEN") == "top-secret-app-token"
         assert process_env.get("INNOCENT_EXEC_MCP") == "mcp-secret"
 
 
@@ -285,7 +285,7 @@ async def test_claude_child_process_receives_no_scrubbed_secrets(monkeypatch, tm
             "sys.exit(1)"
         ),
     )
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-claude-secret")
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "sentinel-claude-secret")
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
@@ -328,7 +328,7 @@ async def test_claude_child_process_receives_no_scrubbed_secrets(monkeypatch, tm
 
     assert dump_path.exists()
     child_env = json.loads(dump_path.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in child_env
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" not in child_env
     assert "INNOCENT_CONFIG_REF_VAR" not in child_env
 
 
@@ -339,7 +339,7 @@ async def test_codex_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp
         dump_path,
         body="sys.exit(1)",
     )
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-codex-secret")
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "sentinel-codex-secret")
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
@@ -358,7 +358,7 @@ async def test_codex_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp
 
     assert dump_path.exists()
     child_env = json.loads(dump_path.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in child_env
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" not in child_env
     assert "INNOCENT_CONFIG_REF_VAR" not in child_env
 
 
@@ -375,7 +375,7 @@ async def test_cursor_bridge_child_receives_no_scrubbed_secrets_and_passes_api_k
             "time.sleep(5)"
         ),
     )
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-cursor-secret")
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "sentinel-cursor-secret")
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-cursor-api-key")
 
     cfg = HarnessConfig(
@@ -383,7 +383,7 @@ async def test_cursor_bridge_child_receives_no_scrubbed_secrets_and_passes_api_k
             "cursor-env": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:INNOCENT_CONFIG_REF_VAR"),
         }
     )
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.runtime.cursor.get_config", lambda: cfg)
     monkeypatch.setattr("cursor_sdk._bridge.resolve_bridge_path", lambda: str(fake_bridge))
     monkeypatch.setattr("cursor_sdk._async_bridge.resolve_bridge_path", lambda: str(fake_bridge))
 
@@ -402,7 +402,7 @@ async def test_cursor_bridge_child_receives_no_scrubbed_secrets_and_passes_api_k
         captured_api_key["value"] = api_key
         return _FakeAgent()
 
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", fake_create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", fake_create)
     process_env.scrub(process_env.collect_config_env_names(cfg))
 
     session = CursorRuntimeSession(model="cursor-model", cwd=str(tmp_path), connection="cursor-env")
@@ -413,7 +413,7 @@ async def test_cursor_bridge_child_receives_no_scrubbed_secrets_and_passes_api_k
     assert captured_api_key["value"] == "innocent-cursor-api-key"
     assert dump_path.exists()
     child_env = json.loads(dump_path.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in child_env
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" not in child_env
     assert "INNOCENT_CONFIG_REF_VAR" not in child_env
 
 
@@ -439,7 +439,7 @@ async def test_agy_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_p
     login_home = tmp_path / "agy-home"
     login_home.mkdir()
 
-    monkeypatch.setenv("AHS_TEST_SENTINEL_TOKEN", "sentinel-agy-secret")
+    monkeypatch.setenv("KOTOYOSE_TEST_SENTINEL_TOKEN", "sentinel-agy-secret")
     monkeypatch.setenv("INNOCENT_CONFIG_REF_VAR", "innocent-config-secret")
 
     cfg = HarnessConfig(
@@ -451,14 +451,14 @@ async def test_agy_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_p
             "r-agy": AgentRoute(driver="antigravity.agy", model="gemini-3-pro", connection="agy"),
         },
     )
-    monkeypatch.setattr("harness.config.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.config.get_config", lambda: cfg)
     process_env.scrub(process_env.collect_config_env_names(cfg))
 
     diag = await probe_antigravity_cli((str(fake_agy_probe), "--version"))
     assert diag.compatible is True
     assert probe_dump.exists()
     probe_env = json.loads(probe_dump.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in probe_env
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" not in probe_env
     assert "INNOCENT_CONFIG_REF_VAR" not in probe_env
 
     session = AntigravityRuntimeSession(
@@ -472,19 +472,19 @@ async def test_agy_child_process_receives_no_scrubbed_secrets(monkeypatch, tmp_p
 
     assert run_dump.exists()
     run_env = json.loads(run_dump.read_text(encoding="utf-8"))
-    assert "AHS_TEST_SENTINEL_TOKEN" not in run_env
+    assert "KOTOYOSE_TEST_SENTINEL_TOKEN" not in run_env
     assert "INNOCENT_CONFIG_REF_VAR" not in run_env
 
 
 async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path):
     master_file = tmp_path / "master.key"
     create_master_key_file(master_file)
-    monkeypatch.setenv("AHS_MASTER_KEY_FILE", str(master_file))
+    monkeypatch.setenv("KOTOYOSE_MASTER_KEY_FILE", str(master_file))
     monkeypatch.setenv("POSTGRES_URL", "localhost")
     monkeypatch.setenv("POSTGRES_PORT", "5432")
-    monkeypatch.setenv("POSTGRES_USER", "ahs_user")
+    monkeypatch.setenv("POSTGRES_USER", "kotoyose_user")
     monkeypatch.setenv("POSTGRES_PASSWORD", "scrubbed-pg-pass")
-    monkeypatch.setenv("POSTGRES_DB", "ahs_db")
+    monkeypatch.setenv("POSTGRES_DB", "kotoyose_db")
     monkeypatch.setenv("INNOCENT_MCP_VAR", "mcp-bearer-secret")
     monkeypatch.setenv("INNOCENT_CONN_VAR", "conn-env-secret")
     monkeypatch.setenv("INNOCENT_S3_ACCESS", "s3-access-id")
@@ -547,7 +547,7 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
     exec_cfg.validate_client_resources()
 
     # 2. DB URL resolution
-    assert _build_database_url() == "postgresql://ahs_user:scrubbed-pg-pass@localhost:5432/ahs_db"
+    assert _build_database_url() == "postgresql://kotoyose_user:scrubbed-pg-pass@localhost:5432/kotoyose_db"
 
     # 3. Connection env: secret resolution (probe + model discovery)
     probe_tok, probe_err = await _resolve_connection_secret_for_probe(cfg.connections["c-env"])
@@ -582,7 +582,7 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
     )
     assert resolved_exec_cred == "oauth-override-secret"
 
-    # 5. Secret store master key resolution from scrubbed AHS_MASTER_KEY_FILE
+    # 5. Secret store master key resolution from scrubbed KOTOYOSE_MASTER_KEY_FILE
     store = SecretStore.from_env(pool=None)
     assert store.is_configured
 

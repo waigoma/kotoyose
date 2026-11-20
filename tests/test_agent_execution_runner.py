@@ -4,13 +4,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness.agent_execution_digest import agent_request_digest, agent_utc, agent_work_digest, parse_agent_utc
+from kotoyose.agent_execution_digest import agent_request_digest, agent_utc, agent_work_digest, parse_agent_utc
 from tests.fixtures.agent_execution import isolated_agent_execution_harness
 
 
 @pytest.mark.asyncio
 async def test_deny_before_launch_releases_input_pins(tmp_path, monkeypatch):
-    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as hub:
+    async with isolated_agent_execution_harness(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as hub:
         refs = await hub.register_work()
         raw = hub.create_body(refs)
         ref = 'artifact:input:deny-pin'
@@ -19,7 +19,7 @@ async def test_deny_before_launch_releases_input_pins(tmp_path, monkeypatch):
         raw['execution']['initial_authorization']['work_digest'] = raw['execution']['work_digest']
         workspace = await hub.store.workspace('caller-a', refs['workspace'])
         now = datetime.now(timezone.utc)
-        await hub.store.pool.execute('''INSERT INTO harness.execution_input_artifacts
+        await hub.store.pool.execute('''INSERT INTO kotoyose.execution_input_artifacts
             (ref,principal,digest,content,media_type,byte_size,expires_at,state)
             VALUES($1,'caller-a',$2,$3,'image/png',3,$4,'active')''',
             ref, 'a' * 64, b'png', now + timedelta(minutes=1))
@@ -28,16 +28,16 @@ async def test_deny_before_launch_releases_input_pins(tmp_path, monkeypatch):
             'generation': workspace['generation']}, now=now)
         deny = hub.deny(raw, {'kind': 'cancelled'}, activation_nonce=raw['execution']['initial_authorization']['activation_nonce'])
         await hub.agent_executions.authorize('caller-a', raw['execution']['idempotency_key'], deny)
-        assert await hub.store.pool.fetchval('SELECT pin_count FROM harness.execution_input_artifacts WHERE ref=$1', ref) == 0
-        assert await hub.store.pool.fetchval('SELECT released_at IS NOT NULL FROM harness.agent_execution_input_pins WHERE execution_id=$1', row['id'])
-        await hub.store.pool.execute('UPDATE harness.execution_input_artifacts SET expires_at=$2 WHERE ref=$1', ref, now - timedelta(seconds=1))
+        assert await hub.store.pool.fetchval('SELECT pin_count FROM kotoyose.execution_input_artifacts WHERE ref=$1', ref) == 0
+        assert await hub.store.pool.fetchval('SELECT released_at IS NOT NULL FROM kotoyose.agent_execution_input_pins WHERE execution_id=$1', row['id'])
+        await hub.store.pool.execute('UPDATE kotoyose.execution_input_artifacts SET expires_at=$2 WHERE ref=$1', ref, now - timedelta(seconds=1))
         assert await hub.store.input_artifacts.gc_expired_input_artifacts() == 1
-        assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_input_artifacts WHERE ref=$1', ref) == 'tombstone'
+        assert await hub.store.pool.fetchval('SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1', ref) == 'tombstone'
 
 
 @pytest.fixture
 async def running_agent_execution_harness(tmp_path, monkeypatch):
-    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch, execute=True) as hub:
+    async with isolated_agent_execution_harness(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch, execute=True) as hub:
         from tests.fixtures.agent_execution import ScriptedRuntime
         hub.runtime = ScriptedRuntime('wait')
         hub.service.agent_executor.runtime = hub.runtime
@@ -90,7 +90,7 @@ async def test_activation_runs_once_and_settles(running_agent_execution_harness)
     assert final['receipts'][0]['units'] == raw['execution']['initial_authorization']['charge']['allocation_units']
     assert final['receipts'][0]['execution_confirmed']
     assert final['workspace_ref'] == refs['workspace'].rsplit(':', 1)[0] + ':1'
-    assert await hub.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts WHERE api_operation='agent_activation'") == 1
+    assert await hub.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts WHERE api_operation='agent_activation'") == 1
     stale = hub.create_body(refs)
     result = await hub.client.post('/v1/executions', json=stale)
     assert result.status_code == 409, result.text
@@ -152,7 +152,7 @@ async def test_lease_expiry_resumes_in_same_unit(running_agent_execution_harness
 @pytest.mark.asyncio
 @pytest.mark.parametrize('ceiling', [False, True])
 async def test_start_rechecks_authority_inside_admission(running_agent_execution_harness, monkeypatch, ceiling):
-    from harness.agent_execution_runner import _Admission
+    from kotoyose.agent_execution_runner import _Admission
     hub = running_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     now = datetime.now(timezone.utc)
@@ -178,7 +178,7 @@ async def test_start_rechecks_authority_inside_admission(running_agent_execution
     assert response.status_code == 202, response.text
     result = await hub.client.get('/v1/executions/by-key/' + raw['execution']['idempotency_key'])
     assert result.json()['activation']['authority_required']
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 0
 
 
 @pytest.mark.asyncio
@@ -196,7 +196,7 @@ async def test_stop_point_is_time_limit(running_agent_execution_harness, limit):
 @pytest.mark.asyncio
 async def test_full_length_run_under_wall_cap_ends_as_time_limit(running_agent_execution_harness):
     """issued_at がコンテナ起動より前でも、3 * run_hard + grace の許可なら満了まで走り time_limit で終わる。"""
-    from harness.agent_execution_digest import agent_work_digest
+    from kotoyose.agent_execution_digest import agent_work_digest
     hub = running_agent_execution_harness
     raw = hub.create_body(await hub.register_work(tool_refs=[]))
     raw['execution']['time'] = {'run_hard_ms': 1000, 'grace_ms': 1000}
@@ -229,7 +229,7 @@ async def test_caps_and_launch_evidence(running_agent_execution_harness, script,
     else:
         assert final['terminal']['kind'] == 'execution_fault' and not final['usage']['complete']
         assert final['receipts'] == []
-        assert await hub.store.pool.fetchval('SELECT state FROM harness.agent_execution_charge_units') == 'unprovable'
+        assert await hub.store.pool.fetchval('SELECT state FROM kotoyose.agent_execution_charge_units') == 'unprovable'
     if hub.runtime.jobs:
         assert hub.runtime.jobs[0].max_turns == raw['execution']['resources']['max_turns']
         assert hub.runtime.jobs[0].output_limit_bytes == min(8192, raw['execution']['resources']['max_output_bytes'])
@@ -262,7 +262,7 @@ async def test_unconfirmed_stop_can_be_reconciled(running_agent_execution_harnes
     key = raw['execution']['idempotency_key']
     pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
     assert pending['terminal'] is None and pending['workspace_ref'] is None
-    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations')
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations')
     await hub.store.confirm_stop(attempt_id)
     observed = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert observed['sequence'] > pending['sequence']
@@ -279,7 +279,7 @@ async def test_unconfirmed_stop_can_be_reconciled(running_agent_execution_harnes
 @pytest.mark.asyncio
 async def test_full_capacity_leaves_activation_waiting(running_agent_execution_harness, monkeypatch):
     """満杯 (capacity_exhausted) は失敗にせず、activation を awaiting のまま残して後で取り直す。"""
-    from harness.execution_resources import ExecutionError
+    from kotoyose.execution_resources import ExecutionError
     hub = running_agent_execution_harness
     store = hub.service.store
     original = store.admit
@@ -298,7 +298,7 @@ async def test_full_capacity_leaves_activation_waiting(running_agent_execution_h
     assert ack.status_code == 202, ack.text
     waiting = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert waiting['state'] != 'terminal'
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 0
     await hub.agent_executions.runner.kick(ack.json()['execution_id'])
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     hub.runtime.release.set()
@@ -319,7 +319,7 @@ class _ContainerIdentityRuntime:
     async def execute(self, job, cancel, execute_tool, *, on_process_started):
         async def started(pid, *, scope_identity=None, container_identity=None):
             await on_process_started(pid, container_identity={
-                "name": "ahs-agent-room", "id": "a" * 12, "instance": "ahs",
+                "name": "kotoyose-agent-room", "id": "a" * 12, "instance": "kotoyose",
             })
         return await self._inner.execute(job, cancel, execute_tool, on_process_started=started)
 
@@ -327,14 +327,14 @@ class _ContainerIdentityRuntime:
 @pytest.mark.asyncio
 async def test_agent_execution_waits_for_a_room_instead_of_refusing_creation(running_agent_execution_harness):
     """部屋が満杯でも Hub execution は作られ、activation は awaiting のまま、空いたら始まる。"""
-    from harness.agent_container import AgentRoomCapacity
-    from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF
-    from harness.execution_resources import AgentContainerConfig
+    from kotoyose.agent_container import AgentRoomCapacity
+    from kotoyose.codex_coding_policy import HOST_MODE, HOST_TOOL_REF
+    from kotoyose.execution_resources import AgentContainerConfig
     hub = running_agent_execution_harness
     hub.runtime = _ContainerIdentityRuntime('wait')
     hub.service.agent_executor.runtime = hub.runtime
     hub.service.config.agent_container = AgentContainerConfig(
-        agent_root="/opt/agent", home_root="/var/lib/ahs/home", max_containers=1, min_free_disk_bytes=1,
+        agent_root="/opt/agent", home_root="/var/lib/kotoyose/home", max_containers=1, min_free_disk_bytes=1,
     )
     rooms = {"running": 1}
 
@@ -351,10 +351,10 @@ async def test_agent_execution_waits_for_a_room_instead_of_refusing_creation(run
     waiting = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert waiting['state'] != 'terminal'
     assert await hub.store.pool.fetchval(
-        "SELECT state FROM harness.agent_execution_activations") == 'awaiting'
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+        "SELECT state FROM kotoyose.agent_execution_activations") == 'awaiting'
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 0
     pinned = await hub.store.pool.fetchval(
-        "SELECT pinned_plan->>'codex_execution_mode' FROM harness.agent_executions")
+        "SELECT pinned_plan->>'codex_execution_mode' FROM kotoyose.agent_executions")
     assert pinned == HOST_MODE
     rooms["running"] = 0
     await hub.agent_executions.runner.kick(ack.json()['execution_id'])

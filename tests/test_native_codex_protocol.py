@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.execution_jobs import WorkerResult
-from harness.native_codex import NativeCodexWorker, _CONFIG, _Protocol
-from harness.native_codex_diagnostics import NativeCodexLimitError
+from kotoyose.execution_jobs import WorkerResult
+from kotoyose.native_codex import NativeCodexWorker, _CONFIG, _Protocol
+from kotoyose.native_codex_diagnostics import NativeCodexLimitError
 from tests.test_native_claude import _job
-from harness.codex_coding_policy import HOST_MODE, TOOL_POLICY_DIGEST
+from kotoyose.codex_coding_policy import HOST_MODE, TOOL_POLICY_DIGEST
 
 
 CANARY = "PRIVATE_CANARY_protocol_stderr_prompt_headers_7f3a"
@@ -96,7 +96,7 @@ async def test_eof_cannot_turn_a_partial_frame_into_success(partial, reason):
 async def test_rpc_pending_queue_is_still_bounded(count):
     rpc, reader = protocol(131072)
     notice = (json.dumps({"method": "notice", "params": {"text": CANARY}}) + "\n").encode()
-    reader.feed_data(notice * count + b'{"id":"ahs-1","result":{}}\n')
+    reader.feed_data(notice * count + b'{"id":"kotoyose-1","result":{}}\n')
     if count <= 512:
         assert await rpc.request("initialize", {}) == {}
         assert len(rpc.pending) == count
@@ -128,13 +128,13 @@ async def test_settings_confirmation_wait_remains_finite(notices):
 
 async def test_pending_bytes_are_released_when_frames_are_processed():
     rpc, reader = protocol(1024)
-    reader.feed_data(frame(512) * 2 + b'{"id":"ahs-1","result":{}}\n')
+    reader.feed_data(frame(512) * 2 + b'{"id":"kotoyose-1","result":{}}\n')
     assert await rpc.request("initialize", {}) == {} and rpc.pending_bytes == 1024
     await rpc.next()
     assert rpc.pending_bytes == 512
     await rpc.next()
     assert rpc.pending_bytes == 0 and not rpc.pending
-    reader.feed_data(frame(512) * 2 + b'{"id":"ahs-2","result":{}}\n')
+    reader.feed_data(frame(512) * 2 + b'{"id":"kotoyose-2","result":{}}\n')
     assert await rpc.request("next", {}) == {} and rpc.pending_bytes == 1024
 
 
@@ -173,7 +173,7 @@ async def test_real_rpc_settings_wait_restores_notifications_in_order(order):
         "cwd": "/workspace", "approvalPolicy": "never",
         "sandboxPolicy": {"type": "externalSandbox", "networkAccess": "restricted"},
     }}}
-    response = {"id": "ahs-1", "result": {}}
+    response = {"id": "kotoyose-1", "result": {}}
     sequence = [before, response, applied, after] if order == "applied_after_response" else [before, applied, after, response]
     reader.feed_data(b"".join((json.dumps(value) + "\n").encode() for value in sequence))
     await NativeCodexWorker()._apply_external_policy(rpc, "thread")
@@ -208,7 +208,7 @@ def test_limit_diagnostics_never_reflect_unknown_values(observed, limit):
 
 def run_rpc(events):
     return SimpleNamespace(image_uris=(), turn_id=None, request=AsyncMock(side_effect=[
-        {}, {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "ahs_native"},
+        {}, {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "kotoyose_native"},
         {"turn": {"id": "turn"}},
     ]), next=AsyncMock(side_effect=events), send=AsyncMock())
 

@@ -12,14 +12,14 @@ from unittest.mock import AsyncMock
 import pytest
 import httpx
 
-from harness.checkpoint_contract import CheckpointCapture
-from harness.execution_contract import AgentExecution, ResumeError, ResumeRequest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
-from harness.execution_resources import (
+from kotoyose.checkpoint_contract import CheckpointCapture
+from kotoyose.execution_contract import AgentExecution, ResumeError, ResumeRequest
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
+from kotoyose.execution_resources import (
     AgentDefinition, DriverCell, DriverInstall, ExecutionError, InputText, content_digest,
 )
-from harness.native_claude import NativeClaudeWorker
-from harness.runtime.resume import ResumeSupport
+from kotoyose.native_claude import NativeClaudeWorker
+from kotoyose.runtime.resume import ResumeSupport
 from tests.test_execution_service import DATABASE_URL, IMAGE_ID, native, _execution, _terminal
 from tests.test_execution_agent import _FakeAgentRuntime, store
 from tests.test_client_tools import client_attempt, connect, create, delivery, result
@@ -72,9 +72,9 @@ async def _source(native, monkeypatch, modes=("durable_state",), retain_session=
     principal = "test-caller"
     policy = clients()[principal].model_copy(update={"models": ["profile-agent"]})
     set_client(principal, policy)
-    monkeypatch.setenv("AHS_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
-    monkeypatch.setattr("harness.config._config", HarnessConfig(
-        connections={"resume-conn": Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN")},
+    monkeypatch.setenv("KOTOYOSE_SAFE_RESUME_PROVIDER_TOKEN", "fake-provider-only")
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(
+        connections={"resume-conn": Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:KOTOYOSE_SAFE_RESUME_PROVIDER_TOKEN")},
         routes={"profile-agent": AgentRoute(
             driver="claude.agent-sdk", model="claude-sonnet-4-5",
             connection="resume-conn",
@@ -133,7 +133,7 @@ async def _post(h, body=None):
 
 async def test_failed_source_without_session_retains_workspace_and_one_durable_resume(native, monkeypatch):
     h = await _source(native, monkeypatch)
-    await h.store.pool.execute("UPDATE harness.execution_attempts SET status='timeout',reason='hard_timeout' WHERE id=$1", h.old_id)
+    await h.store.pool.execute("UPDATE kotoyose.execution_attempts SET status='timeout',reason='hard_timeout' WHERE id=$1", h.old_id)
     (h.workspace/'untracked-partial.txt').write_text('unfinished work')
     source = await h.store.attempt(h.principal, h.old_id)
     replies = await asyncio.gather(_post(h), _post(h))
@@ -157,7 +157,7 @@ async def test_missing_retained_state_falls_back_before_acceptance_without_clear
     rejection = await _post(h, required)
     assert rejection.status_code == 409
     assert rejection.json()['error']['reason_code'] == 'adapter_unsupported'
-    assert await h.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
+    assert await h.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 1
     response = await _post(h)
     assert response.status_code == 202, response.text
     assert response.json()['resume_mode'] == 'durable_state'
@@ -215,7 +215,7 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
     changes = {"terminal": "status='running',finished_at=NULL", "stop": "stop_confirmation='unconfirmed'",
                "effects": "side_effect_resolution='unresolved'"}
     if case in changes:
-        await h.store.pool.execute(f"UPDATE harness.execution_attempts SET {changes[case]} WHERE id=$1", h.old_id)
+        await h.store.pool.execute(f"UPDATE kotoyose.execution_attempts SET {changes[case]} WHERE id=$1", h.old_id)
     elif case == "unknown":
         await h.store.resolve_operation("execution:" + h.old_id, "unconfirmed")
     elif case == "workspace":
@@ -227,7 +227,7 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
     elif case == "provider":
         cfg = get_config()
         cfg.connections["resume-codex-conn"] = Connection(
-            provider="codex", kind="api_key", data_policy="no_training", secret="env:AHS_SAFE_RESUME_PROVIDER_TOKEN",
+            provider="codex", kind="api_key", data_policy="no_training", secret="env:KOTOYOSE_SAFE_RESUME_PROVIDER_TOKEN",
         )
         cfg.routes["profile-agent"] = AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="resume-codex-conn",
@@ -254,7 +254,7 @@ async def test_unsafe_conditions_are_typed_before_new_attempt(native, monkeypatc
     assert response.json()["error"]["reason_code"] == reason
     ResumeError.model_validate(response.json()["error"])
     assert len(h.runtime.jobs) == 1
-    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+    assert await h.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 1
 
 
 @pytest.mark.parametrize('native', ['sandbox'], indirect=True)
@@ -274,7 +274,7 @@ async def test_native_required_lost_response_reuses_one_successor(native, monkey
     await _terminal(h.client, receipt['attempt_id'])
     replay = await _post(h)
     assert replay.status_code == 202 and replay.json()['attempt_id'] == receipt['attempt_id']
-    assert await h.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 2
+    assert await h.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 2
     assert h.runtime.jobs[-1].resume_mode == 'native'
     assert h.runtime.can_resume_session.await_count == 2
 
@@ -320,7 +320,7 @@ async def test_late_client_worker_and_compression_updates_are_fenced(client_atte
     runtime = _ResumeRuntime()
     runtime.release = asyncio.Event()
     monkeypatch.setattr(h.service.agent_executor, "runtime", runtime)
-    monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "fake-provider-only")
+    monkeypatch.setenv("KOTOYOSE_AGENT_PROVIDER_TOKEN", "fake-provider-only")
     response = await _resume(h.service, "caller-a", h.id, body)
     assert response.status_code == 202, response.text
     new_id = response.json()["attempt_id"]
@@ -385,7 +385,7 @@ async def test_safety_is_rechecked_inside_admission_transaction(native, monkeypa
     old = await h.store.attempt(h.principal, h.old_id)
     snapshot = await h.service.admission.resolve_resume(h.principal, h.policy, old, request, h.service.resume_support())
     if change == "workspace":
-        await h.store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", old["workspace_id"])
+        await h.store.pool.execute("UPDATE kotoyose.execution_workspaces SET generation=generation+1 WHERE id=$1", old["workspace_id"])
     elif change == "operation":
         await h.store.resolve_operation("execution:" + h.old_id, "unconfirmed")
     else:
@@ -394,7 +394,7 @@ async def test_safety_is_rechecked_inside_admission_transaction(native, monkeypa
         await h.store.admit(h.principal, request.execution.model_dump(mode="json"), snapshot, 2)
     assert caught.value.code == "resume_unsafe" and caught.value.reason_code == reason
     assert (await h.store.attempt(h.principal, h.old_id))["resumed_by"] is None
-    assert await h.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+    assert await h.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 1
 
 
 @pytest.mark.parametrize("changed", [None, "files", "digest", "released"])
@@ -413,7 +413,7 @@ async def test_selected_checkpoint_digest_is_verified_before_resume(native, monk
     elif changed == "digest":
         h.body["checkpoint_digest"] = "0" * 64
     elif changed == "released":
-        await h.store.pool.execute("UPDATE harness.execution_checkpoints SET released_at=now() WHERE source_attempt_id=$1", h.old_id)
+        await h.store.pool.execute("UPDATE kotoyose.execution_checkpoints SET released_at=now() WHERE source_attempt_id=$1", h.old_id)
     response = await _post(h)
     if changed:
         assert response.status_code == 409 and response.json()["error"]["reason_code"] == "checkpoint_mismatch"

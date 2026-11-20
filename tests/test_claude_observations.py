@@ -6,7 +6,7 @@ import pytest
 from claude_agent_sdk import MirrorErrorMessage, RateLimitEvent, RateLimitInfo
 from claude_agent_sdk._internal.message_parser import parse_message
 
-from harness.runtime.claude_observations import claude_observation
+from kotoyose.runtime.claude_observations import claude_observation
 
 
 def task_message(subtype, **overrides):

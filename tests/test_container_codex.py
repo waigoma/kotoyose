@@ -1,6 +1,6 @@
 """Codex coding を container 経路で実行する境界を、fake container と実 pipe の疑似 app-server で検証する。
 
-課金 provider・実 Docker は使わない。AHS_DOCKER_IT=1 の統合テストは test_agent_container.py 側にある。
+課金 provider・実 Docker は使わない。KOTOYOSE_DOCKER_IT=1 の統合テストは test_agent_container.py 側にある。
 """
 
 from __future__ import annotations
@@ -15,12 +15,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import container_codex, native_codex
-from harness.codex_subscription import CAPABILITY_ENV
-from harness.container_codex import _container_job_id
-from harness.agent_container import JOB_ID_RE
-from harness.execution_resources import AgentContainerConfig
-from harness.native_codex import NativeCodexWorker
+from kotoyose import container_codex, native_codex
+from kotoyose.codex_subscription import CAPABILITY_ENV
+from kotoyose.container_codex import _container_job_id
+from kotoyose.agent_container import JOB_ID_RE
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.native_codex import NativeCodexWorker
 from tests.test_codex_host_coding import job
 
 PROXY_ENV = {"CODEX_HOME": "/home/agent/.codex", "HTTP_PROXY": "http://127.0.0.1:18080",
@@ -80,7 +80,7 @@ class FakeContainer:
         self.procs: list = []
         self.image_calls: list[str] = []
         self.remove_result = "confirmed"
-        self.instance = "ahs"
+        self.instance = "kotoyose"
 
     async def image_env(self, image_id: str) -> dict[str, str]:
         self.image_calls.append(image_id)
@@ -207,7 +207,7 @@ async def test_create_spec_binds_only_the_reviewed_mounts(env, tmp_path):
 
 async def test_read_room_mounts_workspace_readonly_without_prepared_entries(env):
     """閲覧 clone に .codex/.agents が無くても部屋は立つ。/workspace は ro、home は rw の別ディレクトリ。"""
-    from harness.codex_coding_policy import READ_MODE, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST, READ_TOOL_REF
+    from kotoyose.codex_coding_policy import READ_MODE, READ_SANDBOX_POLICY, READ_TOOL_POLICY_DIGEST, READ_TOOL_REF
 
     for name in (".codex", ".agents"):
         (env.workspace / name).rmdir()
@@ -245,7 +245,7 @@ async def test_exec_starts_connect_relay_without_credentials_in_env_argv_or_spec
     assert env.container.created[0].env == PROXY_ENV
     params = json.loads(env.record.read_text())
     assert params["modelProvider"] == "openai"
-    assert "model_providers.ahs_native" not in params["config"]
+    assert "model_providers.kotoyose_native" not in params["config"]
     assert env.state.broker_options["allowed_hosts"] == ("chatgpt.com", "auth.openai.com")
     assert env.state.broker_options["allowed_ports"] == (443,)
 
@@ -389,4 +389,4 @@ async def test_process_start_reports_container_identity(env):
     kwargs = started.await_args.kwargs
     assert "scope_identity" not in kwargs
     identity = kwargs["container_identity"]
-    assert identity == {"name": "ahs-agent-attempt-1-g7", "id": "c" * 64, "instance": "ahs"}
+    assert identity == {"name": "kotoyose-agent-attempt-1-g7", "id": "c" * 64, "instance": "kotoyose"}

@@ -8,15 +8,15 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from harness import config as config_module, session
-from harness.app import app
-from harness.chat_request import RequestPreparationPorts, prepare_chat_request
-from harness.chat_selection import pin_pm_saved_preset
-from harness.config import HarnessConfig
-from harness.execution_billing import owner_claude_subscription_billing, require_runtime_selection
-from harness.execution_resources import ExecutionError
-from harness.models import ChatCompletionRequest
-from harness.routes import chat
+from kotoyose import config as config_module, session
+from kotoyose.app import app
+from kotoyose.chat_request import RequestPreparationPorts, prepare_chat_request
+from kotoyose.chat_selection import pin_pm_saved_preset
+from kotoyose.config import HarnessConfig
+from kotoyose.execution_billing import owner_claude_subscription_billing, require_runtime_selection
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.models import ChatCompletionRequest
+from kotoyose.routes import chat
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -30,7 +30,7 @@ HEADERS = {"X-PM-MCP-Token": "synthetic-project-token"}
 def wire(**updates):
     return {
         "model": "saved-pm", "messages": [{"role": "user", "content": "synthetic PM message"}],
-        "metadata": {"ahs": {"schema_version": "1", "pm_saved_preset": dict(REQUIREMENTS)}},
+        "metadata": {"kotoyose": {"schema_version": "1", "pm_saved_preset": dict(REQUIREMENTS)}},
         **updates,
     }
 
@@ -74,7 +74,7 @@ def owner(tmp_path, monkeypatch):
         "prompt_files": {"taskhub-pm": {"path": str(prompt)}, "memory-gateway-discipline": {"path": str(memory)}},
     })
     monkeypatch.setattr(config_module, "_config", config)
-    monkeypatch.setattr("harness.session_store.get_default_store", lambda: None)
+    monkeypatch.setattr("kotoyose.session_store.get_default_store", lambda: None)
     session.sessions.clear()
     session.session_cache_identities.clear()
     session.session_last_used.clear()
@@ -102,7 +102,7 @@ def sdk(monkeypatch):
 
 @pytest.fixture
 def route_boundary(owner, sdk, monkeypatch):
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     monkeypatch.setattr(chat, "record_received", AsyncMock(return_value=1))
     monkeypatch.setattr(chat, "record_completed", AsyncMock())
     monkeypatch.setattr(chat, "record_failed", AsyncMock())
@@ -132,15 +132,15 @@ async def post(body=None, **kwargs):
 ])
 def test_real_parser_rejects_unknown_or_relaxed_requirement(requirements):
     body = wire()
-    body["metadata"]["ahs"]["pm_saved_preset"] = requirements
+    body["metadata"]["kotoyose"]["pm_saved_preset"] = requirements
     with pytest.raises(ValidationError):
         ChatCompletionRequest.model_validate(body)
 
 
 def test_omitted_flag_keeps_existing_metadata_wire():
-    parsed = request(metadata={"caller_note": "retained", "ahs": {"schema_version": "1"}})
-    assert parsed.metadata.ahs.pm_saved_preset is None
-    assert "pm_saved_preset" not in parsed.metadata.model_dump()["ahs"]
+    parsed = request(metadata={"caller_note": "retained", "kotoyose": {"schema_version": "1"}})
+    assert parsed.metadata.kotoyose.pm_saved_preset is None
+    assert "pm_saved_preset" not in parsed.metadata.model_dump()["kotoyose"]
     assert parsed.metadata.model_dump()["caller_note"] == "retained"
 
 
@@ -330,7 +330,7 @@ async def test_real_route_policy_removal_rejects_even_with_cached_client(route_b
 
 async def test_real_route_parser_rejects_relaxed_metadata_before_client(route_boundary):
     body = wire()
-    body["metadata"]["ahs"]["pm_saved_preset"]["metered_fallback"] = "allowed"
+    body["metadata"]["kotoyose"]["pm_saved_preset"]["metered_fallback"] = "allowed"
     response = await post(body)
     assert response.status_code == 422
     assert route_boundary == []
@@ -345,7 +345,7 @@ async def test_omitted_flag_rejects_unknown_alias_before_runtime(route_boundary,
 
 
 async def test_native_only_alias_fails_as_transport_before_native_dispatch(route_boundary, owner, monkeypatch):
-    from harness.compatibility_config import CompatibilityConfig
+    from kotoyose.compatibility_config import CompatibilityConfig
     native = CompatibilityConfig.model_validate({"schema_version": "1", "callers": {"synthetic": {"native-only": {
         "workspace_path": "/synthetic", "caller_workspace_ref": "synthetic-workspace", "policy_ref": "synthetic-policy",
         "instructions": "synthetic", "expires_after_seconds": 300,

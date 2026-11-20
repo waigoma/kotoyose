@@ -1,8 +1,8 @@
-"""AHS 再起動後の container 復旧と起動時の掃除。
+"""Kotoyose 再起動後の container 復旧と起動時の掃除。
 
 provider_process の停止証拠が agent_container のとき、jail 側の復旧には回らず container の不在だけで確定すること、
 起動時の掃除が生きている attempt の container と処理中の home を消さないことを検証する。
-AHS_DOCKER_IT=1 のときだけ実 Docker daemon で復旧を一周させる。
+KOTOYOSE_DOCKER_IT=1 のときだけ実 Docker daemon で復旧を一周させる。
 """
 
 from __future__ import annotations
@@ -17,9 +17,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import agent_container as ac
-from harness import codex_stop_recovery
-from harness.agent_container import (
+from kotoyose import agent_container as ac
+from kotoyose import codex_stop_recovery
+from kotoyose.agent_container import (
     AgentContainer,
     AgentContainerError,
     AgentContainerSpec,
@@ -28,8 +28,8 @@ from harness.agent_container import (
     recover_recorded_container,
     remove_leftover_homes,
 )
-from harness.container_codex import container_job_id_for
-from harness.execution_service import ExecutionService
+from kotoyose.container_codex import container_job_id_for
+from kotoyose.execution_service import ExecutionService
 
 IDENTITY_ID = "c" * 64
 REAL_IMAGE_ID = "sha256:f97cd896d8d896dc21211ad9f6fe62ad21050b3c132b7c3a4bd2a46f02269713"
@@ -112,12 +112,12 @@ async def test_ownership_refusal_is_unconfirmed(monkeypatch):
 
 @pytest.mark.parametrize("identity", [
     {"name": "other-att-1-g0", "id": IDENTITY_ID, "instance": DEFAULT_INSTANCE},
-    {"name": "ahs-agent-a/b", "id": IDENTITY_ID, "instance": DEFAULT_INSTANCE},
-    {"name": "ahs-agent-", "id": IDENTITY_ID, "instance": DEFAULT_INSTANCE},
-    {"name": "ahs-agent-att-1-g0", "id": "not-hex", "instance": DEFAULT_INSTANCE},
-    {"name": "ahs-agent-att-1-g0", "id": IDENTITY_ID, "instance": "bad instance"},
-    {"name": "ahs-agent-att-1-g0", "id": IDENTITY_ID},
-    "ahs-agent-att-1-g0",
+    {"name": "kotoyose-agent-a/b", "id": IDENTITY_ID, "instance": DEFAULT_INSTANCE},
+    {"name": "kotoyose-agent-", "id": IDENTITY_ID, "instance": DEFAULT_INSTANCE},
+    {"name": "kotoyose-agent-att-1-g0", "id": "not-hex", "instance": DEFAULT_INSTANCE},
+    {"name": "kotoyose-agent-att-1-g0", "id": IDENTITY_ID, "instance": "bad instance"},
+    {"name": "kotoyose-agent-att-1-g0", "id": IDENTITY_ID},
+    "kotoyose-agent-att-1-g0",
     None,
 ])
 async def test_malformed_identity_is_unconfirmed_without_docker(forbid_docker, identity):
@@ -129,7 +129,7 @@ async def test_malformed_identity_is_unconfirmed_without_docker(forbid_docker, i
 def test_identity_parser_accepts_only_the_recorded_shape():
     assert container_identity_job(_identity("att-9-g2")) == ("att-9-g2", DEFAULT_INSTANCE)
     with pytest.raises(ValueError):
-        container_identity_job("ahs-agent-x")
+        container_identity_job("kotoyose-agent-x")
 
 
 async def test_recover_recorded_container_uses_identity_instance_and_grace_zero(monkeypatch):
@@ -175,39 +175,39 @@ async def test_startup_sweep_keeps_live_jobs_and_passes_instance(monkeypatch, tm
 async def test_startup_sweep_failure_keeps_homes(monkeypatch, tmp_path):
     home_root = tmp_path / "homes"
     home_root.mkdir()
-    (home_root / "ahs-agent-home-x").mkdir()
+    (home_root / "kotoyose-agent-home-x").mkdir()
     monkeypatch.setattr(AgentContainer, "sweep", AsyncMock(side_effect=AgentContainerError("docker down")))
     await _service(home_root=str(home_root))._sweep_agent_containers()
-    assert (home_root / "ahs-agent-home-x").is_dir()
+    assert (home_root / "kotoyose-agent-home-x").is_dir()
 
 
 async def test_startup_sweep_does_not_touch_homes_while_attempts_are_live(monkeypatch, tmp_path):
     home_root = tmp_path / "homes"
     home_root.mkdir()
-    (home_root / "ahs-agent-home-x").mkdir()
+    (home_root / "kotoyose-agent-home-x").mkdir()
     monkeypatch.setattr(AgentContainer, "sweep", AsyncMock(return_value=[]))
     await _service(tasks={"att": object()}, home_root=str(home_root))._sweep_agent_containers()
-    assert (home_root / "ahs-agent-home-x").is_dir()
+    assert (home_root / "kotoyose-agent-home-x").is_dir()
 
 
 async def test_unconfirmed_container_keeps_homes_for_the_next_start(monkeypatch, tmp_path):
     home_root = tmp_path / "homes"
     home_root.mkdir()
-    (home_root / "ahs-agent-home-x").mkdir()
+    (home_root / "kotoyose-agent-home-x").mkdir()
     monkeypatch.setattr(AgentContainer, "sweep", AsyncMock(return_value=[]))
     monkeypatch.setattr(AgentContainer, "owned_jobs", AsyncMock(return_value=["stuck-g0"]))
     await _service(home_root=str(home_root))._sweep_agent_containers()
-    assert (home_root / "ahs-agent-home-x").is_dir()
+    assert (home_root / "kotoyose-agent-home-x").is_dir()
 
 
 async def test_startup_sweep_removes_homes_when_nothing_unkept_remains(monkeypatch, tmp_path):
     home_root = tmp_path / "homes"
     home_root.mkdir()
-    (home_root / "ahs-agent-home-x").mkdir()
+    (home_root / "kotoyose-agent-home-x").mkdir()
     monkeypatch.setattr(AgentContainer, "sweep", AsyncMock(return_value=["stale-g0"]))
     monkeypatch.setattr(AgentContainer, "owned_jobs", AsyncMock(return_value=[]))  # 削除後は残りが無い
     await _service(home_root=str(home_root))._sweep_agent_containers()
-    assert not (home_root / "ahs-agent-home-x").exists()
+    assert not (home_root / "kotoyose-agent-home-x").exists()
 
 
 async def test_startup_sweep_without_container_config_is_a_no_op(monkeypatch):
@@ -218,10 +218,10 @@ async def test_startup_sweep_without_container_config_is_a_no_op(monkeypatch):
 
 
 def _make_homes(root: Path, outside: Path) -> None:
-    (root / "ahs-agent-home-a" / ".codex").mkdir(parents=True)
-    (root / "ahs-agent-home-a" / ".codex" / "config.toml").write_text("x")
-    (root / "ahs-agent-home-b").symlink_to(outside, target_is_directory=True)
-    (root / "ahs-agent-home-file").write_text("not a dir")
+    (root / "kotoyose-agent-home-a" / ".codex").mkdir(parents=True)
+    (root / "kotoyose-agent-home-a" / ".codex" / "config.toml").write_text("x")
+    (root / "kotoyose-agent-home-b").symlink_to(outside, target_is_directory=True)
+    (root / "kotoyose-agent-home-file").write_text("not a dir")
     (root / "unrelated").mkdir()
     (outside / "keep.txt").write_text("outside")
 
@@ -233,11 +233,11 @@ def test_home_cleanup_removes_only_real_prefixed_dirs(tmp_path):
     outside.mkdir()
     _make_homes(root, outside)
     removed = remove_leftover_homes(root)
-    assert removed == ["ahs-agent-home-a"]
-    assert not (root / "ahs-agent-home-a").exists()
-    assert (root / "ahs-agent-home-b").is_symlink()
+    assert removed == ["kotoyose-agent-home-a"]
+    assert not (root / "kotoyose-agent-home-a").exists()
+    assert (root / "kotoyose-agent-home-b").is_symlink()
     assert (outside / "keep.txt").read_text() == "outside"
-    assert (root / "ahs-agent-home-file").is_file()
+    assert (root / "kotoyose-agent-home-file").is_file()
     assert (root / "unrelated").is_dir()
 
 
@@ -257,17 +257,17 @@ def test_home_cleanup_refuses_symlink_root_and_dangerous_roots(tmp_path, monkeyp
         remove_leftover_homes(fake_home)
 
 
-@pytest.mark.skipif(os.environ.get("AHS_DOCKER_IT") != "1", reason="set AHS_DOCKER_IT=1 to run against a real Docker daemon")
+@pytest.mark.skipif(os.environ.get("KOTOYOSE_DOCKER_IT") != "1", reason="set KOTOYOSE_DOCKER_IT=1 to run against a real Docker daemon")
 async def test_real_container_is_removed_by_recovery(tmp_path, monkeypatch):
-    image = os.environ.get("AHS_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
-    base = Path(os.environ.get("AHS_DOCKER_IT_DIR", str(tmp_path)))
+    image = os.environ.get("KOTOYOSE_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
+    base = Path(os.environ.get("KOTOYOSE_DOCKER_IT_DIR", str(tmp_path)))
     base.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="c5it-", dir=base))
     workspace, home = root / "workspace", root / "home"
     workspace.mkdir()
     home.mkdir()
     job = f"it-rec-{uuid.uuid4().hex[:12]}"
-    instance = "itrec"  # 本番 AHS の container と混ざらないよう DEFAULT_INSTANCE は使わない。
+    instance = "itrec"  # 本番 Kotoyose の container と混ざらないよう DEFAULT_INSTANCE は使わない。
     monkeypatch.setattr(ac, "DEFAULT_INSTANCE", instance)
     container = AgentContainer(instance=instance)
     spec = AgentContainerSpec(

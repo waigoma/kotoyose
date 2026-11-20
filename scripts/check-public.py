@@ -19,10 +19,10 @@ SECRET = re.compile(
 PRIVATE = tuple(map(ipaddress.ip_network, ("10." "0.0.0/8", "172." "16.0.0/12", "192." "168.0.0/16", "100." "64.0.0/10")))
 # Only these source files and their tests use the fixed isolation mount points.
 RUNTIME_HOME_FILES = {
-    "src/harness/container_claude.py",
-    "src/harness/container_codex.py",
-    "src/harness/native_sessions.py",
-    "src/harness/provider_jail.py",
+    "src/kotoyose/container_claude.py",
+    "src/kotoyose/container_codex.py",
+    "src/kotoyose/native_sessions.py",
+    "src/kotoyose/provider_jail.py",
     "tests/test_agent_container.py",
     "tests/test_container_claude.py",
     "tests/test_container_codex.py",
@@ -35,13 +35,13 @@ RUNTIME_HOME_ROOT = "/home/"
 RUNTIME_HOMES = {
     RUNTIME_HOME_ROOT + suffix for suffix in (
         "agent/.claude", "agent/.codex", "agent/.codex/sessions",
-        "agent/.codex/sessions/", "agent/.cursor", "ahs/.codex",
-        "ahs/.codex/sessions", "ahs/.codex/sessions/",
+        "agent/.codex/sessions/", "agent/.cursor", "kotoyose/.codex",
+        "kotoyose/.codex/sessions", "kotoyose/.codex/sessions/",
     )
 }
 RUNTIME_TEST_PATHS = {
     ("tests/test_agent_container.py", RUNTIME_HOME_ROOT + "agent/x"),
-    ("tests/test_native_session_retention.py", RUNTIME_HOME_ROOT + "ahs/.codex/sessions/../../"),
+    ("tests/test_native_session_retention.py", RUNTIME_HOME_ROOT + "kotoyose/.codex/sessions/../../"),
 }
 
 

@@ -1,4 +1,4 @@
-"""Memory Platform v2 と AHS の injection / Tool enforcement 境界を検証する。"""
+"""Memory Platform v2 と Kotoyose の injection / Tool enforcement 境界を検証する。"""
 
 from __future__ import annotations
 
@@ -10,25 +10,25 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from harness.capabilities import capability_manifest
-from harness.execution_contract import ExecutionInput
-from harness.execution_resources import (
+from kotoyose.capabilities import capability_manifest
+from kotoyose.execution_contract import ExecutionInput
+from kotoyose.execution_resources import (
     ExecutionError,
     MemorySnapshot,
     NativeExecutionConfig,
     ResourceEnvelope,
     schema_digest_for,
 )
-from harness.execution_service import ExecutionService
-from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.mcp_contract import (
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_snapshot import resolved_attempt_snapshot
+from kotoyose.mcp_contract import (
     ExternalMcpServerConfig,
     McpPinRequest,
     McpToolCeiling,
     mcp_content_digest,
 )
-from harness.mcp_resources import McpResourceResolver
-from harness.native_claude import NativeAgentResult
+from kotoyose.mcp_resources import McpResourceResolver
+from kotoyose.native_claude import NativeAgentResult
 from tests.test_execution_agent import _NoopWorker, _config, _resources
 from tests.test_execution_resource_pins import _admission
 from tests.test_execution_store import store  # noqa: F401
@@ -151,7 +151,7 @@ async def test_narrowing_violation_never_marks_an_operation_sent(store, remote, 
     assert rejected.value.code == "permission_denied"
     assert state.calls == []
     assert not await store.pool.fetchval(
-        "SELECT EXISTS(SELECT 1 FROM harness.execution_operations "
+        "SELECT EXISTS(SELECT 1 FROM kotoyose.execution_operations "
         "WHERE attempt_id=$1 AND kind='mcp_tool' AND state='sent')",
         attempt["id"],
     )
@@ -207,7 +207,7 @@ async def test_memory_injection_is_data_and_is_recorded_in_snapshot_and_event(
     store, tmp_path, monkeypatch,
 ):
     """Memory 本文を system instruction へ昇格せず、pin identity を監査面へ残す。"""
-    from harness.config import get_client
+    from kotoyose.config import get_client
     root = tmp_path / "root"
     root.mkdir()
     config = _config(root)
@@ -248,7 +248,7 @@ async def test_memory_injection_is_data_and_is_recorded_in_snapshot_and_event(
         )
 
     service.agent_executor.runtime = SimpleNamespace(execute=execute)
-    monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "provider-test")
+    monkeypatch.setenv("KOTOYOSE_AGENT_PROVIDER_TOKEN", "provider-test")
     await service.agent_executor.execute(attempt, asyncio.Event())
 
     item = snapshot["memory_snapshots"][0]
@@ -269,7 +269,7 @@ async def test_memory_injection_is_data_and_is_recorded_in_snapshot_and_event(
 
 def test_memory_bootstrap_capability_reports_tool_enforcement_by_configuration(tmp_path, monkeypatch):
     """snapshot 対応と external MCP narrowing の有無を capability reason で区別する。"""
-    from harness import config as config_module
+    from kotoyose import config as config_module
     assert capability_manifest().capabilities["memory_bootstrap"].status == "unsupported"
     config = _config(tmp_path)
     without_mcp = ExecutionService(config, SimpleNamespace(

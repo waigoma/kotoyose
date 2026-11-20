@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness import config as config_module
-from harness.config import Client, get_clients
+from kotoyose import config as config_module
+from kotoyose.config import Client, get_clients
 
 
 def clients(_setup: Any = None) -> dict[str, Client]:

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from harness import agent_interactions, db
-from harness.runtime.base import RuntimeEvent
+from kotoyose import agent_interactions, db
+from kotoyose.runtime.base import RuntimeEvent
 
 
 def _attempt():

@@ -1,4 +1,4 @@
-# AHS ロードマップ
+# Kotoyose ロードマップ
 
 ## いまの到達点
 
@@ -22,10 +22,10 @@
 ## v1.0 のあと
 
 1. **汎用の `acp` driver。** [Agent Client Protocol](https://agentclientprotocol.com/) を話すエージェントを、起動の宣言だけで足せるようにする。まず Grok と Cursor (と ACP を話せる agy) で chat と jail を通し、MCP の受け渡し (`session/new`) と道具の許可 (`session/request_permission`) を alias の設定から一か所で効かせる。Claude と Codex は今の SDK / app-server の経路を残す。
-2. **AHS を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。alias の prompt・skill・MCP・jail・学習の方針が効いたまま、既存の UI とスマホからの承認を使える。独自のチャット UI はこれで足りるかを見極めてから判断する。
+2. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。alias の prompt・skill・MCP・jail・学習の方針が効いたまま、既存の UI とスマホからの承認を使える。独自のチャット UI はこれで足りるかを見極めてから判断する。
 3. **OpenAI 互換 endpoint を provider として扱う。** Gemini の無料枠や OpenRouter に接続する。あわせて、Claude Code から Anthropic 互換 endpoint へ、Codex から OpenAI 互換 model provider へ接続できるか確かめる。
 4. 1 と 3 の実際の追加を通じて、provider とプラグインの構成を固める。[プラグイン設計記録](design/plugin-architecture-2026-11.md) を参照。
-5. その後、ブラウザ操作やコンピューター操作を担う子ホスト (例として Windows) と、AHS の MCP サーバー化を検討する。
+5. その後、ブラウザ操作やコンピューター操作を担う子ホスト (例として Windows) と、Kotoyose の MCP サーバー化を検討する。
 
 ## やらないと決めたこと
 

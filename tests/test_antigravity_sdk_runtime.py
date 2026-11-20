@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.runtime.antigravity_sdk import (
+from kotoyose.runtime.antigravity_sdk import (
     _build_sdk_config_kwargs,
     _normalize_usage,
 )
-from harness.runtime.translation import RuntimeSkill, TranslatedRuntimeConfig
+from kotoyose.runtime.translation import RuntimeSkill, TranslatedRuntimeConfig
 
 
 class _BuiltinTools(str, Enum):
@@ -201,7 +201,7 @@ def test_sdk_vertex_config_does_not_require_api_key(tmp_path):
     assert "api_key" not in kwargs
 
 
-def test_sdk_usage_is_normalized_for_ahs_accounting():
+def test_sdk_usage_is_normalized_for_kotoyose_accounting():
     usage = SimpleNamespace(
         prompt_token_count=100,
         cached_content_token_count=40,
@@ -220,7 +220,7 @@ def test_sdk_usage_is_normalized_for_ahs_accounting():
 
 @pytest.mark.parametrize("config", [{}, {"allow_all": True}, {"autonomous_tools": True}])
 def test_explicit_tool_snapshots_cannot_gain_schedule_or_future_defaults(tmp_path, config):
-    from harness.runtime.antigravity_sdk import _AUTONOMOUS_TOOLS, _READ_ONLY_TOOLS
+    from kotoyose.runtime.antigravity_sdk import _AUTONOMOUS_TOOLS, _READ_ONLY_TOOLS
     translated = _translated(tmp_path)
     translated.agents["researcher"].tools = None
     kwargs = _build_sdk_config_kwargs(
@@ -299,13 +299,13 @@ def test_vertex_express_accepts_explicit_key_env(tmp_path, monkeypatch):
     ({"background": True}, True), ({"command": "echo test"}, False),
 ])
 def test_daemon_policy_predicate(arguments, expected):
-    from harness.runtime.antigravity_sdk import _requests_daemon
+    from kotoyose.runtime.antigravity_sdk import _requests_daemon
     assert _requests_daemon(arguments) is expected
 
 
 async def test_sdk_partial_iteration_failure_is_sanitized_and_cancelled(tmp_path):
-    from harness.runtime.antigravity_sdk import AntigravitySdkRuntimeSession
-    from harness.runtime.base import RuntimeTurnError
+    from kotoyose.runtime.antigravity_sdk import AntigravitySdkRuntimeSession
+    from kotoyose.runtime.base import RuntimeTurnError
     class Response:
         usage_metadata = {"prompt_token_count": 7, "candidates_token_count": 2}
         cancelled = False
@@ -338,7 +338,7 @@ async def test_sdk_partial_iteration_failure_is_sanitized_and_cancelled(tmp_path
 
 def _sdk_response_session(tmp_path, *, token_delay=0, trailing_delay=0, timeout=0.01):
     import asyncio
-    from harness.runtime.antigravity_sdk import AntigravitySdkRuntimeSession
+    from kotoyose.runtime.antigravity_sdk import AntigravitySdkRuntimeSession
     class Response:
         usage_metadata = {"prompt_token_count": 3}
         cancelled = False
@@ -368,7 +368,7 @@ def _sdk_response_session(tmp_path, *, token_delay=0, trailing_delay=0, timeout=
 
 async def test_sdk_slow_consumer_is_not_cancelled_by_turn_timeout(tmp_path):
     import asyncio
-    from harness.runtime.base import RuntimeResult
+    from kotoyose.runtime.base import RuntimeResult
     session, response = _sdk_response_session(tmp_path)
     stream = session.stream("hi")
     try:
@@ -407,7 +407,7 @@ async def test_sdk_timeout_budget_is_cumulative_across_provider_waits(tmp_path):
 
 
 async def test_sdk_closing_partial_stream_cancels_and_closing_completed_stream_does_not(tmp_path):
-    from harness.runtime.base import RuntimeResult
+    from kotoyose.runtime.base import RuntimeResult
     partial_dir = tmp_path / "partial"
     partial_dir.mkdir()
     session, response = _sdk_response_session(partial_dir)

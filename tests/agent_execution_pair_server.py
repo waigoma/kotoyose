@@ -1,12 +1,12 @@
-"""Test-only HTTP launcher for the Hub / AHS pair smoke (boundary rework F1d).
+"""Test-only HTTP launcher for the Hub / Kotoyose pair smoke (boundary rework F1d).
 
-It serves the real public execution router (``harness.routes.executions.router``) over HTTP on 127.0.0.1 with the same service
+It serves the real public execution router (``kotoyose.routes.executions.router``) over HTTP on 127.0.0.1 with the same service
 that ``tests.fixtures.agent_execution.isolated_agent_execution_harness(database_url, tmp_path, monkeypatch, execute=True)`` builds: the same
-``_config``, the same callers (``Bearer ahs_caller-a`` is the principal) and ``ScriptedRuntime`` instead of a provider.
+``_config``, the same callers (``Bearer kys_caller-a`` is the principal) and ``ScriptedRuntime`` instead of a provider.
 The Hub's real HTTP clients can therefore be pointed at it. Unlike the fixture, ``service.start()`` is called (as
 ``AgentExecutionHarness.restart()`` does), so the background probe loop and the recovery of a killed predecessor run for real.
 
-Run it from the AHS worktree with the disposable PostgreSQL named by ``HARNESS_EXECUTION_TEST_DATABASE_URL``::
+Run it from the Kotoyose worktree with the disposable PostgreSQL named by ``KOTOYOSE_EXECUTION_TEST_DATABASE_URL``::
 
     .venv/bin/python -m tests.agent_execution_pair_server --database ahs_execution_test_pair_x --root /abs/workspace/root [--port 0]
 
@@ -45,17 +45,17 @@ import uvicorn
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
-import harness.execution_service as execution_service_module
-from harness.execution_jobs import WorkerResult
-from harness.execution_limits import ProviderUsageLimit
-from harness.execution_resources import (
+import kotoyose.execution_service as execution_service_module
+from kotoyose.execution_jobs import WorkerResult
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.execution_resources import (
     ArgumentList, CommandSpec, Environment, ExecutionBudget, ExecutionError, ExecutionGrant, TimeoutPolicy,
     WorkingDirectory, WorkspaceRegistration,
 )
-from harness.execution_service import NATIVE_CLAUDE_SDK_VERSION, ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.native_claude import NativeAgentResult
-from harness.routes.executions import router as public_router
+from kotoyose.execution_service import NATIVE_CLAUDE_SDK_VERSION, ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.routes.executions import router as public_router
 from tests.fixtures.api_keys import fixture_key_store
 from tests.fixtures.agent_execution import AgentExecutionHarness, ScriptedRuntime
 from tests.test_execution_agent import _config
@@ -65,7 +65,7 @@ DATABASE_NAME = re.compile(r'^ahs_execution_test_[a-z0-9_]{1,40}$')
 LOOPBACK = {'127.0.0.1', 'localhost', '::1'}
 SCRIPTS = {'success', 'wait', 'provider', 'fault', 'launch_hang'}
 COMMAND_RUN = 'run:pair-smoke-command'
-COORDINATOR_HELD = 'Another AHS coordinator owns the LocalWorker'
+COORDINATOR_HELD = 'Another Kotoyose coordinator owns the LocalWorker'
 
 
 class PairWorker:
@@ -119,7 +119,7 @@ class PairRuntime(ScriptedRuntime):
 @dataclass
 class Pair:
     runtime: PairRuntime
-    harness: AgentExecutionHarness
+    kotoyose: AgentExecutionHarness
     pool: asyncpg.Pool
 
 
@@ -150,7 +150,7 @@ def die_with_parent() -> None:
 
 def patch_for_test_service() -> None:
     """The steps isolated_agent_execution_harness / AgentExecutionHarness.restart take with pytest's monkeypatch, done once for this process."""
-    os.environ['AHS_AGENT_PROVIDER_TOKEN'] = 'test-provider-token'
+    os.environ['KOTOYOSE_AGENT_PROVIDER_TOKEN'] = 'test-provider-token'
 
     execution_service_module.version = lambda _: NATIVE_CLAUDE_SDK_VERSION
     execution_service_module.shutil = types.SimpleNamespace(which=lambda _: '/bin/sh', rmtree=shutil.rmtree)
@@ -192,9 +192,9 @@ async def start_service(config, store, runtime) -> ExecutionService:
 
 async def register_command_work(pair: Pair) -> dict:
     """Resources for one command Run, the way a Hub verification command registers them (camelCase, ready for ExecutionRequest)."""
-    service = pair.harness.service
+    service = pair.kotoyose.service
     policy = clients()['caller-a']
-    workspace = pair.harness.root / str(uuid4())
+    workspace = pair.kotoyose.root / str(uuid4())
     workspace.mkdir(parents=True)
     workspace_ref = await service.register_workspace('caller-a', policy, WorkspaceRegistration(schema_version='1', path=str(workspace), caller_workspace_ref=str(uuid4())))
     now = datetime.now(timezone.utc)
@@ -235,17 +235,17 @@ async def release(request: Request):
 
 @control.post('/work')
 async def register_work(request: Request):
-    """AgentExecutionHarness.register_work() and create_body(): registered AHS resources and the complete Create body they make (no client tools, no approval)."""
+    """AgentExecutionHarness.register_work() and create_body(): registered Kotoyose resources and the complete Create body they make (no client tools, no approval)."""
     pair = request.app.state.pair
-    return pair.harness.create_body(await pair.harness.register_work(tool_refs=[]))
+    return pair.kotoyose.create_body(await pair.kotoyose.register_work(tool_refs=[]))
 
 
 @control.post('/tool-work')
 async def register_tool_work(request: Request):
     """Like /work, with one client tool pinned (AgentExecutionHarness.register_work(client_tool=True)); also answers the tool ref and the client key."""
     pair = request.app.state.pair
-    refs = await pair.harness.register_work(client_tool=True)
-    return {'create': pair.harness.create_body(refs), 'tool_ref': refs['tool'], 'client_key': 'client:fixture'}
+    refs = await pair.kotoyose.register_work(client_tool=True)
+    return {'create': pair.kotoyose.create_body(refs), 'tool_ref': refs['tool'], 'client_key': 'client:fixture'}
 
 
 @control.post('/call')
@@ -254,11 +254,11 @@ async def create_call(request: Request):
     body = await request.json()
     pair = request.app.state.pair
     attempt = await pair.pool.fetchval(
-        'SELECT a.attempt_id FROM harness.agent_execution_activations a JOIN harness.agent_executions e ON e.id=a.execution_id '
+        'SELECT a.attempt_id FROM kotoyose.agent_execution_activations a JOIN kotoyose.agent_executions e ON e.id=a.execution_id '
         'WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL ORDER BY a.ordinal DESC LIMIT 1', body['key'])
     if attempt is None:
         return JSONResponse(status_code=409, content={'error': 'no attempt has started for this key'})
-    call = await pair.harness.store.client_tools.create_call(
+    call = await pair.kotoyose.store.client_tools.create_call(
         'caller-a', attempt, body.get('client_key', 'client:fixture'), int(body.get('generation', 0)), body['tool_ref'],
         body.get('arguments', {'value': 'hello'}), datetime.now(timezone.utc) + timedelta(seconds=30))
     return {'call_id': str(call['id']), 'operation_id': call['operation_id'], 'arguments_digest': call['arguments_digest']}
@@ -275,30 +275,30 @@ async def state(request: Request, key: str | None = None):
     pair = request.app.state.pair
     scope = ('', []) if key is None else (' WHERE e.idempotency_key=$1', [key])
     counts = {}
-    for name, table, join in (('executions', 'agent_executions e', ''), ('activations', 'agent_execution_activations a', ' JOIN harness.agent_executions e ON e.id=a.execution_id'),
-                              ('charge_units', 'agent_execution_charge_units a', ' JOIN harness.agent_executions e ON e.id=a.execution_id')):
-        counts[name] = await pair.pool.fetchval(f'SELECT count(*) FROM harness.{table}{join}{scope[0]}', *scope[1])
+    for name, table, join in (('executions', 'agent_executions e', ''), ('activations', 'agent_execution_activations a', ' JOIN kotoyose.agent_executions e ON e.id=a.execution_id'),
+                              ('charge_units', 'agent_execution_charge_units a', ' JOIN kotoyose.agent_executions e ON e.id=a.execution_id')):
+        counts[name] = await pair.pool.fetchval(f'SELECT count(*) FROM kotoyose.{table}{join}{scope[0]}', *scope[1])
     attempts = None
     if key is not None:
         attempts = {row['attempt_id'] for row in await pair.pool.fetch(
-            'SELECT a.attempt_id FROM harness.agent_execution_activations a JOIN harness.agent_executions e ON e.id=a.execution_id '
+            'SELECT a.attempt_id FROM kotoyose.agent_execution_activations a JOIN kotoyose.agent_executions e ON e.id=a.execution_id '
             'WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL', key)}
     runtime = pair.runtime
     return {'script': runtime.script, 'started': runtime.started.is_set(), 'entered': runtime.entered.is_set(), 'session_ref': runtime.session_ref,
             'jobs': [{'provider_session_ref': job.provider_session_ref} for job in runtime.jobs if attempts is None or job.attempt_id in attempts],
             'provider_pids': [pid for attempt_id, pid in runtime.pids.items() if attempts is None or attempt_id in attempts], 'counts': counts,
-            'capabilities': {name: item.status for name, item in pair.harness.service.manifest.capabilities.items()}}
+            'capabilities': {name: item.status for name, item in pair.kotoyose.service.manifest.capabilities.items()}}
 
 
 async def execution_error_handler(request: Request, exc: ExecutionError):
-    """The production app's envelope for ExecutionError (harness.app), so that the Attempt client sees what it sees in production."""
+    """The production app's envelope for ExecutionError (kotoyose.app), so that the Attempt client sees what it sees in production."""
     return JSONResponse(status_code=exc.status, content={'error': {
         'type': exc.code, 'code': exc.code, 'message': str(exc), 'request_id': 'pair', 'retryable': exc.status >= 500 and exc.status != 501,
         'safe_to_retry': exc.safe_to_retry, **({'reason_code': exc.reason_code} if exc.reason_code is not None else {})}})
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog='python -m tests.agent_execution_pair_server', description='Serve the AHS execution API over HTTP with a scripted runtime (test only).')
+    parser = argparse.ArgumentParser(prog='python -m tests.agent_execution_pair_server', description='Serve the Kotoyose execution API over HTTP with a scripted runtime (test only).')
     parser.add_argument('--database', required=True, help='database name, ahs_execution_test_*; created when absent')
     parser.add_argument('--root', required=True, help='existing directory that becomes the caller workspace root')
     parser.add_argument('--port', type=int, default=0, help='127.0.0.1 port; 0 lets the OS choose (READY prints the real one)')
@@ -308,9 +308,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 async def serve(args: argparse.Namespace) -> None:
-    base_url = os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')
+    base_url = os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')
     if not base_url or urlparse(base_url).hostname not in LOOPBACK:
-        raise SystemExit('HARNESS_EXECUTION_TEST_DATABASE_URL must name a disposable PostgreSQL on loopback')
+        raise SystemExit('KOTOYOSE_EXECUTION_TEST_DATABASE_URL must name a disposable PostgreSQL on loopback')
     if not DATABASE_NAME.fullmatch(args.database):
         raise SystemExit('--database must match ahs_execution_test_[a-z0-9_]+')
     root = Path(args.root).resolve(strict=True)
@@ -326,7 +326,7 @@ async def serve(args: argparse.Namespace) -> None:
         pool = await asyncpg.create_pool(database_url(base_url, args.database), min_size=1, max_size=8)
         service = None
         try:
-            await pool.execute('CREATE SCHEMA IF NOT EXISTS harness')
+            await pool.execute('CREATE SCHEMA IF NOT EXISTS kotoyose')
             store = ExecutionStore(pool)
             await store.initialize()
             config = _config(root)

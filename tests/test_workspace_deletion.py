@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness.workspace_deletion import WorkspaceDeletionError, delete_owned_workspace
+from kotoyose.workspace_deletion import WorkspaceDeletionError, delete_owned_workspace
 
 
 def test_only_owned_directory_is_removed_and_missing_replay_is_idempotent(tmp_path):

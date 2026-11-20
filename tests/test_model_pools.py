@@ -12,15 +12,15 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from harness import pool_strategies
-from harness.agent_sanction import route_digest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, save_config
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_contract import AgentExecution
-from harness.execution_limits import ProviderUsageLimit
-from harness.execution_resources import ExecutionError
-from harness.model_pools import DEFAULT_LIMIT_BACKOFF, ModelPools, pool_name, published_pool
-from harness.pool_strategies import PoolCandidate, PoolContext, balanced, first_available, register_strategy
+from kotoyose import pool_strategies
+from kotoyose.agent_sanction import route_digest
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, save_config
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_contract import AgentExecution
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.model_pools import DEFAULT_LIMIT_BACKOFF, ModelPools, pool_name, published_pool
+from kotoyose.pool_strategies import PoolCandidate, PoolContext, balanced, first_available, register_strategy
 from tests.test_alias_execution_routing import routing, _install_agent_drivers  # noqa: F401  (fixture)
 
 NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
@@ -143,7 +143,7 @@ def test_strategy_registry_extends_without_touching_admission(monkeypatch):
 @pytest.fixture
 async def pools_db():
     from tests.fixtures.loop_limits import isolated_limits
-    url = os.environ.get("HARNESS_EXECUTION_TEST_DATABASE_URL")
+    url = os.environ.get("KOTOYOSE_EXECUTION_TEST_DATABASE_URL")
     if not url:
         pytest.skip("isolated test database required")
     async with isolated_limits(url) as (store, _service, _app):
@@ -289,7 +289,7 @@ def _request(model="coding"):
 
 def _admission(monkeypatch, pools, resolver=None):
     config = _config()
-    monkeypatch.setattr("harness.config.get_config", lambda: config)
+    monkeypatch.setattr("kotoyose.config.get_config", lambda: config)
     admission = ExecutionAdmission.__new__(ExecutionAdmission)
     admission.store, admission.settings = SimpleNamespace(model_pools=pools), SimpleNamespace(sanction_enforcement="off")
     admission._model_allowed = lambda model, authority: model in {"coding", "m-a", "m-b"}
@@ -431,8 +431,8 @@ def test_published_pool_without_view_uses_neutral_first_candidate():
 
 async def test_chat_pool_alias_is_resolved_once_and_reported(monkeypatch):
     from fastapi import Response
-    from harness.models import ChatCompletionRequest
-    from harness.routes import chat
+    from kotoyose.models import ChatCompletionRequest
+    from kotoyose.routes import chat
 
     config = _config()
     monkeypatch.setattr(chat, "get_config", lambda: config)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import (
+from kotoyose.config import (
     HarnessConfig,
     PromptFileDefinition,
     ModelPreset,
@@ -12,7 +12,7 @@ from harness.config import (
     resolve_skill_fallback_texts,
     strip_frontmatter,
 )
-from harness.runtime.translation import translate_runtime_config
+from kotoyose.runtime.translation import translate_runtime_config
 
 
 @pytest.fixture

@@ -6,10 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from harness.checkpoint_contract import CheckpointAbandon, CheckpointRelease
-from harness.checkpoint_restore import CheckpointRestorer
-from harness.checkpoint_restore_recovery import CheckpointRestoreRecovery
-from harness.execution_resources import ExecutionError
+from kotoyose.checkpoint_contract import CheckpointAbandon, CheckpointRelease
+from kotoyose.checkpoint_restore import CheckpointRestorer
+from kotoyose.checkpoint_restore_recovery import CheckpointRestoreRecovery
+from kotoyose.execution_resources import ExecutionError
 from tests.test_artifact_retention import policy as retention_policy
 from tests.test_checkpoint_store import source, restoration
 from tests.test_execution_agent import _config
@@ -22,7 +22,7 @@ async def incomplete(store, tmp_path, monkeypatch):
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
     policy = clients(_config(tmp_path))['caller-a']
-    import harness.checkpoint_restore as implementation
+    import kotoyose.checkpoint_restore as implementation
     def interrupted(path, *_args):
         (path / 'partial.txt').write_text('incomplete')
         raise OSError('interrupted while writing')
@@ -69,7 +69,7 @@ async def test_delete_response_loss_keeps_checkpoint_pin_until_same_intent_recon
     action = abandonment()
     await store.artifact_retention.change('caller-a', checkpoint['artifact']['ref'], retention_policy())
     await store.checkpoints.release('caller-a', checkpoint['checkpoint_ref'], CheckpointRelease(schema_version='1', request_id=uuid4()))
-    import harness.checkpoint_restore_recovery as implementation
+    import kotoyose.checkpoint_restore_recovery as implementation
     original = implementation.delete_owned_workspace
     def lost(*args):
         original(*args)
@@ -88,7 +88,7 @@ async def test_delete_response_loss_keeps_checkpoint_pin_until_same_intent_recon
 @pytest.mark.asyncio
 async def test_unknown_mkdir_identity_never_deletes_unowned_directory(store, tmp_path, monkeypatch):
     checkpoint, request, policy = await incomplete(store, tmp_path, monkeypatch)
-    await store.pool.execute('UPDATE harness.execution_checkpoint_restores SET device=NULL,inode=NULL')
+    await store.pool.execute('UPDATE kotoyose.execution_checkpoint_restores SET device=NULL,inode=NULL')
     recovery = CheckpointRestoreRecovery(store)
     action = abandonment()
     with pytest.raises(ExecutionError):
@@ -150,7 +150,7 @@ async def test_resume_and_abandon_share_one_fence_and_never_delete_registered_wo
     checkpoint = await store.checkpoints.capture('caller-a', capture)
     request = restoration(tmp_path, checkpoint)
     policy = clients(_config(tmp_path))['caller-a']
-    import harness.checkpoint_restore as implementation
+    import kotoyose.checkpoint_restore as implementation
     original = implementation.write_checkpoint
     def lost(*args):
         original(*args)
@@ -171,4 +171,4 @@ async def test_resume_and_abandon_share_one_fence_and_never_delete_registered_wo
     else:
         assert isinstance(resumed, ExecutionError) and isinstance(abandoned, dict)
         assert not Path(request.path).exists()
-        assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_workspaces WHERE caller_ref=$1', request.caller_workspace_ref) == 0
+        assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_workspaces WHERE caller_ref=$1', request.caller_workspace_ref) == 0

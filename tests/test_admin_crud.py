@@ -6,8 +6,8 @@ import pytest
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
-from harness.app import app
-from harness.config import Client, HarnessSettings, get_config, reload_config, save_config
+from kotoyose.app import app
+from kotoyose.config import Client, HarnessSettings, get_config, reload_config, save_config
 
 client = TestClient(app)
 
@@ -17,11 +17,11 @@ def isolated_config(tmp_path, monkeypatch):
     """各テストを独立した config.yml で実行 (認証もバイパス)。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
-    monkeypatch.setenv("HARNESS_BROWSE_ROOTS", str(tmp_path))
-    # HARNESS_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
+    monkeypatch.setenv("KOTOYOSE_BROWSE_ROOTS", str(tmp_path))
+    # KOTOYOSE_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     yield path
     reload_config()
@@ -123,7 +123,7 @@ def test_malformed_execution_config_does_not_block_unrelated_admin_saves(isolate
     """execution.json の参照照合は付随の確認なので、壊れた JSON で無関係な保存を止めない。"""
     path = isolated_config.parent / "execution.json"
     path.write_text('{"callers": {"caller": {')
-    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(path))
+    monkeypatch.setenv("KOTOYOSE_EXECUTION_CONFIG", str(path))
     response = client.post("/admin/models", json={
         "model_id": "unrelated", "preset": {"provider": "cursor", "model": "grok-test"},
     })
@@ -707,7 +707,7 @@ def test_prompt_file_content_rejects_symlinked_prompt_root(isolated_config, monk
     outside.mkdir()
     root_link = tmp_path / "prompts-link"
     root_link.symlink_to(outside, target_is_directory=True)
-    monkeypatch.setenv("HARNESS_PROMPT_ROOT", str(root_link))
+    monkeypatch.setenv("KOTOYOSE_PROMPT_ROOT", str(root_link))
     target = root_link / "identity.md"
     assert client.post("/admin/prompt-files/identity", json={"path": str(target)}).status_code == 200
     response = client.put("/admin/prompt-files/identity/content", json={"content": "blocked"})
@@ -969,12 +969,12 @@ def test_create_model_with_thinking_enabled_and_budget(isolated_config):
 
 
 def test_admin_basic_auth_rejects_no_credentials(tmp_path, monkeypatch):
-    """HARNESS_TOKEN 設定時、認証情報なしの /admin アクセスは 401 + Basic challenge。"""
+    """KOTOYOSE_TOKEN 設定時、認証情報なしの /admin アクセスは 401 + Basic challenge。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "kotoyose-service")
     reload_config()
     try:
         res = client.get("/admin/config")
@@ -988,14 +988,14 @@ def test_admin_basic_auth_rejects_wrong_password(tmp_path, monkeypatch):
     """誤ったパスワードは 401。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "kotoyose-service")
     reload_config()
     try:
         res = client.get(
             "/admin/config",
-            auth=("harness-service", "wrong-password"),
+            auth=("kotoyose-service", "wrong-password"),
         )
         assert res.status_code == 401
     finally:
@@ -1006,9 +1006,9 @@ def test_admin_basic_auth_rejects_wrong_user(tmp_path, monkeypatch):
     """誤ったユーザー名は 401。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "kotoyose-service")
     reload_config()
     try:
         res = client.get(
@@ -1024,14 +1024,14 @@ def test_admin_basic_auth_accepts_correct_credentials(tmp_path, monkeypatch):
     """正しい user/password で /admin/config が 200 を返す。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "kotoyose-service")
     reload_config()
     try:
         res = client.get(
             "/admin/config",
-            auth=("harness-service", "secret-token"),
+            auth=("kotoyose-service", "secret-token"),
         )
         assert res.status_code == 200
     finally:
@@ -1213,10 +1213,10 @@ def test_create_model_with_cwd_allowed_roots_round_trip(isolated_config):
         "preset": {
             "model": "claude-sonnet-5",
             "bare": False,
-            "cwd": "~/harness-workspace",
+            "cwd": "~/kotoyose-workspace",
             "allow_cwd_override": True,
             "cwd_allowed_roots": [
-                "~/harness-workspace",
+                "~/kotoyose-workspace",
                 "/tmp/worktrees",
             ],
         },
@@ -1227,7 +1227,7 @@ def test_create_model_with_cwd_allowed_roots_round_trip(isolated_config):
     cfg = client.get("/admin/config").json()
     saved = cfg["models"]["coding-with-roots"]
     assert saved["allow_cwd_override"] is True
-    assert saved["cwd_allowed_roots"] == ["~/harness-workspace", "/tmp/worktrees"]
+    assert saved["cwd_allowed_roots"] == ["~/kotoyose-workspace", "/tmp/worktrees"]
 
 
 def test_update_model_with_cwd_allowed_roots_preserved(isolated_config):

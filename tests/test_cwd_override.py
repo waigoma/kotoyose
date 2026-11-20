@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from harness.config import ModelPreset, _load_yaml_config, build_options
+from kotoyose.config import ModelPreset, _load_yaml_config, build_options
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -49,9 +49,9 @@ def test_setting_sources_accepts_user_project():
 
 def test_allow_cwd_override_accepts_true():
     """allow_cwd_override=True を受け入れる。cwd_allowed_roots も一緒に指定する。"""
-    preset = ModelPreset(allow_cwd_override=True, cwd_allowed_roots=["~/harness-workspace"])
+    preset = ModelPreset(allow_cwd_override=True, cwd_allowed_roots=["~/kotoyose-workspace"])
     assert preset.allow_cwd_override is True
-    assert preset.cwd_allowed_roots == ["~/harness-workspace"]
+    assert preset.cwd_allowed_roots == ["~/kotoyose-workspace"]
 
 
 # ── YAML からの読み込み ───────────────────────────────────────────────────
@@ -65,9 +65,9 @@ def test_coding_preset_loaded_from_yaml(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
             setting_sources: [user, project]
-            cwd: ~/harness-workspace
+            cwd: ~/kotoyose-workspace
             model: cc/claude-sonnet-5
             deny:
               - "Bash(rm -rf*)"
@@ -75,11 +75,11 @@ def test_coding_preset_loaded_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("coding")
     assert preset.allow_cwd_override is True
-    assert preset.cwd_allowed_roots == ["~/harness-workspace"]
+    assert preset.cwd_allowed_roots == ["~/kotoyose-workspace"]
     assert preset.setting_sources == ["user", "project"]
     assert preset.bare is False
 
@@ -88,7 +88,7 @@ def test_allow_cwd_override_defaults_to_false_when_omitted(tmp_path):
     """allow_cwd_override を省略した YAML は False になる (後方互換)。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any:\n    bare: true\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("any").allow_cwd_override is False
 
@@ -97,7 +97,7 @@ def test_setting_sources_none_when_omitted(tmp_path):
     """setting_sources を省略した YAML は None になる。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any:\n    bare: true\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("any").setting_sources is None
 
@@ -111,7 +111,7 @@ def test_setting_sources_empty_list_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("isolated")
     assert preset.setting_sources == []
@@ -128,13 +128,13 @@ def test_build_options_cwd_override_applied_when_allowed(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
-            cwd: ~/harness-workspace
+              - ~/kotoyose-workspace
+            cwd: ~/kotoyose-workspace
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         opts = build_options("coding", cwd_override="/tmp/worktree-42")
     assert opts.cwd == "/tmp/worktree-42"
@@ -148,13 +148,13 @@ def test_build_options_cwd_override_expanduser(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
-            cwd: ~/harness-workspace
+              - ~/kotoyose-workspace
+            cwd: ~/kotoyose-workspace
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         opts = build_options("coding", cwd_override="~/some-worktree")
     # ~ が展開されていること
@@ -166,18 +166,18 @@ def test_build_options_cwd_override_raises_when_not_allowed(tmp_path):
     """allow_cwd_override=False の preset に cwd_override を渡すと ValueError。"""
     yaml_content = textwrap.dedent("""
         models:
-          harness-chat:
+          kotoyose-chat:
             bare: true
             allow_cwd_override: false
-            cwd: ~/harness-workspace
+            cwd: ~/kotoyose-workspace
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         with pytest.raises(ValueError, match="allow_cwd_override=False"):
-            build_options("harness-chat", cwd_override="/tmp/worktree-42")
+            build_options("kotoyose-chat", cwd_override="/tmp/worktree-42")
 
 
 def test_build_options_cwd_override_none_uses_preset_cwd(tmp_path):
@@ -188,13 +188,13 @@ def test_build_options_cwd_override_none_uses_preset_cwd(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
             cwd: ~/my-workspace
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         opts = build_options("coding", cwd_override=None)
     # cwd はバリデータで expanduser 済み
@@ -208,10 +208,10 @@ def test_build_options_setting_sources_none_falls_back_to_project(tmp_path):
     """setting_sources=None → ClaudeAgentOptions.setting_sources=['project'] (後方互換)。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any:\n    bare: true\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
-        with patch("harness.config._get_oauth_token", return_value=None), \
+        with patch("kotoyose.config._get_oauth_token", return_value=None), \
              patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
             opts = build_options("any")
     assert opts.setting_sources == ["project"]
@@ -225,13 +225,13 @@ def test_build_options_setting_sources_explicit_list_passed_through(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
             setting_sources: [user, project]
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         opts = build_options("coding")
     assert opts.setting_sources == ["user", "project"]
@@ -247,10 +247,10 @@ def test_build_options_setting_sources_empty_list_passed_through(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
-        with patch("harness.config._get_oauth_token", return_value=None), \
+        with patch("kotoyose.config._get_oauth_token", return_value=None), \
              patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
             opts = build_options("isolated")
     assert opts.setting_sources == []
@@ -263,8 +263,8 @@ def test_build_options_setting_sources_empty_list_passed_through(tmp_path):
 def chat_client(tmp_path, monkeypatch):
     """chat ルートテスト用の TestClient。認証無効化 + 独立した config。"""
     from fastapi.testclient import TestClient
-    from harness.app import app
-    from harness.config import reload_config
+    from kotoyose.app import app
+    from kotoyose.config import reload_config
 
     path = tmp_path / "config.yml"
     path.write_text(textwrap.dedent(f"""
@@ -272,18 +272,18 @@ def chat_client(tmp_path, monkeypatch):
           strict-preset:
             bare: true
             allow_cwd_override: false
-            cwd: ~/harness-workspace
+            cwd: ~/kotoyose-workspace
           coding:
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
               - {tmp_path}
             setting_sources: [user, project]
-            cwd: ~/harness-workspace
+            cwd: ~/kotoyose-workspace
     """))
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     yield TestClient(app, headers=TEST_API_HEADERS)
     reload_config()
@@ -335,11 +335,11 @@ def test_chat_passes_cwd_override_to_get_or_resume_client(chat_client, tmp_path)
     async def mock_ask_claude(client, prompt):
         return "OK", None, None
 
-    with patch("harness.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
-         patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
-         patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
-         patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
+    with patch("kotoyose.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
+         patch("kotoyose.routes.chat.ask_claude", side_effect=mock_ask_claude), \
+         patch("kotoyose.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
+         patch("kotoyose.routes.chat.record_completed", new_callable=AsyncMock), \
+         patch("kotoyose.chat_session.upsert_session", new_callable=AsyncMock):
         chat_client.post("/v1/chat/completions", json={
             "model": "coding",
             "messages": [{"role": "user", "content": "hello"}],
@@ -359,11 +359,11 @@ def test_chat_no_cwd_field_still_works(chat_client):
     async def mock_ask_claude(client, prompt):
         return "hello!", None, None
 
-    with patch("harness.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
-         patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
-         patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
-         patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
+    with patch("kotoyose.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
+         patch("kotoyose.routes.chat.ask_claude", side_effect=mock_ask_claude), \
+         patch("kotoyose.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
+         patch("kotoyose.routes.chat.record_completed", new_callable=AsyncMock), \
+         patch("kotoyose.chat_session.upsert_session", new_callable=AsyncMock):
         res = chat_client.post("/v1/chat/completions", json={
             "model": "strict-preset",
             "messages": [{"role": "user", "content": "hello"}],
@@ -379,8 +379,8 @@ def test_chat_no_cwd_field_still_works(chat_client):
 def chat_client_with_roots(tmp_path, monkeypatch):
     """cwd_allowed_roots を持つ preset で chat ルートテスト。"""
     from fastapi.testclient import TestClient
-    from harness.app import app
-    from harness.config import reload_config
+    from kotoyose.app import app
+    from kotoyose.config import reload_config
 
     path = tmp_path / "config.yml"
     path.write_text(textwrap.dedent(f"""
@@ -390,13 +390,13 @@ def chat_client_with_roots(tmp_path, monkeypatch):
             allow_cwd_override: true
             cwd_allowed_roots:
               - {tmp_path}/allowed
-              - ~/harness-workspace
-            cwd: ~/harness-workspace
+              - ~/kotoyose-workspace
+            cwd: ~/kotoyose-workspace
     """))
     # テスト用の許可ディレクトリを作成
     (tmp_path / "allowed").mkdir(exist_ok=True)
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     yield TestClient(app, headers=TEST_API_HEADERS)
     reload_config()
@@ -432,11 +432,11 @@ def test_chat_passes_when_cwd_inside_allowed_roots(chat_client_with_roots, tmp_p
     async def mock_ask_claude(client, prompt):
         return "OK", None, None
 
-    with patch("harness.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
-         patch("harness.routes.chat.ask_claude", side_effect=mock_ask_claude), \
-         patch("harness.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
-         patch("harness.routes.chat.record_completed", new_callable=AsyncMock), \
-         patch("harness.chat_session.upsert_session", new_callable=AsyncMock):
+    with patch("kotoyose.routes.chat.get_or_resume_client", side_effect=mock_get_or_resume), \
+         patch("kotoyose.routes.chat.ask_claude", side_effect=mock_ask_claude), \
+         patch("kotoyose.routes.chat.record_received", new_callable=AsyncMock, return_value="req-1"), \
+         patch("kotoyose.routes.chat.record_completed", new_callable=AsyncMock), \
+         patch("kotoyose.chat_session.upsert_session", new_callable=AsyncMock):
         res = chat_client_with_roots.post("/v1/chat/completions", json={
             "model": "coding-with-roots",
             "messages": [{"role": "user", "content": "hello"}],
@@ -494,8 +494,8 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
     chat.py が fail-closed (拒否) すること。
     """
     from fastapi.testclient import TestClient
-    from harness.app import app
-    from harness.config import ModelPreset, reload_config
+    from kotoyose.app import app
+    from kotoyose.config import ModelPreset, reload_config
     from unittest.mock import patch
 
     # テスト用 config ファイル (cwd_allowed_roots なしで作成)
@@ -509,8 +509,8 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
             allow_cwd_override: false  # ここは false (validator を通す)
     """))
 
-    monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(config_path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
 
     # model_construct で validator を迂回し、allow_cwd_override=True, cwd_allowed_roots=None を作成
@@ -518,7 +518,7 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
         provider="claude",
         model="claude-sonnet-5",
         bare=False,
-        cwd="~/harness-workspace",
+        cwd="~/kotoyose-workspace",
         allow_cwd_override=True,
         cwd_allowed_roots=None,  # validator が通常は禁止するが、model_construct で迂回
         deny=[],
@@ -535,7 +535,7 @@ def test_chat_fails_closed_when_cwd_allowed_roots_none(tmp_path, monkeypatch):
     )
 
     # config に動的に追加
-    import harness.config as config_module
+    import kotoyose.config as config_module
 
     original_config = config_module.get_config()
     patched_config = original_config.model_copy(deep=True)

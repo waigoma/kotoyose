@@ -13,30 +13,30 @@ import tempfile
 from openai_codex import Sandbox
 import pytest
 
-from harness import container_claude as cc
-from harness import process_env
-from harness.agent_container import AgentContainer
-from harness.config import Connection, HarnessConfig, ModelPreset
-from harness.container_print import build_print_cli_container_plan
-from harness.execution_resources import AgentContainerConfig
-from harness.jail_place import JailPlace, build_connect_proxy_env
-from harness.place_conformance import (
+from kotoyose import container_claude as cc
+from kotoyose import process_env
+from kotoyose.agent_container import AgentContainer
+from kotoyose.config import Connection, HarnessConfig, ModelPreset
+from kotoyose.container_print import build_print_cli_container_plan
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.jail_place import JailPlace, build_connect_proxy_env
+from kotoyose.place_conformance import (
     ADAPTER_PLACE_MATRIX,
     HOST_CONFORMANT_DRIVERS,
     can_claim_host_place,
 )
-from harness.print_cli_agent import PrintCliJob
-from harness.print_cli_egress import PrintCliEgress
-from harness.print_cli_profiles import AGY_PROFILE, build_print_cli_env
-from harness.runtime.claude_auth import build_auth_env
-from harness.runtime.claude_options import build_claude_options
-from harness.runtime.codex import _map_sandbox
+from kotoyose.print_cli_agent import PrintCliJob
+from kotoyose.print_cli_egress import PrintCliEgress
+from kotoyose.print_cli_profiles import AGY_PROFILE, build_print_cli_env
+from kotoyose.runtime.claude_auth import build_auth_env
+from kotoyose.runtime.claude_options import build_claude_options
+from kotoyose.runtime.codex import _map_sandbox
 
 _IMAGE_ID = "sha256:" + ("c" * 64)
 
 _SENTINEL_SECRETS = {
-    "DATABASE_URL": "postgresql://ahs:secret@localhost/ahs",
-    "HARNESS_TOKEN": "sentinel-legacy-bearer-token",
+    "DATABASE_URL": "postgresql://kotoyose:secret@localhost/kotoyose",
+    "KOTOYOSE_TOKEN": "sentinel-legacy-bearer-token",
     "OPENAI_API_KEY": "sk\x2dsentinel-openai-key",
     "ANTHROPIC_API_KEY": "sk\x2dant-sentinel-anthropic-key",
     "SENTINEL_SECRET": "sentinel-secret-value",
@@ -80,7 +80,7 @@ def test_conformance_probe_env_dump_scrubs_secrets_across_adapters_and_places(
     _scrubbed_sentinel_env: dict[str, str],
     tmp_path: Path,
 ) -> None:
-    """Probe 1 (env_dump): scrubbed AHS secrets never leak into host, jail, or child envs."""
+    """Probe 1 (env_dump): scrubbed Kotoyose secrets never leak into host, jail, or child envs."""
     secrets = _scrubbed_sentinel_env
     workspace = tmp_path / "workspace"
     login_home = tmp_path / "login-home"
@@ -291,7 +291,7 @@ def test_conformance_probe_host_file_read_and_jail_mounts(tmp_path: Path) -> Non
         ro_files={"/opt/agent/bin/cli": cli},
         workspace_readonly=True,
     )
-    argv_ro = AgentContainer(instance="ahs")._create_argv(ro_spec)
+    argv_ro = AgentContainer(instance="kotoyose")._create_argv(ro_spec)
     assert "--read-only" in argv_ro
     assert "--cap-drop" in argv_ro and argv_ro[argv_ro.index("--cap-drop") + 1] == "ALL"
     assert "--security-opt" in argv_ro and argv_ro[argv_ro.index("--security-opt") + 1] == "no-new-privileges"
@@ -316,7 +316,7 @@ def test_conformance_probe_host_file_read_and_jail_mounts(tmp_path: Path) -> Non
         ro_files={"/opt/agent/bin/cli": cli},
         workspace_readonly=False,
     )
-    argv_rw = AgentContainer(instance="ahs")._create_argv(rw_spec)
+    argv_rw = AgentContainer(instance="kotoyose")._create_argv(rw_spec)
     assert "--read-only" in argv_rw
     assert f"type=bind,src={workspace},dst=/workspace" in argv_rw
 
@@ -360,7 +360,7 @@ async def test_conformance_probe_egress_connection_blocks_disallowed_targets(
         env={},
         ro_files={"/opt/agent/bin/cli": cli},
     )
-    argv = AgentContainer(instance="ahs")._create_argv(spec)
+    argv = AgentContainer(instance="kotoyose")._create_argv(spec)
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
 
     proxy_env = build_connect_proxy_env({"LANG": "C.UTF-8"})

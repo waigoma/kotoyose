@@ -94,7 +94,7 @@ export XDG_RUNTIME_DIR="/run/user/99999"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/99999/bus"
 RENDERED_FILES=()
 DEPLOY_HOME="/home/fixture-service"
-REPO_ROOT="/srv/ahs-fixture"
+REPO_ROOT="/srv/kotoyose-fixture"
 SERVICE_PATH="/usr/bin:/bin"
 for ID_TEST_UID in 1000 24017; do
   DEPLOY_UID="$(resolve_deploy_uid)"
@@ -110,7 +110,7 @@ for ID_TEST_UID in 1000 24017; do
   assert_eq "呼び出し元の別 UID 環境を継承しない" "" "$(grep '99999' "$rendered")"
   assert_eq "既存の PATH 設定を維持する" "Environment=PATH=/usr/bin:/bin" \
     "$(grep '^Environment=PATH=' "$rendered")"
-  assert_eq "既存の EnvironmentFile 設定を維持する" "EnvironmentFile=/srv/ahs-fixture/.env" \
+  assert_eq "既存の EnvironmentFile 設定を維持する" "EnvironmentFile=/srv/kotoyose-fixture/.env" \
     "$(grep '^EnvironmentFile=' "$rendered")"
   (guard_rendered "$rendered" "fixture harness.service") >/dev/null 2>&1
   assert_eq "unit の全トークンを置換する" "0" "$?"

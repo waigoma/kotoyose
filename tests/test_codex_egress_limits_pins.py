@@ -9,16 +9,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import ResumeRequest
-from harness.execution_resources import (
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import ResumeRequest
+from kotoyose.execution_resources import (
     CodexEgressLimits, DriverCell, ExecutionError, content_digest, pinned_codex_egress_limits,
 )
-from harness.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
-from harness.native_claude import NativeAgentResult
-from harness import native_codex
-from harness.native_codex import NativeCodexWorker
-from harness.runtime.resume import ResumeSupport
+from kotoyose.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose import native_codex
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.runtime.resume import ResumeSupport
 from tests.test_codex_host_admission import admitted as admitted
 from tests.test_codex_host_coding import job
 

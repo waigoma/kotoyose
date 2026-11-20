@@ -9,16 +9,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import harness.session as session_module
-from harness.config import HarnessConfig
+import kotoyose.session as session_module
+from kotoyose.config import HarnessConfig
 
-from harness.session import get_or_resume_client
+from kotoyose.session import get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
 def reset_session_state(monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
-    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
+    monkeypatch.setattr("kotoyose.config._get_oauth_token", lambda: None)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     session_module.sessions.clear()
     session_module.session_last_used.clear()
@@ -35,8 +35,8 @@ async def test_no_replay_query_calls_during_session_resume():
     fake_client.query = AsyncMock()  # ← これが await されたら failure
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_existing")),
-        patch("harness.session.ClaudeSDKClient", return_value=fake_client),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value="sess_existing")),
+        patch("kotoyose.session.ClaudeSDKClient", return_value=fake_client),
     ):
         client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
@@ -57,8 +57,8 @@ async def test_resume_uses_dataclasses_replace_not_query_replay():
         return fake_client
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_zzz")),
-        patch("harness.session.ClaudeSDKClient", side_effect=ctor),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value="sess_zzz")),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=ctor),
     ):
         client, was_resumed = await get_or_resume_client("v2:abc123", "cc/claude-sonnet-5")
 

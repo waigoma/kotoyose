@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from harness.app import app
-from harness.config import Client, get_config, reload_config, save_config
-from harness.execution_resources import (
+from kotoyose.app import app
+from kotoyose.config import Client, get_config, reload_config, save_config
+from kotoyose.execution_resources import (
     AgentContainerConfig,
     CodexEgressLimits,
     DriverCell,
@@ -19,7 +19,7 @@ from harness.execution_resources import (
 )
 
 client = TestClient(app)
-AUTH = ("harness-service", "secret-token")
+AUTH = ("kotoyose-service", "secret-token")
 VERSION_RE = re.compile(r"/admin/ui/console/([0-9a-f]{12})/")
 
 
@@ -27,9 +27,9 @@ VERSION_RE = re.compile(r"/admin/ui/console/([0-9a-f]{12})/")
 def secured_config(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "harness-service")
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "kotoyose-service")
     reload_config()
     yield
     reload_config()
@@ -59,7 +59,7 @@ def test_console_shell_references_hashed_assets():
     res = client.get("/admin/ui", auth=AUTH)
     assert res.status_code == 200
     assert "text/html" in res.headers["content-type"]
-    assert "AHS Console" in res.text
+    assert "Kotoyose Console" in res.text
     assert "__ASSET_BASE__" not in res.text
     version = _version()
     assert f"/admin/ui/console/{version}/console.css" in res.text
@@ -208,7 +208,7 @@ def test_hourly_stats_requires_basic_auth():
     bearer = client.get("/admin/stats/hourly", headers={"Authorization": "Bearer secret-token"})
     assert bearer.status_code == 401
 
-    wrong = client.get("/admin/stats/hourly", auth=("harness-service", "wrong"))
+    wrong = client.get("/admin/stats/hourly", auth=("kotoyose-service", "wrong"))
     assert wrong.status_code == 401
 
 
@@ -226,7 +226,7 @@ def test_hourly_stats_aggregates_24h_buckets():
         },
     ])
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         res = client.get("/admin/stats/hourly?hours=24", auth=AUTH)
 
     assert res.status_code == 200
@@ -279,7 +279,7 @@ def test_machine_endpoint_requires_basic_auth():
     bearer = client.get("/admin/machine", headers={"Authorization": "Bearer secret-token"})
     assert bearer.status_code == 401
 
-    wrong = client.get("/admin/machine", auth=("harness-service", "wrong"))
+    wrong = client.get("/admin/machine", auth=("kotoyose-service", "wrong"))
     assert wrong.status_code == 401
 
 
@@ -426,7 +426,7 @@ def test_console_peek_and_quota_behavior_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -620,7 +620,7 @@ def test_console_peek_locks_page_scroll_and_is_resizable():
     """side peek: 開いている間は背後をスクロールさせず、左端の把手で幅を変えられる。"""
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    root = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     js = (root / "js/peek.js").read_text(encoding="utf-8")
     css = (root / "console.css").read_text(encoding="utf-8")
     assert "lockPageScroll()" in js and "unlockPageScroll()" in js
@@ -640,7 +640,7 @@ def test_console_routes_model_suggestions_send_connection_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -855,7 +855,7 @@ def test_console_providers_families_and_attention_in_node(tmp_path):
 
     from pathlib import Path
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -1093,7 +1093,7 @@ globalThis.fetch = async (url, init) => {{
   }}
   if (key === '/admin/tools/grok/install') {{
     assert.equal(init.method, 'POST');
-    assert.equal(init.headers['X-AHS-Admin'], '1');
+    assert.equal(init.headers['X-Kotoyose-Admin'], '1');
     await new Promise((resolve) => {{ finishInstall = resolve; }});
     return {{ ok: true, status: 200, text: async () => JSON.stringify({{
       profile: 'grok', version: '1.0.89', installed: true, binary_version: 'grok 1.0.89 (28be5bb1bf65)',
@@ -1229,10 +1229,10 @@ const [agyDrivers] = byClass(antigravity, 'family-drivers');
 assert.equal(agyDrivers.getAttribute('open'), null);
 agyDrivers.open = true;
 agyDrivers.dispatch('toggle');
-assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), ['antigravity']);
+assert.deepEqual(JSON.parse(storageMap.get('kotoyose.console.providers.drivers-open')), ['antigravity']);
 agyDrivers.open = false;
 agyDrivers.dispatch('toggle');
-assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.drivers-open')), []);
+assert.deepEqual(JSON.parse(storageMap.get('kotoyose.console.providers.drivers-open')), []);
 assert.equal(byClass(mainEl, 'quota-win').length, 0);
 
 const [handle] = byClass(claude, 'provider-handle');
@@ -1273,7 +1273,7 @@ const [pluginToggle] = byClass(plugin, 'family-toggle');
 pluginToggle.dispatch('click');
 assert.equal(pluginToggle.getAttribute('aria-expanded'), 'true');
 assert.equal(byClass(plugin, 'family-body')[0].hidden, false);
-assert.deepEqual(JSON.parse(storageMap.get('ahs.console.providers.collapsed')), {{ claude: true, 'plugin-provider': false }});
+assert.deepEqual(JSON.parse(storageMap.get('kotoyose.console.providers.collapsed')), {{ claude: true, 'plugin-provider': false }});
 
 const [add] = byClass(plugin, 'provider-add');
 assert.equal(byClass(add, 'provider-add-label')[0].textContent, 'New connection');
@@ -1319,7 +1319,7 @@ def test_console_quota_labels_are_normalized_across_providers(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/providers.js"
+    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/providers.js"
     script = tmp_path / "labels.mjs"
     script.write_text(
         f"import {{ quotaDisplayLabel }} from {json.dumps(module.as_uri())};\n"
@@ -1349,7 +1349,7 @@ def test_console_providers_compact_duplicate_quota_and_google_family_in_node(tmp
     if node is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -1728,7 +1728,7 @@ def test_console_providers_show_quota_hiding_header_and_form_in_node(tmp_path):
     if node is None:
         pytest.skip("node is not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2162,7 +2162,7 @@ def test_dashboard_quota_respects_show_quota(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/dashboard.js"
+    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/dashboard.js"
     script = tmp_path / "dash.mjs"
     script.write_text(
         "globalThis.document = { getElementById: () => null };\n"
@@ -2197,7 +2197,7 @@ def test_console_providers_api_key_and_endpoint_states_and_check_now_in_node(tmp
     if node is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2502,7 +2502,7 @@ def test_console_endpoint_client_strings():
     """Endpoint/machine/aliases console pages use user-facing Client wording instead of Caller."""
     from pathlib import Path
 
-    console_js = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages"
+    console_js = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages"
     endpoint_js = (console_js / "endpoint.js").read_text(encoding="utf-8")
     machine_js = (console_js / "machine.js").read_text(encoding="utf-8")
     aliases_js = (console_js / "aliases.js").read_text(encoding="utf-8")
@@ -2536,7 +2536,7 @@ def test_console_endpoint_clients_peek_dom_in_node(tmp_path):
     if shutil.which("node") is None:
         pytest.skip("node not installed")
 
-    console_dir = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    console_dir = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     script = f"""
 import assert from 'node:assert/strict';
 
@@ -2661,7 +2661,7 @@ globalThis.requestAnimationFrame = (cb) => cb();
 const putRequests = [];
 const apiResponses = {{
   '/admin/api-keys': {{
-    keys: [{{ name: 'k-prod', client: 'taskhub', prefix: 'ahs_', last4: '9999', created_at: null, last_used_at: null, revoked_at: null }}],
+    keys: [{{ name: 'k-prod', client: 'taskhub', prefix: 'kys_', last4: '9999', created_at: null, last_used_at: null, revoked_at: null }}],
   }},
   '/admin/clients': {{
     clients: [{{
@@ -2671,7 +2671,7 @@ const apiResponses = {{
       max_surface: 'exec',
       workspace_roots: ['/srv/work'],
       active_keys: ['k-prod'],
-      keys: [{{ name: 'k-prod', prefix: 'ahs_', last4: '9999', revoked_at: null }}],
+      keys: [{{ name: 'k-prod', prefix: 'kys_', last4: '9999', revoked_at: null }}],
     }}],
   }},
 }};
@@ -2852,7 +2852,7 @@ def test_console_shows_training_risk_and_saves_owner_acknowledgement():
 
 def test_peek_settings_sections_start_expanded():
     """右の peek の Settings 欄は、新規でも既存でも最初から開いている (所有者の希望 2026-11-19)。"""
-    console_js = Path(__file__).resolve().parents[1] / "src" / "harness" / "static" / "console" / "js"
+    console_js = Path(__file__).resolve().parents[1] / "src" / "kotoyose" / "static" / "console" / "js"
     peek = (console_js / "peek.js").read_text(encoding="utf-8")
     assert 'createSettingsDisclosure({ title = "Settings", open = true,' in peek
     for page in ("routes.js", "mcps.js", "providers.js"):
@@ -2869,7 +2869,7 @@ def test_suggested_connection_id_follows_provider_method_rule(tmp_path):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/pages/providers.js"
+    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/pages/providers.js"
     script = tmp_path / "suggest.mjs"
     script.write_text(
         "globalThis.document = { getElementById: () => null, createElement: () => ({}) };\n"
@@ -2891,12 +2891,12 @@ def test_suggested_connection_id_follows_provider_method_rule(tmp_path):
 
 
 def test_managed_cli_admin_routes_require_owner_and_csrf(monkeypatch, tmp_path):
-    from harness.auth import ADMIN_SESSION_COOKIE, create_admin_session
-    from harness.cli_installer import CliInstallConflict, ToolStatus
+    from kotoyose.auth import ADMIN_SESSION_COOKIE, create_admin_session
+    from kotoyose.cli_installer import CliInstallConflict, ToolStatus
 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     endpoint = "/admin/tools/grok/install"
-    headers = {"Origin": "http://testserver", "X-AHS-Admin": "1"}
+    headers = {"Origin": "http://testserver", "X-Kotoyose-Admin": "1"}
     assert client.get("/admin/tools").status_code == 401
     assert client.post(endpoint, headers=headers).status_code == 401
     tools = client.get("/admin/tools", auth=AUTH).json()["tools"]
@@ -2912,14 +2912,14 @@ def test_managed_cli_admin_routes_require_owner_and_csrf(monkeypatch, tmp_path):
     assert cookie_client.post(endpoint).status_code == 403
     assert cookie_client.post(endpoint, headers={**headers, "Origin": "https://wrong.invalid"}).status_code == 403
     installed = ToolStatus("grok", "grok", "1.0.89", True, "/fixture/grok", "grok 1.0.89")
-    with patch("harness.routes.admin_settings.install_tool", return_value=installed) as install:
+    with patch("kotoyose.routes.admin_settings.install_tool", return_value=installed) as install:
         response = cookie_client.post(endpoint, headers=headers)
         assert response.status_code == 200
         assert response.json()["binary_version"] == "grok 1.0.89"
         assert install.call_args.args[0].id == "grok"
-    with patch("harness.routes.admin_settings.install_tool", side_effect=CliInstallConflict("version in use")):
+    with patch("kotoyose.routes.admin_settings.install_tool", side_effect=CliInstallConflict("version in use")):
         assert client.post(endpoint, auth=AUTH, headers=headers).status_code == 409
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     assert client.post(endpoint, headers=headers).status_code == 403
 
 def test_console_provider_resolution_and_order_in_node(tmp_path):
@@ -2931,7 +2931,7 @@ def test_console_provider_resolution_and_order_in_node(tmp_path):
     if node is None:
         pytest.skip("node is not installed")
 
-    module = Path(__file__).resolve().parents[1] / "src/harness/static/console/js/provider-ui.js"
+    module = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console/js/provider-ui.js"
     script = tmp_path / "verify_provider_ui.mjs"
     script.write_text(
         f"""
@@ -2973,7 +2973,7 @@ def test_console_admin_actions_in_node(tmp_path, case):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
-    source = Path(__file__).resolve().parents[1] / "src/harness/static/console"
+    source = Path(__file__).resolve().parents[1] / "src/kotoyose/static/console"
     console = tmp_path / "console"
     shutil.copytree(source, console)
     (console / "package.json").write_text('{"type":"module"}', encoding="utf-8")

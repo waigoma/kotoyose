@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
-from harness.artifact_storage_config import ArtifactStorageConfig, S3ArtifactStorageConfig
-from harness.artifact_storage_factory import create_artifact_storage
-from harness.execution_resources import ExecutionError
-from harness.execution_store import ExecutionStore
-from harness.local_artifact_store import LocalArtifactStore
-from harness.artifact_file import ArtifactFile
-from harness.execution_artifacts import CapturedArtifact
+from kotoyose.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
+from kotoyose.artifact_storage_config import ArtifactStorageConfig, S3ArtifactStorageConfig
+from kotoyose.artifact_storage_factory import create_artifact_storage
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_artifact_store import LocalArtifactStore
+from kotoyose.artifact_file import ArtifactFile
+from kotoyose.execution_artifacts import CapturedArtifact
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
 
 
@@ -44,7 +44,7 @@ async def test_streamed_failure_output_preserves_verdict_and_owner_bound_read(st
     metadata, chunks = await external.artifact_stream('caller-a', ref)
     assert metadata['size'] == path.stat().st_size
     assert b''.join([chunk async for chunk in chunks]) == path.read_bytes()
-    assert await store.pool.fetchval('SELECT content IS NULL FROM harness.execution_artifacts WHERE ref=$1', ref)
+    assert await store.pool.fetchval('SELECT content IS NULL FROM kotoyose.execution_artifacts WHERE ref=$1', ref)
     with pytest.raises(ExecutionError) as denied:
         await external.artifact_stream('another-caller', ref)
     assert denied.value.status == 404
@@ -120,7 +120,7 @@ async def test_external_finish_keeps_owner_metadata_and_historical_postgres_read
     assert (await external.artifact("caller-a", inline_ref))["content"] == b"inline"
     assert (await external.artifact("caller-b", ref))["content"] == CONTENT
     assert not any(key.startswith("storage_") for key in await external.artifact("caller-b", ref))
-    assert await store.pool.fetchval("SELECT content IS NULL FROM harness.execution_artifacts WHERE ref=$1", ref)
+    assert await store.pool.fetchval("SELECT content IS NULL FROM kotoyose.execution_artifacts WHERE ref=$1", ref)
     with pytest.raises(ExecutionError) as denied:
         await external.artifact("caller-a", ref)
     assert denied.value.status == 404
@@ -159,9 +159,9 @@ async def test_failed_external_save_preserves_stop_without_publishing_success(st
     assert result['stop_confirmation'] == stop
     assert result['side_effect_resolution'] == ('resolved' if stop == 'confirmed' else 'unresolved')
     assert result["finished_at"] is not None and result["artifacts"] == []
-    writer = await store.pool.fetchval("SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", workspace["id"])
+    writer = await store.pool.fetchval("SELECT writer_attempt FROM kotoyose.execution_workspaces WHERE id=$1", workspace["id"])
     assert writer == (None if stop == 'confirmed' else attempt['id'])
-    assert not await store.pool.fetchval("SELECT EXISTS(SELECT 1 FROM harness.execution_events WHERE attempt_id=$1 AND type='succeeded')", attempt["id"])
+    assert not await store.pool.fetchval("SELECT EXISTS(SELECT 1 FROM kotoyose.execution_events WHERE attempt_id=$1 AND type='succeeded')", attempt["id"])
     event = (await external.events('caller-a', attempt['id'], 0, 100))[-1]
     assert event['payload']['execution_outcome'] == {'status': status, 'reason': reason, 'exit_code': 0}
 
@@ -173,12 +173,12 @@ async def test_uploaded_object_is_reused_after_journal_rollback(store, tmp_path)
     _, _, request, snapshot = await _admit_ready(external, tmp_path)
     attempt, _ = await external.admit("caller-a", request, snapshot, 1)
     # Artifact insert 後に終端書込みが失敗する実 DB rollback を作る。
-    await store.pool.execute("ALTER TABLE harness.execution_attempts ADD CONSTRAINT reject_success CHECK(status <> 'succeeded')")
+    await store.pool.execute("ALTER TABLE kotoyose.execution_attempts ADD CONSTRAINT reject_success CHECK(status <> 'succeeded')")
     with pytest.raises(Exception, match="reject_success"):
         await external.finish(attempt["id"], "succeeded", "ok", "confirmed", 0, {"stdout": CONTENT})
     assert (await external.attempt("caller-a", attempt["id"]))["finished_at"] is None
     assert len(list((tmp_path / "artifacts").iterdir())) == 1
-    await store.pool.execute("ALTER TABLE harness.execution_attempts DROP CONSTRAINT reject_success")
+    await store.pool.execute("ALTER TABLE kotoyose.execution_attempts DROP CONSTRAINT reject_success")
     await external.finish(attempt["id"], "succeeded", "ok", "confirmed", 0, {"stdout": CONTENT})
     await external.finish(attempt["id"], "failed", "replayed", "confirmed", 1, {"stdout": b"changed"})
     result = await external.attempt("caller-a", attempt["id"])

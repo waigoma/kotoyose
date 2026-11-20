@@ -8,12 +8,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.execution_admission import ExecutionAdmission, validate_image_artifact, workspace_path
-from harness.execution_artifacts import ArtifactCaptureSpec, ArtifactSpecEntry
-from harness.execution_contract import CommandExecution
-from harness.config import Client, HarnessConfig
-from harness.execution_resources import (
+from kotoyose.capabilities import CapabilitySupport, capability_manifest
+from kotoyose.execution_admission import ExecutionAdmission, validate_image_artifact, workspace_path
+from kotoyose.execution_artifacts import ArtifactCaptureSpec, ArtifactSpecEntry
+from kotoyose.execution_contract import CommandExecution
+from kotoyose.config import Client, HarnessConfig
+from kotoyose.execution_resources import (
     ArgumentList,
     CallerPolicy,
     CommandSpec,
@@ -30,7 +30,7 @@ from harness.execution_resources import (
     SharedWorkspaceBinding,
     default_worker_capabilities,
 )
-from harness.remote_worker_contract import RemoteWorkerRef
+from kotoyose.remote_worker_contract import RemoteWorkerRef
 
 
 def _policy(root: Path, **overrides) -> CallerPolicy:
@@ -180,10 +180,10 @@ def test_image_artifact_rejects_oversize_and_digest_drift(monkeypatch):
     content = b"\x89PNG\r\n\x1a\nbody"
     digest = hashlib.sha256(content).hexdigest()
     ref = f"artifact:attempt:image:{digest}"
-    monkeypatch.setattr("harness.execution_images.MAX_IMAGE_BYTES", len(content) - 1)
+    monkeypatch.setattr("kotoyose.execution_images.MAX_IMAGE_BYTES", len(content) - 1)
     with pytest.raises(ExecutionError, match="size"):
         validate_image_artifact(ref, {"content": content, "media_type": "image/png", "digest": digest})
-    monkeypatch.setattr("harness.execution_images.MAX_IMAGE_BYTES", 20 * 1024 * 1024)
+    monkeypatch.setattr("kotoyose.execution_images.MAX_IMAGE_BYTES", 20 * 1024 * 1024)
     with pytest.raises(ExecutionError, match="digest"):
         validate_image_artifact(ref, {"content": content, "media_type": "image/png", "digest": "0" * 64})
 
@@ -404,9 +404,9 @@ async def test_admission_pins_artifact_spec_only_when_grant_contains_ref(tmp_pat
 
 def test_native_caller_permission_requires_explicit_worker_configuration(tmp_path, monkeypatch):
     """local-docker のみが既定 Worker となり、host Client でも native_worker 設定を要求しない。"""
-    monkeypatch.setenv("AHS_TEST_TOKEN", "test-only")
+    monkeypatch.setenv("KOTOYOSE_TEST_TOKEN", "test-only")
     monkeypatch.setattr(
-        "harness.config._config",
+        "kotoyose.config._config",
         HarnessConfig(clients={"caller": Client(workspace_roots=[tmp_path], places=["host"])}),
     )
     assert list(default_worker_capabilities()) == ["local-docker"]
@@ -504,7 +504,7 @@ def test_unverified_local_worker_capability_and_registry_key_are_rejected(tmp_pa
 async def test_remote_worker_requires_admin_shared_binding_before_admission(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    challenge = workspace / ".ahs-binding"
+    challenge = workspace / ".kotoyose-binding"
     challenge.write_bytes(b"nonce")
     resources = _resources()
     store = _MemoryStore(resources, {
@@ -524,7 +524,7 @@ async def test_remote_worker_requires_admin_shared_binding_before_admission(tmp_
         remote_connection=connection,
         workspace_bindings=[SharedWorkspaceBinding(
             caller_workspace_ref="caller-workspace", remote_workspace_ref="remote-workspace", local_path=workspace,
-            challenge_relative=".ahs-binding", challenge_digest=hashlib.sha256(b"nonce").hexdigest(),
+            challenge_relative=".kotoyose-binding", challenge_digest=hashlib.sha256(b"nonce").hexdigest(),
         )],
     )
     admission = ExecutionAdmission(store, _manifest(), "sha256:" + "c" * 64, worker_capabilities={"remote-1": worker})
@@ -554,7 +554,7 @@ async def test_worker_selection_skips_remote_candidate_without_workspace_binding
     workspace.mkdir()
     other = tmp_path / "other"
     other.mkdir()
-    challenge = workspace / ".ahs-binding"
+    challenge = workspace / ".kotoyose-binding"
     challenge.write_bytes(b"nonce")
 
     def remote(worker_id: str, local_path: Path) -> WorkerCapabilityConfig:
@@ -572,7 +572,7 @@ async def test_worker_selection_skips_remote_candidate_without_workspace_binding
             remote_connection=connection,
             workspace_bindings=[SharedWorkspaceBinding(
                 caller_workspace_ref="caller-workspace", remote_workspace_ref=worker_id,
-                local_path=local_path, challenge_relative=".ahs-binding",
+                local_path=local_path, challenge_relative=".kotoyose-binding",
                 challenge_digest=hashlib.sha256(b"nonce").hexdigest(),
             )],
         )

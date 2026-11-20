@@ -16,13 +16,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.codex_images import image_data_uris
-from harness.codex_egress import CodexEgress, parse_request
-from harness.codex_model_policy import model_catalog
-from harness.execution_images import MAX_IMAGE_TOTAL_BYTES, NativeImageInput
-from harness.execution_jobs import WorkerResult
-from harness.native_codex import NativeCodexWorker, _Protocol
-from harness import codex_egress
+from kotoyose.codex_images import image_data_uris
+from kotoyose.codex_egress import CodexEgress, parse_request
+from kotoyose.codex_model_policy import model_catalog
+from kotoyose.execution_images import MAX_IMAGE_TOTAL_BYTES, NativeImageInput
+from kotoyose.execution_jobs import WorkerResult
+from kotoyose.native_codex import NativeCodexWorker, _Protocol
+from kotoyose import codex_egress
 from tests.codex_fake_api import COMMAND, fake_api
 from tests.codex_subscription_fixture import subscription_job
 from tests.test_codex_egress import header
@@ -31,7 +31,7 @@ from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests import codex_fake_api
 
 
-BINARY = os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY")
+BINARY = os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY")
 
 
 def png(*, large=False):
@@ -314,12 +314,12 @@ for line in sys.stdin:
  m=json.loads(line);method=m.get('method');p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{}})
  elif method=='thread/start':
-  model=p['model'];emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':model,'modelProvider':'ahs_native'}})
+  model=p['model'];emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':model,'modelProvider':'kotoyose_native'}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   body=json.dumps({'model':model,'stream':True,'store':False,'input':[{'type':'message','role':'user','content':[
    {'type':'input_image','image_url':v['url'],'detail':'high'} for v in p['input'] if v['type']=='image']}]}).encode()
-  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['AHS_NATIVE_CODEX_EGRESS_SOCKET'])
+  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['KOTOYOSE_NATIVE_CODEX_EGRESS_SOCKET'])
   s.sendall(('POST /v1/responses HTTP/1.1\\r\\nHost: 127.0.0.1:18080\\r\\nAuthorization: Bearer '+os.environ['OPENAI_API_KEY']+'\\r\\nContent-Length: '+str(len(body))+'\\r\\n\\r\\n').encode()+body)
   while s.recv(16384):pass
   s.close()
@@ -397,7 +397,7 @@ async def pending_image_api(monkeypatch, marker, mode):
 @pytest.mark.parametrize("authentication", ["api", "subscription"])
 @pytest.mark.parametrize("completion", ["final", "cancel", "timeout"])
 async def test_every_image_request_must_complete_before_success(provider, tmp_path, monkeypatch, mode, authentication, completion):
-    from harness import native_codex
+    from kotoyose import native_codex
     marker = tmp_path / "second-image-request-started"
     launcher = tmp_path / "pending-image-provider"
     launcher.write_text('''#!/usr/bin/python3
@@ -407,20 +407,20 @@ for line in sys.stdin:
  m=json.loads(line);method=m.get('method');p=m.get('params',{})
  if method=='initialize':emit({'id':m['id'],'result':{}})
  elif method=='thread/start':
-  model=p['model'];completion=p['developerInstructions'];emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':model,'modelProvider':'ahs_native'}})
+  model=p['model'];completion=p['developerInstructions'];emit({'id':m['id'],'result':{'thread':{'id':'thread'},'model':model,'modelProvider':'kotoyose_native'}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   marker=p['input'][0]['text']
   body=json.dumps({'model':model,'stream':True,'store':False,'input':[{'type':'message','role':'user','content':[
    {'type':'input_image','image_url':v['url'],'detail':'high'} for v in p['input'] if v['type']=='image']}]}).encode()
-  credential=os.environ.get('OPENAI_API_KEY') or os.environ['AHS_CODEX_BROKER_CAPABILITY']
+  credential=os.environ.get('OPENAI_API_KEY') or os.environ['KOTOYOSE_CODEX_BROKER_CAPABILITY']
   header=('POST /v1/responses HTTP/1.1\\r\\nHost: 127.0.0.1:18080\\r\\nAuthorization: Bearer '+credential+'\\r\\nContent-Length: '+str(len(body))+'\\r\\n\\r\\n').encode()
-  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['AHS_NATIVE_CODEX_EGRESS_SOCKET']);s.sendall(header+body)
+  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['KOTOYOSE_NATIVE_CODEX_EGRESS_SOCKET']);s.sendall(header+body)
   response=b''
   while chunk:=s.recv(16384):response+=chunk
   assert b'200 OK' in response and b'response.completed' in response
   s.close()
-  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['AHS_NATIVE_CODEX_EGRESS_SOCKET']);s.sendall(header+body)
+  s=socket.socket(socket.AF_UNIX);s.connect(os.environ['KOTOYOSE_NATIVE_CODEX_EGRESS_SOCKET']);s.sendall(header+body)
   deadline=time.monotonic()+5
   while not os.path.exists(marker):
    assert time.monotonic()<deadline
@@ -502,7 +502,7 @@ async def test_actual_cli_images_json_review_contract_and_count_ten(provider, tm
 
 @pytest.mark.skipif(not BINARY, reason="Explicit reviewed CLI and fake API required")
 async def test_image_success_never_overwrites_unknown_stop(provider, tmp_path, monkeypatch):
-    from harness import native_codex
+    from kotoyose import native_codex
     original = native_codex.stop_codex_process
     async def stopped_but_proof_unknown(*args):
         assert await original(*args) == "confirmed"  # Cleanup is real; only its evidence is fault-injected.

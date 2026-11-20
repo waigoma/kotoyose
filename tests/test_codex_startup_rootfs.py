@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness import config as config_module
-from harness import execution_service
-from harness.codex_rootfs import rootfs_digest
-from harness.config import AgentRoute, AliasAgent, AliasAllow, Connection, HarnessConfig, ModelPreset
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_service import ExecutionService
+from kotoyose import config as config_module
+from kotoyose import execution_service
+from kotoyose.codex_rootfs import rootfs_digest
+from kotoyose.config import AgentRoute, AliasAgent, AliasAllow, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_service import ExecutionService
 
 
 def _rootfs(parent, name, *, coding):
@@ -55,7 +55,7 @@ def startup(tmp_path, monkeypatch):
                 route=name,
                 agent=AliasAgent(place="isolated", surface=surface),
             )
-        from harness.config import Client
+        from kotoyose.config import Client
         monkeypatch.setattr(config_module, "_config", HarnessConfig(
             connections=connections, routes=routes, models=models,
             clients={"caller": Client(
@@ -181,7 +181,7 @@ async def test_coding_rootfs_in_the_standard_cell_is_rejected(tmp_path, startup)
 
 async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch):
     """jail は standard を coding=False で、coding は coding=True で検査する。"""
-    from harness import codex_rootfs
+    from kotoyose import codex_rootfs
 
     standard = _rootfs(tmp_path, "standard", coding=False)
     coding = _rootfs(tmp_path, "coding", coding=True)
@@ -199,8 +199,8 @@ async def test_each_cell_validates_its_own_rootfs(tmp_path, startup, monkeypatch
     )(rootfs=standard, rootfs_digest=rootfs_digest(standard, coding=False))
     names = ["codex-exec", "codex-write"]
     connections, routes, models = {}, {}, {}
-    from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
-    from harness import config as config_module
+    from kotoyose.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+    from kotoyose import config as config_module
 
     auth = tmp_path / "unused-fixture-auth.json"
     connections["codex-env"] = Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:CODEX_STARTUP_TOKEN")

@@ -3,15 +3,15 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness.agent_execution_authority import AgentExecutionLeaseRegistry
-from harness.agent_execution_units import ActivationFacts, close_unit_outcome
+from kotoyose.agent_execution_authority import AgentExecutionLeaseRegistry
+from kotoyose.agent_execution_units import ActivationFacts, close_unit_outcome
 from tests.fixtures.agent_execution import isolated_agent_execution_harness
 
 
 @pytest.fixture
 async def hub(tmp_path, monkeypatch):
-    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as harness:
-        yield harness
+    async with isolated_agent_execution_harness(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as kotoyose:
+        yield kotoyose
 
 
 @pytest.mark.asyncio
@@ -31,7 +31,7 @@ async def test_allow_revisions_are_idempotent_and_monotonic(hub):
                            ({**updated, 'revision': 3, 'activation_nonce': 'other'}, 'stale_activation')]:
         response = await hub.client.put(path, json=decision)
         assert response.status_code == 409 and response.json()['error']['code'] == code
-    await hub.store.pool.execute("UPDATE harness.agent_execution_activations SET state='ended' WHERE nonce=$1", allow['activation_nonce'])
+    await hub.store.pool.execute("UPDATE kotoyose.agent_execution_activations SET state='ended' WHERE nonce=$1", allow['activation_nonce'])
     response = await hub.client.put(path, json={**updated, 'revision': 3})
     assert response.status_code == 409 and response.json()['error']['code'] == 'stale_activation'
 
@@ -72,8 +72,8 @@ def test_unit_outcomes_follow_evidence():
 
 
 def test_lease_registry_rejects_expiry():
-    from harness.agent_deadlines import AgentStartRejected
-    from harness.agent_execution_digest import agent_utc
+    from kotoyose.agent_deadlines import AgentStartRejected
+    from kotoyose.agent_execution_digest import agent_utc
     now = datetime.now(timezone.utc).replace(microsecond=0)
     clock = [now]
     registry = AgentExecutionLeaseRegistry(lambda: clock[0])
@@ -120,15 +120,15 @@ def test_lease_registry_rejects_expiry():
 @pytest.mark.asyncio
 async def test_guard_follows_latest_lease(hub):
     from uuid import UUID
-    from harness.execution_operation_guard import authorize_operation
-    from harness.client_tool_bridge import ClientToolRepository
-    from harness.execution_resources import ExecutionError
-    from harness.agent_execution_digest import parse_agent_utc
+    from kotoyose.execution_operation_guard import authorize_operation
+    from kotoyose.client_tool_bridge import ClientToolRepository
+    from kotoyose.execution_resources import ExecutionError
+    from kotoyose.agent_execution_digest import parse_agent_utc
 
     raw = hub.create_body(await hub.register_work())
     response = await hub.client.post('/v1/executions', json=raw)
     attempt, refs = await hub.bind_internal_attempt(UUID(response.json()['execution_id']))
-    await hub.store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
+    await hub.store.pool.execute("UPDATE kotoyose.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
     deadline = parse_agent_utc(raw['execution']['initial_authorization']['expires_at'])
     repo = ClientToolRepository(hub.store.pool)
     async with hub.store.pool.acquire() as conn, conn.transaction():
@@ -154,9 +154,9 @@ async def test_guard_follows_latest_lease(hub):
 
 @pytest.mark.asyncio
 async def test_non_agent_execution_guard_is_unchanged(hub):
-    from harness.execution_operation_guard import authorize_operation
-    from harness.client_tool_bridge import ClientToolRepository
-    from harness.execution_resources import ExecutionError
+    from kotoyose.execution_operation_guard import authorize_operation
+    from kotoyose.client_tool_bridge import ClientToolRepository
+    from kotoyose.execution_resources import ExecutionError
     from tests.test_execution_store import _admit_ready
 
     class RecordingConnection:
@@ -179,19 +179,19 @@ async def test_non_agent_execution_guard_is_unchanged(hub):
         _, refs, request, snapshot = await _admit_ready(hub.store, root, principal=principal)
         request['kind'] = kind
         attempt, _ = await hub.store.admit(principal, request, snapshot, 1)
-        await hub.store.pool.execute("UPDATE harness.execution_attempts SET status='running' WHERE id=$1", attempt['id'])
+        await hub.store.pool.execute("UPDATE kotoyose.execution_attempts SET status='running' WHERE id=$1", attempt['id'])
         async with hub.store.pool.acquire() as conn, conn.transaction():
             recording = RecordingConnection(conn)
             await authorize_operation(recording, attempt['id'])
             await repo._authorized_attempt(recording, principal, attempt['id'])
             assert all('agent_execution' not in query for query in recording.queries)
-        await hub.store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
+        await hub.store.pool.execute("UPDATE kotoyose.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE ref=$1", refs['grant'])
         for guard in (lambda conn: authorize_operation(conn, attempt['id']),
                       lambda conn: repo._authorized_attempt(conn, principal, attempt['id'])):
             async with hub.store.pool.acquire() as conn, conn.transaction():
                 with pytest.raises(ExecutionError):
                     await guard(conn)
-        await hub.store.pool.execute("UPDATE harness.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()+interval '1 hour')::text)),revoked_at=now() WHERE ref=$1", refs['grant'])
+        await hub.store.pool.execute("UPDATE kotoyose.execution_resources SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()+interval '1 hour')::text)),revoked_at=now() WHERE ref=$1", refs['grant'])
         for guard in (lambda conn: authorize_operation(conn, attempt['id']),
                       lambda conn: repo._authorized_attempt(conn, principal, attempt['id'])):
             async with hub.store.pool.acquire() as conn, conn.transaction():
@@ -201,7 +201,7 @@ async def test_non_agent_execution_guard_is_unchanged(hub):
 
 @pytest.mark.asyncio
 async def test_fresh_allow_unblocks_expired_initial(hub):
-    from harness.agent_execution_digest import agent_utc
+    from kotoyose.agent_execution_digest import agent_utc
     raw = hub.create_body(await hub.register_work())
     old = datetime.now(timezone.utc) - timedelta(minutes=2)
     allow = raw['execution']['initial_authorization']
@@ -215,7 +215,7 @@ async def test_fresh_allow_unblocks_expired_initial(hub):
 
 @pytest.mark.asyncio
 async def test_lease_and_charge_bounds(hub):
-    from harness.agent_execution_digest import agent_utc, parse_agent_utc
+    from kotoyose.agent_execution_digest import agent_utc, parse_agent_utc
     raw = hub.create_body(await hub.register_work())
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     body = raw['execution']
@@ -259,11 +259,11 @@ async def test_lease_and_charge_bounds(hub):
     execution_id = UUID((await hub.client.get(f"/v1/executions/by-key/{body['idempotency_key']}")).json()['execution_id'])
     async with hub.store.pool.acquire() as conn, conn.transaction():
         for ordinal in (2, 3):
-            await conn.execute("INSERT INTO harness.agent_execution_charge_units(execution_id,unit_ordinal,charge_ref,reservation_ref,allocation_units,state) VALUES($1,$2,$3,$4,$5,'open')",
+            await conn.execute("INSERT INTO kotoyose.agent_execution_charge_units(execution_id,unit_ordinal,charge_ref,reservation_ref,allocation_units,state) VALUES($1,$2,$3,$4,$5,'open')",
                                execution_id, ordinal, f'old-charge-{ordinal}', f'old-reservation-{ordinal}', allow['charge']['allocation_units'])
-        await conn.execute("INSERT INTO harness.agent_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,4,'open')", execution_id)
-        await conn.execute("INSERT INTO harness.agent_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,'next',2,'fault_retry',4,'awaiting','not_started','none')", execution_id)
-        await conn.execute("UPDATE harness.agent_executions SET current_nonce='next' WHERE id=$1", execution_id)
+        await conn.execute("INSERT INTO kotoyose.agent_execution_charge_units(execution_id,unit_ordinal,state) VALUES($1,4,'open')", execution_id)
+        await conn.execute("INSERT INTO kotoyose.agent_execution_activations(execution_id,nonce,ordinal,reason,unit_ordinal,state,launch,measurement) VALUES($1,'next',2,'fault_retry',4,'awaiting','not_started','none')", execution_id)
+        await conn.execute("UPDATE kotoyose.agent_executions SET current_nonce='next' WHERE id=$1", execution_id)
     fresh = {**allow, 'revision': 3, 'activation_nonce': 'next',
              'charge': {**allow['charge'], 'charge_ref': 'new-charge', 'reservation_ref': 'new-reservation'}}
     result = await hub.client.put(path, json=fresh)
@@ -272,7 +272,7 @@ async def test_lease_and_charge_bounds(hub):
 
 @pytest.mark.asyncio
 async def test_same_nonce_has_independent_execution_leases(hub):
-    from harness.agent_deadlines import AgentStartRejected
+    from kotoyose.agent_deadlines import AgentStartRejected
 
     bodies = [hub.create_body(await hub.register_work()) for _ in range(2)]
     for raw in bodies:

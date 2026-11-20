@@ -1,4 +1,4 @@
-"""harness.interactions テーブル DDL とテーブル操作のテスト。"""
+"""kotoyose.interactions テーブル DDL とテーブル操作のテスト。"""
 
 import json
 from enum import Enum
@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from harness import db
+from kotoyose import db
 
 
 @pytest.fixture(autouse=True)
@@ -25,14 +25,14 @@ async def test_init_db_creates_interactions_table():
     fake_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("harness.db.DATABASE_URL", "postgresql://fake/url"),
-        patch("harness.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
+        patch("kotoyose.db.DATABASE_URL", "postgresql://fake/url"),
+        patch("kotoyose.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
     ):
         await db.init_db()
 
     assert fake_conn.execute.await_count >= 1
     sql_executed = " ".join(call.args[0] for call in fake_conn.execute.await_args_list)
-    assert "harness.interactions" in sql_executed
+    assert "kotoyose.interactions" in sql_executed
     assert "request_id" in sql_executed
     assert "prompt" in sql_executed
     assert "response" in sql_executed
@@ -40,7 +40,7 @@ async def test_init_db_creates_interactions_table():
     assert "status" in sql_executed
     # インデックス DDL も実行されること
     assert "idx_interactions_received_at" in sql_executed
-    assert "harness.interaction_events" in sql_executed
+    assert "kotoyose.interaction_events" in sql_executed
     assert "idx_interaction_events_interaction_seq" in sql_executed
     assert "INTERVAL '14 days'" in sql_executed
 
@@ -58,10 +58,10 @@ async def test_init_db_prunes_only_old_interaction_events():
 
     async def execute(sql):
         normalized = " ".join(sql.split())
-        if normalized.startswith("DELETE FROM harness.interactions "):
+        if normalized.startswith("DELETE FROM kotoyose.interactions "):
             state["interactions"].clear()
             state["interaction_events"].clear()
-        elif normalized.startswith("DELETE FROM harness.interaction_events "):
+        elif normalized.startswith("DELETE FROM kotoyose.interaction_events "):
             state["interaction_events"] = [
                 event for event in state["interaction_events"] if event["age_days"] <= 14
             ]
@@ -73,8 +73,8 @@ async def test_init_db_prunes_only_old_interaction_events():
     fake_pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("harness.db.DATABASE_URL", "postgresql://fake/url"),
-        patch("harness.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
+        patch("kotoyose.db.DATABASE_URL", "postgresql://fake/url"),
+        patch("kotoyose.db.asyncpg.create_pool", new=AsyncMock(return_value=fake_pool)),
     ):
         await db.init_db()
 
@@ -85,10 +85,10 @@ async def test_init_db_prunes_only_old_interaction_events():
     prune_sql = [
         call.args[0]
         for call in fake_conn.execute.await_args_list
-        if "DELETE FROM harness." in call.args[0]
+        if "DELETE FROM kotoyose." in call.args[0]
     ]
     assert len(prune_sql) == 1
-    assert "DELETE FROM harness.interaction_events" in prune_sql[0]
+    assert "DELETE FROM kotoyose.interaction_events" in prune_sql[0]
     assert "WHERE ts < NOW() - INTERVAL '14 days'" in prune_sql[0]
 
 
@@ -98,9 +98,9 @@ async def test_record_event_swallows_db_failure():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(side_effect=RuntimeError("event table missing"))
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.record_event(42, 0, "tool_use", "Bash", "pytest", {})
 
 
@@ -114,9 +114,9 @@ async def test_record_event_serializes_nested_sdk_enum():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="INSERT 1")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.record_event(
             42,
             0,
@@ -136,9 +136,9 @@ async def test_list_interaction_events_applies_after_seq():
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[{"seq": 3, "kind": "text"}])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         rows = await interactions.list_interaction_events(42, after_seq=2)
 
     assert rows == [{"seq": 3, "kind": "text"}]
@@ -154,13 +154,13 @@ async def test_record_received_returns_id_when_pool_available():
     fake_pool = MagicMock()
     fake_pool.fetchrow = AsyncMock(return_value={"id": 42})
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         new_id = await interactions.record_received(
             request_id="req_abc",
             conversation_key="key:1",
-            model="harness-chat",
+            model="kotoyose-chat",
             source="discord",
             prompt="ごきげんよう",
             streamed=False,
@@ -168,19 +168,19 @@ async def test_record_received_returns_id_when_pool_available():
     assert new_id == 42
     assert fake_pool.fetchrow.await_count == 1
     sql, *args = fake_pool.fetchrow.await_args.args
-    assert "INSERT INTO harness.interactions" in sql
+    assert "INSERT INTO kotoyose.interactions" in sql
     assert "RETURNING id" in sql
     assert "req_abc" in args
-    assert "harness-chat" in args
+    assert "kotoyose-chat" in args
 
 
 @pytest.mark.asyncio
 async def test_native_record_received_uses_request_id_for_idempotency():
-    from harness import interactions
+    from kotoyose import interactions
 
     fake_pool = MagicMock()
     fake_pool.fetchrow = AsyncMock(side_effect=[{"id": 42}, None])
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         ids = [await interactions.record_received(
             request_id="native-agent:attempt-1:3", conversation_key="attempt:attempt-1",
             model="grok-test", source="native-agent", prompt="task", streamed=True,
@@ -194,9 +194,9 @@ async def test_native_record_received_uses_request_id_for_idempotency():
 @pytest.mark.asyncio
 async def test_record_received_returns_none_when_pool_missing():
     """DB プール無し (DATABASE_URL 未設定) なら None を返す (no-op)。"""
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=None):
+    with patch("kotoyose.interactions._get_pool", return_value=None):
         new_id = await interactions.record_received(
             request_id="req_abc",
             conversation_key=None,
@@ -214,9 +214,9 @@ async def test_record_completed_updates_row():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 1")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.record_completed(
             interaction_id=42,
             response="お答え",
@@ -226,7 +226,7 @@ async def test_record_completed_updates_row():
             session_event="cache_hit",
         )
     sql, *args = fake_pool.execute.await_args.args
-    assert "UPDATE harness.interactions" in sql
+    assert "UPDATE kotoyose.interactions" in sql
     assert "status = 'completed'" in sql
     assert 42 in args
     assert "お答え" in args
@@ -238,15 +238,15 @@ async def test_record_failed_updates_row_with_error():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 1")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.record_failed(
             interaction_id=99,
             error_message="connection refused",
         )
     sql, *args = fake_pool.execute.await_args.args
-    assert "UPDATE harness.interactions" in sql
+    assert "UPDATE kotoyose.interactions" in sql
     assert "status = 'failed'" in sql
     assert 99 in args
     assert "connection refused" in args
@@ -259,12 +259,12 @@ async def test_list_interactions_filters():
     fake_pool.fetch = AsyncMock(return_value=[])
     fake_pool.fetchval = AsyncMock(return_value=0)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.list_interactions(
             limit=20, offset=0,
-            model="harness-chat", source="discord", status="completed",
+            model="kotoyose-chat", source="discord", status="completed",
             conversation_key=None, since=None, until=None,
         )
     sql, *args = fake_pool.fetch.await_args.args
@@ -287,9 +287,9 @@ async def test_list_interactions_adds_completed_output_throughput():
     ])
     fake_pool.fetchval = AsyncMock(return_value=4)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         result = await interactions.list_interactions()
 
     assert result["items"][0]["output_tokens_per_second"] == 12.5
@@ -304,9 +304,9 @@ async def test_get_interaction_returns_full_row():
     fake_pool = MagicMock()
     fake_pool.fetchrow = AsyncMock(return_value={"id": 7, "prompt": "hi"})
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         row = await interactions.get_interaction(7)
     assert row["id"] == 7
     sql, *args = fake_pool.fetchrow.await_args.args
@@ -320,9 +320,9 @@ async def test_list_sessions_groups_by_conversation_key():
     fake_pool.fetch = AsyncMock(return_value=[])
     fake_pool.fetchval = AsyncMock(return_value=0)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.list_sessions(limit=20, offset=0)
     sql, *args = fake_pool.fetch.await_args.args
     assert "GROUP BY conversation_key" in sql
@@ -335,9 +335,9 @@ async def test_get_session_turns_returns_ordered_list():
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.get_session_turns("channel:123")
     sql, *args = fake_pool.fetch.await_args.args
     assert "ORDER BY received_at ASC" in sql
@@ -350,9 +350,9 @@ async def test_get_session_turns_filters_by_runtime_session_and_provider():
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.get_session_turns(
             "task:42", runtime_session_id="thread_codex", provider="codex"
         )
@@ -369,9 +369,9 @@ async def test_get_session_turns_filters_legacy_rows_by_provider():
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.get_session_turns("task:42", provider="claude")
 
     sql, *args = fake_pool.fetch.await_args.args
@@ -386,14 +386,14 @@ async def test_soft_delete_session_marks_rows():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 3")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         n = await interactions.soft_delete_session("example-client:default", "sess_xyz")
 
     assert n == 3
     sql, *args = fake_pool.execute.await_args.args
-    assert "UPDATE harness.interactions" in sql
+    assert "UPDATE kotoyose.interactions" in sql
     assert "SET deleted_at = NOW()" in sql
     assert "IS NOT DISTINCT FROM" in sql  # NULL-safe match
     assert "deleted_at IS NULL" in sql  # 冪等性のための既存削除済み除外
@@ -407,9 +407,9 @@ async def test_soft_delete_session_uses_runtime_session_and_provider():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 1")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.soft_delete_session("task:42", "thread_codex", provider="codex")
 
     sql, *args = fake_pool.execute.await_args.args
@@ -424,9 +424,9 @@ async def test_soft_delete_session_with_null_session_id():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 1")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         n = await interactions.soft_delete_session("legacy:key", None)
 
     assert n == 1
@@ -441,9 +441,9 @@ async def test_soft_delete_session_idempotent_returns_zero():
     fake_pool = MagicMock()
     fake_pool.execute = AsyncMock(return_value="UPDATE 0")
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         n = await interactions.soft_delete_session("example-client:default", "sess_xyz")
 
     assert n == 0
@@ -452,31 +452,31 @@ async def test_soft_delete_session_idempotent_returns_zero():
 @pytest.mark.asyncio
 async def test_soft_delete_session_no_pool_returns_zero():
     """DB プール無しなら 0 を返す (no-op)。"""
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=None):
+    with patch("kotoyose.interactions._get_pool", return_value=None):
         n = await interactions.soft_delete_session("any:key", "sid")
     assert n == 0
 
 
 @pytest.mark.asyncio
 async def test_list_sessions_includes_is_active_subquery():
-    """list_sessions は harness.sessions と照合する is_active EXISTS subquery を含む。"""
+    """list_sessions は kotoyose.sessions と照合する is_active EXISTS subquery を含む。"""
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[])
     fake_pool.fetchval = AsyncMock(return_value=0)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.list_sessions(limit=10, offset=0)
 
     sql, *args = fake_pool.fetch.await_args.args
     assert "is_active" in sql
-    assert "FROM harness.sessions s" in sql
+    assert "FROM kotoyose.sessions s" in sql
     # 同じ conversation_key + provider + runtime session ID のみ active 扱い
-    assert "s.conversation_key = harness.interactions.conversation_key" in sql
-    assert "s.provider = harness.interactions.provider" in sql
+    assert "s.conversation_key = kotoyose.interactions.conversation_key" in sql
+    assert "s.provider = kotoyose.interactions.provider" in sql
     assert "COALESCE(s.runtime_session_id, s.claude_session_id)" in sql
 
 
@@ -487,9 +487,9 @@ async def test_list_sessions_filters_deleted_by_default():
     fake_pool.fetch = AsyncMock(return_value=[])
     fake_pool.fetchval = AsyncMock(return_value=0)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.list_sessions(limit=20, offset=0)
 
     sql, *args = fake_pool.fetch.await_args.args
@@ -503,9 +503,9 @@ async def test_list_sessions_include_deleted_disables_filter():
     fake_pool.fetch = AsyncMock(return_value=[])
     fake_pool.fetchval = AsyncMock(return_value=0)
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.list_sessions(limit=20, offset=0, include_deleted=True)
 
     sql, *args = fake_pool.fetch.await_args.args
@@ -518,9 +518,9 @@ async def test_get_session_turns_filters_deleted_by_default():
     fake_pool = MagicMock()
     fake_pool.fetch = AsyncMock(return_value=[])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         await interactions.get_session_turns("k", "sid")
 
     sql, *args = fake_pool.fetch.await_args.args
@@ -537,9 +537,9 @@ async def test_compute_stats_returns_24h_and_7d():
     })
     fake_pool.fetch = AsyncMock(return_value=[])
 
-    from harness import interactions
+    from kotoyose import interactions
 
-    with patch("harness.interactions._get_pool", return_value=fake_pool):
+    with patch("kotoyose.interactions._get_pool", return_value=fake_pool):
         stats = await interactions.compute_stats()
     assert "past_24h" in stats
     assert "past_7d" in stats

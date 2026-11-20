@@ -82,7 +82,7 @@ models:
     agent:
       place: isolated
       surface: write
-  harness-oneshot:
+  kotoyose-oneshot:
     route: claude-light-combo
     agent:
       place: isolated

@@ -11,11 +11,11 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from harness.app import app
-from harness.compatibility_execution import CompatibilityExecution
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, reload_config, save_config
-from harness.execution_resources import DriverInstall, NativeExecutionConfig
-from harness.routes import chat
+from kotoyose.app import app
+from kotoyose.compatibility_execution import CompatibilityExecution
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config, reload_config, save_config
+from kotoyose.execution_resources import DriverInstall, NativeExecutionConfig
+from kotoyose.routes import chat
 
 from tests.fixtures.api_keys import sync_fixture_key_store
 
@@ -23,10 +23,10 @@ from tests.fixtures.api_keys import sync_fixture_key_store
 @pytest.fixture
 def routing(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.delenv("KOTOYOSE_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     native = {
         "runtime_profile": "profile-chat", "workspace_path": str(tmp_path),
         "caller_workspace_ref": "chat-workspace", "policy_ref": "policy:chat:1",
@@ -88,14 +88,14 @@ def routing(tmp_path, monkeypatch):
         return "attempt-test", "request-test"
 
     monkeypatch.setattr(CompatibilityExecution, "dispatch", dispatch)
-    monkeypatch.setattr("harness.compatibility_http._wait_for_completion", AsyncMock(return_value={
+    monkeypatch.setattr("kotoyose.compatibility_http._wait_for_completion", AsyncMock(return_value={
         "id": "chatcmpl-native", "object": "chat.completion", "created": 1, "model": "native-chat",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "native output"}, "finish_reason": "stop"}],
-        "ahs": {"attempt_id": "attempt-test"}, "usage": None,
+        "kotoyose": {"attempt_id": "attempt-test"}, "usage": None,
     }))
     monkeypatch.setattr(app.state, "api_key_store", sync_fixture_key_store(**{'caller-a': 'alias-token-a', 'caller-b': 'alias-token-b'}), raising=False)
     yield SimpleNamespace(
-        client=TestClient(app, headers={"Authorization": "Bearer ahs_alias-token-a"}),
+        client=TestClient(app, headers={"Authorization": "Bearer kys_alias-token-a"}),
         path=path, native=native, service=service, legacy=legacy, answer=answer, dispatched=dispatched,
     )
 
@@ -119,7 +119,7 @@ def test_legacy_alias_routing_with_native_enabled(routing, principal, stream, mo
     save_config(cfg)
     response = h.client.post(
         "/v1/chat/completions", json=body(model, stream=stream),
-        headers={"Authorization": "Bearer ahs_alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
+        headers={"Authorization": "Bearer kys_alias-token-" + principal, "X-Conversation-Key": "legacy-key"},
     )
     assert response.status_code == status, response.text
     if status == 404:
@@ -140,7 +140,7 @@ def test_native_alias_routes_through_compatibility_adapter(routing, stream):
     response = h.client.post("/v1/chat/completions", json=body("native-chat", stream=stream))
     assert response.status_code == 200, response.text
     assert "native output" in response.text
-    assert response.headers["x-ahs-attempt-id"] == "attempt-test"
+    assert response.headers["x-kotoyose-attempt-id"] == "attempt-test"
     assert len(h.dispatched) == 1
     adapter, profile, principal, model = h.dispatched[0]
     assert adapter is app.state.compatibility_adapter
@@ -150,9 +150,9 @@ def test_native_alias_routes_through_compatibility_adapter(routing, stream):
 
 
 @pytest.mark.parametrize("model,authorization", [
-    ("native-chat", "Bearer ahs_alias-token-b"),
-    ("other-native", "Bearer ahs_alias-token-a"),
-    ("blocked-runtime", "Bearer ahs_alias-token-a"),
+    ("native-chat", "Bearer kys_alias-token-b"),
+    ("other-native", "Bearer kys_alias-token-a"),
+    ("blocked-runtime", "Bearer kys_alias-token-a"),
 ])
 def test_native_alias_rejects_unlisted_caller_or_runtime(routing, model, authorization):
     h = routing
@@ -171,7 +171,7 @@ def test_native_alias_rejects_unlisted_caller_or_runtime(routing, model, authori
 
 @pytest.mark.parametrize("principal,native_alias", [("a", "native-chat"), ("b", "other-native")])
 def test_models_union_filters_native_callers_and_runtime_policy(routing, principal, native_alias):
-    response = routing.client.get("/v1/models", headers={"Authorization": "Bearer ahs_alias-token-" + principal})
+    response = routing.client.get("/v1/models", headers={"Authorization": "Bearer kys_alias-token-" + principal})
     assert response.status_code == 200
     assert response.json()["data"] == [
         {"id": native_alias, "object": "model", "owned_by": "local", "agent": None,
@@ -238,7 +238,7 @@ def test_models_execution_mode_is_disabled_or_caller_scoped(routing, monkeypatch
     agents = {item["id"]: item["agent"] for item in response.json()["data"]}
     assert agents["agent-sandbox"]["place"] == "isolated"
     assert "agent-host" not in agents  # Caller A の places は isolated だけ。
-    other = routing.client.get("/v1/models", headers={"Authorization": "Bearer ahs_alias-token-b"})
+    other = routing.client.get("/v1/models", headers={"Authorization": "Bearer kys_alias-token-b"})
     assert other.json()["data"] == []
     admin = routing.client.get("/admin/models?client=caller-a")
     assert admin.json()["data"]
@@ -260,7 +260,7 @@ def test_compatibility_json_merges_and_duplicate_names_fail_at_load(routing, mon
         "caller-a": {"migrated": profile},
         "caller-b": {"migrated": {**profile, "instructions": "Other Caller policy"}},
     }}))
-    monkeypatch.setenv("HARNESS_COMPATIBILITY_CONFIG", str(migration))
+    monkeypatch.setenv("KOTOYOSE_COMPATIBILITY_CONFIG", str(migration))
     cfg = reload_config().model_copy(deep=True)
     client_a = cfg.clients["caller-a"]
     cfg.clients["caller-a"] = client_a.model_copy(update={

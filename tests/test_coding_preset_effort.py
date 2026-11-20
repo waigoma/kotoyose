@@ -13,16 +13,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.codex_model_policy import model_catalog
-from harness.codex_preferences import resolve_codex_preferences, CodexModelPreferences
-from harness.execution_resources import (
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.codex_model_policy import model_catalog
+from kotoyose.codex_preferences import resolve_codex_preferences, CodexModelPreferences
+from kotoyose.execution_resources import (
     DriverCell, DriverInstall, NativeRuntimeProfile, resolve_agent_model, ExecutionError, content_digest,
 )
-from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.native_claude import NativeAgentJob, NativeAgentResult
-from harness.native_codex import NativeCodexWorker
-from harness.codex_egress import CodexEgress
+from kotoyose.execution_snapshot import resolved_attempt_snapshot
+from kotoyose.native_claude import NativeAgentJob, NativeAgentResult
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.codex_egress import CodexEgress
 from tests.test_execution_resource_pins import _admission
 
 
@@ -115,7 +115,7 @@ def test_security_revalidation_does_not_reinterpret_later_preset_preferences():
 
 
 async def admitted_snapshot(tmp_path, monkeypatch):
-    from harness import config as config_module, codex_rootfs
+    from kotoyose import config as config_module, codex_rootfs
     (tmp_path / "workspace").mkdir()
     resources = {}
     admission, policy, request = _admission(resources, tmp_path,
@@ -153,10 +153,10 @@ async def test_admission_and_public_snapshot_pin_preferences_once(tmp_path, monk
 
 
 async def test_unsupported_alias_fails_before_workspace_or_provider_access(tmp_path):
-    from harness.execution_admission import ExecutionAdmission
-    from harness.execution_contract import AgentExecution
-    from harness.capabilities import capability_manifest
-    from harness import config as config_module
+    from kotoyose.execution_admission import ExecutionAdmission
+    from kotoyose.execution_contract import AgentExecution
+    from kotoyose.capabilities import capability_manifest
+    from kotoyose import config as config_module
     profile, config, settings = setup_alias()
     config.models["coding"].effort = "unsupported"
     store = SimpleNamespace(workspace=AsyncMock())
@@ -172,7 +172,7 @@ async def test_unsupported_alias_fails_before_workspace_or_provider_access(tmp_p
 
 
 async def test_existing_dispatch_key_replays_without_re_resolving_preferences():
-    from harness.execution_service import ExecutionService
+    from kotoyose.execution_service import ExecutionService
     request = SimpleNamespace(idempotency_key="same", model_dump=lambda **kwargs: {"idempotency_key": "same"})
     service = SimpleNamespace(store=SimpleNamespace(replay=AsyncMock(return_value={"id": "original-attempt"})),
         admission=SimpleNamespace(resolve=AsyncMock(side_effect=AssertionError("must not resolve"))))
@@ -202,7 +202,7 @@ class FakeRPC:
     async def request(self, method, params):
         self.calls.append((method, params))
         return {"initialize": {}, "thread/start": {"thread": {"id": "thread"}, "model": "gpt-6-luna",
-            "modelProvider": "ahs_native", "reasoningEffort": self.effort}, "turn/start": {"turn": {"id": "turn"}}}[method]
+            "modelProvider": "kotoyose_native", "reasoningEffort": self.effort}, "turn/start": {"turn": {"id": "turn"}}}[method]
 
     async def send(self, message):
         pass
@@ -289,9 +289,9 @@ def test_timeout_uses_exact_host_adapter_key_and_precedence():
 @pytest.mark.parametrize("preset_timeout,hard,absolute,expected", [(600, 10, 30, 10), (600, 1000, 800, 600),
     (600, 1000, 4, 4), (2, 10, 30, 2), (None, 10, 30, 10)])
 async def test_pinned_job_and_workspace_tools_only_use_shorter_deadline(tmp_path, monkeypatch, preset_timeout, hard, absolute, expected):
-    from harness.execution_agent import AgentExecutor
-    from harness import execution_agent
-    from harness.execution_jobs import WorkerResult
+    from kotoyose.execution_agent import AgentExecutor
+    from kotoyose import execution_agent
+    from kotoyose.execution_jobs import WorkerResult
     snapshot, request, config, settings = await admitted_snapshot(tmp_path, monkeypatch)
     snapshot["codex_preferences"]["timeout_seconds"] = preset_timeout
     snapshot["timeout"]["hard_seconds"] = hard
@@ -346,8 +346,8 @@ async def test_expired_absolute_deadline_rejects_before_any_model_or_launch():
     None,
 ])
 def test_resume_does_not_silently_change_pinned_preferences(changed):
-    from harness.execution_resume import build_resume_manifest
-    from harness.runtime.resume import ResumeSupport
+    from kotoyose.execution_resume import build_resume_manifest
+    from kotoyose.runtime.resume import ResumeSupport
     old = {"kind": "agent", "provider": "codex", "workspace_id": "workspace", "generation": 0,
         "codex_preferences": {"requested_effort": "max", "effort": "max", "timeout_seconds": 600}}
     previous = {"snapshot": old, "request": {"caller_run_ref": "run"}, "workspace_id": "workspace", "generation": 0}
@@ -361,7 +361,7 @@ def test_resume_does_not_silently_change_pinned_preferences(changed):
 
 async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(tmp_path, monkeypatch):
     import tempfile
-    from harness import native_codex
+    from kotoyose import native_codex
     captured = {}
     rpc = FakeRPC("max")
 
@@ -391,7 +391,7 @@ async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(t
     process = SimpleNamespace(pid=123456, returncode=0, stdout=None, stderr=None, wait=AsyncMock(return_value=0))
 
     async def spawn(*args, **kwargs):
-        captured["catalog"] = json.loads(Path(kwargs["env"]["AHS_NATIVE_CODEX_MODEL_CATALOG"]).read_text())
+        captured["catalog"] = json.loads(Path(kwargs["env"]["KOTOYOSE_NATIVE_CODEX_MODEL_CATALOG"]).read_text())
         captured["argv"] = args
         return process
 
@@ -423,7 +423,7 @@ async def test_worker_catalog_config_turn_and_broker_all_use_one_pinned_effort(t
     ("max", {"shell_type": "shell_command"}, False), ("max", {"tool_mode": "code_mode_only"}, False),
     ("max", {"default_reasoning_level": "ultra"}, False)])
 def test_launcher_accepts_only_canonical_restricted_effort_catalog(tmp_path, monkeypatch, effort, mutation, accepted):
-    from harness import codex_provider_jail
+    from kotoyose import codex_provider_jail
     catalog = model_catalog("gpt-6-luna", reasoning_effort=effort)
     if mutation:
         catalog["models"][0].update(mutation)
@@ -431,8 +431,8 @@ def test_launcher_accepts_only_canonical_restricted_effort_catalog(tmp_path, mon
     path.write_text(json.dumps(catalog))
     execute = Mock(side_effect=RuntimeError("fixture-accepted-no-execution"))
     monkeypatch.setattr(codex_provider_jail, "os", SimpleNamespace(environ={
-        "AHS_NATIVE_CODEX_BINARY": "/fixture", "AHS_NATIVE_CODEX_ROOTFS": "/fixture", "AHS_NATIVE_CODEX_ROOTFS_DIGEST": "fixture",
-        "AHS_NATIVE_CODEX_EGRESS_SOCKET": "/fixture", "AHS_NATIVE_CODEX_MODEL_CATALOG": str(path),
+        "KOTOYOSE_NATIVE_CODEX_BINARY": "/fixture", "KOTOYOSE_NATIVE_CODEX_ROOTFS": "/fixture", "KOTOYOSE_NATIVE_CODEX_ROOTFS_DIGEST": "fixture",
+        "KOTOYOSE_NATIVE_CODEX_EGRESS_SOCKET": "/fixture", "KOTOYOSE_NATIVE_CODEX_MODEL_CATALOG": str(path),
     }, execve=execute))
     monkeypatch.setattr(codex_provider_jail, "_trusted_binary", lambda *args: Path("/fixture"))
     def legacy_rootfs(root, digest, *, coding=False):
@@ -457,10 +457,10 @@ def test_system_python_launcher_boundary_has_no_site_package_dependencies():
 import json
 import sys
 sys.path.insert(0, sys.argv[1])
-import harness.codex_provider_jail
-from harness.codex_model_policy import model_catalog, validate_reasoning_effort
+import kotoyose.codex_provider_jail
+from kotoyose.codex_model_policy import model_catalog, validate_reasoning_effort
 assert not any(name == "pydantic" or name.startswith("pydantic.") for name in sys.modules)
-assert "harness.codex_preferences" not in sys.modules
+assert "kotoyose.codex_preferences" not in sys.modules
 assert model_catalog("gpt-6-luna")["models"][0]["default_reasoning_level"] == "low"
 assert model_catalog("gpt-6-luna", reasoning_effort="max")["models"][0]["default_reasoning_level"] == "max"
 try:

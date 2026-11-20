@@ -5,8 +5,8 @@ from datetime import timedelta
 from typing import TypeAlias
 from uuid import uuid4
 
-from harness.execution_limits import ProviderUsageLimit
-from harness.agent_execution_digest import agent_utc
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.agent_execution_digest import agent_utc
 from tests.fixtures.agent_execution import FakeClock
 
 
@@ -87,13 +87,13 @@ SCENARIOS: dict[str, list[Step]] = {
 }
 
 
-async def run_scenario(harness, steps: list[Step]) -> list[dict]:
+async def run_scenario(kotoyose, steps: list[Step]) -> list[dict]:
     """Exercise actions through public routes and return observed snapshot traces."""
-    hub = harness
+    hub = kotoyose
     clock = FakeClock()
     hub.clock = clock
-    harness.agent_executions.clock = clock
-    harness.agent_executions.leases.clock = clock
+    kotoyose.agent_executions.clock = clock
+    kotoyose.agent_executions.leases.clock = clock
     raw = None
     snapshot = None
     trace = []
@@ -114,15 +114,15 @@ async def run_scenario(harness, steps: list[Step]) -> list[dict]:
         elif isinstance(step, Advance):
             clock.advance(seconds=step.seconds)
         elif isinstance(step, RunDue):
-            await harness.agent_executions.run_due()
+            await kotoyose.agent_executions.run_due()
         elif isinstance(step, Crash):
             await hub.crash()
         elif isinstance(step, Restart):
             await hub.restart()
             # public_agent_execution_harness mounts a separate app from isolated_agent_execution_harness's internal router.
             hub.client._transport.app.state.execution_service = hub.service
-            harness.agent_executions.clock = clock
-            harness.agent_executions.leases.clock = clock
+            kotoyose.agent_executions.clock = clock
+            kotoyose.agent_executions.leases.clock = clock
         else:
             assert raw is not None
             key = raw['execution']['idempotency_key']

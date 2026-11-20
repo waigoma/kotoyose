@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness import codex_process_stop, codex_stop_recovery, native_codex
-from harness.agent_deadlines import coding_deadlines
-from harness.codex_stop_evidence import (
+from kotoyose import codex_process_stop, codex_stop_recovery, native_codex
+from kotoyose.agent_deadlines import coding_deadlines
+from kotoyose.codex_stop_evidence import (
     STAGES, StopComponents, make_stop_evidence, stop_evidence_context, validate_stop_evidence,
 )
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.native_codex import NativeCodexWorker
-from harness.process_identity import ProcessIdentity
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.process_identity import ProcessIdentity
 from tests.test_codex_host_coding import FakeProcess, job
 
 
@@ -25,7 +25,7 @@ def saved():
         "kind": "agent", "backend": "native", "provider": "codex",
         "codex_execution_mode": "host_native_coding_v1", "workspace_device": 9, "workspace_inode": 10}}
     ownership = {"pid": 11, "start_ticks": 12, "boot_id": "fixture", "uid": 1000,
-                 "codex_provider_scope": {"unit": "ahs-native-attempt-1-provider-7.scope",
+                 "codex_provider_scope": {"unit": "kotoyose-native-attempt-1-provider-7.scope",
                     "control_group": "/owned/scope", "device": 31, "inode": 32,
                     "namespace_init": {"pid": 21, "start_ticks": 22, "boot_id": "fixture", "uid": 1000}}}
     components = StopComponents(**dict.fromkeys(STAGES, "confirmed"))

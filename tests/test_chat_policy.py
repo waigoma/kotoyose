@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.datastructures import Headers
 
-from harness.chat_policy import (
+from kotoyose.chat_policy import (
     ChatPolicyViolation,
     validate_cwd,
     validate_image_input,

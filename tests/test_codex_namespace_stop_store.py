@@ -4,13 +4,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_stop_recovery
-from harness.admission_quarantine import count_admission_reservations
-from harness.codex_stop_evidence import (
+from kotoyose import codex_stop_recovery
+from kotoyose.admission_quarantine import count_admission_reservations
+from kotoyose.codex_stop_evidence import (
     STAGES, StopComponents, make_namespace_stop_evidence, make_stop_evidence, stop_evidence_context,
 )
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
 from tests.test_codex_stop_store import journal as journal
 
 
@@ -57,7 +57,7 @@ async def test_regular_reconcile_releases_capacity_without_changing_the_old_verd
     assert saved["result"]["codex_namespace_stop_evidence"]["source_stop_digest"] == source.digest
     assert result["side_effect_resolution"] == ("unresolved" if external_pending else "resolved")
     if external_pending:
-        workspace = await store.pool.fetchrow("SELECT writer_attempt,generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+        workspace = await store.pool.fetchrow("SELECT writer_attempt,generation FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"])
         assert workspace["writer_attempt"] == attempt["id"] and workspace["generation"] == 0
         await store.resolve_operation(external, "confirmed")
         await service.reconcile("caller-a", attempt["id"])
@@ -65,7 +65,7 @@ async def test_regular_reconcile_releases_capacity_without_changing_the_old_verd
     reopened, created = await store.admit("caller-a", request, snapshot, 1)
     assert created and reopened["id"] != attempt["id"]
     await service.reconcile("caller-a", attempt["id"])
-    assert await store.pool.fetchval("SELECT generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"]) == 1
+    assert await store.pool.fetchval("SELECT generation FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"]) == 1
 
 
 async def test_recovery_record_is_immutable_idempotent_and_keeps_original_receipt(journal):
@@ -86,15 +86,15 @@ async def test_recovery_cannot_adopt_changed_owner_source_or_nonterminal_attempt
     store, attempt, operation, _, evidence = await terminal(journal)
     raw = evidence.model_dump()
     if drift == "writer":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1", attempt["workspace_id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET writer_attempt=NULL WHERE id=$1", attempt["workspace_id"])
     elif drift == "generation":
-        await store.pool.execute("UPDATE harness.execution_workspaces SET generation=generation+1 WHERE id=$1", attempt["workspace_id"])
+        await store.pool.execute("UPDATE kotoyose.execution_workspaces SET generation=generation+1 WHERE id=$1", attempt["workspace_id"])
     elif drift == "digest":
         raw["digest"] = "0" * 64
     elif drift == "running":
-        await store.pool.execute("UPDATE harness.execution_attempts SET finished_at=NULL WHERE id=$1", attempt["id"])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET finished_at=NULL WHERE id=$1", attempt["id"])
     else:
-        await store.pool.execute("UPDATE harness.execution_operations SET result=result-'codex_stop_evidence' WHERE id=$1", operation)
+        await store.pool.execute("UPDATE kotoyose.execution_operations SET result=result-'codex_stop_evidence' WHERE id=$1", operation)
     with pytest.raises(ExecutionError):
         await store.record_codex_namespace_stop(operation, raw)
     saved = next(x for x in await store.operations(attempt["id"]) if x["id"] == operation)["result"]

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from harness.agent_execution_client_tools import AgentExecutionClientConnectionRequest
+from kotoyose.agent_execution_client_tools import AgentExecutionClientConnectionRequest
 from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot
 
 
@@ -15,7 +15,7 @@ async def start_tool(hub):
     assert response.status_code == 202, response.text
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     key = raw['execution']['idempotency_key']
-    attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', raw['execution']['initial_authorization']['activation_nonce'])
+    attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE nonce=$1', raw['execution']['initial_authorization']['activation_nonce'])
     return raw, refs, key, attempt
 
 
@@ -100,7 +100,7 @@ async def test_approval_required_pauses_without_agent_time(running_agent_executi
     await asyncio.sleep(.15)
     again = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()
     assert again['usage']['active_ms'] == snap['usage']['active_ms']
-    assert await hub.store.pool.fetchval("SELECT count(*) FROM harness.execution_client_calls WHERE state IN ('pending','sent')") == 0
+    assert await hub.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_client_calls WHERE state IN ('pending','sent')") == 0
 
 
 @pytest.mark.asyncio
@@ -183,10 +183,10 @@ async def resume_after_reconcile(hub, disposition='applied'):
     raw, refs, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
     # Reconciliation can commit before the runner records the unknown call.
-    await hub.store.pool.execute('DELETE FROM harness.agent_execution_client_replays WHERE call_id=$1', call['id'])
+    await hub.store.pool.execute('DELETE FROM kotoyose.agent_execution_client_replays WHERE call_id=$1', call['id'])
     response = await reconcile_call(hub, key, call, nonce, disposition=disposition)
     assert response.status_code == 200, response.text
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_client_replays WHERE call_id=$1', call['id']) == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_client_replays WHERE call_id=$1', call['id']) == 1
     snap = await wait_snapshot(hub, key, lambda s: s['state'] == 'resuming')
     hub.runtime.script = 'wait'
     hub.runtime.started.clear()
@@ -194,7 +194,7 @@ async def resume_after_reconcile(hub, disposition='applied'):
     result = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
     assert result.status_code == 200, result.text
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
-    new_attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
+    new_attempt = await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
     return raw, refs, key, attempt, call, snap, new_attempt
 
 
@@ -212,7 +212,7 @@ async def test_old_activation_cannot_receive_new_tool_calls(running_agent_execut
     assert (await delivery(hub, key, 2)).json()['calls'] == []
     assert (await reconcile_call(hub, key, call, nonce, generation=2)).status_code == 200
     assert hub.agent_executions.runner._running[snap['execution_id']][0][1] == snap['activation']['nonce']
-    assert old != await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
+    assert old != await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE nonce=$1', snap['activation']['nonce'])
 
 
 @pytest.mark.asyncio
@@ -225,7 +225,7 @@ async def test_reconciled_call_is_not_redelivered_after_resume(running_agent_exe
         assert outcome.state == 'succeeded' and outcome.result == {'value': 'done'} and outcome.call_id == call['id']
         assert (await connect(hub, key, 1)).status_code == 200
         assert (await delivery(hub, key, 1)).json()['calls'] == []
-        assert await hub.store.pool.fetchval("SELECT count(*) FROM harness.execution_client_calls") == 1
+        assert await hub.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_client_calls") == 1
     else:
         assert (await connect(hub, key, 1)).status_code == 200
     operation = asyncio.create_task(hub.store.client_tools.call('caller-a', attempt, refs['tool'], {'value': 'hello'}, datetime.now(timezone.utc) + timedelta(seconds=30)))
@@ -266,7 +266,7 @@ async def test_unresolved_lists_unknown_calls_without_changing_state(running_age
     hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
-    sql = 'SELECT * FROM harness.execution_client_calls WHERE id=$1'
+    sql = 'SELECT * FROM kotoyose.execution_client_calls WHERE id=$1'
     row_before = dict(await hub.store.pool.fetchrow(sql, call['id']))
     attempt_before = await hub.store.attempt('caller-a', attempt)
     response = await hub.client.get(unresolved_path(key))
@@ -300,11 +300,11 @@ async def test_unresolved_returns_the_calls_own_activation_nonce(running_agent_e
     hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     old = raw['execution']['initial_authorization']['activation_nonce']
-    await hub.store.pool.execute("UPDATE harness.execution_client_calls SET state='unknown' WHERE id=$1", call['id'])
-    execution_id = await hub.store.pool.fetchval('SELECT execution_id FROM harness.agent_execution_activations WHERE nonce=$1', old)
-    await hub.store.pool.execute('UPDATE harness.agent_executions SET current_nonce=$2 WHERE id=$1', execution_id, 'newer-nonce')
-    await hub.store.pool.execute('''INSERT INTO harness.agent_execution_activations (SELECT (jsonb_populate_record(NULL::harness.agent_execution_activations,
-        to_jsonb(a) || jsonb_build_object('nonce','newer-nonce','ordinal',a.ordinal+1,'attempt_id',NULL))).* FROM harness.agent_execution_activations a WHERE a.nonce=$1)''', old)
+    await hub.store.pool.execute("UPDATE kotoyose.execution_client_calls SET state='unknown' WHERE id=$1", call['id'])
+    execution_id = await hub.store.pool.fetchval('SELECT execution_id FROM kotoyose.agent_execution_activations WHERE nonce=$1', old)
+    await hub.store.pool.execute('UPDATE kotoyose.agent_executions SET current_nonce=$2 WHERE id=$1', execution_id, 'newer-nonce')
+    await hub.store.pool.execute('''INSERT INTO kotoyose.agent_execution_activations (SELECT (jsonb_populate_record(NULL::kotoyose.agent_execution_activations,
+        to_jsonb(a) || jsonb_build_object('nonce','newer-nonce','ordinal',a.ordinal+1,'attempt_id',NULL))).* FROM kotoyose.agent_execution_activations a WHERE a.nonce=$1)''', old)
     response = await hub.client.get(unresolved_path(key))
     assert response.status_code == 200, response.text
     assert [c['activation_nonce'] for c in response.json()['calls']] == [old]

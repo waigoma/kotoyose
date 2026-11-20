@@ -17,16 +17,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import harness.session as session_module
-from harness.config import HarnessConfig
+import kotoyose.session as session_module
+from kotoyose.config import HarnessConfig
 
-from harness.session import get_or_resume_client
+from kotoyose.session import get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
 def reset_session_state(monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
-    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
+    monkeypatch.setattr("kotoyose.config._get_oauth_token", lambda: None)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     session_module.sessions.clear()
     session_module.session_last_used.clear()
@@ -60,8 +60,8 @@ async def test_concurrent_same_key_creates_two_clients_documented_race():
         return None
 
     with (
-        patch("harness.session.lookup_session", new=fake_lookup),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_ctor),
+        patch("kotoyose.session.lookup_session", new=fake_lookup),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_ctor),
     ):
         results = await asyncio.gather(
             get_or_resume_client("conv:race", "cc/claude-sonnet-5"),
@@ -88,8 +88,8 @@ async def test_concurrent_after_first_lands_subsequent_is_cache_hit():
     fake_client.connect = AsyncMock()
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.ClaudeSDKClient", return_value=fake_client),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("kotoyose.session.ClaudeSDKClient", return_value=fake_client),
     ):
         # 1 件目 — sessions に登録される
         c1, _ = await get_or_resume_client("conv:sequential", "cc/claude-sonnet-5")

@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import harness.session as session_module
-from harness.session import evict_expired_sessions
+import kotoyose.session as session_module
+from kotoyose.session import evict_expired_sessions
 
 
 @pytest.fixture(autouse=True)

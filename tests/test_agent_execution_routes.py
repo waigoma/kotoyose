@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from harness.routes.executions import router
+from kotoyose.routes.executions import router
 from tests.fixtures.agent_execution import ScriptedRuntime, isolated_agent_execution_harness
 from tests.test_agent_execution_runner import wait_snapshot
 from tests.test_execution_contract import _agent_execution, _command_execution
@@ -16,7 +16,7 @@ from tests.test_execution_contract import _agent_execution, _command_execution
 
 @pytest.fixture
 async def public_agent_execution_harness(tmp_path, monkeypatch):
-    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch, execute=True) as hub:
+    async with isolated_agent_execution_harness(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch, execute=True) as hub:
         hub.runtime = ScriptedRuntime("wait")
         hub.service.agent_executor.runtime = hub.runtime
         app = FastAPI()
@@ -24,7 +24,7 @@ async def public_agent_execution_harness(tmp_path, monkeypatch):
         app.state.api_key_store = hub.app.state.api_key_store
         app.include_router(router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
-                                     headers={'Authorization': 'Bearer ahs_caller-a'}) as client:
+                                     headers={'Authorization': 'Bearer kys_caller-a'}) as client:
             hub.client = client
             try:
                 yield hub
@@ -64,7 +64,7 @@ async def test_agent_post_returns_agent_execution_ack(public_agent_execution_har
 async def test_old_agent_shape_is_rejected(public_agent_execution_harness):
     result = await public_agent_execution_harness.client.post('/v1/executions', json=_agent_execution())
     assert result.status_code == 422
-    assert await public_agent_execution_harness.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    assert await public_agent_execution_harness.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 0
 
 
 @pytest.mark.asyncio
@@ -89,7 +89,7 @@ async def test_agent_execution_routes_require_original_principal(public_agent_ex
     path = '/v1/executions/by-key/' + raw['execution']['idempotency_key']
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     before = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda value: value['state'] == 'running')
-    headers = {'Authorization': 'Bearer ahs_caller-b'}
+    headers = {'Authorization': 'Bearer kys_caller-b'}
     result_body = {'client_key': 'x', 'generation': 1, 'activation_nonce': 'nonce', 'tool_ref': 'tool',
                    'arguments_digest': 'a' * 64, 'disposition': 'applied', 'result': {}}
     calls = [('GET', '', None), ('PUT', '/authorization', raw['execution']['initial_authorization']),
@@ -104,7 +104,7 @@ async def test_agent_execution_routes_require_original_principal(public_agent_ex
         assert result.json()['error']['current'] is None
     closed = await hub.client.post(path + '/cancel', json={'action_key': 'b', 'reason': 'owner_abort'}, headers=headers)
     assert closed.status_code == 200 and closed.json()['outcome'] == 'not_admitted'
-    rows = await hub.store.pool.fetch('SELECT principal FROM harness.agent_execution_cancellations WHERE idempotency_key=$1', raw['execution']['idempotency_key'])
+    rows = await hub.store.pool.fetch('SELECT principal FROM kotoyose.agent_execution_cancellations WHERE idempotency_key=$1', raw['execution']['idempotency_key'])
     assert [row['principal'] for row in rows] == ['caller-b']
     later = await hub.client.post('/v1/executions', json=raw, headers=headers)
     assert later.status_code == 409
@@ -130,11 +130,11 @@ async def test_by_key_events_paginate_with_cursor_and_complete_flag(public_agent
     key = raw['execution']['idempotency_key']
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
-    attempt_id = await hub.store.pool.fetchval("""SELECT a.attempt_id FROM harness.agent_execution_activations a
-        JOIN harness.agent_executions e ON e.id=a.execution_id WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL
+    attempt_id = await hub.store.pool.fetchval("""SELECT a.attempt_id FROM kotoyose.agent_execution_activations a
+        JOIN kotoyose.agent_executions e ON e.id=a.execution_id WHERE e.idempotency_key=$1 AND a.attempt_id IS NOT NULL
         ORDER BY a.ordinal DESC LIMIT 1""", key)
-    base = await hub.store.pool.fetchval('SELECT COALESCE(MAX(sequence),0) FROM harness.execution_events WHERE attempt_id=$1', attempt_id)
-    await hub.store.pool.executemany('INSERT INTO harness.execution_events(attempt_id,sequence,type,payload) VALUES($1,$2,$3,$4::jsonb)',
+    base = await hub.store.pool.fetchval('SELECT COALESCE(MAX(sequence),0) FROM kotoyose.execution_events WHERE attempt_id=$1', attempt_id)
+    await hub.store.pool.executemany('INSERT INTO kotoyose.execution_events(attempt_id,sequence,type,payload) VALUES($1,$2,$3,$4::jsonb)',
         [(attempt_id, base + i, 'provider_progress', json.dumps({'kind': 'text', 'text': str(i)})) for i in range(1, 6)])
     path = '/v1/executions/by-key/' + key + '/events'
     everything = (await hub.client.get(path, params={'limit': 500})).json()
@@ -156,7 +156,7 @@ async def test_by_key_events_paginate_with_cursor_and_complete_flag(public_agent
     assert [event['cursor'] for event in collected] == expected
     assert all(event['attempt_id'] == attempt_id for event in collected)
 
-    await hub.store.pool.execute("UPDATE harness.agent_executions SET state='terminal' WHERE idempotency_key=$1", key)
+    await hub.store.pool.execute("UPDATE kotoyose.agent_executions SET state='terminal' WHERE idempotency_key=$1", key)
     done = (await hub.client.get(path, params={'after': everything['next_cursor']})).json()
     assert done['events'] == [] and done['complete'] is True and done['next_cursor'] == everything['next_cursor']
     partial = (await hub.client.get(path, params={'limit': 1})).json()
@@ -176,7 +176,7 @@ async def test_by_key_events_enforce_ownership_and_404_shape(public_agent_execut
     assert (await hub.client.post('/v1/executions', json=raw)).status_code == 202
     await asyncio.wait_for(hub.runtime.started.wait(), 3)
     path = '/v1/executions/by-key/' + key + '/events'
-    other = {'Authorization': 'Bearer ahs_caller-b'}
+    other = {'Authorization': 'Bearer kys_caller-b'}
     result = await hub.client.get(path, headers=other)
     assert result.status_code == 404
     assert result.json()['error']['type'] == 'agent_execution_error' and result.json()['error']['code'] == 'not_found'

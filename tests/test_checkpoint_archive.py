@@ -6,9 +6,9 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from harness.checkpoint_archive import capture_checkpoint, verify_checkpoint, write_checkpoint
-from harness.checkpoint_contract import CheckpointCapture, CheckpointFile
-from harness.execution_artifacts import ArtifactCaptureError
+from kotoyose.checkpoint_archive import capture_checkpoint, verify_checkpoint, write_checkpoint
+from kotoyose.checkpoint_contract import CheckpointCapture, CheckpointFile
+from kotoyose.execution_artifacts import ArtifactCaptureError
 
 
 def capture_request(files):

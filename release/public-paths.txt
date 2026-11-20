@@ -14,10 +14,11 @@ conversation.example.json
 .env.example
 docs/
 !docs/archive/
+!docs/rename-2026-11-21.md
 .github/workflows/ci.yml
 skills/README.md
 skills/example-bundle/
-skills/harness-config-bundle/
+skills/kotoyose-config-bundle/
 scripts/build-codex-rootfs
 scripts/native-claude
 scripts/native-codex

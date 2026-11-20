@@ -4,7 +4,7 @@ import base64
 import json
 import time
 
-from harness.codex_subscription import read_subscription
+from kotoyose.codex_subscription import read_subscription
 
 
 def subscription_auth(tmp_path, *, account="fixture-account", expiry=None, token_label="fixture", **values):

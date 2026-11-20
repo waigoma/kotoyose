@@ -1,13 +1,13 @@
-"""Execution v1 と chat metadata.ahs の互換契約を検証する。"""
+"""Execution v1 と chat metadata.kotoyose の互換契約を検証する。"""
 
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from harness.app import app
-from harness.execution_contract import ExecutionEnvelope
-from harness.models import ChatCompletionRequest
+from kotoyose.app import app
+from kotoyose.execution_contract import ExecutionEnvelope
+from kotoyose.models import ChatCompletionRequest
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
 @pytest.fixture(autouse=True)
 def disable_auth(monkeypatch):
     """このモジュールの既定状態を開発用の認証バイパスにする。"""
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
 
 
 def _agent_execution() -> dict:
@@ -168,7 +168,7 @@ async def test_execution_api_requires_bearer_auth(
     monkeypatch, method, path, payload, expected_authenticated_status
 ):
     """GET / POST とも無認証・誤認証を拒否し、正しい Bearer は通す。"""
-    monkeypatch.setattr("harness.auth.API_KEY", "secret-token")
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "secret-token")
 
     missing = await _request(method, path, json=payload, headers={})
     wrong = await _request(
@@ -191,23 +191,23 @@ async def test_execution_api_requires_bearer_auth(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("configured_chat_alias")
-async def test_chat_unsupported_ahs_requirements_are_rejected_before_side_effects():
+async def test_chat_unsupported_kotoyose_requirements_are_rejected_before_side_effects():
     """未保証の sandbox / durable_attempts 要求は provider / DB 前に 501 とする。"""
     resume = AsyncMock()
     received = AsyncMock()
     payload = {
-        "model": "harness-chat",
+        "model": "kotoyose-chat",
         "messages": [{"role": "user", "content": "hello"}],
         "metadata": {
-            "ahs": {
+            "kotoyose": {
                 "schema_version": "1",
                 "required_capabilities": ["sandbox", "durable_attempts"],
             }
         },
     }
     with (
-        patch("harness.routes.chat.get_or_resume_client", new=resume),
-        patch("harness.routes.chat.record_received", new=received),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=resume),
+        patch("kotoyose.routes.chat.record_received", new=received),
     ):
         response = await _request("POST", "/v1/chat/completions", json=payload)
 
@@ -220,7 +220,7 @@ async def test_chat_unsupported_ahs_requirements_are_rejected_before_side_effect
 
 
 @pytest.mark.parametrize(
-    "ahs",
+    "kotoyose",
     [
         {"schema_version": "1", "required_capabilities": ["not-a-capability"]},
         {"schema_version": "2", "required_capabilities": []},
@@ -228,15 +228,15 @@ async def test_chat_unsupported_ahs_requirements_are_rejected_before_side_effect
     ],
 )
 @pytest.mark.asyncio
-async def test_chat_ahs_unknown_requirement_schema_or_field_is_422(ahs):
-    """未知 required capability、schema、ahs field は明示的に 422 とする。"""
+async def test_chat_kotoyose_unknown_requirement_schema_or_field_is_422(kotoyose):
+    """未知 required capability、schema、kotoyose field は明示的に 422 とする。"""
     response = await _request(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "harness-chat",
+            "model": "kotoyose-chat",
             "messages": [{"role": "user", "content": "hello"}],
-            "metadata": {"ahs": ahs},
+            "metadata": {"kotoyose": kotoyose},
         },
     )
 
@@ -244,14 +244,14 @@ async def test_chat_ahs_unknown_requirement_schema_or_field_is_422(ahs):
 
 
 def test_chat_request_keeps_legacy_parse_and_other_metadata():
-    """従来の request を受理し、AHS 外 metadata を保持する。"""
+    """従来の request を受理し、Kotoyose 外 metadata を保持する。"""
     legacy = ChatCompletionRequest.model_validate(
-        {"model": "harness-chat", "messages": [{"role": "user", "content": "hello"}]}
+        {"model": "kotoyose-chat", "messages": [{"role": "user", "content": "hello"}]}
     )
     metadata = {"client_tag": "openwebui", "trace": {"id": "trace-1"}}
     extended = ChatCompletionRequest.model_validate(
         {
-            "model": "harness-chat",
+            "model": "kotoyose-chat",
             "messages": [{"role": "user", "content": "hello"}],
             "metadata": metadata,
         }
@@ -265,21 +265,21 @@ def test_chat_request_keeps_legacy_parse_and_other_metadata():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("configured_chat_alias")
 async def test_chat_other_metadata_allows_normal_response_without_provider_or_db():
-    """AHS 外 metadata は保存可能なまま通常 chat 応答を通過させる。"""
+    """Kotoyose 外 metadata は保存可能なまま通常 chat 応答を通過させる。"""
     resume = AsyncMock(return_value=(AsyncMock(), False))
     received = AsyncMock(return_value=None)
     with (
-        patch("harness.routes.chat.get_or_resume_client", new=resume),
-        patch("harness.routes.chat.record_received", new=received),
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock(return_value="stored-key")),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=resume),
+        patch("kotoyose.routes.chat.record_received", new=received),
+        patch("kotoyose.routes.chat.ask_claude", new=AsyncMock(return_value=("ok", None, None))),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat._rotate_hash_key", new=AsyncMock(return_value="stored-key")),
     ):
         response = await _request(
             "POST",
             "/v1/chat/completions",
             json={
-                "model": "harness-chat",
+                "model": "kotoyose-chat",
                 "messages": [{"role": "user", "content": "hello"}],
                 "metadata": {"client_tag": "openwebui", "trace": {"id": "trace-1"}},
             },

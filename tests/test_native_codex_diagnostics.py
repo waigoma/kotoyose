@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.execution_agent import _ProgressWriter
-from harness.native_codex import NativeCodexWorker
-from harness.native_codex_diagnostics import NativeCodexProviderError
-from harness.codex_egress import CodexEgress
-from harness.codex_broker_diagnostics import BrokerFailureDiagnostic
+from kotoyose.execution_agent import _ProgressWriter
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.native_codex_diagnostics import NativeCodexProviderError
+from kotoyose.codex_egress import CodexEgress
+from kotoyose.codex_broker_diagnostics import BrokerFailureDiagnostic
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.test_native_claude import _job
 
@@ -41,7 +41,7 @@ for line in sys.stdin:
  elif method=='thread/start':
   config=json.loads(message['params']['developerInstructions'])
   sys.stderr.write(config.get('stderr',''));sys.stderr.flush()
-  emit({'id':message['id'],'result':{'thread':{'id':'thread'},'model':config.get('resolved_model',message['params']['model']),'modelProvider':'ahs_native','reasoningEffort':message['params']['config'].get('model_reasoning_effort')}})
+  emit({'id':message['id'],'result':{'thread':{'id':'thread'},'model':config.get('resolved_model',message['params']['model']),'modelProvider':'kotoyose_native','reasoningEffort':message['params']['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   if 'rpc_error' in config:emit({'id':message['id'],'error':config['rpc_error']})
   else:

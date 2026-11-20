@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in real PostgreSQL admission/receipt replay without worker startup.
 
-Uses the same explicit empty-DB acknowledgement as pm_selection_ahs.py. Unlike
+Uses the same explicit empty-DB acknowledgement as pm_selection_kotoyose.py. Unlike
 that pre-Attempt helper, this creates one disposable Attempt and its prepared
 local_execution ledger entry, but never schedules a worker/provider. It is a
 receipt/replay test of an owner-configured subscription-only route, not an
@@ -13,17 +13,17 @@ from datetime import datetime, timedelta, timezone
 import json
 import tempfile
 
-from pm_selection_ahs import (PRINCIPAL, POLICY_REF, ForbiddenWorker, arguments, deny_async,
+from pm_selection_kotoyose import (PRINCIPAL, POLICY_REF, ForbiddenWorker, arguments, deny_async,
                               install_boundaries, isolated_store, require)
 
 
 async def run_replay(args):
-    import harness.config as registry
-    from harness.execution_contract import ExecutionEnvelope
-    from harness.execution_resources import (AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError,
+    import kotoyose.config as registry
+    from kotoyose.execution_contract import ExecutionEnvelope
+    from kotoyose.execution_resources import (AgentDefinition, CallerPolicy, ExecutionBudget, ExecutionError,
         ExecutionGrant, InputText, NativeExecutionConfig, TimeoutPolicy, WorkspaceRegistration, content_digest)
-    from harness.execution_service import ExecutionService
-    from harness.execution_snapshot import resolved_attempt_snapshot
+    from kotoyose.execution_service import ExecutionService
+    from kotoyose.execution_snapshot import resolved_attempt_snapshot
     registry._config = registry.HarnessConfig(
         routes={"taskhub-pm": {"driver": "claude.agent-sdk", "model": "cc/claude-sonnet-5-5",
                                "endpoint": "http://127.0.0.1:19999/v1",
@@ -77,7 +77,7 @@ async def run_replay(args):
                 require(exc.reason_code == "billing_policy_unavailable", "Unexpected billing rejection")
             else:
                 raise AssertionError("Unestablished subscription route was admitted")
-            require(await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0, "Rejected request created an Attempt")
+            require(await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0, "Rejected request created an Attempt")
             registry._config.routes["taskhub-pm"].subscription_only = True
             identifier = await service.dispatch(PRINCIPAL, policy, request)
             admitted = await store.attempt(PRINCIPAL, identifier)
@@ -114,8 +114,8 @@ async def run_replay(args):
                 require(exc.code == "request_conflict" and exc.status == 409, "Wrong idempotency conflict")
             else:
                 raise AssertionError("Changed request reused an idempotency key")
-            require(await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1, "Unexpected Attempt count")
-            operations = await store.pool.fetch("SELECT kind,state FROM harness.execution_operations")
+            require(await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 1, "Unexpected Attempt count")
+            operations = await store.pool.fetch("SELECT kind,state FROM kotoyose.execution_operations")
             require([(r["kind"], r["state"]) for r in operations] == [("local_execution", "prepared")], "Worker/provider operation started")
             print(json.dumps({"passed": True, "real_store_admission": True, "receipt_replayed": True,
                 "snapshot_unchanged": True, "conflicting_request_rejected": True, "rejected_subscription_attempts": 0,

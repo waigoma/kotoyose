@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.execution_artifacts import (
+from kotoyose.execution_artifacts import (
     ArtifactCaptureError,
     ArtifactCaptureSpec,
     ArtifactSpecEntry,
     collect_execution_artifacts,
 )
-from harness.execution_service import ExecutionService
+from kotoyose.execution_service import ExecutionService
 
 
 def _entry(name: str, path: str, *, required: bool = True, max_bytes: int = 1024):

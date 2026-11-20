@@ -10,12 +10,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_stop_recovery
-from harness.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.codex_process_stop import _children, _private_init
-from harness.process_identity import capture_process_identity, stop_identified_process
+from kotoyose import codex_stop_recovery
+from kotoyose.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.codex_process_stop import _children, _private_init
+from kotoyose.process_identity import capture_process_identity, stop_identified_process
 from tests.test_codex_stop_evidence import saved as saved
 
 
@@ -92,7 +92,7 @@ async def test_saved_recovery_survives_another_restart_without_touching_processe
 
 @pytest.mark.parametrize("drift", ["receipt", "attempt", "generation", "workspace", "source", "owner"])
 async def test_saved_namespace_receipt_cannot_be_corrupted_or_replayed(saved, monkeypatch, drift):
-    from harness.codex_stop_evidence import make_namespace_stop_evidence
+    from kotoyose.codex_stop_evidence import make_namespace_stop_evidence
     attempt, result = partial(saved)
     ownership = {k: v for k, v in result.items() if k != "codex_stop_evidence"}
     result["codex_namespace_stop_evidence"] = make_namespace_stop_evidence(
@@ -163,7 +163,7 @@ async def test_real_namespace_exit_reaps_children_and_recovers_without_a_live_cg
         attempt = {"id": "real-namespace", "generation": 0, "finished_at": "finished", "snapshot": {
             "workspace_device": info.st_dev, "workspace_inode": info.st_ino}}
         ownership = {**asdict(root), "codex_provider_scope": {
-            "unit": "ahs-native-real-namespace-provider-0.scope", "control_group": "/expired-owned-scope",
+            "unit": "kotoyose-native-real-namespace-provider-0.scope", "control_group": "/expired-owned-scope",
             "device": 1, "inode": 1, "namespace_init": asdict(init)}}
         assert await stop_identified_process(init, .2) == "confirmed"
         await asyncio.wait_for(process.wait(), 3)

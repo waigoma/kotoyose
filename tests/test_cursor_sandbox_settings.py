@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.runtime.cursor import (
+from kotoyose.runtime.cursor import (
     CursorRuntimeSession,
     _cursor_sandbox_options,
     _cursor_setting_sources,
@@ -41,9 +41,9 @@ def test_cursor_sandbox_options_validate_shape():
 
 
 def test_builder_exposes_cursor_native_settings_and_sandbox(tmp_path, monkeypatch):
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_cursor_session(
         ModelPreset(
             provider="cursor",
@@ -64,9 +64,9 @@ def test_builder_exposes_cursor_native_settings_and_sandbox(tmp_path, monkeypatc
 
 
 def test_cursor_setting_source_override_cannot_break_isolation(tmp_path, monkeypatch):
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     preset = ModelPreset(
         provider="cursor",
         cwd=str(tmp_path),
@@ -81,7 +81,7 @@ def test_cursor_setting_source_override_cannot_break_isolation(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_sdk_local_options_receive_sandbox_and_native_sources(monkeypatch):
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
 
     class FakeClient:
         async def aclose(self):
@@ -99,17 +99,17 @@ async def test_sdk_local_options_receive_sandbox_and_native_sources(monkeypatch)
         captured["api_key"] = api_key
         return fake_agent
 
-    from harness.config import Connection
+    from kotoyose.config import Connection
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     monkeypatch.setattr(
-        "harness.runtime.cursor.get_config",
+        "kotoyose.runtime.cursor.get_config",
         lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     monkeypatch.setattr(
-        "harness.runtime.cursor.AsyncClient.launch_bridge",
+        "kotoyose.runtime.cursor.AsyncClient.launch_bridge",
         launch_bridge,
     )
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", create)
 
     session = CursorRuntimeSession(
         None,

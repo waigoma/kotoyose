@@ -31,9 +31,9 @@ from openai_codex.models import (
     TurnStartedNotification,
 )
 
-from harness.config import AgentPreset
-from harness.runtime.base import RuntimeEvent
-from harness.runtime.codex import (
+from kotoyose.config import AgentPreset
+from kotoyose.runtime.base import RuntimeEvent
+from kotoyose.runtime.codex import (
     ApprovalMode,
     CodexRuntimeSession,
     Sandbox,
@@ -46,7 +46,7 @@ from harness.runtime.codex import (
     _resolve_codex_bin,
     build_codex_session,
 )
-from harness.runtime.translation import RuntimeSkill
+from kotoyose.runtime.translation import RuntimeSkill
 
 # ---------------------------------------------------------------------------
 # _codex_mcp_config_entries (維持対象・既存のまま)
@@ -135,14 +135,14 @@ def test_codex_mcp_config_entries_forwards_native_tool_filters():
 
 def test_build_codex_session_resolves_prompt_files_into_instructions(tmp_path, monkeypatch):
     """builder: prompt_file_refs で解決した本文を instructions に載せる。"""
-    from harness.config import HarnessConfig, ModelPreset, PromptFileDefinition
+    from kotoyose.config import HarnessConfig, ModelPreset, PromptFileDefinition
 
     prompt = tmp_path / "role.md"
     prompt.write_text("You are Codex.", encoding="utf-8")
     cfg = HarnessConfig(prompt_files={"role": PromptFileDefinition(path=str(prompt))})
     preset = ModelPreset(provider="codex", cwd=str(tmp_path), prompt_file_refs=["role"])
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
     assert session.instructions == "You are Codex."
@@ -150,12 +150,12 @@ def test_build_codex_session_resolves_prompt_files_into_instructions(tmp_path, m
 
 def test_build_codex_session_resolves_mcp_refs_into_mcp_servers(tmp_path, monkeypatch):
     """builder: mcp_refs で解決した MCP 設定を mcp_servers に載せる。"""
-    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+    from kotoyose.config import HarnessConfig, McpDefinition, ModelPreset
 
     cfg = HarnessConfig(mcps={"tool": McpDefinition(server={"command": "some-mcp"})})
     preset = ModelPreset(provider="codex", cwd=str(tmp_path), mcp_refs=["tool"])
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
     assert session.mcp_servers == {"tool": {"command": "some-mcp"}}
@@ -163,12 +163,12 @@ def test_build_codex_session_resolves_mcp_refs_into_mcp_servers(tmp_path, monkey
 
 def test_build_codex_session_defaults_instructions_to_none_without_prompt_file_refs(tmp_path, monkeypatch):
     """既存挙動維持: prompt_file_refs 未設定の preset は instructions=None のまま。"""
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
     cfg = HarnessConfig()
     preset = ModelPreset(provider="codex", cwd=str(tmp_path))
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
     assert session.instructions is None
@@ -179,7 +179,7 @@ def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_pat
     """builder が共通設定を Codex session の native field へまとめて載せる。"""
     import json
 
-    from harness.config import HarnessConfig, ModelPreset, SkillDefinition
+    from kotoyose.config import HarnessConfig, ModelPreset, SkillDefinition
 
     bundle = tmp_path / "bundle"
     skill_dir = bundle / "skills" / "debug"
@@ -205,7 +205,7 @@ def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_pat
         },
     )
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
     assert session.skills == (
@@ -218,7 +218,7 @@ def test_build_codex_session_translates_skills_agents_effort_and_timeout(tmp_pat
 
 def test_build_codex_session_translates_isolation_and_mcp_deny(tmp_path, monkeypatch):
     """共通の隔離設定と MCP deny を Codex native config へ変換する。"""
-    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+    from kotoyose.config import HarnessConfig, McpDefinition, ModelPreset
 
     cfg = HarnessConfig(
         mcps={"memory-taskhub": McpDefinition(server={"command": "memory-mcp"})}
@@ -232,7 +232,7 @@ def test_build_codex_session_translates_isolation_and_mcp_deny(tmp_path, monkeyp
         deny=["mcp__memory-taskhub__remember", "CronCreate"],
     )
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
 
     assert session.config["config"]["project_doc_max_bytes"] == 0
@@ -248,9 +248,9 @@ def test_build_codex_session_carries_codex_home(tmp_path, monkeypatch):
     """
     import os
 
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     preset = ModelPreset(provider="codex", cwd=str(tmp_path), codex_home="~/.codex-reviewer")
     session = build_codex_session(preset, None, None)
 
@@ -259,9 +259,9 @@ def test_build_codex_session_carries_codex_home(tmp_path, monkeypatch):
 
 def test_build_codex_session_leaves_codex_home_unset_by_default(tmp_path, monkeypatch):
     """既定は None。既存 preset の挙動を変えない。"""
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_codex_session(ModelPreset(provider="codex", cwd=str(tmp_path)), None, None)
 
     assert session.codex_home is None
@@ -271,7 +271,7 @@ def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
     tmp_path, monkeypatch
 ):
     """共通 agent の model tier を Codex runtime model ID と read-only role へ変換する。"""
-    from harness.config import AgentRoute, Connection, HarnessConfig, ModelPreset
+    from kotoyose.config import AgentRoute, Connection, HarnessConfig, ModelPreset
 
     cfg = HarnessConfig(
         connections={"codex-host": Connection(provider="codex", kind="subscription", data_policy="no_training")},
@@ -292,7 +292,7 @@ def test_build_codex_session_resolves_agent_tier_to_codex_runtime_model(
         },
     )
 
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_codex_session(preset, None, None)
     session._build_config_overrides()
     role_file = next(Path(session._agent_role_dir).glob("*.toml"))
@@ -441,8 +441,8 @@ def _item_completed(item: dict, turn_id="turn_1", thread_id="thread_abc") -> Not
 
 @pytest.fixture
 def patch_async_codex(monkeypatch):
-    """harness.runtime.codex.AsyncCodex を _FakeCodex に差し替える。"""
-    monkeypatch.setattr("harness.runtime.codex.AsyncCodex", _FakeCodex)
+    """kotoyose.runtime.codex.AsyncCodex を _FakeCodex に差し替える。"""
+    monkeypatch.setattr("kotoyose.runtime.codex.AsyncCodex", _FakeCodex)
     yield _FakeCodex
     _FakeCodex.last_instance = None
     _FakeCodex.next_handle = None
@@ -1377,7 +1377,7 @@ async def test_invalid_schema_is_rejected_before_sdk_launch(patch_async_codex):
 
 @pytest.mark.parametrize("code,retryable", [("flexUnavailable", True), ("tooManyDenials", False), ("badRequest", False), ("unauthorized", False)])
 async def test_structured_codex_error_classification(patch_async_codex, code, retryable):
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     _FakeCodex.next_handle = _FakeHandle([
         _turn_completed(TurnStatus.failed, TurnError(message="failure Authorization: Bearer sensitive-token", codexErrorInfo=code, additionalDetails="secret details")),
@@ -1394,7 +1394,7 @@ async def test_structured_codex_error_classification(patch_async_codex, code, re
 
 
 def test_structured_http_error_keeps_status_without_details():
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     error = CodexTurnError.from_turn_error(TurnError.model_validate({
         "message": "connection failed", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}},
@@ -1436,7 +1436,7 @@ async def test_file_collab_web_compaction_lifecycle_is_bounded(patch_async_codex
 
 
 def test_tool_observations_redact_structured_credentials():
-    from harness.runtime.codex import _compact_json
+    from kotoyose.runtime.codex import _compact_json
 
     result = _compact_json({"api_key": "can include spaces", "headers": {"Authorization": "Bearer token"}, "query": "safe"})
     assert "can include spaces" not in result
@@ -1445,7 +1445,7 @@ def test_tool_observations_redact_structured_credentials():
 
 
 async def test_terminal_completion_preserves_earlier_error_classification_and_usage(patch_async_codex):
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     _FakeCodex.next_handle = _FakeHandle([
         _delta("partial"), _usage_notification(input_tokens=7, output=3),
@@ -1467,7 +1467,7 @@ async def test_unknown_notification_never_logs_payload(patch_async_codex, monkey
     from openai_codex.models import UnknownNotification
 
     logs = []
-    monkeypatch.setattr("harness.runtime.codex.log.debug", lambda *args, **kwargs: logs.append((args, kwargs)))
+    monkeypatch.setattr("kotoyose.runtime.codex.log.debug", lambda *args, **kwargs: logs.append((args, kwargs)))
     _FakeCodex.next_handle = _FakeHandle([
         Notification(method="item/newFeature", payload=UnknownNotification(params={"secret": "private-token"})),
         _delta("ok"), _turn_completed(TurnStatus.completed),
@@ -1488,9 +1488,9 @@ def test_codex_sdk_signatures_accept_discovery_and_schema_options():
 
 
 def test_builder_forwards_validated_output_schema(tmp_path, monkeypatch):
-    from harness.config import HarnessConfig, ModelPreset
+    from kotoyose.config import HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
     preset = ModelPreset(provider="codex", cwd=str(tmp_path), output_schema=schema)
     assert build_codex_session(preset, None, None).output_schema == schema
@@ -1498,7 +1498,7 @@ def test_builder_forwards_validated_output_schema(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("status", [TurnStatus.failed, TurnStatus.interrupted])
 async def test_public_codex_error_never_contains_raw_provider_message(patch_async_codex, status):
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     private = "Provider says prompt SECRET-PROMPT customer private detail https://private.example/a?token=secret"
     error = TurnError(message=private, codexErrorInfo="tooManyDenials", additionalDetails=private)
@@ -1516,7 +1516,7 @@ async def test_public_codex_error_never_contains_raw_provider_message(patch_asyn
 
 @pytest.mark.parametrize("will_retry", [False, True])
 async def test_retry_and_terminal_error_notifications_never_expose_provider_text(patch_async_codex, will_retry):
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     private = "unrecognized customer content private_url=https://private.example/path?password=hunter2"
     _FakeCodex.next_handle = _FakeHandle([
@@ -1536,7 +1536,7 @@ async def test_retry_and_terminal_error_notifications_never_expose_provider_text
 
 
 def test_codex_public_error_classification_rejects_untrusted_values():
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     error = CodexTurnError(code="SECRET-CODE", status="SECRET-STATUS", http_status_code=999999, will_retry="SECRET")
     assert str(error) == "codex provider turn failed"
@@ -1546,7 +1546,7 @@ def test_codex_public_error_classification_rejects_untrusted_values():
 
 
 async def test_untyped_sdk_launch_exception_is_public_safe(patch_async_codex, monkeypatch):
-    from harness.runtime.codex import CodexTurnError
+    from kotoyose.runtime.codex import CodexTurnError
 
     async def fail_start(self, **kwargs):
         raise RuntimeError("SDK echoed SECRET-PROMPT https://private.example/a?token=secret")

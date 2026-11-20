@@ -9,12 +9,12 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 
-from harness import auth
-from harness.api_key_store import ApiKeyStore
-from harness.config import Client, HarnessConfig
-from harness.execution_http import authorize_execution
-from harness.execution_resources import ExecutionError, NativeExecutionConfig
-from harness.routes import api_keys
+from kotoyose import auth
+from kotoyose.api_key_store import ApiKeyStore
+from kotoyose.config import Client, HarnessConfig
+from kotoyose.execution_http import authorize_execution
+from kotoyose.execution_resources import ExecutionError, NativeExecutionConfig
+from kotoyose.routes import api_keys
 
 
 @pytest.fixture
@@ -22,8 +22,8 @@ def app(monkeypatch):
     monkeypatch.setattr(auth, "API_KEY", "admin-password")
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
     monkeypatch.setattr(
-        "harness.config._config",
-        HarnessConfig(models={"harness-chat": {}}, clients={"a": Client(models=["*"])}),
+        "kotoyose.config._config",
+        HarnessConfig(models={"kotoyose-chat": {}}, clients={"a": Client(models=["*"])}),
     )
     app = FastAPI()
     app.state.api_key_store = ApiKeyStore()
@@ -59,7 +59,7 @@ async def test_key_lifecycle_show_once_and_admin_auth(app, caplog):
         response = await client.post("/admin/api-keys", auth=("admin", "admin-password"), json={"name": "hub", "client": "a"})
         assert response.status_code == 200
         key = response.json()["key"]
-        assert key.startswith("ahs_") and len(key) == 47
+        assert key.startswith("kys_") and len(key) == 47
         assert response.headers["cache-control"] == "no-store"
         row = app.state.api_key_store._rows["hub"]
         assert row["key_hash"] == hashlib.sha256(key.encode()).hexdigest()
@@ -89,12 +89,16 @@ async def test_last_used_throttling_and_isolation():
     assert third["last_used_at"] > second["last_used_at"]
     assert await ApiKeyStore().authenticate(key) is None
 
+    legacy_key = "ahs_" + key.removeprefix("kys_")
+    store._rows["one"]["key_hash"] = hashlib.sha256(legacy_key.encode()).hexdigest()
+    assert await store.authenticate(legacy_key) is None
+
 
 @pytest.mark.asyncio
 async def test_client_binding_and_obsolete_credentials(app, monkeypatch):
     monkeypatch.setenv("CALLER_A_TOKEN", "old-caller-token")
     monkeypatch.setattr(
-        "harness.config._config",
+        "kotoyose.config._config",
         HarnessConfig(clients={
             "a": Client(models=["*"]),
             "b": Client(models=["*"]),
@@ -109,7 +113,7 @@ async def test_client_binding_and_obsolete_credentials(app, monkeypatch):
         def headers(key):
             return {"Authorization": "Bearer " + key}
         assert (await client.post("/v1/native", headers=headers(key_a))).json()["principal"] == "a"
-        assert (await client.post("/v1/native", headers={**headers(key_a), "X-AHS-Caller-Namespace": "b", "X-AHS-Runtime-Store-Id": "00000000-0000-0000-0000-000000000001"})).status_code != 200
+        assert (await client.post("/v1/native", headers={**headers(key_a), "X-Kotoyose-Caller-Namespace": "b", "X-Kotoyose-Runtime-Store-Id": "00000000-0000-0000-0000-000000000001"})).status_code != 200
         assert (await client.post("/v1/native", headers=headers(chat_key))).status_code == 401
         unbound = await client.get("/v1/test", headers=headers(chat_key))
         assert unbound.status_code == 401
@@ -138,7 +142,7 @@ async def test_sessions_pass_authenticated_scope(app, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scoped_session_query_filters_before_return(monkeypatch):
-    from harness import interactions
+    from kotoyose import interactions
     pool = SimpleNamespace(fetch=AsyncMock(return_value=[]))
     monkeypatch.setattr(interactions, "_get_pool", lambda: pool)
     await interactions.get_scoped_session_turns("same", "owner")
@@ -185,7 +189,7 @@ async def test_postgres_store_uses_only_digest_and_throttles_updates():
 
 @pytest.mark.asyncio
 async def test_chat_records_authenticated_key_name(app, monkeypatch):
-    from harness.routes import chat
+    from kotoyose.routes import chat
     app.include_router(chat.router)
     _, key = await app.state.api_key_store.create("chat-client", "a")
     received = AsyncMock(return_value=42)
@@ -196,6 +200,6 @@ async def test_chat_records_authenticated_key_name(app, monkeypatch):
     monkeypatch.setattr(chat, "ask_claude", AsyncMock(return_value=("ok", {}, "session")))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post("/v1/chat/completions", headers={"Authorization": "Bearer " + key},
-                                     json={"model": "harness-chat", "messages": [{"role": "user", "content": "hello"}]})
+                                     json={"model": "kotoyose-chat", "messages": [{"role": "user", "content": "hello"}]})
     assert response.status_code == 200
     assert received.await_args.kwargs["api_key_name"] == "chat-client"

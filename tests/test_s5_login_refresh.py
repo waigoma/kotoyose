@@ -16,20 +16,20 @@ import time
 from fastapi.testclient import TestClient
 import pytest
 
-from harness import auth as auth_module, db as db_module
-from harness.app import app
-from harness.codex_login import shutdown_login_sessions
-from harness.codex_subscription import SubscriptionCredential, read_subscription
-from harness.config import (
+from kotoyose import auth as auth_module, db as db_module
+from kotoyose.app import app
+from kotoyose.codex_login import shutdown_login_sessions
+from kotoyose.codex_subscription import SubscriptionCredential, read_subscription
+from kotoyose.config import (
     Connection,
     build_options,
     reload_config,
 )
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import probe_codex_connection, reset_codex_refresh_history
-from harness.execution_agent import resolve_runtime_credential
-from harness.execution_resources import ExecutionError
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import probe_codex_connection, reset_codex_refresh_history
+from kotoyose.execution_agent import resolve_runtime_credential
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 
 def _make_fake_jwt(exp: float, sentinel: str = "FAKE_TOK_S5") -> str:
@@ -196,8 +196,8 @@ def isolated_s5_env(tmp_path, monkeypatch):
     reset_codex_refresh_history()
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.setattr("harness.app.configure_logging", lambda: None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.setattr("kotoyose.app.configure_logging", lambda: None)
     monkeypatch.setattr(auth_module, "API_KEY", None)
     monkeypatch.setattr(db_module, "_pool", None)
     store = ConnectionStateStore(None)
@@ -362,7 +362,7 @@ def test_codex_device_code_login_complete_conflict_and_no_token_leak(isolated_s5
     _, fake_bin, auth_file, log_path, sentinel, _ = _setup_codex_app_env(
         isolated_s5_env, tmp_path, outcome="success", delay=0.12
     )
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
     reload_config()
 
     class _ExecCfg:
@@ -437,7 +437,7 @@ def test_codex_device_code_login_cancel_failed_and_expired(isolated_s5_env, tmp_
     _, fake_bin, _, log_path, _, _ = _setup_codex_app_env(
         isolated_s5_env, tmp_path, outcome="hang"
     )
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
     reload_config()
 
     class _FakeExecSvc:
@@ -471,7 +471,7 @@ def test_codex_device_code_login_cancel_failed_and_expired(isolated_s5_env, tmp_
         assert "account/login/cancel" in rpc_methods
 
     # 2) Expired flow via short TTL
-    import harness.codex_login as cl_mod
+    import kotoyose.codex_login as cl_mod
 
     monkeypatch.setattr(cl_mod, "DEFAULT_LOGIN_TTL_SECONDS", 0.05)
     with TestClient(app) as http_client:
@@ -532,7 +532,7 @@ routes:
     model: claude-sonnet-5
     connection: claude-oauth
 models:
-  harness-chat:
+  kotoyose-chat:
     route: claude-default
     bare: false
     cwd: {tmp_path}
@@ -544,7 +544,7 @@ models:
     await secret_store.delete("claude-oauth")
 
     snapshot = {
-        "alias": "harness-chat",
+        "alias": "kotoyose-chat",
         "credential_mode": "runtime_managed",
         "credential_env": "CLAUDE_CODE_OAUTH_TOKEN",
         "credential_secret": None,
@@ -569,7 +569,7 @@ models:
     assert cred_secret == "stored-setup-token-xyz"
 
     # build_options injects it as CLAUDE_CODE_OAUTH_TOKEN
-    opts = build_options("harness-chat")
+    opts = build_options("kotoyose-chat")
     assert opts.env["CLAUDE_CODE_OAUTH_TOKEN"] == "stored-setup-token-xyz"
 
     # Admin connections endpoint NEVER leaks token value
@@ -599,7 +599,7 @@ routes:
     model: claude-sonnet-5
     connection: claude-oauth
 models:
-  harness-chat:
+  kotoyose-chat:
     route: claude-default
     bare: false
     cwd: {tmp_path}
@@ -612,7 +612,7 @@ models:
         res = http_client.post(
             "/v1/chat/completions", headers=TEST_API_HEADERS,
             json={
-                "model": "harness-chat",
+                "model": "kotoyose-chat",
                 "messages": [{"role": "user", "content": "hi"}],
             },
         )

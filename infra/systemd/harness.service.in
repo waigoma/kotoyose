@@ -1,5 +1,5 @@
 [Unit]
-Description=Agent Harness Server
+Description=Kotoyose
 After=network.target
 
 [Service]
@@ -23,7 +23,7 @@ RestartSec=5
 # ログは journald が拾う
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=agent-harness-server
+SyslogIdentifier=kotoyose
 
 [Install]
 WantedBy=multi-user.target

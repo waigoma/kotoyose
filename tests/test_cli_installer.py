@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import cli_installer
-from harness.cli_install_spec import CliInstallSpec, NpmPlatformBinary, install_path
-from harness.print_cli_profiles import get_print_cli_profile, resolve_print_cli_binary
+from kotoyose import cli_installer
+from kotoyose.cli_install_spec import CliInstallSpec, NpmPlatformBinary, install_path
+from kotoyose.print_cli_profiles import get_print_cli_profile, resolve_print_cli_binary
 
 
 def _tar(entries):
@@ -45,7 +45,7 @@ import sys
 assert sys.argv[1:] == ["--version"]
 assert set(os.environ) <= {{"HOME", "LC_CTYPE"}}
 assert list(Path(os.environ["HOME"]).iterdir()) == []
-assert not Path({str(tmp_path / "agent-harness/tools/fixture/1.2.3")!r}).exists()
+assert not Path({str(tmp_path / "kotoyose/tools/fixture/1.2.3")!r}).exists()
 print("fixture {version} (build)")
 """.encode()
         if compression == "brotli":

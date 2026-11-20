@@ -6,10 +6,10 @@ from unittest.mock import patch
 import pytest
 from claude_agent_sdk import SystemMessage
 
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.native_claude import NativeClaudeWorker
-from harness.native_compression import NativeCompressionObserver, context_usage_projection
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.native_claude import NativeClaudeWorker
+from kotoyose.native_compression import NativeCompressionObserver, context_usage_projection
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.test_execution_store import store  # noqa: F401
 from tests.test_native_claude import _Client, _job, _result_message, _successful_tool
@@ -45,7 +45,7 @@ async def test_sdk_boundary_and_context_are_reported_without_summary_or_grant_ch
     async def started(pid):
         assert pid > 0
     job = _job(tmp_path, compression_event=emit)
-    with patch('harness.native_claude.ClaudeSDKClient', Client):
+    with patch('kotoyose.native_claude.ClaudeSDKClient', Client):
         result = await NativeClaudeWorker().execute(job, asyncio.Event(), _successful_tool, on_process_started=started)
     assert result.status == 'succeeded'
     assert events[0] == ('compression_boundary', {'mode': 'runtime_managed', 'source': 'provider_runtime', 'trigger': 'auto', 'pre_tokens': 99, 'coverage': 'partial'})
@@ -83,7 +83,7 @@ async def test_observation_timeout_is_bounded_and_task_cancellation_propagates(m
     events = []
     async def emit(kind, payload):
         events.append(payload)
-    monkeypatch.setattr('harness.native_compression.CONTEXT_SAMPLE_SECONDS', 0.01)
+    monkeypatch.setattr('kotoyose.native_compression.CONTEXT_SAMPLE_SECONDS', 0.01)
     observer = NativeCompressionObserver(emit)
     async with asyncio.timeout(1):
         await observer.sample(SlowClient(), asyncio.get_running_loop().time() + 10)
@@ -103,7 +103,7 @@ async def test_caller_controlled_profile_is_denied_before_attempt_and_runtime_po
     with pytest.raises(ExecutionError) as denied:
         await service.admission.resolve('caller-a', policy, request)
     assert denied.value.code == 'unsupported_capability'
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 0
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 0
     config.agent_compression_mode = 'runtime_managed'
     snapshot = await service.admission.resolve('caller-a', policy, request)
     assert snapshot['compression_policy']['mode'] == 'runtime_managed'

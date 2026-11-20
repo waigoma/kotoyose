@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import codex_rootfs_builder as builder
-from harness.codex_rootfs import rootfs_digest, validate_rootfs
+from kotoyose import codex_rootfs_builder as builder
+from kotoyose.codex_rootfs import rootfs_digest, validate_rootfs
 
 
 def pin(path):
@@ -487,11 +487,11 @@ def test_pth_named_directory_is_not_traversed(inputs):
 
 
 def test_default_rootfs_parent_uses_xdg_or_home_without_personal_paths():
-    from_xdg = builder.default_rootfs_parent({"XDG_DATA_HOME": "/var/lib/ahs", "HOME": "/srv/sample-user"})
-    assert from_xdg == Path("/var/lib/ahs/agent-harness/rootfs")
+    from_xdg = builder.default_rootfs_parent({"XDG_DATA_HOME": "/var/lib/kotoyose", "HOME": "/srv/sample-user"})
+    assert from_xdg == Path("/var/lib/kotoyose/kotoyose/rootfs")
 
     from_home = builder.default_rootfs_parent({"HOME": "/tmp/example"})
-    assert from_home == Path("/tmp/example/.local/share/agent-harness/rootfs")
+    assert from_home == Path("/tmp/example/.local/share/kotoyose/rootfs")
     assert "sample-user" not in str(from_home)
     assert ".task-hub" not in str(from_home)
     assert builder.DEFAULT_PARENT == builder.default_rootfs_parent()

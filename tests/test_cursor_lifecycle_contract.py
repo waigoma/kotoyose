@@ -13,8 +13,8 @@ from cursor_sdk import AsyncAgent, AsyncRun, RunResult, TokenUsage
 from cursor_sdk.errors import CursorSDKError
 import pytest
 
-from harness.runtime.base import RuntimeEvent, RuntimeImageInput, RuntimeResult, RuntimeTurnError
-from harness.runtime.cursor import CursorRunError, CursorRuntimeSession, _normalize_usage
+from kotoyose.runtime.base import RuntimeEvent, RuntimeImageInput, RuntimeResult, RuntimeTurnError
+from kotoyose.runtime.cursor import CursorRunError, CursorRuntimeSession, _normalize_usage
 
 
 RUN_ID = "run-controlled"
@@ -261,7 +261,7 @@ async def test_cancel_failure_does_not_prevent_reconciliation_or_bridge_close():
 
 @pytest.fixture(autouse=True)
 def short_cleanup_deadline(monkeypatch):
-    monkeypatch.setattr("harness.runtime.cursor._CLEANUP_TIMEOUT_SECONDS", 0.03)
+    monkeypatch.setattr("kotoyose.runtime.cursor._CLEANUP_TIMEOUT_SECONDS", 0.03)
 
 
 @pytest.mark.parametrize("url", [
@@ -276,14 +276,14 @@ async def test_invalid_image_rejected_before_bridge_launch(url, monkeypatch):
         launched = True
         raise AssertionError("Must validate input before launching a bridge")
 
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch)
     with pytest.raises(ValueError):
         await CursorRuntimeSession(None, "/tmp").ask([RuntimeImageInput(url)])
     assert not launched
 
 
 async def test_oversized_image_rejected_before_bridge_launch(monkeypatch):
-    monkeypatch.setattr("harness.models._MAX_IMAGE_DATA_BYTES", 1)
+    monkeypatch.setattr("kotoyose.models._MAX_IMAGE_DATA_BYTES", 1)
     with pytest.raises(ValueError, match="image limit"):
         await CursorRuntimeSession(None, "/tmp").ask([RuntimeImageInput("data:image/png;base64,QUJD")])
 
@@ -396,7 +396,7 @@ async def test_repeated_caller_cancellation_does_not_cancel_owned_cleanup():
 async def test_real_sdk_create_resume_serializes_provider_native_tool_policy(tmp_path, monkeypatch, resume):
     """Real SDK serializers with controlled RPC; no bridge/provider validation claim."""
     from cursor_sdk import AsyncClient
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
 
     from unittest.mock import AsyncMock
 
@@ -411,11 +411,11 @@ async def test_real_sdk_create_resume_serializes_provider_native_tool_policy(tmp
         return client
 
     monkeypatch.setattr(client, "_agent_unary", unary)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "synthetic")
-    from harness.config import Connection
+    from kotoyose.config import Connection
     monkeypatch.setattr(
-        "harness.runtime.cursor.get_config",
+        "kotoyose.runtime.cursor.get_config",
         lambda: HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")}),
     )
     session = CursorRuntimeSession(

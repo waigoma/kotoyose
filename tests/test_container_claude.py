@@ -1,6 +1,6 @@
 """Claude coding を container 経路で実行する境界を、fake container / fake SDK / fake broker で検証する。
 
-課金 provider・実 Docker は使わない。AHS_DOCKER_IT=1 の統合テストだけが実 Docker を使う。
+課金 provider・実 Docker は使わない。KOTOYOSE_DOCKER_IT=1 の統合テストだけが実 Docker を使う。
 wrapper → launcher → docker の連鎖は、argv を記録するだけの fake docker で実プロセスとして確かめる。
 """
 
@@ -22,13 +22,13 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolResultBlock
 from claude_agent_sdk import __version__ as _SDK_VERSION
 
-from harness import agent_container_launcher as launcher
-from harness import container_claude as cc
-from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF
-from harness.execution_resources import AgentContainerConfig
-from harness.native_claude import NativeAgentJob, NativeClaudeWorker
-from harness.native_sessions import ScopedSessionStore
-from harness.provider_egress import EgressRoute
+from kotoyose import agent_container_launcher as launcher
+from kotoyose import container_claude as cc
+from kotoyose.codex_coding_policy import HOST_MODE, HOST_TOOL_REF
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.native_claude import NativeAgentJob, NativeClaudeWorker
+from kotoyose.native_sessions import ScopedSessionStore
+from kotoyose.provider_egress import EgressRoute
 
 IMAGE_ID = "sha256:" + "b" * 64
 CAPABILITY_ENV = "ANTHROPIC_API_KEY"
@@ -91,7 +91,7 @@ class FakeContainer:
         self.created: list = []
         self.removed: list[tuple[str, int]] = []
         self.remove_result = "confirmed"
-        self.instance = "ahs"
+        self.instance = "kotoyose"
         self.docker_binary = "docker"
 
     async def create(self, spec) -> str:
@@ -190,7 +190,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cc, "ProviderEgress", FakeEgress)
     monkeypatch.setattr(cc, "PrintCliEgress", FakeConnectEgress)
     monkeypatch.setattr(cc, "_socket_dir", lambda root: Path(tempfile.mkdtemp(prefix="eg-", dir=sockets)))
-    monkeypatch.setattr("harness.container_claude.ClaudeSDKClient", FakeSdkClient)
+    monkeypatch.setattr("kotoyose.container_claude.ClaudeSDKClient", FakeSdkClient)
     container = FakeContainer()
     settings = AgentContainerConfig(agent_root="/opt/agent-root", home_root=str(homes))
     return SimpleNamespace(cli=cli, workspace=workspace, homes=homes, sockets=sockets,
@@ -246,7 +246,7 @@ async def test_host_cwd_is_an_existing_dir_and_the_container_workdir_is_workspac
     assert result.status == "succeeded"
     options = _options()
     assert FakeSdkClient.instances[0].cwd_existed and Path(options.cwd) != env.workspace
-    assert options.env["AHS_AGENT_WORKDIR"] == "/workspace"
+    assert options.env["KOTOYOSE_AGENT_WORKDIR"] == "/workspace"
 
 
 async def test_cli_path_is_a_wrapper_that_execs_the_launcher(env):
@@ -296,12 +296,12 @@ async def test_capability_reaches_only_the_launcher_env_and_never_the_container_
     options = _options()
     capability = options.env[CAPABILITY_ENV]
     assert capability and capability != API_KEY and len(capability) >= 32
-    assert options.env["AHS_AGENT_SECRET_ENV"] == CAPABILITY_ENV
+    assert options.env["KOTOYOSE_AGENT_SECRET_ENV"] == CAPABILITY_ENV
     # 実 credential は launcher にも container にも渡さない。
     assert API_KEY not in json.dumps(options.env, default=str)
     spec = env.container.created[0]
     assert capability not in json.dumps(spec.env) and capability not in repr(spec)
-    assert capability not in options.env["AHS_AGENT_ENV"]
+    assert capability not in options.env["KOTOYOSE_AGENT_ENV"]
     assert capability not in FakeSdkClient.wrapper_text
     assert capability not in " ".join(str(v) for v in spec.ro_files.values())
 
@@ -323,7 +323,7 @@ async def test_launcher_env_builds_the_relay_argv_without_leaking_the_capability
         "-e", "DISABLE_TELEMETRY=1",
         "-e", "HOME=/home/agent",
         "-e", CAPABILITY_ENV,
-        "ahs-agent-attempt-1-g7",
+        "kotoyose-agent-attempt-1-g7",
         "python3", "/opt/agent/egress_relay.py", "/run/egress/egress.sock", "--",
         "/opt/agent/bin/claude", "-p", "--output-format", "stream-json",
     ]
@@ -346,7 +346,7 @@ async def test_wrapper_chain_hands_the_capability_to_docker_by_name_only(env, tm
         f"printf 'ENV=%s\\n' \"$ANTHROPIC_API_KEY\" >> '{record}'\n"
     )
     fake_docker.chmod(0o700)
-    child_env = {"PATH": os.environ.get("PATH", ""), **options.env, "AHS_DOCKER_BINARY": str(fake_docker)}
+    child_env = {"PATH": os.environ.get("PATH", ""), **options.env, "KOTOYOSE_DOCKER_BINARY": str(fake_docker)}
     completed = subprocess.run([str(wrapper), "-p"], env=child_env, capture_output=True, timeout=30, check=False)
     assert completed.returncode == 0, completed.stderr
     lines = record.read_text().splitlines()
@@ -413,7 +413,7 @@ async def test_base_url_job_points_the_broker_at_the_router(env):
     assert dict(spec.inject_headers) == {"authorization": f"Bearer {API_KEY}"}
     assert _options().env["ANTHROPIC_AUTH_TOKEN"] != API_KEY and _options().env["ANTHROPIC_API_KEY"] == ""
     # CLI は常に container 内の relay を見る。router の場所は broker だけが知る。
-    assert "http://127.0.0.1:18080" in _options().env["AHS_AGENT_ENV"]
+    assert "http://127.0.0.1:18080" in _options().env["KOTOYOSE_AGENT_ENV"]
     assert "10.9.8.7" not in json.dumps(_options().env)
 
 
@@ -425,7 +425,7 @@ async def test_process_start_reports_container_identity_and_not_scope(env):
     assert result.status == "succeeded"
     assert started.await_args.args == (4321,)
     assert started.await_args.kwargs == {"container_identity": {
-        "name": "ahs-agent-attempt-1-g7", "id": "c" * 64, "instance": "ahs"}}
+        "name": "kotoyose-agent-attempt-1-g7", "id": "c" * 64, "instance": "kotoyose"}}
 
 
 async def test_success_is_confirmed_only_after_the_container_is_removed(env):
@@ -564,7 +564,7 @@ async def test_cli_env_and_broker_header_follow_the_real_credential_kind(env, na
     options = _options()
     capability = options.env[cli_env]
     assert capability and capability != API_KEY
-    assert options.env["AHS_AGENT_SECRET_ENV"] == cli_env
+    assert options.env["KOTOYOSE_AGENT_SECRET_ENV"] == cli_env
     # 他の認証変数は空。host の環境にある実 credential が CLI へ届かない。
     assert all(options.env[other] == "" for other in cc._AUTH_KINDS if other != cli_env)
     assert API_KEY not in json.dumps(options.env, default=str)
@@ -598,14 +598,14 @@ async def test_subscription_oauth_uses_connect_passthrough_egress(env):
 
     options = _options()
     assert options.env["CLAUDE_CODE_OAUTH_TOKEN"] == API_KEY
-    assert options.env["AHS_AGENT_SECRET_ENV"] == "CLAUDE_CODE_OAUTH_TOKEN"
+    assert options.env["KOTOYOSE_AGENT_SECRET_ENV"] == "CLAUDE_CODE_OAUTH_TOKEN"
     assert all(options.env[other] == "" for other in cc._AUTH_KINDS if other != "CLAUDE_CODE_OAUTH_TOKEN")
-    plain = json.loads(options.env["AHS_AGENT_ENV"])
+    plain = json.loads(options.env["KOTOYOSE_AGENT_ENV"])
     assert "ANTHROPIC_BASE_URL" not in plain
     assert plain["HTTPS_PROXY"] == "http://127.0.0.1:18080"
     assert plain["HTTP_PROXY"] == "http://127.0.0.1:18080"
     assert plain["NO_PROXY"] == ""
-    assert API_KEY not in options.env["AHS_AGENT_ENV"]
+    assert API_KEY not in options.env["KOTOYOSE_AGENT_ENV"]
     assert API_KEY not in FakeSdkClient.wrapper_text
 
     argv = launcher.build_exec_argv(options.env, ["-p"])
@@ -634,7 +634,7 @@ async def test_connect_egress_close_failure_marks_worker_lost(env):
 
 async def test_worker_without_container_runtime_fails_closed_without_launch(tmp_path, monkeypatch):
     launch = AsyncMock(side_effect=AssertionError("must not launch"))
-    monkeypatch.setattr("harness.container_claude.ClaudeSDKClient", launch)
+    monkeypatch.setattr("kotoyose.container_claude.ClaudeSDKClient", launch)
     result = await NativeClaudeWorker().execute(
         replace(_minimal_job(tmp_path), codex_execution_mode=HOST_MODE, tool_refs=(HOST_TOOL_REF,)),
         asyncio.Event(), AsyncMock(), on_process_started=AsyncMock())
@@ -655,9 +655,9 @@ def _minimal_job(tmp_path: Path) -> NativeAgentJob:
 _DOCKER_IMAGE = "sha256:f97cd896d8d896dc21211ad9f6fe62ad21050b3c132b7c3a4bd2a46f02269713"
 
 
-@pytest.mark.skipif(os.environ.get("AHS_DOCKER_IT") != "1", reason="set AHS_DOCKER_IT=1 to run the Docker test")
+@pytest.mark.skipif(os.environ.get("KOTOYOSE_DOCKER_IT") != "1", reason="set KOTOYOSE_DOCKER_IT=1 to run the Docker test")
 async def test_real_container_runs_the_claude_binary_and_is_removed(tmp_path):
-    from harness.agent_container import AgentContainer, AgentContainerSpec
+    from kotoyose.agent_container import AgentContainer, AgentContainerSpec
 
     cli_link = Path(os.path.expanduser("~/.local/bin/claude"))
     if not cli_link.exists() or shutil.which("docker") is None:
@@ -667,7 +667,7 @@ async def test_real_container_runs_the_claude_binary_and_is_removed(tmp_path):
     workspace.mkdir()
     home = tmp_path / "home"
     home.mkdir()
-    container = AgentContainer(instance="ahs-test")
+    container = AgentContainer(instance="kotoyose-test")
     job_id = "it-claude-" + os.urandom(4).hex()
     spec = AgentContainerSpec(
         job_id=job_id, image_id=_DOCKER_IMAGE, workspace=workspace, home=home, agent_root=None,
@@ -690,7 +690,7 @@ def test_launcher_constant_matches_the_relay_target_used_by_this_module():
 
 
 def test_container_coding_admission_does_not_require_systemd_or_bubblewrap(monkeypatch):
-    from harness import codex_provider_scope as scope
+    from kotoyose import codex_provider_scope as scope
 
     requirements = SimpleNamespace(os=None, applications=[], gpu="none", workspace_locality="any", native="optional")
     assert scope.admit_provider_executor(requirements).worker_id == scope.PROVIDER_WORKER_ID
@@ -698,8 +698,8 @@ def test_container_coding_admission_does_not_require_systemd_or_bubblewrap(monke
 
 
 def test_pinned_claude_coding_snapshot_is_accepted_without_codex_policy_pins():
-    from harness.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
-    from harness.execution_service import ExecutionService
+    from kotoyose.codex_provider_scope import CodexProviderExecutor, PROVIDER_WORKER_ID
+    from kotoyose.execution_service import ExecutionService
 
     snapshot = {"codex_execution_mode": HOST_MODE, "kind": "agent", "backend": "native", "provider": "claude",
                 "worker_id": PROVIDER_WORKER_ID, "tool_refs": [HOST_TOOL_REF], "image_id": None,
@@ -709,7 +709,7 @@ def test_pinned_claude_coding_snapshot_is_accepted_without_codex_policy_pins():
 
 def test_emit_sdk_tool_result_forwards_to_activity_event(env):
     """_emit_sdk_tool_result は progress_event と activity_event の両方に tool_result を送る。"""
-    from harness.native_claude import _ALLOWED_TOOL, _emit_sdk_tool_result
+    from kotoyose.native_claude import _ALLOWED_TOOL, _emit_sdk_tool_result
 
     progress = []
     activity = []

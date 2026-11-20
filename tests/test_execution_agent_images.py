@@ -13,25 +13,25 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from harness.capabilities import CapabilitySupport, capability_manifest
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import AgentExecution, ExecutionInput
-from harness.execution_resources import (
+from kotoyose.capabilities import CapabilitySupport, capability_manifest
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import AgentExecution, ExecutionInput
+from kotoyose.execution_resources import (
     AgentDefinition, ExecutionBudget, ExecutionError, ExecutionGrant,
     NativeExecutionConfig, TimeoutPolicy,
 )
-from harness.execution_store import ExecutionStore
-from harness.execution_artifacts import CapturedArtifact
-from harness.native_claude import NativeAgentResult
-from harness.runtime.base import RuntimeEvent
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.execution_artifacts import CapturedArtifact
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.runtime.base import RuntimeEvent
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_fake_api import fake_api
 from tests.test_codex_images import png
 from tests.fixtures.clients import clients
 
 
-DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL")
+DATABASE_URL = os.environ.get("KOTOYOSE_EXECUTION_AGENT_IMAGE_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
     not DATABASE_URL, reason="requires an explicitly isolated image-agent PostgreSQL database"
 )
@@ -47,18 +47,18 @@ async def store() -> ExecutionStore:
     assert _database_name(DATABASE_URL).startswith("ahs_execution_test_agent_images")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=4, command_timeout=15)
     try:
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
         result = ExecutionStore(pool)
         await result.initialize()
         yield result
     finally:
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE")
         await pool.close()
 
 
 def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr/bin/sh")) -> NativeExecutionConfig:
-    from harness import config as config_module
-    from harness.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
+    from kotoyose import config as config_module
+    from kotoyose.config import AgentRoute, AliasAgent, Client, Connection, HarnessConfig, ModelPreset
 
     model = "gpt-6-luna" if provider == "codex" else "claude-sonnet-4-5"
     driver = "codex.app-server" if provider == "codex" else "claude.agent-sdk"
@@ -71,7 +71,7 @@ def _config(root: Path, *, provider="claude", rootfs=None, cli_binary=Path("/usr
         max_concurrent_runs=2,
     )
     config_module._config = HarnessConfig(
-        connections={"img-conn": Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:AHS_IMAGE_PROVIDER_TOKEN")},
+        connections={"img-conn": Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:KOTOYOSE_IMAGE_PROVIDER_TOKEN")},
         routes={"profile": AgentRoute(driver=driver, model=model, connection="img-conn")},
         models={"profile": ModelPreset(
             route="profile",
@@ -184,7 +184,7 @@ class _CapturingRuntime:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(store, tmp_path, monkeypatch, codex_rootfs, provider):
-    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
+    monkeypatch.setenv("KOTOYOSE_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
     admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
@@ -210,7 +210,7 @@ async def test_image_artifact_flows_to_native_agent_job_without_snapshot_bytes(s
 
 @pytest.mark.asyncio
 async def test_native_executor_forwards_fake_worker_activity(store, tmp_path, monkeypatch):
-    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
+    monkeypatch.setenv("KOTOYOSE_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path)
     _, _, request, _, _ = await _case(store, tmp_path)
     admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
@@ -231,7 +231,7 @@ async def test_native_executor_forwards_fake_worker_activity(store, tmp_path, mo
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 @pytest.mark.parametrize("change", ["digest", "mime", "magic", "size", "count", "total"])
 async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_path, monkeypatch, codex_rootfs, provider, change):
-    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "provider-secret")
+    monkeypatch.setenv("KOTOYOSE_IMAGE_PROVIDER_TOKEN", "provider-secret")
     config = _config(tmp_path, provider=provider, rootfs=codex_rootfs if provider == "codex" else None)
     registration, image_ref, request, grant_ref, target = await _case(store, tmp_path)
     admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
@@ -241,13 +241,13 @@ async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_p
     if change in {"digest", "magic"}:
         content = b"\x89PNG\r\n\x1a\nchanged" if change == "digest" else b"changed"
         digest = hashlib.sha256(content).hexdigest()
-        await store.pool.execute("UPDATE harness.execution_artifacts SET content=$2,digest=$3 WHERE ref=$1", image_ref, content, digest)
+        await store.pool.execute("UPDATE kotoyose.execution_artifacts SET content=$2,digest=$3 WHERE ref=$1", image_ref, content, digest)
     elif change == "mime":
-        await store.pool.execute("UPDATE harness.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
+        await store.pool.execute("UPDATE kotoyose.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
     elif change == "size": attempt["snapshot"]["inputs"][0]["size"] += 1
     elif change == "count": attempt["snapshot"]["inputs"] *= 11
     elif change == "total":
-        from harness import execution_agent
+        from kotoyose import execution_agent
         monkeypatch.setattr(execution_agent, "MAX_IMAGE_TOTAL_BYTES", 1)
     runtime = _CapturingRuntime()
     executor = AgentExecutor(config, store, object())
@@ -258,12 +258,12 @@ async def test_image_digest_drift_is_rejected_before_provider_query(store, tmp_p
     assert runtime.calls == 0
 
 
-@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI with fake API required")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI with fake API required")
 @pytest.mark.parametrize("large", [False, True])
 async def test_codex_artifact_bytes_reach_actual_cli_fake_api_without_snapshot_or_events(store, tmp_path, monkeypatch, codex_rootfs, large):
-    monkeypatch.setenv("AHS_IMAGE_PROVIDER_TOKEN", "fake-image-provider-secret")
+    monkeypatch.setenv("KOTOYOSE_IMAGE_PROVIDER_TOKEN", "fake-image-provider-secret")
     config = _config(tmp_path, provider="codex", rootfs=codex_rootfs,
-        cli_binary=Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+        cli_binary=Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"]))
     _, image_ref, request, _, _ = await _case(store, tmp_path, content=png(large=large))
     admission = ExecutionAdmission(store, _manifest(), config.image_id, settings=config)
     snapshot = await admission.resolve("caller-a", clients()["caller-a"], request)

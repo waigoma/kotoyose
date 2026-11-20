@@ -16,7 +16,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from harness.benchmark import (
+from kotoyose.benchmark import (
     ArtifactPayload,
     BenchmarkManifest,
     BenchmarkRunner,
@@ -29,14 +29,14 @@ from harness.benchmark import (
     _load_manifest,
     main,
 )
-from harness.app import app
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_contract import ExecutionEnvelope
-from harness.execution_snapshot import ResolvedAttemptSnapshot
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker
-from harness.execution_resources import content_digest
+from kotoyose.app import app
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_contract import ExecutionEnvelope
+from kotoyose.execution_snapshot import ResolvedAttemptSnapshot
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_worker import DockerLocalWorker
+from kotoyose.execution_resources import content_digest
 
 
 def test_documented_example_matches_normalized_request_and_cache_contract() -> None:
@@ -154,7 +154,7 @@ def _case(*requests: ExecutionEnvelope, expected: FailureClassification = Failur
     })
 
 
-class FakeAHS:
+class FakeKotoyose:
     def __init__(self, snapshots: list[dict], events: list[dict], capabilities: dict | None = None):
         self.snapshots = list(snapshots)
         self.event_payload = events
@@ -193,18 +193,18 @@ class FakeAHS:
         return ArtifactPayload(content=content, media_type="text/plain", digest=hashlib.sha256(content).hexdigest())
 
 
-class WrongAttemptEvents(FakeAHS):
+class WrongAttemptEvents(FakeKotoyose):
     async def events(self, attempt_id: str, after: int = 0):
         return {"events": [{"attempt_id": "attempt:other", "sequence": 1, "type": "dispatch"}], "next_cursor": 1}
 
 
-class BadArtifact(FakeAHS):
+class BadArtifact(FakeKotoyose):
     async def artifact(self, ref: str) -> ArtifactPayload:
         content = b"tampered"
         return ArtifactPayload(content=content, media_type="text/plain", digest=hashlib.sha256(content).hexdigest())
 
 
-class SnapshotFake(FakeAHS):
+class SnapshotFake(FakeKotoyose):
     def __init__(self, resolved: ResolvedAttemptSnapshot, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._resolved = resolved
@@ -213,7 +213,7 @@ class SnapshotFake(FakeAHS):
         return self._resolved
 
 
-class RetainingFake(FakeAHS):
+class RetainingFake(FakeKotoyose):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.retained = []
@@ -223,7 +223,7 @@ class RetainingFake(FakeAHS):
         return {"schema_version": "1", "ref": reference.ref, "state": "active"}
 
 
-class GapEvents(FakeAHS):
+class GapEvents(FakeKotoyose):
     async def events(self, attempt_id: str, after: int = 0):
         return {"events": [
             {"attempt_id": attempt_id, "sequence": 2, "type": "succeeded"},
@@ -231,7 +231,7 @@ class GapEvents(FakeAHS):
         ], "next_cursor": 3}
 
 
-class DuplicateEvents(FakeAHS):
+class DuplicateEvents(FakeKotoyose):
     async def events(self, attempt_id: str, after: int = 0):
         entries = [
             {"attempt_id": attempt_id, "sequence": 1, "type": "dispatch"},
@@ -288,7 +288,7 @@ async def test_new_pin_and_replay_constraint_are_reported_as_constrained() -> No
     payload["cache"]["key_digest"] = content_digest(payload["cache"]["key_material"])
     case = DatasetCase.model_validate(payload)
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
-    report = await BenchmarkRunner(FakeAHS([_terminal()], [
+    report = await BenchmarkRunner(FakeKotoyose([_terminal()], [
         {"sequence": 1, "type": "dispatch"}, {"sequence": 2, "type": "succeeded"},
     ])).run(manifest)
     assert report.runs[0].pin_verification == "constrained"
@@ -336,7 +336,7 @@ async def test_runner_preserves_exact_request_and_reports_usage_events_artifacts
         {"attempt_id": "attempt:1", "sequence": 2, "type": "running", "created_at": "2026-09-12T00:00:00.500000Z"},
         {"attempt_id": "attempt:1", "sequence": 3, "type": "succeeded", "created_at": "2026-09-12T00:00:02Z"},
     ]
-    fake = FakeAHS([dict(_terminal(), sequence=3), dict(_terminal(), sequence=3)], events)
+    fake = FakeKotoyose([dict(_terminal(), sequence=3), dict(_terminal(), sequence=3)], events)
     report = await BenchmarkRunner(fake, wait_timeout=1, poll_seconds=.001).run(manifest)
     assert [request.execution.idempotency_key for request in fake.submitted] == ["bench-1", "bench-2"]
     assert len(report.runs) == 2
@@ -363,7 +363,7 @@ def test_cache_key_is_derived_from_exact_requests_and_pins() -> None:
 async def test_unsupported_native_is_recorded_without_submit_or_fallback() -> None:
     case = _case(_request("bench-native", isolation="native"), expected=FailureClassification.UNSUPPORTED_CAPABILITY)
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
-    fake = FakeAHS([], [], {"capabilities": {
+    fake = FakeKotoyose([], [], {"capabilities": {
         "command_execution": {"status": "supported", "reason": "fixture"},
         "native": {"status": "unsupported", "reason": "worker absent"},
     }})
@@ -387,7 +387,7 @@ async def test_external_call_without_response_fixture_is_unsupported_before_subm
     }
     case = DatasetCase.model_validate(case_payload)
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
-    fake = FakeAHS([], [])
+    fake = FakeKotoyose([], [])
     report = await BenchmarkRunner(fake).run(manifest)
     assert report.runs[0].status == "unsupported"
     assert report.runs[0].unsupported.required_capabilities == ("external_response_fixture",)
@@ -395,7 +395,7 @@ async def test_external_call_without_response_fixture_is_unsupported_before_subm
 
 
 @pytest.mark.asyncio
-async def test_three_repetitions_report_variation_cache_mismatch_and_ahs_metrics() -> None:
+async def test_three_repetitions_report_variation_cache_mismatch_and_kotoyose_metrics() -> None:
     payload = _case(
         _request("bench-repeat-1"), _request("bench-repeat-2"), _request("bench-repeat-3"),
     ).model_dump(mode="json")
@@ -428,26 +428,26 @@ async def test_three_repetitions_report_variation_cache_mismatch_and_ahs_metrics
         {"sequence": 6, "type": "succeeded", "created_at": "2026-09-12T00:00:03Z"},
     ]
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
-    report = await BenchmarkRunner(FakeAHS(snapshots, events)).run(manifest)
+    report = await BenchmarkRunner(FakeKotoyose(snapshots, events)).run(manifest)
     variation = report.case_variation[0]
     assert variation["planned_repetitions"] == variation["observed_repetitions"] == 3
     assert variation["success_rate"] == 1
     assert variation["cost"]["mean"] == pytest.approx(.2)
     assert variation["cost"]["population_stddev"] > 0
     assert variation["cache_conditions_consistent"] is False
-    assert report.ahs_metrics["runtime_success_rate"] == 1
-    assert report.ahs_metrics["active_seconds"]["total"] == 6
-    assert report.ahs_metrics["wait_seconds"]["total"] == 3
-    assert report.ahs_metrics["cost"]["total"] == pytest.approx(.6)
-    assert report.ahs_metrics["input_tokens"]["total"] == 30
-    assert report.ahs_metrics["output_tokens"]["total"] == 15
-    assert report.ahs_metrics["cache_read_tokens"]["total"] == 6
-    assert report.ahs_metrics["cache_write_tokens"]["total"] == 3
-    assert report.ahs_metrics["infra_retry_count"] == 3
-    assert report.ahs_metrics["infra_retry_observation"] == "durable_attempt_events"
-    assert report.ahs_metrics["outcome_unknown_operation_resolution_rate"] == 1
-    assert report.ahs_metrics["outcome_unknown_operation_observation"] == "durable_client_tool_events"
-    assert report.ahs_metrics["cache_conditions_consistent"] is False
+    assert report.kotoyose_metrics["runtime_success_rate"] == 1
+    assert report.kotoyose_metrics["active_seconds"]["total"] == 6
+    assert report.kotoyose_metrics["wait_seconds"]["total"] == 3
+    assert report.kotoyose_metrics["cost"]["total"] == pytest.approx(.6)
+    assert report.kotoyose_metrics["input_tokens"]["total"] == 30
+    assert report.kotoyose_metrics["output_tokens"]["total"] == 15
+    assert report.kotoyose_metrics["cache_read_tokens"]["total"] == 6
+    assert report.kotoyose_metrics["cache_write_tokens"]["total"] == 3
+    assert report.kotoyose_metrics["infra_retry_count"] == 3
+    assert report.kotoyose_metrics["infra_retry_observation"] == "durable_attempt_events"
+    assert report.kotoyose_metrics["outcome_unknown_operation_resolution_rate"] == 1
+    assert report.kotoyose_metrics["outcome_unknown_operation_observation"] == "durable_client_tool_events"
+    assert report.kotoyose_metrics["cache_conditions_consistent"] is False
     assert all(value is None for value in report.caller_metrics.values())
     assert any("inconsistent cache/warmup" in warning for warning in report.warnings)
 
@@ -456,14 +456,14 @@ async def test_three_repetitions_report_variation_cache_mismatch_and_ahs_metrics
 async def test_timeout_and_event_failure_do_not_guess_terminal_success() -> None:
     case = _case(_request("bench-timeout"), expected=FailureClassification.OUTCOME_UNKNOWN)
     manifest = BenchmarkManifest(suite_id="suite", dataset_revision="b" * 40, cases=[case])
-    never = FakeAHS([{"attempt_id": "attempt:1", "caller_run_ref": "run:bench",
+    never = FakeKotoyose([{"attempt_id": "attempt:1", "caller_run_ref": "run:bench",
                       "workspace_ref": "workspace:bench:0", "workspace_generation": 0,
                       "status": "running", "finished_at": None}], [])
     report = await BenchmarkRunner(never, wait_timeout=.01, poll_seconds=.001).run(manifest)
     assert report.runs[0].classification == FailureClassification.OUTCOME_UNKNOWN
     assert report.runs[0].attempt_id == "attempt:1"
 
-    class EventFailure(FakeAHS):
+    class EventFailure(FakeKotoyose):
         async def events(self, attempt_id: str, after: int = 0):
             raise RuntimeError("event transport unavailable")
 
@@ -482,7 +482,7 @@ async def test_worker_lost_and_contract_error_keep_distinct_failure_classes() ->
         {"attempt_id": "attempt:1", "sequence": 1, "type": "dispatch"},
         {"attempt_id": "attempt:1", "sequence": 2, "type": "worker_lost"},
     ]
-    report = await BenchmarkRunner(FakeAHS([_terminal("worker_lost")], worker_lost_events), wait_timeout=1).run(worker_lost_manifest)
+    report = await BenchmarkRunner(FakeKotoyose([_terminal("worker_lost")], worker_lost_events), wait_timeout=1).run(worker_lost_manifest)
     assert report.runs[0].classification == FailureClassification.WORKER_LOST
     assert report.dataset_summary["expected_failure_classification_distribution"]["environment_failure"] == 1
 
@@ -492,7 +492,7 @@ async def test_worker_lost_and_contract_error_keep_distinct_failure_classes() ->
         {"attempt_id": "attempt:1", "sequence": 1, "type": "failed"},
         {"attempt_id": "attempt:1", "sequence": 2, "type": "failed"},
     ]
-    report = await BenchmarkRunner(FakeAHS([_terminal("failed", reason="output_contract_error")], contract_events), wait_timeout=1).run(contract_manifest)
+    report = await BenchmarkRunner(FakeKotoyose([_terminal("failed", reason="output_contract_error")], contract_events), wait_timeout=1).run(contract_manifest)
     assert report.runs[0].classification == FailureClassification.CONTRACT_ERROR
 
 
@@ -507,7 +507,7 @@ async def test_unconfirmed_success_is_unknown_and_blocks_next_repetition() -> No
         {"attempt_id": "attempt:1", "sequence": 1, "type": "dispatch"},
         {"attempt_id": "attempt:1", "sequence": 2, "type": "succeeded"},
     ]
-    fake = FakeAHS([first], events)
+    fake = FakeKotoyose([first], events)
     report = await BenchmarkRunner(fake, wait_timeout=1).run(manifest)
     assert len(fake.submitted) == 1
     assert len(report.runs) == 1
@@ -645,22 +645,22 @@ def test_cli_validation_only_writes_no_credential(tmp_path: Path, monkeypatch: p
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(
-    os.environ.get("HARNESS_BENCHMARK_HTTP_TESTS") != "1"
-    or not os.environ.get("HARNESS_BENCHMARK_TEST_DATABASE_URL")
-    or not os.environ.get("HARNESS_DOCKER_TEST_IMAGE"),
+    os.environ.get("KOTOYOSE_BENCHMARK_HTTP_TESTS") != "1"
+    or not os.environ.get("KOTOYOSE_BENCHMARK_TEST_DATABASE_URL")
+    or not os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE"),
     reason="requires explicit isolated benchmark Postgres, Docker image, and opt-in",
 )
 async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """ASGI route、実 Grant / workspace、Docker command、artifact GET を通す。"""
-    database_url = os.environ["HARNESS_BENCHMARK_TEST_DATABASE_URL"]
-    image_id = os.environ["HARNESS_DOCKER_TEST_IMAGE"]
+    database_url = os.environ["KOTOYOSE_BENCHMARK_TEST_DATABASE_URL"]
+    image_id = os.environ["KOTOYOSE_DOCKER_TEST_IMAGE"]
     database_name = urlparse(database_url).path.lstrip("/")
     assert database_name.startswith("ahs_benchmark_execution_test")
     pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4, command_timeout=15)
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
     workspace = tmp_path / "benchmark-clone"
     workspace.mkdir()
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
     from tests.fixtures.api_keys import fixture_key_store
 
     clients = {"benchmark-caller": {
@@ -669,7 +669,7 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
             "max_processes": 16, "max_cpus": 1, "max_concurrent_runs": 2,
         }}
     clients["another-caller"] = {}
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients=clients))
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'benchmark-caller': 'benchmark-http-only', 'another-caller': 'another-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": image_id,
@@ -681,21 +681,21 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer ahs_benchmark-http-only"},
+            headers={"Authorization": "Bearer kys_benchmark-http-only"},
         ) as http:
             body = await _execution(http, workspace, ["/bin/sh", "-c", "printf evidence"], "sandbox")
             request = ExecutionEnvelope.model_validate(body)
-            before = await pool.fetchval("SELECT count(*) FROM harness.execution_attempts")
+            before = await pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts")
             invalid_payload = request.model_dump(mode="json")
             invalid_payload["execution"]["idempotency_key"] = "benchmark-http-invalid-" + uuid4().hex
             invalid_payload["execution"]["requirements"]["worker_requirements"] = {"os": "windows"}
             rejected = await http.post("/v1/executions", json=invalid_payload)
             assert rejected.status_code == 501, rejected.text
-            after = await pool.fetchval("SELECT count(*) FROM harness.execution_attempts")
+            after = await pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts")
             assert after == before
             case = _case(request, image_digest=image_id)
             manifest = BenchmarkManifest(suite_id="http-suite", dataset_revision="b" * 40, cases=[case])
-            benchmark_client = HttpNativeExecutionClient("http://test", "ahs_benchmark-http-only", transport=httpx.ASGITransport(app=app))
+            benchmark_client = HttpNativeExecutionClient("http://test", "kys_benchmark-http-only", transport=httpx.ASGITransport(app=app))
             try:
                 report = await BenchmarkRunner(benchmark_client, wait_timeout=30, poll_seconds=.01).run(manifest)
             finally:
@@ -718,21 +718,21 @@ async def test_runner_real_http_app_registration_dispatch_and_report(tmp_path: P
             assert snapshot_body["image_digest"] == image_id
             assert snapshot_body["provider"] is None
             assert snapshot_body["provider_state"] == "not_applicable"
-            assert all(secret not in snapshot_response.text for secret in ("workspace_path", "cli_binary", "credential", "AHS_BENCHMARK_TOKEN"))
+            assert all(secret not in snapshot_response.text for secret in ("workspace_path", "cli_binary", "credential", "KOTOYOSE_BENCHMARK_TOKEN"))
             denied = await http.get(
                 f"/v1/attempts/{run.attempt_id}/snapshot",
-                headers={"Authorization": "Bearer ahs_another-caller"},
+                headers={"Authorization": "Bearer kys_another-caller"},
             )
             assert denied.status_code == 401
     finally:
         await service.close()
         app.state.execution_service = previous
-        rows = await pool.fetch("SELECT id,generation FROM harness.execution_attempts")
+        rows = await pool.fetch("SELECT id,generation FROM kotoyose.execution_attempts")
         for row in rows:
             process = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", f"ahs-{row['id']}-{row['generation']}",
+                "docker", "rm", "-f", f"kotoyose-{row['id']}-{row['generation']}",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await process.wait()
-        await pool.execute("DROP SCHEMA harness CASCADE")
+        await pool.execute("DROP SCHEMA kotoyose CASCADE")
         await pool.close()

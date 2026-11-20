@@ -3,12 +3,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.config import ModelPreset
-from harness.structured_output import StructuredOutputSession, validate_output_schema, validate_structured_result
-from harness.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
-from harness.session import _cache_identity, stream_claude
-from harness.chat_completion import record_turn_failure
-from harness.chat_usage import build_response_usage
+from kotoyose.config import ModelPreset
+from kotoyose.structured_output import StructuredOutputSession, validate_output_schema, validate_structured_result
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
+from kotoyose.session import _cache_identity, stream_claude
+from kotoyose.chat_completion import record_turn_failure
+from kotoyose.chat_usage import build_response_usage
 
 SCHEMA = {"type": "object", "properties": {"answer": {"type": "integer"}}, "required": ["answer"], "additionalProperties": False}
 
@@ -107,7 +107,7 @@ def test_codex_native_usage_aliases_preserve_reasoning_and_cache():
 
 async def test_schema_failure_sse_is_error_not_successful_assistant_content():
     from tests.test_chat_streaming_service import _ports, _context
-    from harness.chat_streaming import stream_chat_response
+    from kotoyose.chat_streaming import stream_chat_response
     async def runtime(client, prompt):
         if False:
             yield ""

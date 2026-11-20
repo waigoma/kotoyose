@@ -11,19 +11,19 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from harness import cli_login, connections_probe, container_print, model_discovery, print_cli_hooks, print_cli_profiles
-from harness.agent_deadlines import AgentStartRejected
-from harness.agent_route import resolve_declared_agent
-from harness.config import HarnessConfig
-from harness.connection_state_store import ConnectionStateStore
-from harness.connections_probe import probe_connection
-from harness.execution_resources import DriverInstall
-from harness.print_cli_agent import PrintCliJob, PrintCliWorker
-from harness.print_cli_events import PrintCliStreamOutcome
-from harness.print_cli_home import PrintCliHomeBusyError
-from harness.print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, QuotaErrorPattern, SurfaceCliSpec
-from harness.routes import admin_settings
-from harness.runtime.base import RuntimeEvent
+from kotoyose import cli_login, connections_probe, container_print, model_discovery, print_cli_hooks, print_cli_profiles
+from kotoyose.agent_deadlines import AgentStartRejected
+from kotoyose.agent_route import resolve_declared_agent
+from kotoyose.config import HarnessConfig
+from kotoyose.connection_state_store import ConnectionStateStore
+from kotoyose.connections_probe import probe_connection
+from kotoyose.execution_resources import DriverInstall
+from kotoyose.print_cli_agent import PrintCliJob, PrintCliWorker
+from kotoyose.print_cli_events import PrintCliStreamOutcome
+from kotoyose.print_cli_home import PrintCliHomeBusyError
+from kotoyose.print_cli_profiles import PrintCliLoginSpec, PrintCliProfile, QuotaErrorPattern, SurfaceCliSpec
+from kotoyose.routes import admin_settings
+from kotoyose.runtime.base import RuntimeEvent
 
 
 class FakeParser:
@@ -444,14 +444,14 @@ async def test_runs_and_probes_conflict_with_login_in_both_directions(
 @pytest.mark.asyncio
 async def test_api_key_fakecli_uses_only_declared_host_environment(tmp_path, fake_profile, monkeypatch, caplog):
     from unittest.mock import AsyncMock
-    from harness.secret_store import SecretStore
+    from kotoyose.secret_store import SecretStore
 
     profile = replace(fake_profile, api_key_env="FAKECLI_API_KEY")
     monkeypatch.setitem(print_cli_profiles._REGISTRY, profile.id, profile)
     fake_secret = "synthetic-fakecli-secret"
     store = SecretStore(master_key=b"x" * 32)
     await store.set("fake-cli-key", fake_secret)
-    monkeypatch.setattr("harness.secret_store._ACTIVE_STORE", store)
+    monkeypatch.setattr("kotoyose.secret_store._ACTIVE_STORE", store)
     monkeypatch.setenv("PARENT_ONLY", fake_secret)
     binary = tmp_path / "fakecli"
     binary.write_text(f"#!{sys.executable}\n" + dedent(f"""
@@ -507,8 +507,8 @@ async def test_api_key_fakecli_uses_only_declared_host_environment(tmp_path, fak
         await worker.execute(replace(job, execution_environment="isolated"), asyncio.Event(),
                              on_process_started=AsyncMock(), on_event=events)
 
-    from harness.config import get_client
-    from harness.execution_agent import AgentExecutor
+    from kotoyose.config import get_client
+    from kotoyose.execution_agent import AgentExecutor
     from tests.test_data_policy import approve
     from tests.test_print_cli_admission_and_agent_execution import _setup_admission_Fixture
 

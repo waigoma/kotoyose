@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
-from harness.config import (
+from kotoyose.config import (
     AgentRoute,
     ClaudeSubscriptionAuthError,
     Connection,
@@ -16,12 +16,12 @@ from harness.config import (
     ModelPreset,
     resolve_claude_subscription_token_sync,
 )
-from harness.runtime.claude_auth import build_auth_env, validate_auth_options
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.runtime.claude_auth import build_auth_env, validate_auth_options
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 
 def test_claude_subscription_token_resolves_from_secret_store(monkeypatch):
-    """Claude subscription token comes from AHS secret store via the route's connection."""
+    """Claude subscription token comes from Kotoyose secret store via the route's connection."""
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     store = SecretStore(master_key=b"\x01" * 32)

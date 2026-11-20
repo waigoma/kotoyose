@@ -2,8 +2,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from harness.app import app
-from harness.config import reload_config
+from kotoyose.app import app
+from kotoyose.config import reload_config
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -17,9 +17,9 @@ def isolated_config(tmp_path, monkeypatch):
     """各テストを独立した config.yml で実行 (認証もバイパス)。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    # HARNESS_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    # KOTOYOSE_TOKEN env が立っている環境でも認証を無効化 (開発時テスト用)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     yield path
     reload_config()

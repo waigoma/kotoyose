@@ -13,14 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from harness import config as config_module
-from harness.capabilities import CapabilityManifest, CapabilitySupport
-from harness.codex_coding_policy import HOST_TOOL_REF
-from harness.codex_rootfs import rootfs_digest
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.execution_admission import ExecutionAdmission
-from harness.execution_contract import AgentExecution
-from harness.execution_resources import (
+from kotoyose import config as config_module
+from kotoyose.capabilities import CapabilityManifest, CapabilitySupport
+from kotoyose.codex_coding_policy import HOST_TOOL_REF
+from kotoyose.codex_rootfs import rootfs_digest
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_admission import ExecutionAdmission
+from kotoyose.execution_contract import AgentExecution
+from kotoyose.execution_resources import (
     AgentContainerConfig, AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionBudget,
     ExecutionGrant, InputText, NativeExecutionConfig, NativeRuntimeProfile, TimeoutPolicy, canonical_json,
     codex_authentication_binding, codex_profile_authentication,
@@ -123,7 +123,7 @@ def _settings(root: Path, policy: CallerPolicy, profile: NativeRuntimeProfile, *
         drivers={driver: DriverInstall(cli_binary=profile.cli_binary, cells=cells)},
     )
     if container:
-        values["agent_container"] = AgentContainerConfig(agent_root="/var/lib/ahs-agent", home_root="/var/lib/ahs-agent-home")
+        values["agent_container"] = AgentContainerConfig(agent_root="/var/lib/kotoyose-agent", home_root="/var/lib/kotoyose-agent-home")
     return NativeExecutionConfig(**values)
 
 

@@ -1,4 +1,4 @@
-"""TaskHub の checkpoint adapter と実 AHS / Postgres / filesystem をつなぐ fixture。"""
+"""TaskHub の checkpoint adapter と実 Kotoyose / Postgres / filesystem をつなぐ fixture。"""
 
 import hashlib
 from pathlib import Path
@@ -41,9 +41,9 @@ async def checkpoint_observation(workspace_ref: str):
 async def checkpoint_partial_fixture():
     """mkdir 後の中断を再現し、未登録の部分復元を実 DB と filesystem に残す。"""
     from uuid import NAMESPACE_URL, uuid5
-    from harness.checkpoint_contract import CheckpointCapture, CheckpointRestore
-    from harness.checkpoint_restore import CheckpointRestorer
-    from harness.execution_resources import content_digest
+    from kotoyose.checkpoint_contract import CheckpointCapture, CheckpointRestore
+    from kotoyose.checkpoint_restore import CheckpointRestorer
+    from kotoyose.execution_resources import content_digest
     fixture = await checkpoint_fixture()
     source = fixture['capture']
     service = app.state.execution_service
@@ -53,7 +53,7 @@ async def checkpoint_partial_fixture():
     ))
     request = CheckpointRestore(schema_version='1', request_id=uuid4(), caller_workspace_ref=f'partial:{uuid4()}', path=fixture['restorePath'], expected_digest=checkpoint['artifact']['digest'])
     ref = checkpoint['checkpoint_ref']
-    identity = str(uuid5(NAMESPACE_URL, f'ahs-restore:caller-a:{request.request_id}'))
+    identity = str(uuid5(NAMESPACE_URL, f'kotoyose-restore:caller-a:{request.request_id}'))
     path = Path(request.path)
     async with service.store.pool.acquire() as conn:
         await CheckpointRestorer(service.store)._prepare(conn, identity, 'caller-a', ref,
@@ -61,5 +61,5 @@ async def checkpoint_partial_fixture():
         path.mkdir(mode=0o700)
         (path / 'partial.txt').write_text('partial fixture')
         info = path.stat()
-        await conn.execute('UPDATE harness.execution_checkpoint_restores SET device=$2,inode=$3 WHERE id=$1', identity, info.st_dev, info.st_ino)
+        await conn.execute('UPDATE kotoyose.execution_checkpoint_restores SET device=$2,inode=$3 WHERE id=$1', identity, info.st_dev, info.st_ino)
     return {'checkpointRef': ref, 'restoreRequestId': str(request.request_id), 'path': str(path), 'callerWorkspaceRef': request.caller_workspace_ref}

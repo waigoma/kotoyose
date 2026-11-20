@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from harness.provider_jail import build_jail_command, main, provider_environment
+from kotoyose.provider_jail import build_jail_command, main, provider_environment
 
 
 def _env(**credentials: str) -> dict[str, str]:
@@ -36,7 +36,7 @@ def test_jail_command_masks_host_root_and_managed_configuration():
         "--cap-drop", "ALL", "--tmpfs", "/",
     ]
     assert ("--tmpfs", "/home") == tuple(command[command.index("--tmpfs", command.index("/tmp") + 1) :][:2])
-    assert ("--dir", "/home/ahs") == tuple(command[command.index("--dir", command.index("/home") + 1) :][:2])
+    assert ("--dir", "/home/kotoyose") == tuple(command[command.index("--dir", command.index("/home") + 1) :][:2])
     assert "/srv/sample-user" not in command
     assert "/etc/claude-code" not in command
     assert "/home/.claude" not in command
@@ -60,7 +60,7 @@ def test_provider_environment_rejects_missing_or_ambiguous_credentials(source):
 def test_provider_environment_is_exact_allowlist_and_keeps_only_selected_secret():
     """固定値と選択した credential だけを child env に残す。"""
     source = {
-        "AHS_NATIVE_CLAUDE_BINARY": "/tmp/claude",
+        "KOTOYOSE_NATIVE_CLAUDE_BINARY": "/tmp/claude",
         "CLAUDE_CODE_OAUTH_TOKEN": "secret-token",
         "ANTHROPIC_API_KEY": "",
         "ANTHROPIC_AUTH_TOKEN": "",
@@ -72,7 +72,7 @@ def test_provider_environment_is_exact_allowlist_and_keeps_only_selected_secret(
 
     assert environment == {
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "HOME": "/home/ahs",
+        "HOME": "/home/kotoyose",
         "LANG": "C.UTF-8",
         "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
         "CLAUDE_CODE_OAUTH_TOKEN": "secret-token",
@@ -81,14 +81,14 @@ def test_provider_environment_is_exact_allowlist_and_keeps_only_selected_secret(
 
 def test_main_executes_bwrap_with_allowlisted_environment_and_no_secret_in_argv(monkeypatch):
     """launcher は最後に execve し、管理者 env や secret を argv へ複製しない。"""
-    monkeypatch.setenv("AHS_NATIVE_CLAUDE_BINARY", "/usr/bin/env")
+    monkeypatch.setenv("KOTOYOSE_NATIVE_CLAUDE_BINARY", "/usr/bin/env")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-token")
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     with (
-        patch("harness.provider_jail.sys.argv", ["native-claude", "--help", "--settings", "cfg"]),
-        patch("harness.provider_jail.shutil.which", return_value="/usr/bin/bwrap"),
-        patch("harness.provider_jail.os.execve", side_effect=RuntimeError("captured")) as execve,
+        patch("kotoyose.provider_jail.sys.argv", ["native-claude", "--help", "--settings", "cfg"]),
+        patch("kotoyose.provider_jail.shutil.which", return_value="/usr/bin/bwrap"),
+        patch("kotoyose.provider_jail.os.execve", side_effect=RuntimeError("captured")) as execve,
     ):
         with pytest.raises(RuntimeError, match="captured"):
             main()
@@ -97,7 +97,7 @@ def test_main_executes_bwrap_with_allowlisted_environment_and_no_secret_in_argv(
     assert executable == "/usr/bin/bwrap"
     assert argv[-4:] == ["/runtime/claude", "--help", "--settings", "cfg"]
     assert "secret-token" not in argv
-    assert "AHS_NATIVE_CLAUDE_BINARY" not in environment
+    assert "KOTOYOSE_NATIVE_CLAUDE_BINARY" not in environment
     assert environment["ANTHROPIC_API_KEY"] == "secret-token"
 
 
@@ -158,7 +158,7 @@ def test_native_claude_wrapper_resolves_src_from_an_unrelated_cwd():
     wrapper = Path(__file__).resolve().parents[1] / "scripts" / "native-claude"
     source = {
         "PATH": "/usr/bin:/bin",
-        "AHS_NATIVE_CLAUDE_BINARY": "/usr/bin/env",
+        "KOTOYOSE_NATIVE_CLAUDE_BINARY": "/usr/bin/env",
         "ANTHROPIC_API_KEY": "provider-secret",
     }
     result = subprocess.run(
@@ -168,7 +168,7 @@ def test_native_claude_wrapper_resolves_src_from_an_unrelated_cwd():
     environment = dict(item.split(b"=", 1) for item in result.stdout.split(b"\0") if item)
     assert environment == {
         b"PATH": b"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        b"HOME": b"/home/ahs",
+        b"HOME": b"/home/kotoyose",
         b"LANG": b"C.UTF-8",
         b"CLAUDE_CODE_ENTRYPOINT": b"sdk-py",
         b"ANTHROPIC_API_KEY": b"provider-secret",

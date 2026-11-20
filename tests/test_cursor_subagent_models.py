@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness.runtime.cursor import (
+from kotoyose.runtime.cursor import (
     _cursor_agent_models,
     _to_sdk_agents,
     build_cursor_session,
@@ -34,7 +34,7 @@ def test_cursor_agent_models_reject_empty_model_id():
 
 
 def test_to_sdk_agents_maps_common_tier_to_cursor_model():
-    from harness.config import AgentPreset
+    from kotoyose.config import AgentPreset
 
     agents = _to_sdk_agents(
         {
@@ -57,11 +57,11 @@ def test_to_sdk_agents_maps_common_tier_to_cursor_model():
 
 
 def test_unmapped_tier_keeps_parent_model(monkeypatch):
-    from harness.config import AgentPreset
+    from kotoyose.config import AgentPreset
 
     warnings = []
     monkeypatch.setattr(
-        "harness.runtime.cursor.log.warning",
+        "kotoyose.runtime.cursor.log.warning",
         lambda event, **kwargs: warnings.append((event, kwargs)),
     )
     agents = _to_sdk_agents(
@@ -80,9 +80,9 @@ def test_unmapped_tier_keeps_parent_model(monkeypatch):
 
 
 def test_builder_reads_cursor_agent_model_mapping(tmp_path, monkeypatch):
-    from harness.config import AgentPreset, HarnessConfig, ModelPreset
+    from kotoyose.config import AgentPreset, HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_cursor_session(
         ModelPreset(
             provider="cursor",
@@ -112,7 +112,7 @@ def test_builder_reads_cursor_agent_model_mapping(tmp_path, monkeypatch):
 @pytest.mark.parametrize("tools", [[], ["Read", "Grep"]])
 def test_subagent_tools_fail_closed_including_empty_list(tools):
     """Cursor AgentDefinition has no generic built-in tool allowlist field."""
-    from harness.config import AgentPreset
+    from kotoyose.config import AgentPreset
 
     with pytest.raises(ValueError, match="tools is unsupported"):
         _to_sdk_agents({
@@ -124,9 +124,9 @@ def test_subagent_tools_fail_closed_including_empty_list(tools):
 
 @pytest.mark.parametrize("tools", [[], ["Read"]])
 def test_builder_rejects_unenforceable_subagent_tool_policy(tmp_path, monkeypatch, tools):
-    from harness.config import AgentPreset, HarnessConfig, ModelPreset
+    from kotoyose.config import AgentPreset, HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     preset = ModelPreset(
         provider="cursor", cwd=str(tmp_path),
         agents={"reviewer": AgentPreset(description="review", prompt="review", tools=tools)},

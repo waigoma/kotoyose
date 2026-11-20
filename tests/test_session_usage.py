@@ -13,10 +13,10 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from harness.activity import bind_event_queue
-from harness.runtime.base import RuntimeEvent, RuntimeSession, RuntimeTurnError
-from harness.runtime.claude import ClaudeRuntimeSession
-from harness.session import ask_claude, stream_claude
+from kotoyose.activity import bind_event_queue
+from kotoyose.runtime.base import RuntimeEvent, RuntimeSession, RuntimeTurnError
+from kotoyose.runtime.claude import ClaudeRuntimeSession
+from kotoyose.session import ask_claude, stream_claude
 
 
 def _result(usage=None, total_cost_usd=None, session_id=""):

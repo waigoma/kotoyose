@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.agent_route import resolve_declared_agent
-from harness.agent_sanction import sanction_reasons
-from harness.agent_spec import accepted_runs
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.execution_resources import (
+from kotoyose.agent_route import resolve_declared_agent
+from kotoyose.agent_sanction import sanction_reasons
+from kotoyose.agent_spec import accepted_runs
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_resources import (
     CallerPolicy, CodexEgressLimits, DriverCell, DriverInstall, NativeExecutionConfig, resolve_agent_model,
 )
 
@@ -135,7 +135,7 @@ def test_agent_requires_route_and_drivers(tmp_path):
 
 def test_declared_surface_is_a_ceiling(monkeypatch):
     """Claude の surface は選ばれた 1 面ではなく上限。read はまだ受付しない。"""
-    monkeypatch.setattr("harness.provider_jail._trusted_binary", lambda value: Path(value))
+    monkeypatch.setattr("kotoyose.provider_jail._trusted_binary", lambda value: Path(value))
     config = HarnessConfig(
         connections={"claude-oauth": Connection(provider="claude", kind="subscription", data_policy="no_training", secret="claude-oauth")},
         routes={"sonnet": AgentRoute(driver="claude.agent-sdk", model="claude-sonnet-5", connection="claude-oauth")},
@@ -168,7 +168,7 @@ def test_declared_surface_is_a_ceiling(monkeypatch):
 
 def test_removed_host_agent_is_not_published(tmp_path):
     """Caller の places と max_surface が /v1/models の agent を決める。"""
-    from harness.agent_route import published_agent
+    from kotoyose.agent_route import published_agent
 
     config = HarnessConfig(
         connections={"cursor-api-key": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:CURSOR_API_KEY")},

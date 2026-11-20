@@ -9,16 +9,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import cli_login
-from harness.config import Connection, HarnessConfig
-from harness.connection_state_store import ConnectionStateStore
-from harness.connections_probe import probe_print_cli_connection
-from harness.container_print import build_print_cli_container_plan
-from harness.execution_resources import AgentContainerConfig
-from harness.print_cli_agent import PrintCliJob, PrintCliWorker, _leader_exited
-from harness.print_cli_events import create_print_cli_parser
-from harness.print_cli_hooks import classify_stderr, get_models_parser, get_quota_parser
-from harness.print_cli_profiles import build_print_cli_env, get_print_cli_profile
+from kotoyose import cli_login
+from kotoyose.config import Connection, HarnessConfig
+from kotoyose.connection_state_store import ConnectionStateStore
+from kotoyose.connections_probe import probe_print_cli_connection
+from kotoyose.container_print import build_print_cli_container_plan
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.print_cli_agent import PrintCliJob, PrintCliWorker, _leader_exited
+from kotoyose.print_cli_events import create_print_cli_parser
+from kotoyose.print_cli_hooks import classify_stderr, get_models_parser, get_quota_parser
+from kotoyose.print_cli_profiles import build_print_cli_env, get_print_cli_profile
 
 PROFILE = get_print_cli_profile("grok")
 
@@ -224,7 +224,7 @@ def test_grok_connection_example():
 
 def test_grok_status_treats_not_authenticated_as_signed_out():
     """`grok models` exits 0 when signed out; the marker must win (measured 2026-11-19)."""
-    from harness.print_cli_profiles import get_print_cli_profile
+    from kotoyose.print_cli_profiles import get_print_cli_profile
 
     spec = get_print_cli_profile("grok").login
     signed_out = "You are not authenticated.\n\nDefault model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n"
@@ -237,8 +237,8 @@ def test_parser_reads_the_measured_grok_stream_shape():
     """1.0.89 の本物の出力の形 (id は偽): available_commands、text (data)、usage、end。"""
     import json
 
-    from harness import print_cli_hooks
-    import harness.print_cli_grok  # noqa: F401  (registers the hooks)
+    from kotoyose import print_cli_hooks
+    import kotoyose.print_cli_grok  # noqa: F401  (registers the hooks)
 
     lines = [
         {"type": "available_commands", "commands": [], "tools": []},

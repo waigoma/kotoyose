@@ -7,24 +7,24 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from harness import auth
-from harness.api_key_store import ApiKeyStore
-from harness.app import app
-from harness.config import (
+from kotoyose import auth
+from kotoyose.api_key_store import ApiKeyStore
+from kotoyose.app import app
+from kotoyose.config import (
     Client, HarnessConfig, get_clients, get_config, save_config,
 )
-from harness.conversation.contracts import Continue, Limits, Model as ConvModel, Start
-from harness.conversation.ports import Delta, Round, ToolCall
-from harness.conversation.service import Conversations
-from harness.execution_admission import ExecutionAdmission, workspace_path
-from harness.execution_contract import CommandExecution
-from harness.execution_resources import (
+from kotoyose.conversation.contracts import Continue, Limits, Model as ConvModel, Start
+from kotoyose.conversation.ports import Delta, Round, ToolCall
+from kotoyose.conversation.service import Conversations
+from kotoyose.execution_admission import ExecutionAdmission, workspace_path
+from kotoyose.execution_contract import CommandExecution
+from kotoyose.execution_resources import (
     ExecutionError, NativeExecutionConfig,
 )
-from harness.execution_service import ExecutionService
-from harness.agent_execution_contract import AgentExecutionError
-from harness.agent_work_admission import pin_work
-from harness.routes import chat
+from kotoyose.execution_service import ExecutionService
+from kotoyose.agent_execution_contract import AgentExecutionError
+from kotoyose.agent_work_admission import pin_work
+from kotoyose.routes import chat
 
 
 class _ScriptedProvider:
@@ -76,9 +76,9 @@ def _caller_entry(**overrides) -> dict:
 
 def _setup_environment(tmp_path, monkeypatch, *, callers: dict):
     cfg_path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.delenv("KOTOYOSE_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     cfg = _build_config().model_copy(update={
         "clients": {name: Client.model_validate(entry) for name, entry in callers.items()},
     })
@@ -263,7 +263,7 @@ async def test_caller_scoped_conversations_create_models_and_continue(tmp_path, 
             tools=[{"name": "ping", "description": "ping", "input_schema": {"type": "object"}}],
         ).model_dump())
         assert started.status_code == 200
-        execution_id = started.headers["x-ahs-execution-id"]
+        execution_id = started.headers["x-kotoyose-execution-id"]
 
         # Simulate client scope shrinking before tool-results continuation
         get_config().clients["conv-caller"] = Client.model_validate(

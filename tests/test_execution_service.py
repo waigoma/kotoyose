@@ -12,15 +12,15 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from harness.app import app
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker
+from kotoyose.app import app
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_worker import DockerLocalWorker
 
 
-DATABASE_URL = os.environ.get("HARNESS_EXECUTION_SERVICE_TEST_DATABASE_URL")
-IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+DATABASE_URL = os.environ.get("KOTOYOSE_EXECUTION_SERVICE_TEST_DATABASE_URL")
+IMAGE_ID = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(
     not IMAGE_ID,
     reason="Native conformance requires a Docker test image ID",
@@ -35,10 +35,10 @@ async def native(tmp_path: Path, monkeypatch, request):
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=6, command_timeout=10)
     database = await pool.fetchval("SELECT current_database()")
     assert database.startswith("ahs_execution_test_service"), "Refusing to touch a non-test database"
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
     workspace = tmp_path / "clone"
     workspace.mkdir()
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
     from tests.fixtures.api_keys import fixture_key_store
 
     clients = {"test-caller": {
@@ -48,7 +48,7 @@ async def native(tmp_path: Path, monkeypatch, request):
             "places": ["isolated" if isolation == "sandbox" else "host"],
         }}
     clients["other-caller"] = {}
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients=clients))
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'test-caller': 'native-conformance-only', 'other-caller': 'other-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": IMAGE_ID,
@@ -60,20 +60,20 @@ async def native(tmp_path: Path, monkeypatch, request):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer ahs_native-conformance-only"},
+            headers={"Authorization": "Bearer kotoyose_native-conformance-only"},
         ) as client:
             yield client, workspace, service, isolation
     finally:
         await service.close()
         app.state.execution_service = previous
-        rows = await pool.fetch("SELECT id,generation FROM harness.execution_attempts")
+        rows = await pool.fetch("SELECT id,generation FROM kotoyose.execution_attempts")
         for row in rows:
             process = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", f"ahs-{row['id']}-{row['generation']}",
+                "docker", "rm", "-f", f"kotoyose-{row['id']}-{row['generation']}",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await process.wait()
-        await pool.execute("DROP SCHEMA harness CASCADE")
+        await pool.execute("DROP SCHEMA kotoyose CASCADE")
         await pool.close()
 
 
@@ -187,7 +187,7 @@ async def test_native_command_real_dispatch_replay_artifact_and_fence(native):
     assert [item["sequence"] for item in events["events"]] == list(range(1, events["next_cursor"] + 1))
     assert events["events"][-1]["type"] == "succeeded"
     assert (await client.get(f"/v1/attempts/{attempt_id}/events?after={events['next_cursor']}")).json()["events"] == []
-    denied = await client.get("/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer ahs_other-caller"})
+    denied = await client.get("/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer kys_other-caller"})
     assert denied.status_code == 401
 
 
@@ -257,4 +257,4 @@ async def test_unsupported_requirement_is_rejected_without_dispatch(native):
     )
     response = await client.post("/v1/executions", json=body)
     assert response.status_code == 501
-    assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0

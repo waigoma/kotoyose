@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness import native_codex
-from harness.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, DEFAULT_CODEX_MODE, TOOL_POLICY_DIGEST, validate_mode, validate_workspace
-from harness.codex_model_policy import model_catalog
-from harness.codex_rootfs import rootfs_digest, validate_rootfs
-from harness.execution_resources import NativeRuntimeProfile
-from harness.native_claude import NativeAgentJob
-from harness.native_codex import NativeCodexWorker
-from harness.provider_jail import build_jail_command, provider_environment
+from kotoyose import native_codex
+from kotoyose.codex_coding_policy import HOST_MODE, HOST_TOOL_REF, DEFAULT_CODEX_MODE, TOOL_POLICY_DIGEST, validate_mode, validate_workspace
+from kotoyose.codex_model_policy import model_catalog
+from kotoyose.codex_rootfs import rootfs_digest, validate_rootfs
+from kotoyose.execution_resources import NativeRuntimeProfile
+from kotoyose.native_claude import NativeAgentJob
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.provider_jail import build_jail_command, provider_environment
 
 
 def job(tmp_path, **overrides):
@@ -123,8 +123,8 @@ def test_catalog_and_environment_have_only_reviewed_builtin_authority():
     assert new["shell_type"] == "unified_exec" and new["apply_patch_tool_type"] == "freeform"
     assert {k: v for k, v in new.items() if k not in {"shell_type", "apply_patch_tool_type"}} == {
         k: v for k, v in old.items() if k not in {"shell_type", "apply_patch_tool_type"}}
-    env = provider_environment({"AHS_CODEX_BROKER_CAPABILITY": "fake-capability", "HOME": "/host", "GH_TOKEN": "secret"}, provider="codex")
-    assert env["HOME"] == "/home/ahs" and "GH_TOKEN" not in env and "OPENAI_API_KEY" not in env
+    env = provider_environment({"KOTOYOSE_CODEX_BROKER_CAPABILITY": "fake-capability", "HOME": "/host", "GH_TOKEN": "secret"}, provider="codex")
+    assert env["HOME"] == "/home/kotoyose" and "GH_TOKEN" not in env and "OPENAI_API_KEY" not in env
 
 
 class ScriptedRPC:
@@ -144,7 +144,7 @@ class ScriptedRPC:
     async def request(self, method, params):
         self.requests.append((method, params))
         if method == "thread/start":
-            return {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "ahs_native"}
+            return {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "kotoyose_native"}
         if method == "turn/start":
             return {"turn": {"id": "turn"}}
         return {}

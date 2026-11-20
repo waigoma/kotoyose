@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.agent_container import JOB_ID_RE
-from harness.execution_resources import AgentContainerConfig
-from harness.jail_place import (
+from kotoyose.agent_container import JOB_ID_RE
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.jail_place import (
     CONTAINER_HOME,
     CONTAINER_RELAY,
     CONTAINER_SOCKET,
@@ -29,7 +29,7 @@ from harness.jail_place import (
     reap_late_process,
     remove_container_confirmed,
 )
-from harness.print_cli_egress import MAX_SOCKET_PATH_BYTES
+from kotoyose.print_cli_egress import MAX_SOCKET_PATH_BYTES
 
 
 def test_container_job_id_for_normal_and_hash_fallback() -> None:
@@ -47,7 +47,7 @@ def test_container_job_id_for_normal_and_hash_fallback() -> None:
 def test_create_egress_socket_dir_falls_back_to_tmp_when_root_path_too_long(tmp_path: Path) -> None:
     long_root = tmp_path / ("a" * 95)
     long_root.mkdir()
-    sock_dir = create_egress_socket_dir(long_root, prefix="ahs-jp-")
+    sock_dir = create_egress_socket_dir(long_root, prefix="kotoyose-jp-")
     try:
         assert sock_dir.parent == Path("/tmp")
         assert len(str(sock_dir / "egress.sock").encode("utf-8")) <= MAX_SOCKET_PATH_BYTES
@@ -56,7 +56,7 @@ def test_create_egress_socket_dir_falls_back_to_tmp_when_root_path_too_long(tmp_
         shutil.rmtree(sock_dir, ignore_errors=True)
 
     missing_root = tmp_path / "does-not-exist"
-    fallback_dir = create_egress_socket_dir(missing_root, prefix="ahs-jp-")
+    fallback_dir = create_egress_socket_dir(missing_root, prefix="kotoyose-jp-")
     try:
         assert fallback_dir.parent == Path("/tmp")
     finally:
@@ -181,13 +181,13 @@ def test_cleanup_run_dirs_respects_stop_confirmation_and_egress_closed(tmp_path:
 
 async def test_container_helpers_identity_remove_and_late_reap() -> None:
     class RaisingContainer:
-        instance = "ahs"
+        instance = "kotoyose"
 
         async def remove(self, job_id: str, grace_seconds: int) -> str:
             raise RuntimeError("docker unavailable")
 
     c = RaisingContainer()
-    assert container_identity(c, "job-1", "cid-1") == {"name": "ahs-agent-job-1", "id": "cid-1", "instance": "ahs"}
+    assert container_identity(c, "job-1", "cid-1") == {"name": "kotoyose-agent-job-1", "id": "cid-1", "instance": "kotoyose"}
     assert await remove_container_confirmed(c, "job-1", 0) == "unconfirmed"
 
     killed = []

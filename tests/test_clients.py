@@ -12,12 +12,12 @@ from pydantic import ValidationError
 import pytest
 import yaml
 
-from harness import auth
-from harness.api_key_store import ApiKeyStore
-from harness.app import app
-from harness.config import Client, HarnessConfig, get_client, get_clients, reload_config
-from harness.execution_resources import NativeExecutionConfig
-from harness.routes import chat
+from kotoyose import auth
+from kotoyose.api_key_store import ApiKeyStore
+from kotoyose.app import app
+from kotoyose.config import Client, HarnessConfig, get_client, get_clients, reload_config
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.routes import chat
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 def isolated_env(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("models:\n  chat-a: {}\n  chat-b: {}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
-    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
+    monkeypatch.delenv("KOTOYOSE_COMPATIBILITY_CONFIG", raising=False)
     monkeypatch.setattr(auth, "API_KEY", "admin-password")
     monkeypatch.setattr(auth, "BASIC_AUTH_USER", "admin")
     reload_config()

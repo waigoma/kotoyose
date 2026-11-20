@@ -19,12 +19,12 @@ from openai_codex import (
 )
 import pytest
 
-from harness.native_claude import (
+from kotoyose.native_claude import (
     NativeAgentJob, NativeClaudeWorker, _build_options, _capture_process,
 )
-from harness.runtime.base import RuntimeImageInput, RuntimeTextInput
-from harness.runtime.codex import _codex_turn_input
-from harness.runtime.cursor import _cursor_user_message
+from kotoyose.runtime.base import RuntimeImageInput, RuntimeTextInput
+from kotoyose.runtime.codex import _codex_turn_input
+from kotoyose.runtime.cursor import _cursor_user_message
 
 
 def test_codex_sdk_accepts_runtime_call_shapes(tmp_path: Path):

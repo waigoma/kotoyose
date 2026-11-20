@@ -4,9 +4,9 @@ from uuid import uuid4
 
 import pytest
 
-from harness.execution_limits import ProviderUsageLimit
-from harness.agent_execution_digest import agent_utc, parse_agent_utc
-from harness.agent_execution_provider import next_probe_at, provider_limit_wire
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.agent_execution_digest import agent_utc, parse_agent_utc
+from kotoyose.agent_execution_provider import next_probe_at, provider_limit_wire
 from tests.fixtures.agent_execution import FakeClock
 from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot
 
@@ -55,13 +55,13 @@ async def test_unknown_reset_backoff_is_durable(provider_agent_execution_harness
     assert parse_agent_utc(snap['next_probe_at']) == hub.clock() + timedelta(seconds=60)
     active = snap['usage']['active_ms']
     for step, seconds in enumerate((60, 120, 240, 480, 900, 900), 1):
-        row = await hub.store.pool.fetchrow('SELECT probe_step FROM harness.agent_executions WHERE idempotency_key=$1', key)
+        row = await hub.store.pool.fetchrow('SELECT probe_step FROM kotoyose.agent_executions WHERE idempotency_key=$1', key)
         assert row['probe_step'] == step
         assert parse_agent_utc(snap['next_probe_at']) == hub.clock() + timedelta(seconds=seconds)
         if step == 6:
             break
         # Expire only the stored deadline, leaving the clock aligned with the DB lease guard.
-        await hub.store.pool.execute('UPDATE harness.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1', key, hub.clock())
+        await hub.store.pool.execute('UPDATE kotoyose.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1', key, hub.clock())
         assert await hub.agent_executions.run_due() == 1
         resumed = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()
         now = hub.clock()
@@ -70,7 +70,7 @@ async def test_unknown_reset_backoff_is_durable(provider_agent_execution_harness
         response = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=allow)
         assert response.status_code == 200, response.text
         snap = await wait_snapshot(hub, key, lambda value: value['state'] == 'waiting_provider')
-    from harness.agent_execution_service import AgentExecutionService
+    from kotoyose.agent_execution_service import AgentExecutionService
     reconstructed = AgentExecutionService(hub.service, clock=hub.clock)
     restored = await reconstructed.read('caller-a', key, 0)
     assert restored['next_probe_at'] == snap['next_probe_at'] and restored['usage']['active_ms'] >= active
@@ -87,8 +87,8 @@ async def test_due_probe_opens_one_activation(provider_agent_execution_harness, 
     current = (await hub.client.get(f'/v1/executions/by-key/{key}')).json()
     assert current['state'] == 'resuming' and current['activation']['authority_required']
     assert current['activation']['reason'] == 'provider_resume' and current['activation']['ordinal'] == 2
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_activations') == 2
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_activations') == 2
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 1
     monkeypatch.setattr(hub.agent_executions.runner, 'kick', pytest.fail)
     replay = await hub.client.put(f'/v1/executions/by-key/{key}/authorization', json=raw['execution']['initial_authorization'])
     assert replay.status_code == 200 and replay.json()['activation']['nonce'] == current['activation']['nonce']
@@ -132,7 +132,7 @@ async def test_provider_resume_continues_same_session(provider_agent_execution_h
     assert final['terminal'] == {'kind': 'succeeded'}
     assert [r['outcome'] for r in final['receipts']] == ['provider_zero_turn', 'executed']
     assert hub.runtime.jobs[-1].provider_session_ref == 'session'
-    snapshot = await hub.store.pool.fetchval('SELECT snapshot FROM harness.execution_attempts ORDER BY created_at DESC LIMIT 1')
+    snapshot = await hub.store.pool.fetchval('SELECT snapshot FROM kotoyose.execution_attempts ORDER BY created_at DESC LIMIT 1')
     import json
     assert json.loads(snapshot)['resume_mode'] == 'native'
 
@@ -167,7 +167,7 @@ async def test_lost_session_ends_at_probe(provider_agent_execution_harness, reta
         hub.runtime.provider_limit = hub.runtime.provider_limit.model_copy(update={'resume': 'unavailable', 'unavailable_reason': 'no_session'})
     raw, key, waiting = await wait_for_provider(hub)
     if cause == 'adapter_unsupported':
-        await hub.store.pool.execute("UPDATE harness.execution_attempts SET snapshot=jsonb_set(snapshot,'{backend}',to_jsonb('legacy'::text))")
+        await hub.store.pool.execute("UPDATE kotoyose.execution_attempts SET snapshot=jsonb_set(snapshot,'{backend}',to_jsonb('legacy'::text))")
     hub.runtime.retained = retained
     hub.clock.advance(seconds=60)
     await hub.agent_executions.run_due()
@@ -199,7 +199,7 @@ async def test_session_lost_before_start_closes_new_unit(provider_agent_executio
     assert final['terminal']['kind'] == 'resume_unavailable'
     assert final['terminal']['cause'] == 'not_retained'
     assert [r['outcome'] for r in final['receipts']] == ['provider_zero_turn', 'not_started_closed']
-    assert await hub.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts WHERE limits_started_at IS NOT NULL") == 1
+    assert await hub.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts WHERE limits_started_at IS NOT NULL") == 1
 
 
 @pytest.mark.asyncio

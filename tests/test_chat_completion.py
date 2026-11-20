@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.chat_completion import (
+from kotoyose.chat_completion import (
     CompletionPorts,
     TurnContext,
     finalize_chat_turn,
 )
-from harness.models import ChatMessage
+from kotoyose.models import ChatMessage
 
 
 def _context(conversation_key: str | None, lookup_key: str | None) -> TurnContext:
@@ -17,13 +17,13 @@ def _context(conversation_key: str | None, lookup_key: str | None) -> TurnContex
         client=AsyncMock(),
         latest_text="question",
         messages=[ChatMessage(role="user", content="question")],
-        model="harness-chat",
+        model="kotoyose-chat",
         provider="claude",
         interaction_id=9,
         session_event="created",
         conversation_key=conversation_key,
         lookup_key=lookup_key,
-        session_identity=("claude", "harness-chat", "digest"),
+        session_identity=("claude", "kotoyose-chat", "digest"),
     )
 
 

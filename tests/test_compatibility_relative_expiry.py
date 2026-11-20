@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from harness.compatibility_config import CompatibilityProfile, NativeAliasSettings, load_compatibility_config
-from harness.compatibility_execution import CompatibilityExecution
-from harness.config import ModelPreset
-from harness.execution_resources import ExecutionError, content_digest
-from harness.models import ChatCompletionRequest
+from kotoyose.compatibility_config import CompatibilityProfile, NativeAliasSettings, load_compatibility_config
+from kotoyose.compatibility_execution import CompatibilityExecution
+from kotoyose.config import ModelPreset
+from kotoyose.execution_resources import ExecutionError, content_digest
+from kotoyose.models import ChatCompletionRequest
 
 NOW = datetime(2026, 10, 10, 23, 59, 55, tzinfo=timezone.utc)
 
@@ -71,12 +71,12 @@ def test_native_yaml_and_json_modes_round_trip(tmp_path, monkeypatch):
     alias = NativeAliasSettings(**values(expires_after_seconds=20), callers=['caller'])
     dumped = alias.model_dump(mode='json')
     assert 'expires_at' not in dumped
-    monkeypatch.delenv('HARNESS_COMPATIBILITY_CONFIG', raising=False)
+    monkeypatch.delenv('KOTOYOSE_COMPATIBILITY_CONFIG', raising=False)
     config = load_compatibility_config({'alias': ModelPreset(execution='native', native=alias)})
     assert config.profile('caller', 'alias').expires_after_seconds == 20
     path = tmp_path / 'compat.json'
     path.write_text(json.dumps({'schema_version': '1', 'callers': {'caller': {'alias': alias.profile().model_dump(mode='json')}}}))
-    monkeypatch.setenv('HARNESS_COMPATIBILITY_CONFIG', str(path))
+    monkeypatch.setenv('KOTOYOSE_COMPATIBILITY_CONFIG', str(path))
     assert load_compatibility_config({}).profile('caller', 'alias').model_dump(mode='json') == alias.profile().model_dump(mode='json')
 
 
@@ -104,7 +104,7 @@ class MemoryPool:
             yield self
 
     async def execute(self, query, *args):
-        if 'INSERT INTO harness.compatibility_requests' in query:
+        if 'INSERT INTO kotoyose.compatibility_requests' in query:
             principal, key, digest, execution = args
             self.rows[principal, key] = {'request_digest': digest, 'execution': execution}
 
@@ -113,8 +113,8 @@ class MemoryPool:
 
 
 @pytest.fixture
-def harness(monkeypatch):
-    import harness.compatibility_execution as module
+def kotoyose(monkeypatch):
+    import kotoyose.compatibility_execution as module
     Clock.current = NOW
     monkeypatch.setattr(module, 'datetime', Clock)
     profile = CompatibilityProfile(**values(expires_after_seconds=12))
@@ -145,8 +145,8 @@ def grant_for(h, execution):
 
 
 @pytest.mark.asyncio
-async def test_new_request_after_midnight_gets_finite_new_window(harness):
-    h = harness
+async def test_new_request_after_midnight_gets_finite_new_window(kotoyose):
+    h = kotoyose
     adapter = h.adapter()
     await adapter.dispatch('caller', None, h.request, request_key='one')
     first = h.service.dispatch.call_args.args[2]
@@ -165,8 +165,8 @@ async def test_new_request_after_midnight_gets_finite_new_window(harness):
 
 
 @pytest.mark.asyncio
-async def test_replay_after_restart_and_expiry_never_refreshes_grant(harness):
-    h = harness
+async def test_replay_after_restart_and_expiry_never_refreshes_grant(kotoyose):
+    h = kotoyose
     await h.adapter().dispatch('caller', None, h.request, request_key='same')
     first = h.service.dispatch.call_args.args[2]
     count = len(h.resources)
@@ -179,8 +179,8 @@ async def test_replay_after_restart_and_expiry_never_refreshes_grant(harness):
 
 
 @pytest.mark.asyncio
-async def test_lost_dispatch_and_concurrent_reconnect_keep_first_window(harness):
-    h = harness
+async def test_lost_dispatch_and_concurrent_reconnect_keep_first_window(kotoyose):
+    h = kotoyose
     h.service.dispatch.side_effect = ExecutionError('transport_failure', 'lost', 503)
     with pytest.raises(ExecutionError):
         await h.adapter().dispatch('caller', None, h.request, request_key='same')
@@ -195,8 +195,8 @@ async def test_lost_dispatch_and_concurrent_reconnect_keep_first_window(harness)
 
 
 @pytest.mark.asyncio
-async def test_changed_relative_policy_conflicts_without_new_resources(harness):
-    h = harness
+async def test_changed_relative_policy_conflicts_without_new_resources(kotoyose):
+    h = kotoyose
     await h.adapter().dispatch('caller', None, h.request, request_key='same')
     count = len(h.resources)
     h.profile.expires_after_seconds = 13
@@ -206,8 +206,8 @@ async def test_changed_relative_policy_conflicts_without_new_resources(harness):
 
 
 @pytest.mark.asyncio
-async def test_expired_absolute_policy_stops_before_workspace(harness):
-    h = harness
+async def test_expired_absolute_policy_stops_before_workspace(kotoyose):
+    h = kotoyose
     h.profile.expires_after_seconds = None
     h.profile.expires_at = NOW
     with pytest.raises(ExecutionError, match='expired'):
@@ -217,9 +217,9 @@ async def test_expired_absolute_policy_stops_before_workspace(harness):
 
 
 @pytest.mark.asyncio
-async def test_expired_prepared_request_rejected_by_real_admission(harness, tmp_path, monkeypatch):
-    import harness.execution_admission as module
-    h = harness
+async def test_expired_prepared_request_rejected_by_real_admission(kotoyose, tmp_path, monkeypatch):
+    import kotoyose.execution_admission as module
+    h = kotoyose
     await h.adapter().dispatch('caller', None, h.request, request_key='prepared')
     execution = h.service.dispatch.call_args.args[2]
     Clock.current += timedelta(seconds=13)
@@ -227,7 +227,7 @@ async def test_expired_prepared_request_rejected_by_real_admission(harness, tmp_
     replay = h.service.dispatch.call_args.args[2]
     monkeypatch.setattr(module, 'datetime', Clock)
     monkeypatch.setattr(module, 'agent_profile_allowed', lambda *a, **k: True)
-    monkeypatch.setattr('harness.execution_resources.agent_profile_allowed', lambda *a, **k: True)
+    monkeypatch.setattr('kotoyose.execution_resources.agent_profile_allowed', lambda *a, **k: True)
     path = tmp_path / 'workspace'
     path.mkdir()
     info = path.stat()

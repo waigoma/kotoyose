@@ -10,10 +10,10 @@ import pytest
 pytest.importorskip("boto3", reason="S3 adapter tests require the s3 extra")
 from botocore.exceptions import EndpointConnectionError
 
-from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
-from harness.artifact_storage_config import S3ArtifactStorageConfig
-from harness.artifact_retention import ArtifactRetentionChange
-from harness.s3_artifact_store import S3ArtifactStore
+from kotoyose.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
+from kotoyose.artifact_storage_config import S3ArtifactStorageConfig
+from kotoyose.artifact_retention import ArtifactRetentionChange
+from kotoyose.s3_artifact_store import S3ArtifactStore
 from tests.test_execution_service import _execution, native  # noqa: F401
 
 
@@ -23,15 +23,15 @@ BLOB = ArtifactBlob.from_content("artifact:attempt:evidence:digest", CONTENT, "t
 
 @pytest.fixture
 def storage(monkeypatch):
-    endpoint = os.environ.get("HARNESS_S3_TEST_ENDPOINT")
+    endpoint = os.environ.get("KOTOYOSE_S3_TEST_ENDPOINT")
     if not endpoint:
-        pytest.skip("HARNESS_S3_TEST_ENDPOINT must name an isolated test object store")
+        pytest.skip("KOTOYOSE_S3_TEST_ENDPOINT must name an isolated test object store")
     # 実 bucket を作って消すため、test 専用の明示 credential 以外は使わない。
-    if not os.environ.get("HARNESS_S3_TEST_ACCESS_KEY") or not os.environ.get("HARNESS_S3_TEST_SECRET_KEY"):
+    if not os.environ.get("KOTOYOSE_S3_TEST_ACCESS_KEY") or not os.environ.get("KOTOYOSE_S3_TEST_SECRET_KEY"):
         pytest.fail("Explicit S3 test credentials are required")
     config = S3ArtifactStorageConfig(
-        kind="s3", endpoint=endpoint, bucket=f"ahs-artifact-test-{uuid4().hex}",
-        access_key_env="HARNESS_S3_TEST_ACCESS_KEY", secret_key_env="HARNESS_S3_TEST_SECRET_KEY",
+        kind="s3", endpoint=endpoint, bucket=f"kotoyose-artifact-test-{uuid4().hex}",
+        access_key_env="KOTOYOSE_S3_TEST_ACCESS_KEY", secret_key_env="KOTOYOSE_S3_TEST_SECRET_KEY",
         allow_insecure_http=endpoint.startswith("http://"), request_timeout_seconds=3,
     )
     result = S3ArtifactStore(config)
@@ -112,7 +112,7 @@ async def test_native_command_http_serves_s3_bytes_through_caller_authorization(
     denied = await client.get(f"/v1/artifacts/{evidence['ref']}", headers={"Authorization": "Bearer wrong"})
     assert denied.status_code == 401
     assert await service.store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_artifacts WHERE attempt_id=$1 AND content IS NULL AND storage_backend='minio'", attempt_id,
+        "SELECT count(*) FROM kotoyose.execution_artifacts WHERE attempt_id=$1 AND content IS NULL AND storage_backend='minio'", attempt_id,
     ) == 3
     service.store.artifact_retention.storage = service.store.artifact_storage
     for artifact in attempt['artifacts']:

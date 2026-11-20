@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_process_stop, execution_service
-from harness.codex_process_stop import stop_codex_process
-from harness.execution_service import ExecutionService
-from harness.process_identity import capture_process_identity
+from kotoyose import codex_process_stop, execution_service
+from kotoyose.codex_process_stop import stop_codex_process
+from kotoyose.execution_service import ExecutionService
+from kotoyose.process_identity import capture_process_identity
 
 
 async def test_disappeared_root_never_proves_private_namespace_stop():

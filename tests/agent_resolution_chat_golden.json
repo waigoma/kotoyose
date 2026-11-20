@@ -71,7 +71,7 @@
     "provider": "claude",
     "subscription_only": false
   },
-  "harness-oneshot": {
+  "kotoyose-oneshot": {
     "anthropic_auth_token_env": null,
     "anthropic_base_url": null,
     "execution": "direct",

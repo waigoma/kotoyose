@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, Mock
 import h11
 import pytest
 
-from harness import codex_egress
-from harness.codex_broker_diagnostics import BrokerFailureDiagnostic, BrokerObservation
-from harness.codex_egress import CodexEgress
-from harness.native_codex_diagnostics import NativeCodexProviderError
+from kotoyose import codex_egress
+from kotoyose.codex_broker_diagnostics import BrokerFailureDiagnostic, BrokerObservation
+from kotoyose.codex_egress import CodexEgress
+from kotoyose.native_codex_diagnostics import NativeCodexProviderError
 from tests.test_codex_egress import header
 
 

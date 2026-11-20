@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.codex_coding_policy import validate_builtin_tools
-from harness.codex_egress import CodexEgress
-from harness.codex_request_policy import validate_input
+from kotoyose.codex_coding_policy import validate_builtin_tools
+from kotoyose.codex_egress import CodexEgress
+from kotoyose.codex_request_policy import validate_input
 
 
 def tools():

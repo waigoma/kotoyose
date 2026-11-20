@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from harness.config import HarnessConfig, ModelPreset
-from harness.runtime.antigravity import AntigravityRuntimeSession
-from harness.runtime.base import RuntimeResult, RuntimeSession
-from harness.runtime.claude import ClaudeRuntimeSession
-from harness.runtime.codex import CodexRuntimeSession
-from harness.runtime.cursor import CursorRuntimeSession
-from harness.session import (
+from kotoyose.config import HarnessConfig, ModelPreset
+from kotoyose.runtime.antigravity import AntigravityRuntimeSession
+from kotoyose.runtime.base import RuntimeResult, RuntimeSession
+from kotoyose.runtime.claude import ClaudeRuntimeSession
+from kotoyose.runtime.codex import CodexRuntimeSession
+from kotoyose.runtime.cursor import CursorRuntimeSession
+from kotoyose.session import (
     RUNTIME_PROVIDER_REGISTRY,
     RuntimeProviderSpec,
     _cache_identity,
@@ -43,7 +43,7 @@ class _RegistryProbeSession:
 @pytest.fixture(autouse=True)
 def clear_runtime_session_cache(monkeypatch):
     """グローバル session cache が provider routing テストへ漏れないようにする。"""
-    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.setattr("kotoyose.config._get_oauth_token", lambda: None)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     sessions.clear()
     session_last_used.clear()
@@ -70,8 +70,8 @@ async def test_get_or_resume_client_builds_cursor_runtime_session(tmp_path):
 
     lookup = AsyncMock(return_value="chat_abc")
     with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
+        patch("kotoyose.session.get_config", return_value=config),
+        patch("kotoyose.session.lookup_runtime_session", new=lookup),
     ):
         client, was_resumed = await get_or_resume_client("conv:cursor", "cursor-coding")
 
@@ -111,8 +111,8 @@ async def test_get_or_resume_client_uses_provider_registry_builder(tmp_path):
     RUNTIME_PROVIDER_REGISTRY["codex"] = RuntimeProviderSpec(probe_builder, "codex")
     try:
         with (
-            patch("harness.session.get_config", return_value=config),
-            patch("harness.session.lookup_runtime_session", new=AsyncMock(return_value="thread_123")),
+            patch("kotoyose.session.get_config", return_value=config),
+            patch("kotoyose.session.lookup_runtime_session", new=AsyncMock(return_value="thread_123")),
         ):
             client, was_resumed = await get_or_resume_client(
                 "conv:registry",
@@ -154,8 +154,8 @@ async def test_get_or_resume_client_builds_antigravity_runtime_session(tmp_path)
 
     lookup = AsyncMock(return_value="conv_abc")
     with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
+        patch("kotoyose.session.get_config", return_value=config),
+        patch("kotoyose.session.lookup_runtime_session", new=lookup),
     ):
         client, was_resumed = await get_or_resume_client("conv:antigravity", "antigravity-coding")
 
@@ -200,8 +200,8 @@ async def test_mismatch_disconnects_old_session_and_replaces_with_new_provider(t
 
     lookup = AsyncMock(return_value=None)
     with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
+        patch("kotoyose.session.get_config", return_value=config),
+        patch("kotoyose.session.lookup_runtime_session", new=lookup),
     ):
         client, was_resumed = await get_or_resume_client("conv:switch", "codex-coding")
 
@@ -230,8 +230,8 @@ async def test_same_provider_preset_mismatch_does_not_resume_old_runtime_session
     lookup = AsyncMock(return_value="old-thread")
 
     with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
+        patch("kotoyose.session.get_config", return_value=config),
+        patch("kotoyose.session.lookup_runtime_session", new=lookup),
     ):
         client, was_resumed = await get_or_resume_client("conv:codex", "codex-b")
 
@@ -246,7 +246,7 @@ async def test_mismatch_does_not_return_stale_session_as_new_provider(tmp_path, 
     """codex セッションがキャッシュ済みの状態で claude preset に切り替えると、
     誤って古い codex セッションを返さず新規の ClaudeRuntimeSession を返す
     (session.py の重複 cache-hit チェックによる誤セッション返却の回帰テスト)。"""
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}}))
     stale_codex = CodexRuntimeSession(model="o1", cwd=str(tmp_path))
     sessions["conv:back-to-claude"] = stale_codex
     session_last_used["conv:back-to-claude"] = time.time()
@@ -255,8 +255,8 @@ async def test_mismatch_does_not_return_stale_session_as_new_provider(tmp_path, 
     fake_sdk_client.connect = AsyncMock()
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.ClaudeSDKClient", return_value=fake_sdk_client),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("kotoyose.session.ClaudeSDKClient", return_value=fake_sdk_client),
     ):
         client, was_resumed = await get_or_resume_client("conv:back-to-claude", "cc/claude-sonnet-5")
 
@@ -288,8 +288,8 @@ async def test_mismatch_disconnect_failure_does_not_block_new_session(tmp_path):
 
     lookup = AsyncMock(return_value=None)
     with (
-        patch("harness.session.get_config", return_value=config),
-        patch("harness.session.lookup_runtime_session", new=lookup),
+        patch("kotoyose.session.get_config", return_value=config),
+        patch("kotoyose.session.lookup_runtime_session", new=lookup),
     ):
         client, was_resumed = await get_or_resume_client("conv:disconnect-fail", "codex-coding")
 

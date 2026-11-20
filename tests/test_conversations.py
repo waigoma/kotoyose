@@ -10,12 +10,12 @@ import sys
 import httpx
 import pytest
 
-from harness.app import app
-from harness.conversation.contracts import Config, Continue, Limits, Model, Start, ToolResult
-from harness.conversation.ports import Delta, Message, Round, ToolCall, ToolResult as ProviderToolResult
-from harness.conversation.provider import AnthropicProvider
-from harness.conversation.service import Conversations
-from harness.execution_resources import ExecutionError
+from kotoyose.app import app
+from kotoyose.conversation.contracts import Config, Continue, Limits, Model, Start, ToolResult
+from kotoyose.conversation.ports import Delta, Message, Round, ToolCall, ToolResult as ProviderToolResult
+from kotoyose.conversation.provider import AnthropicProvider
+from kotoyose.conversation.service import Conversations
+from kotoyose.execution_resources import ExecutionError
 
 from tests.fixtures.api_keys import fixture_key_store
 
@@ -113,11 +113,11 @@ import sys
 
 class RejectAdapters(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {"httpx", "fastapi"} or fullname == "harness.conversation.provider":
+        if fullname.split(".")[0] in {"httpx", "fastapi"} or fullname == "kotoyose.conversation.provider":
             raise ImportError("State machine imported an adapter: " + fullname)
 
 sys.meta_path.insert(0, RejectAdapters())
-import harness.conversation.service
+import kotoyose.conversation.service
 '''], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
@@ -203,7 +203,7 @@ def test_capacity_input_size_and_terminal_ttl(monkeypatch):
     assert full.value.status == 429
     service.cancel("caller", execution.id)
     service.start("caller", start())
-    monkeypatch.setattr("harness.conversation.service.time.monotonic", lambda: execution.touched + 2)
+    monkeypatch.setattr("kotoyose.conversation.service.time.monotonic", lambda: execution.touched + 2)
     with pytest.raises(ExecutionError) as expired:
         service.get("caller", execution.id)
     assert expired.value.status == 404
@@ -392,22 +392,22 @@ async def test_provider_contract_failures_are_explicit_and_not_retried(mode):
 @pytest.mark.asyncio
 async def test_http_contract_version_owner_isolation_and_existing_routes_unchanged(monkeypatch):
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     service = Conversations(Limits(), lambda _: Scripted([[Delta("hello"), Round((), 2)]]),
                             {"chat": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"caller", "other"}))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
-    from harness.config import Client, HarnessConfig
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
+    from kotoyose.config import Client, HarnessConfig
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients={
         "caller": Client(models=["chat"]), "other": Client(models=["chat"]),
     }))
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(caller="caller", other="other"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        models = await client.get("/v1/conversations/models", headers={"Authorization": "Bearer ahs_caller"})
+        models = await client.get("/v1/conversations/models", headers={"Authorization": "Bearer kys_caller"})
         assert models.json()["contract"] == "explicit-history-v1"
-        result = await client.post("/v1/conversations/executions", json=start().model_dump(), headers={"authorization": "Bearer ahs_caller"})
+        result = await client.post("/v1/conversations/executions", json=start().model_dump(), headers={"authorization": "Bearer kys_caller"})
         assert result.status_code == 200 and '"type": "completed"' in result.text
-        id = result.headers["x-ahs-execution-id"]
-        wrong = await client.post(f"/v1/conversations/executions/{id}/cancel", headers={"authorization": "Bearer ahs_other"})
+        id = result.headers["x-kotoyose-execution-id"]
+        wrong = await client.post(f"/v1/conversations/executions/{id}/cancel", headers={"authorization": "Bearer kys_other"})
         assert wrong.status_code == 404
         missing = await client.get("/health")
         assert missing.status_code == 200
@@ -417,7 +417,7 @@ async def test_http_contract_version_owner_isolation_and_existing_routes_unchang
 @pytest.mark.asyncio
 async def test_http_streamed_oversized_body_rejected_before_json_parsing(monkeypatch):
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     created = []
     service = Conversations(Limits(max_input_bytes=1024), lambda request: created.append(request))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
@@ -434,11 +434,11 @@ async def test_http_streamed_oversized_body_rejected_before_json_parsing(monkeyp
 
 @pytest.mark.asyncio
 async def test_native_callers_require_explicit_conversation_opt_in_and_existing_model_scope(monkeypatch):
-    from harness.config import Client, HarnessConfig
+    from kotoyose.config import Client, HarnessConfig
 
-    monkeypatch.setenv("AHS_CONV_EXAMPLE_TOKEN", "sample-client-key-fixture")
-    monkeypatch.setenv("AHS_CONV_TASKHUB_TOKEN", "taskhub-fixture")
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
+    monkeypatch.setenv("KOTOYOSE_CONV_EXAMPLE_TOKEN", "sample-client-key-fixture")
+    monkeypatch.setenv("KOTOYOSE_CONV_TASKHUB_TOKEN", "taskhub-fixture")
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients={
         "sample-client-key": Client(models=["chat"]),
         "taskhub": Client(models=["chat"]),
     }))
@@ -448,12 +448,12 @@ async def test_native_callers_require_explicit_conversation_opt_in_and_existing_
         "outside": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"sample-client-key"}))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        denied = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_taskhub-fixture"})
+        denied = await client.get("/v1/conversations/models", headers={"authorization": "Bearer kys_taskhub-fixture"})
         assert denied.status_code == 403
-        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_sample-client-key-fixture"})
+        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer kys_sample-client-key-fixture"})
         assert [model["id"] for model in allowed.json()["models"]] == ["chat"]
         outside = await client.post("/v1/conversations/executions", json=start(model="outside").model_dump(),
-                                    headers={"authorization": "Bearer ahs_sample-client-key-fixture"})
+                                    headers={"authorization": "Bearer kys_sample-client-key-fixture"})
         assert outside.status_code == 403 and service.executions == {}
 
 
@@ -463,9 +463,9 @@ async def test_training_risk_tools_and_attachments_are_checked_before_conversati
     from tests.test_data_policy import approve, config
 
     cfg = config()
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     seen = []
 
     def factory(req):
@@ -496,7 +496,7 @@ async def test_training_risk_tools_and_attachments_are_checked_before_conversati
         assert seen[0][0].name == "avatar.set_expression"
 
         cfg.routes["gateway"].model = "changed"
-        execution_id = allowed.headers["x-ahs-execution-id"]
+        execution_id = allowed.headers["x-kotoyose-execution-id"]
         continued = await client.post(f"{path}/{execution_id}/tool-results", json={
             "schema_version": "1", "round": 1, "results": [{"call_id": "call-1", "output": {}}],
         })

@@ -8,15 +8,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_egress, codex_egress_owner, codex_stop_recovery, native_codex
-from harness.codex_egress import CodexEgress, egress_settled_in_process, forget_unsettled_egress, retain_unsettled_egress
-from harness.codex_egress_owner import egress_owner_absent
-from harness.codex_stop_evidence import (
+from kotoyose import codex_egress, codex_egress_owner, codex_stop_recovery, native_codex
+from kotoyose.codex_egress import CodexEgress, egress_settled_in_process, forget_unsettled_egress, retain_unsettled_egress
+from kotoyose.codex_egress_owner import egress_owner_absent
+from kotoyose.codex_stop_evidence import (
     STAGES, StopComponents, make_egress_stop_evidence, make_stop_evidence, stop_evidence_context,
 )
-from harness.coordinator_lease import PREDECESSOR_EXIT_BOUND_SECONDS
-from harness.native_codex import NativeCodexWorker
-from harness.process_identity import ProcessIdentity
+from kotoyose.coordinator_lease import PREDECESSOR_EXIT_BOUND_SECONDS
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.process_identity import ProcessIdentity
 from tests.test_codex_host_coding import FakeProcess, job
 from tests.test_codex_stop_evidence import saved as saved  # noqa: F401
 

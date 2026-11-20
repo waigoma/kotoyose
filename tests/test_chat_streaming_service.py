@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.chat_completion import CompletionPorts, TurnContext
-from harness.chat_streaming import StreamContext, StreamingPorts, stream_chat_response
-from harness.models import ChatMessage
+from kotoyose.chat_completion import CompletionPorts, TurnContext
+from kotoyose.chat_streaming import StreamContext, StreamingPorts, stream_chat_response
+from kotoyose.models import ChatMessage
 
 
 def _context() -> StreamContext:
@@ -17,13 +17,13 @@ def _context() -> StreamContext:
             client=AsyncMock(),
             latest_text="hello",
             messages=[ChatMessage(role="user", content="hello")],
-            model="harness-chat",
+            model="kotoyose-chat",
             provider="claude",
             interaction_id=7,
             session_event="created",
             conversation_key="conversation-1",
             lookup_key="conversation-1",
-            session_identity=("claude", "harness-chat", "digest"),
+            session_identity=("claude", "kotoyose-chat", "digest"),
         ),
         prompt="hello",
     )

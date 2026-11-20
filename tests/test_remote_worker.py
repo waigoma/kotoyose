@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from harness.execution_jobs import CommandJob, WorkerResult
-from harness.local_worker import DockerLocalWorker
-from harness.remote_worker_client import RemoteWorkerClient
-from harness.remote_worker_contract import RemoteCommandResult, RemoteWorkerRef
-from harness.remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
-from harness.remote_worker_journal import RemoteWorkerJournal
-from harness.remote_worker_server import RemoteWorkerServer
+from kotoyose.execution_jobs import CommandJob, WorkerResult
+from kotoyose.local_worker import DockerLocalWorker
+from kotoyose.remote_worker_client import RemoteWorkerClient
+from kotoyose.remote_worker_contract import RemoteCommandResult, RemoteWorkerRef
+from kotoyose.remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
+from kotoyose.remote_worker_journal import RemoteWorkerJournal
+from kotoyose.remote_worker_server import RemoteWorkerServer
 
 
 def _run(*args: str) -> None:
@@ -31,7 +31,7 @@ def pki(tmp_path: Path) -> dict[str, Path | str]:
     _run(
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(tmp_path / "ca.key"), "-out", str(tmp_path / "ca.crt"),
-        "-subj", "/CN=ahs-test-ca", "-days", "1",
+        "-subj", "/CN=kotoyose-test-ca", "-days", "1",
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
     )
@@ -165,7 +165,7 @@ async def test_mtls_journal_and_response_loss_reconnect(pki, tmp_path):
 async def test_shared_workspace_challenge_is_read_on_both_sides(pki, tmp_path):
     server, client, _ = _server(pki, tmp_path, _FakeWorker())
     workspace = tmp_path / "worker-root" / "workspace"
-    challenge = workspace / ".ahs-binding"
+    challenge = workspace / ".kotoyose-binding"
     challenge.write_bytes(os.urandom(32))
     # 再登録では challenge identity も durable に固定されるため、最初の登録を作り直す。
     old_server = server
@@ -182,7 +182,7 @@ async def test_shared_workspace_challenge_is_read_on_both_sides(pki, tmp_path):
         server_certificate_fingerprint=certificate_file_fingerprint(Path(pki["root"]) / "server.crt"),
     )
     server.enroll_worker(ref)
-    server.register_workspace("workspace-1", workspace, 1, ".ahs-binding")
+    server.register_workspace("workspace-1", workspace, 1, ".kotoyose-binding")
     client.journal.close()
     client = RemoteWorkerClient(
         base_url=f"https://127.0.0.1:{server.address[1]}", worker=ref,
@@ -192,9 +192,9 @@ async def test_shared_workspace_challenge_is_read_on_both_sides(pki, tmp_path):
     )
     try:
         server.start()
-        assert await client.verify_shared_binding(workspace, "workspace-1", 1, ".ahs-binding")
+        assert await client.verify_shared_binding(workspace, "workspace-1", 1, ".kotoyose-binding")
         challenge.write_bytes(b"changed")
-        assert not await client.verify_shared_binding(workspace, "workspace-1", 1, ".ahs-binding")
+        assert not await client.verify_shared_binding(workspace, "workspace-1", 1, ".kotoyose-binding")
     finally:
         server.close()
         server.journal.close()
@@ -309,11 +309,11 @@ def test_rotation_revokes_previous_worker_generation(pki, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.environ.get("HARNESS_REMOTE_WORKER_TESTS"), reason="set HARNESS_REMOTE_WORKER_TESTS=1")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_REMOTE_WORKER_TESTS"), reason="set KOTOYOSE_REMOTE_WORKER_TESTS=1")
 async def test_real_https_docker_command_and_workspace_write(pki, tmp_path):
-    image = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+    image = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
     if not image:
-        pytest.fail("HARNESS_DOCKER_TEST_IMAGE is required for remote worker integration")
+        pytest.fail("KOTOYOSE_DOCKER_TEST_IMAGE is required for remote worker integration")
     server, client, _ = _server(pki, tmp_path, DockerLocalWorker(image))
     workspace = tmp_path / "worker-root" / "workspace"
     try:
@@ -336,11 +336,11 @@ async def test_real_https_docker_command_and_workspace_write(pki, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.environ.get("HARNESS_REMOTE_WORKER_TESTS"), reason="set HARNESS_REMOTE_WORKER_TESTS=1")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_REMOTE_WORKER_TESTS"), reason="set KOTOYOSE_REMOTE_WORKER_TESTS=1")
 async def test_restart_reconciles_existing_docker_without_redispatch(pki, tmp_path):
-    image = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+    image = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
     if not image:
-        pytest.fail("HARNESS_DOCKER_TEST_IMAGE is required for remote worker integration")
+        pytest.fail("KOTOYOSE_DOCKER_TEST_IMAGE is required for remote worker integration")
     server, client, ref = _server(pki, tmp_path, DockerLocalWorker(image))
     restarted = None
     workspace = tmp_path / "worker-root" / "workspace"
@@ -378,11 +378,11 @@ async def test_restart_reconciles_existing_docker_without_redispatch(pki, tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.environ.get("HARNESS_REMOTE_WORKER_TESTS"), reason="set HARNESS_REMOTE_WORKER_TESTS=1")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_REMOTE_WORKER_TESTS"), reason="set KOTOYOSE_REMOTE_WORKER_TESTS=1")
 async def test_cancel_remote_execution_confirms_container_stop(pki, tmp_path):
-    image = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+    image = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
     if not image:
-        pytest.fail("HARNESS_DOCKER_TEST_IMAGE is required for remote worker integration")
+        pytest.fail("KOTOYOSE_DOCKER_TEST_IMAGE is required for remote worker integration")
     server, client, _ = _server(pki, tmp_path, DockerLocalWorker(image))
     workspace = tmp_path / "worker-root" / "workspace"
     cancel = asyncio.Event()

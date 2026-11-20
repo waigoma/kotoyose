@@ -12,7 +12,7 @@ import yaml
 
 from claude_agent_sdk.types import ToolsPreset
 
-from harness.config import (
+from kotoyose.config import (
     _build_auth_env,
     _load_yaml_config,
     build_options,
@@ -99,7 +99,7 @@ def test_build_auth_env_prioritizes_runtime_preset_values():
         anthropic_base_url="https://preset.example/v1",
         anthropic_auth_token_env="RUNTIME_CLAUDE_TOKEN",
     )
-    with patch("harness.config._config", config), patch.dict(
+    with patch("kotoyose.config._config", config), patch.dict(
         os.environ,
         {
             "RUNTIME_CLAUDE_TOKEN": "runtime-token",
@@ -112,7 +112,7 @@ def test_build_auth_env_prioritizes_runtime_preset_values():
             "ANTHROPIC_BASE_URL": "https://preset.example/v1",
         }
 
-    with patch("harness.config._config", config), patch.dict(
+    with patch("kotoyose.config._config", config), patch.dict(
         os.environ, {"RUNTIME_CLAUDE_TOKEN": ""}, clear=False
     ):
         del os.environ["RUNTIME_CLAUDE_TOKEN"]
@@ -122,7 +122,7 @@ def test_build_auth_env_prioritizes_runtime_preset_values():
 
 def test_defaults_when_no_config(tmp_path):
     """設定なしでは alias を公開せず、コード側の preset 既定値は保持する。"""
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(tmp_path / "nonexistent.yml")}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(tmp_path / "nonexistent.yml")}):
         config = _load_yaml_config()
     # bare のデフォルトは True (--bare: CLAUDE.md/MCP/skills/agents/commands の自動検出を無効化)
     assert config.models == {}
@@ -137,7 +137,7 @@ def test_settings_roundtrip_and_resolution_priority(tmp_path):
     """Settings の値は YAML 保存後も保たれ、環境変数より優先される。"""
     yaml_file = tmp_path / "config.yml"
     config = HarnessConfig(models={"any-model": {}}, settings={"anthropic_auth_token": "settings-anthropic-key"})
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         save_config(config)
         reloaded = _load_yaml_config()
     assert reloaded.settings.anthropic_auth_token == "settings-anthropic-key"
@@ -152,8 +152,8 @@ def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
         "anthropic_auth_token": "settings-token",
         "anthropic_base_url": "https://settings.example/v1",
     })
-    with patch("harness.config._config", settings_config), patch(
-        "harness.config._get_oauth_token", return_value="oauth-token"
+    with patch("kotoyose.config._config", settings_config), patch(
+        "kotoyose.config._get_oauth_token", return_value="oauth-token"
     ), patch.dict(os.environ, {
         "ANTHROPIC_AUTH_TOKEN": "env-token",
         "ANTHROPIC_API_KEY": "env-api-key",
@@ -165,30 +165,30 @@ def test_build_auth_env_prioritizes_settings_then_env_then_oauth():
         }
 
     env_config = HarnessConfig(models={"any-model": {}})
-    with patch("harness.config._config", env_config), patch(
-        "harness.config._get_oauth_token", return_value="oauth-token"
+    with patch("kotoyose.config._config", env_config), patch(
+        "kotoyose.config._get_oauth_token", return_value="oauth-token"
     ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "env-token", "ANTHROPIC_API_KEY": "env-api-key"}, clear=False):
         assert build_options("any-model").env["ANTHROPIC_API_KEY"] == "env-token"
-    with patch("harness.config._config", env_config), patch(
-        "harness.config._get_oauth_token", return_value="oauth-token"
+    with patch("kotoyose.config._config", env_config), patch(
+        "kotoyose.config._get_oauth_token", return_value="oauth-token"
     ), patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         assert build_options("any-model").env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth-token"
 
 
 def test_model_preset_override(tmp_path):
-    """models.harness-chat が定義されていれば使われる。"""
+    """models.kotoyose-chat が定義されていれば使われる。"""
     yaml_content = textwrap.dedent("""
         models:
-          harness-chat:
+          kotoyose-chat:
             bare: false
             deny:
               - "Bash(rm -rf*)"
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    preset = config.preset_for("harness-chat")
+    preset = config.preset_for("kotoyose-chat")
     assert preset.bare is False
     assert "Bash(rm -rf*)" in preset.deny
 
@@ -207,7 +207,7 @@ def test_cwd_tilde_expanded(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("sample")
     assert not preset.cwd.startswith("~")
@@ -223,9 +223,9 @@ def test_model_field_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.model == "claude-sonnet-4-5-20241022"
 
@@ -239,9 +239,9 @@ def test_model_field_default_none(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.model is None
 
@@ -257,9 +257,9 @@ def test_deny_list_passed_to_disallowed_tools(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.disallowed_tools == ["Bash(rm -rf*)", "Write(/etc/*)"]
 
@@ -268,9 +268,9 @@ def test_permission_mode_always_bypass(tmp_path):
     """permission_mode は常に bypassPermissions。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("any-model")
     assert opts.permission_mode == "bypassPermissions"
 
@@ -279,15 +279,15 @@ def test_bare_false_omits_flag(tmp_path):
     """bare: false のモデルは --bare を extra_args に含まない。"""
     yaml_content = textwrap.dedent("""
         models:
-          harness-dev:
+          kotoyose-dev:
             bare: false
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
-        opts = build_options("harness-dev")
+    with patch("kotoyose.config._config", config):
+        opts = build_options("kotoyose-dev")
     # bare: false → --bare を渡さない → 個人設定 (CLAUDE.md/MCP/skills) が有効
     assert "bare" not in (opts.extra_args or {})
 
@@ -295,12 +295,12 @@ def test_bare_false_omits_flag(tmp_path):
 def test_bare_true_adds_flag(tmp_path):
     """bare: true (デフォルト) は --bare を extra_args に設定し、CLAUDE.md 自動検出を無効化する。"""
     yaml_file = tmp_path / "config.yml"
-    yaml_file.write_text("models:\n  any-model:\n    cwd: ~/harness-workspace\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    yaml_file.write_text("models:\n  any-model:\n    cwd: ~/kotoyose-workspace\n")
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     # 認証環境変数とcredentialsファイルをモック (env 注入のテスト対象外)
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     # bare: true (default) → extra_args に bare: None が入る (= --bare フラグ)
@@ -314,9 +314,9 @@ def test_auth_token_injected_from_anthropic_auth_token(tmp_path):
     """ANTHROPIC_AUTH_TOKEN が設定されていれば ANTHROPIC_API_KEY として注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
+    with patch("kotoyose.config._config", config), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-auth", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("any-model")
     assert opts.env.get("ANTHROPIC_API_KEY") == "tok-auth"
@@ -326,9 +326,9 @@ def test_auth_token_injected_from_anthropic_api_key(tmp_path):
     """ANTHROPIC_API_KEY が設定されていればそのまま注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
+    with patch("kotoyose.config._config", config), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": "sk-ant-xxx"}):
         opts = build_options("any-model")
     assert opts.env.get("ANTHROPIC_API_KEY") == "sk-ant-xxx"
@@ -338,10 +338,10 @@ def test_auth_token_from_oauth_credentials(tmp_path):
     """環境変数未設定時は credentials.json の OAuth トークンが注入される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value="oauth-access-token"), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value="oauth-access-token"), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}):
         opts = build_options("any-model")
     assert opts.env.get("CLAUDE_CODE_OAUTH_TOKEN") == "oauth-access-token"
@@ -364,10 +364,10 @@ def test_auth_env_injected_even_when_bare_false(tmp_path):
             setting_sources: []
             require_isolation: true
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {
              "ANTHROPIC_AUTH_TOKEN": "tok-bare-false",
              "ANTHROPIC_API_KEY": "",
@@ -384,10 +384,10 @@ def test_host_anthropic_base_url_is_not_used_as_config_input(tmp_path):
     """host の ANTHROPIC_BASE_URL は管理対象 endpoint の代わりに使用しない。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {
              "ANTHROPIC_BASE_URL": "https://proxy.example.com",
              "ANTHROPIC_AUTH_TOKEN": "",
@@ -408,18 +408,18 @@ def test_bare_false_still_injects_auth_env(tmp_path):
     """
     yaml_content = textwrap.dedent("""
         models:
-          harness-dev:
+          kotoyose-dev:
             bare: false
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
-         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-harness-dev", "ANTHROPIC_API_KEY": ""}):
-        opts = build_options("harness-dev")
-    assert opts.env.get("ANTHROPIC_API_KEY") == "tok-harness-dev"
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
+         patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "tok-kotoyose-dev", "ANTHROPIC_API_KEY": ""}):
+        opts = build_options("kotoyose-dev")
+    assert opts.env.get("ANTHROPIC_API_KEY") == "tok-kotoyose-dev"
     assert "bare" not in (opts.extra_args or {})
 
 
@@ -429,8 +429,8 @@ def test_bare_false_still_injects_auth_env(tmp_path):
 def test_get_oauth_token_from_secret_store(monkeypatch):
     """Claude subscription connection の secret から OAuth token を解決する。"""
     import asyncio
-    from harness.config import AgentRoute, ClaudeSubscriptionAuthError, Connection
-    from harness.secret_store import SecretStore, set_secret_store
+    from kotoyose.config import AgentRoute, ClaudeSubscriptionAuthError, Connection
+    from kotoyose.secret_store import SecretStore, set_secret_store
 
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(key, raising=False)
@@ -443,7 +443,7 @@ def test_get_oauth_token_from_secret_store(monkeypatch):
         models={"chat": ModelPreset(route="r", bare=False)},
     )
     try:
-        with patch("harness.config._config", cfg):
+        with patch("kotoyose.config._config", cfg):
             assert _get_oauth_token() == "oauth-secret-value"
             assert _build_auth_env(cfg.preset_for("chat")) == {"CLAUDE_CODE_OAUTH_TOKEN": "oauth-secret-value"}
             asyncio.run(store.delete("claude-oauth"))
@@ -455,14 +455,14 @@ def test_get_oauth_token_from_secret_store(monkeypatch):
 
 def test_get_oauth_token_none_when_no_subscription_connection():
     """Claude subscription connection が無ければ None を返す。"""
-    with patch("harness.config._config", HarnessConfig()):
+    with patch("kotoyose.config._config", HarnessConfig()):
         assert _get_oauth_token() is None
 
 
 def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
     """明示的な CLAUDE_CODE_OAUTH_TOKEN 環境変数が secret store より優先される。"""
-    from harness.config import AgentRoute, Connection
-    from harness.secret_store import SecretStore, set_secret_store
+    from kotoyose.config import AgentRoute, Connection
+    from kotoyose.secret_store import SecretStore, set_secret_store
 
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -474,7 +474,7 @@ def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
         models={"chat": ModelPreset(route="r", bare=False)},
     )
     try:
-        with patch("harness.config._config", cfg):
+        with patch("kotoyose.config._config", cfg):
             assert _build_auth_env(cfg.preset_for("chat")) == {"CLAUDE_CODE_OAUTH_TOKEN": "env-oauth-override"}
     finally:
         set_secret_store(None)
@@ -485,7 +485,7 @@ def test_get_oauth_token_env_override_wins_over_secret_store(monkeypatch):
 def test_system_prompt_preset_always_set():
     """prompt file が空でも SystemPromptPreset が設定される。"""
     config = HarnessConfig(models={"any-model": {}})
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("any-model")
     assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
 
@@ -539,7 +539,7 @@ def test_mcp_servers_http_config(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert "mem0" in preset.mcp_servers
@@ -561,7 +561,7 @@ def test_mcp_servers_stdio_config(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert preset.mcp_servers["local-tool"]["command"] == "npx"
@@ -581,9 +581,9 @@ def test_mcp_servers_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.mcp_servers == {"mem0": {"type": "http", "url": "http://localhost:3001/mcp"}}
 
@@ -592,10 +592,10 @@ def test_mcp_servers_empty_when_not_configured(tmp_path):
     """mcp_servers 未設定のモデルは空 dict が渡される。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.mcp_servers == {}
@@ -626,7 +626,7 @@ def test_memory_enabled_loaded_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert preset.memory_enabled is True
@@ -642,7 +642,7 @@ def test_memory_fields_default_when_omitted_in_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("test-model")
     assert preset.memory_enabled is False
@@ -670,7 +670,7 @@ def test_thinking_disabled_loaded_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("haiku-model")
     assert preset.thinking == "disabled"
@@ -687,7 +687,7 @@ def test_thinking_adaptive_loaded_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("opus-model")
     assert preset.thinking == "adaptive"
@@ -730,8 +730,8 @@ def test_thinking_disabled_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         options = build_options("haiku-model")
     assert options.thinking == {"type": "disabled"}
@@ -748,8 +748,8 @@ def test_thinking_adaptive_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         options = build_options("opus-model")
     assert options.thinking == {"type": "adaptive"}
@@ -767,8 +767,8 @@ def test_thinking_enabled_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         options = build_options("legacy-model")
     assert options.thinking == {"type": "enabled", "budget_tokens": 8192}
@@ -783,8 +783,8 @@ def test_thinking_none_omits_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
-        from harness import config as config_module
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
+        from kotoyose import config as config_module
         config_module._config = config_module._load_yaml_config()
         options = build_options("plain-model")
     assert options.thinking is None
@@ -895,7 +895,7 @@ def test_task_hub_task_agent_preset(tmp_path):
         models:
           taskhub-task-agent:
             bare: true
-            cwd: ~/harness/taskhub-workspace
+            cwd: ~/kotoyose/taskhub-workspace
             model: cc/claude-sonnet-5
             allow_cwd_override: false
             mcp_servers:
@@ -903,7 +903,7 @@ def test_task_hub_task_agent_preset(tmp_path):
                 type: http
                 url: http://localhost:8200/mcp
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("taskhub-task-agent")
     assert preset.model == "cc/claude-sonnet-5"
@@ -929,9 +929,9 @@ def test_taskhub_bare_false_requires_empty_setting_sources(tmp_path):
             setting_sources: null
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValidationError, match="setting_sources: \\[\\]"):
             _load_yaml_config()
 
@@ -947,7 +947,7 @@ def test_taskhub_bare_false_rejects_omitted_setting_sources(tmp_path):
             require_isolation: true
             bare: false
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValidationError, match="setting_sources: \\[\\]"):
             _load_yaml_config()
 
@@ -962,7 +962,7 @@ def test_taskhub_bare_false_allows_empty_setting_sources(tmp_path):
             bare: false
             setting_sources: []
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("taskhub-task-agent")
     assert preset.bare is False
@@ -972,9 +972,9 @@ def test_taskhub_bare_false_allows_empty_setting_sources(tmp_path):
 def test_non_taskhub_bare_false_can_keep_existing_setting_sources():
     """require_isolation を付けない (既定 False) preset はこのガードの対象外。"""
     config = HarnessConfig(models={
-        "harness-dev": ModelPreset(bare=False, setting_sources=None),
+        "kotoyose-dev": ModelPreset(bare=False, setting_sources=None),
     })
-    assert config.preset_for("harness-dev").setting_sources is None
+    assert config.preset_for("kotoyose-dev").setting_sources is None
 
 
 def test_require_isolation_bare_true_is_exempt():
@@ -996,10 +996,10 @@ def test_save_config_revalidates_isolation_invariant(tmp_path, monkeypatch):
     経由すると、一度妥当だった preset を不変条件違反な状態に改変できてしまう。
     save_config 側の再検証がその永続化を阻止することを確認する。
     """
-    from harness.config import save_config
+    from kotoyose.config import save_config
 
     yaml_file = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(yaml_file))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(yaml_file))
 
     cfg = HarnessConfig(models={
         "taskhub-coding": ModelPreset(
@@ -1096,9 +1096,9 @@ def test_plugins_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.plugins == [{"type": "local", "path": str(bundle)}]
 
@@ -1107,10 +1107,10 @@ def test_plugins_empty_when_not_configured(tmp_path):
     """plugins 未設定なら ClaudeAgentOptions.plugins は空リスト。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.plugins == []
@@ -1127,9 +1127,9 @@ def test_skills_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         assert build_options("list-model").skills == ["systematic-debugging"]
         assert build_options("all-model").skills == "all"
 
@@ -1138,10 +1138,10 @@ def test_skills_none_when_not_configured(tmp_path):
     """skills 未設定なら ClaudeAgentOptions.skills は None。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.skills is None
@@ -1184,9 +1184,9 @@ def test_individual_refs_resolve_in_order_and_inline_wins(tmp_path):
                 url: http://inline/mcp
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("referenced")
 
     assert opts.plugins == [
@@ -1227,9 +1227,9 @@ def test_agent_refs_resolve_in_order_and_inline_wins(tmp_path):
                 prompt: inline extra prompt
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("referenced")
 
     assert list(opts.agents) == ["researcher", "reviewer", "extra"]
@@ -1260,9 +1260,9 @@ def test_inline_agents_without_refs_keep_existing_behaviour(tmp_path):
             bare: true
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         inline_only = build_options("inline-only")
         no_agents = build_options("no-agents")
 
@@ -1320,7 +1320,7 @@ def test_mcp_header_template_requires_declared_request_header_at_config_load(
         f"{textwrap.indent(textwrap.dedent(model_configuration).strip(), '    ')}\n"
     )
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValueError, match=r"taskhub-pm.*required_request_headers") as exc_info:
             _load_yaml_config()
 
@@ -1342,7 +1342,7 @@ def test_mcp_header_template_accepts_case_insensitive_declared_request_header(tm
                   Authorization: "Bearer {{header:X-Pm-Mcp-Token}}"
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
 
     assert config.models["taskhub-pm"].required_request_headers == ["x-pm-mcp-token"]
@@ -1368,7 +1368,7 @@ def test_unknown_resource_reference_rejected_at_config_load(
             {resource_field}: [missing]
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValueError, match="missing"):
             _load_yaml_config()
 
@@ -1382,7 +1382,7 @@ def test_legacy_profile_top_level_key_rejected_at_config_load(tmp_path, field):
           example: {{}}
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValueError, match="Extra inputs are not permitted"):
             _load_yaml_config()
 
@@ -1397,7 +1397,7 @@ def test_legacy_profile_preset_key_rejected_at_config_load(tmp_path, field):
             {field}: [something]
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValueError, match="Extra inputs are not permitted"):
             _load_yaml_config()
 
@@ -1418,9 +1418,9 @@ def test_inline_skills_and_mcp_remain_backward_compatible(tmp_path):
                 command: legacy-mcp
     """))
 
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("legacy")
 
     assert opts.plugins == [{"type": "local", "path": str(bundle)}]
@@ -1456,9 +1456,9 @@ def test_individual_resources_resolve_for_model_and_keep_legacy_paths(tmp_path):
             mcp_refs: [memory]
             prompt_file_refs: [identity]
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("individual")
 
     assert opts.plugins == [{"type": "local", "path": str(bundle)}]
@@ -1514,9 +1514,9 @@ def test_agents_passed_to_options(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("task-model")
 
     assert opts.agents is not None
@@ -1540,9 +1540,9 @@ def test_agent_tools_omitted_inherits_sdk_default(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("task-model")
 
     assert opts.agents is not None
@@ -1563,9 +1563,9 @@ def test_agent_tools_empty_list_disables_tools_explicitly(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("task-model")
 
     assert opts.agents is not None
@@ -1590,10 +1590,10 @@ def test_agents_none_when_not_configured(tmp_path):
     """agents 未設定なら ClaudeAgentOptions.agents は None。"""
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  any-model: {}\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("any-model")
     assert opts.agents is None
@@ -1603,26 +1603,26 @@ def test_omitted_cwd_is_expanded_like_explicit_cwd(tmp_path):
     """cwd 省略時も ~ を展開して SDK へ渡す。
 
     Pydantic は既定値にバリデータを走らせないため、以前は cwd を省いた preset だけ
-    expand_cwd が動かず、文字列 '~/harness-workspace' がそのまま SDK に渡っていた。
+    expand_cwd が動かず、文字列 '~/kotoyose-workspace' がそのまま SDK に渡っていた。
     SDK は起動前に Path(cwd).exists() を検査するため
-    'Working directory does not exist: ~/harness-workspace' で実行時に失敗する。
+    'Working directory does not exist: ~/kotoyose-workspace' で実行時に失敗する。
     CLI provider は各 adapter が Path(cwd).expanduser() を施しているため
     claude 経路だけが露出していた。
     """
-    expected = os.path.expanduser("~/harness-workspace")
+    expected = os.path.expanduser("~/kotoyose-workspace")
 
     # モデル単体: 明示時と省略時で同じ結果になること
     assert ModelPreset().cwd == expected
-    assert ModelPreset(cwd="~/harness-workspace").cwd == expected
+    assert ModelPreset(cwd="~/kotoyose-workspace").cwd == expected
 
     # build_options 経由: SDK へ渡る値が展開済みであること
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text("models:\n  omitted-cwd:\n    model: claude-sonnet-5\n")
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.models["omitted-cwd"].cwd == expected
-    with patch("harness.config._config", config), \
-         patch("harness.config._get_oauth_token", return_value=None), \
+    with patch("kotoyose.config._config", config), \
+         patch("kotoyose.config._get_oauth_token", return_value=None), \
          patch.dict(os.environ, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}, clear=False):
         opts = build_options("omitted-cwd")
     assert opts.cwd == expected
@@ -1632,7 +1632,7 @@ def test_config_example_loads_and_validates():
     """コミット済み config.example.yml (最小スターター) が検証を通り、導線を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
     example = repo_root / "config.example.yml"
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(example)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(example)}):
         config = _load_yaml_config()
 
     # provider ごとの最小形が 1 つずつ揃っていること (README がここへ導いている)
@@ -1641,7 +1641,7 @@ def test_config_example_loads_and_validates():
     }
 
     # 参照機構の実演 preset が 4 種の *_refs すべてを実際に解決できること
-    refs_demo = config.models["harness-with-refs"]
+    refs_demo = config.models["kotoyose-with-refs"]
     plugins, skills, mcp_servers = config.resolve_resources(refs_demo)
     assert plugins and skills and mcp_servers
     assert list(config.resolve_agents(refs_demo)) == ["researcher"]
@@ -1658,7 +1658,7 @@ def test_config_recipes_loads_and_validates():
     """設定例を含む tests/fixtures/public-recipes.yml が検証を通り、隔離契約を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
     recipes = repo_root / "tests/fixtures/public-recipes.yml"
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(recipes)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(recipes)}):
         config = _load_yaml_config()
     assert "orchestrator-coding" in config.models
     coding = config.models["orchestrator-coding"]
@@ -1700,7 +1700,7 @@ def test_plugins_null_yaml_becomes_empty(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("test-model").plugins == []
 
@@ -1739,7 +1739,7 @@ def test_provider_and_nested_configs_round_trip_from_yaml(tmp_path):
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("codex-coding")
     assert preset.provider == "codex"
@@ -1760,9 +1760,9 @@ def test_build_options_rejects_non_claude_provider(tmp_path, provider):
     """).format(provider=provider)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         with pytest.raises(ValueError) as exc:
             build_options("runtime-model")
     assert f"provider='{provider}'" in str(exc.value)
@@ -1779,8 +1779,8 @@ def test_cwd_allowed_roots_default_none():
 
 def test_cwd_allowed_roots_accepts_list():
     """cwd_allowed_roots にリストを受け入れる。"""
-    preset = ModelPreset(cwd_allowed_roots=["~/harness-workspace", "/tmp"])
-    assert preset.cwd_allowed_roots == ["~/harness-workspace", "/tmp"]
+    preset = ModelPreset(cwd_allowed_roots=["~/kotoyose-workspace", "/tmp"])
+    assert preset.cwd_allowed_roots == ["~/kotoyose-workspace", "/tmp"]
 
 
 def test_allow_cwd_override_true_without_roots_raises_valueerror():
@@ -1801,9 +1801,9 @@ def test_allow_cwd_override_true_with_empty_roots_raises_valueerror():
 
 def test_allow_cwd_override_true_with_roots_ok():
     """allow_cwd_override=True + cwd_allowed_roots=['path'] は valid。"""
-    preset = ModelPreset(allow_cwd_override=True, cwd_allowed_roots=["~/harness-workspace"])
+    preset = ModelPreset(allow_cwd_override=True, cwd_allowed_roots=["~/kotoyose-workspace"])
     assert preset.allow_cwd_override is True
-    assert preset.cwd_allowed_roots == ["~/harness-workspace"]
+    assert preset.cwd_allowed_roots == ["~/kotoyose-workspace"]
 
 
 def test_cwd_allowed_roots_loaded_from_yaml(tmp_path):
@@ -1814,15 +1814,15 @@ def test_cwd_allowed_roots_loaded_from_yaml(tmp_path):
             bare: false
             allow_cwd_override: true
             cwd_allowed_roots:
-              - ~/harness-workspace
+              - ~/kotoyose-workspace
               - /tmp/worktrees
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     preset = config.preset_for("coding")
-    assert preset.cwd_allowed_roots == ["~/harness-workspace", "/tmp/worktrees"]
+    assert preset.cwd_allowed_roots == ["~/kotoyose-workspace", "/tmp/worktrees"]
 
 
 def test_allow_cwd_override_true_without_roots_in_yaml_raises_valueerror(tmp_path):
@@ -1836,7 +1836,7 @@ def test_allow_cwd_override_true_without_roots_in_yaml_raises_valueerror(tmp_pat
     """)
     yaml_file = tmp_path / "config.yml"
     yaml_file.write_text(yaml_content)
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         with pytest.raises(ValidationError) as exc:
             _load_yaml_config()
     assert "cwd_allowed_roots" in str(exc.value)
@@ -1893,7 +1893,7 @@ def test_tools_roundtrip_omitted(tmp_path):
           test-model:
             bare: true
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("test-model").tools is None
 
@@ -1906,7 +1906,7 @@ def test_tools_roundtrip_empty_list(tmp_path):
           test-model:
             tools: []
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("test-model").tools == []
 
@@ -1919,7 +1919,7 @@ def test_tools_roundtrip_enumerated_list(tmp_path):
           test-model:
             tools: ["Read", "Grep"]
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
     assert config.preset_for("test-model").tools == ["Read", "Grep"]
 
@@ -1932,9 +1932,9 @@ def test_tools_none_passes_claude_code_preset_to_options(tmp_path):
           test-model:
             bare: true
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.tools == ToolsPreset(type="preset", preset="claude_code")
 
@@ -1947,9 +1947,9 @@ def test_tools_empty_list_passes_empty_list_to_options(tmp_path):
           test-model:
             tools: []
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.tools == []
 
@@ -1962,9 +1962,9 @@ def test_tools_enumerated_list_passed_to_options(tmp_path):
           test-model:
             tools: ["Read", "Grep"]
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.tools == ["Read", "Grep"]
 
@@ -1978,9 +1978,9 @@ def test_tools_independent_of_deny(tmp_path):
             tools: []
             deny: ["Bash(*)"]
     """))
-    with patch.dict(os.environ, {"HARNESS_CONFIG": str(yaml_file)}):
+    with patch.dict(os.environ, {"KOTOYOSE_CONFIG": str(yaml_file)}):
         config = _load_yaml_config()
-    with patch("harness.config._config", config):
+    with patch("kotoyose.config._config", config):
         opts = build_options("test-model")
     assert opts.tools == []
     assert opts.disallowed_tools == ["Bash(*)"]

@@ -80,7 +80,7 @@ compose_service_path() {
 }
 
 # 実行環境からツールの在処を集めて compose_service_path へ渡す。
-# harness 本体は .venv の uvicorn で動くため、ここで探すのは agent 用のツール。
+# kotoyose 本体は .venv の uvicorn で動くため、ここで探すのは agent 用のツール。
 # spawn される agent 子プロセスはこの PATH でツールを探す。
 discover_service_path() {
   local found_dirs=() tool found
@@ -202,7 +202,7 @@ main() {
   done
 
   echo "health エンドポイントに到達できませんでした (port 8000)。" >&2
-  echo "journalctl -u harness -n 50 --no-pager で確認してください。" >&2
+  echo "journalctl -u harness.service -n 50 --no-pager で確認してください。" >&2
   exit 1
 }
 

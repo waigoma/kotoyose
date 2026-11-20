@@ -2,10 +2,10 @@ from dataclasses import replace
 
 import pytest
 
-from harness.agent_execution_faults import classify_fault
-from harness.agent_execution_output import check_output, validate_result_schema
-from harness.agent_execution_contract import AgentExecutionError
-from harness.agent_execution_units import ActivationFacts
+from kotoyose.agent_execution_faults import classify_fault
+from kotoyose.agent_execution_output import check_output, validate_result_schema
+from kotoyose.agent_execution_contract import AgentExecutionError
+from kotoyose.agent_execution_units import ActivationFacts
 
 
 @pytest.mark.parametrize('launch,status,reason,cause,retryable', [
@@ -32,7 +32,7 @@ def test_json_schema_local_only():
             validate_result_schema(invalid)
 
 
-from harness.agent_execution_digest import agent_work_digest
+from kotoyose.agent_execution_digest import agent_work_digest
 from tests.test_agent_execution_runner import running_agent_execution_harness, wait_snapshot  # noqa: F401
 
 
@@ -123,20 +123,20 @@ async def test_safe_resume_rejects_predecessor_mismatch(running_agent_execution_
     ack = await hub.client.post('/v1/executions', json=raw)
     first = await wait_snapshot(hub, raw['execution']['idempotency_key'], lambda s: s['state'] == 'terminal')
     if mismatch == 'principal':
-        await hub.store.pool.execute("UPDATE harness.agent_executions SET principal='caller-b' WHERE id=$1::uuid", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE kotoyose.agent_executions SET principal='caller-b' WHERE id=$1::uuid", ack.json()['execution_id'])
     elif mismatch == 'state':
-        await hub.store.pool.execute("UPDATE harness.agent_executions SET state='running' WHERE id=$1::uuid", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE kotoyose.agent_executions SET state='running' WHERE id=$1::uuid", ack.json()['execution_id'])
     elif mismatch in ('stop', 'effects'):
         column, value = ('stop_confirmation', 'unconfirmed') if mismatch == 'stop' else ('side_effect_resolution', 'unresolved')
-        await hub.store.pool.execute(f"UPDATE harness.execution_attempts SET {column}=$1 WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$2::uuid)", value, ack.json()['execution_id'])
+        await hub.store.pool.execute(f"UPDATE kotoyose.execution_attempts SET {column}=$1 WHERE id=(SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE execution_id=$2::uuid)", value, ack.json()['execution_id'])
     elif mismatch == 'no_session':
-        await hub.store.pool.execute("UPDATE harness.execution_attempts SET provider_session_ref=NULL WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)", ack.json()['execution_id'])
+        await hub.store.pool.execute("UPDATE kotoyose.execution_attempts SET provider_session_ref=NULL WHERE id=(SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE execution_id=$1::uuid)", ack.json()['execution_id'])
     elif mismatch == 'authentication':
-        await hub.store.pool.execute("""UPDATE harness.execution_attempts SET snapshot=jsonb_set(snapshot,'{expected_authentication_binding_digest}', '\"other\"')
-            WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
+        await hub.store.pool.execute("""UPDATE kotoyose.execution_attempts SET snapshot=jsonb_set(snapshot,'{expected_authentication_binding_digest}', '\"other\"')
+            WHERE id=(SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
     elif mismatch == 'runtime':
-        await hub.store.pool.execute("""UPDATE harness.execution_attempts SET snapshot=jsonb_set(snapshot,'{model}', '"other"')
-            WHERE id=(SELECT attempt_id FROM harness.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
+        await hub.store.pool.execute("""UPDATE kotoyose.execution_attempts SET snapshot=jsonb_set(snapshot,'{model}', '"other"')
+            WHERE id=(SELECT attempt_id FROM kotoyose.agent_execution_activations WHERE execution_id=$1::uuid)""", ack.json()['execution_id'])
     elif mismatch == 'workspace':
         refs = await hub.register_work(tool_refs=[])
         first['workspace_ref'] = refs['workspace']
@@ -215,4 +215,4 @@ async def test_create_rejects_invalid_schema(running_agent_execution_harness, sc
     body['initial_authorization']['work_digest'] = body['work_digest']
     response = await hub.client.post('/v1/executions', json=raw)
     assert response.status_code == 422
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 0
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_executions') == 0

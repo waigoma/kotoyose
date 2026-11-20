@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.client_tool_digest import (
+from kotoyose.client_tool_digest import (
     client_tool_arguments_canonical,
     client_tool_arguments_digest,
 )

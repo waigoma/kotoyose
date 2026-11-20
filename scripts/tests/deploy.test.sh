@@ -32,7 +32,7 @@ assert_eq "--force なら差分なしでも再起動する" \
   "restart" "$(plan_steps "" 1)"
 
 assert_eq "ソースのみの変更では依存同期をしない" \
-  "restart" "$(plan_steps "src/harness/routes/admin.py" 0)"
+  "restart" "$(plan_steps "src/kotoyose/routes/admin.py" 0)"
 
 assert_eq "pyproject.toml の変更で sync-deps が入る" \
   "sync-deps

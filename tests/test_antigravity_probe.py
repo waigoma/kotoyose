@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from harness.runtime.antigravity_probe import (
+from kotoyose.runtime.antigravity_probe import (
     MIN_ANTIGRAVITY_CLI_VERSION,
     probe_antigravity_cli,
 )
@@ -45,7 +45,7 @@ async def test_probe_enforces_minimum_version_boundary(
 ):
     """既知の pipe 修正を含む 1.1.24 を互換性の境界とする。"""
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
+        "kotoyose.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
     )
 
     async def fake_create(*args, **kwargs):
@@ -66,7 +66,7 @@ async def test_probe_enforces_minimum_version_boundary(
 
 async def test_probe_reports_missing_command(monkeypatch):
     """CLI が未導入なら例外ではなく構造化診断を返す。"""
-    monkeypatch.setattr("harness.runtime.antigravity_probe.shutil.which", lambda _: None)
+    monkeypatch.setattr("kotoyose.runtime.antigravity_probe.shutil.which", lambda _: None)
 
     result = await probe_antigravity_cli()
 
@@ -79,7 +79,7 @@ async def test_probe_reports_missing_command(monkeypatch):
 async def test_probe_rejects_nonzero_and_invalid_utf8_output(monkeypatch):
     """秘密を含み得る stderr は返さず、失敗種別だけを公開する。"""
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
+        "kotoyose.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
     )
 
     async def fake_create(*args, **kwargs):
@@ -98,7 +98,7 @@ async def test_probe_rejects_nonzero_and_invalid_utf8_output(monkeypatch):
 async def test_probe_reports_unknown_version(monkeypatch):
     """正常終了でも version を解析できなければ互換とは判定しない。"""
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
+        "kotoyose.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
     )
 
     async def fake_create(*args, **kwargs):
@@ -115,10 +115,10 @@ async def test_probe_reports_unknown_version(monkeypatch):
 async def test_probe_kills_process_on_timeout(monkeypatch):
     """応答しない version probe を停止し、管理 API に timeout を返す。"""
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
+        "kotoyose.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
     )
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe._VERSION_PROBE_TIMEOUT_SECONDS", 0.001
+        "kotoyose.runtime.antigravity_probe._VERSION_PROBE_TIMEOUT_SECONDS", 0.001
     )
     process = _ProbeProcess(b"")
 
@@ -143,7 +143,7 @@ async def test_probe_kills_process_on_timeout(monkeypatch):
 async def test_probe_reaps_process_when_caller_is_cancelled(monkeypatch):
     """Client 切断で診断が中断されても child process を残さない。"""
     monkeypatch.setattr(
-        "harness.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
+        "kotoyose.runtime.antigravity_probe.shutil.which", lambda _: "/usr/bin/agy"
     )
     process = _ProbeProcess(b"")
 

@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from harness.execution_resources import AgentContainerConfig
-from harness.provider_egress import (EgressRoute, EgressSpec, EgressUpstream, ProviderEgress, RELAY_HOST)
+from kotoyose.execution_resources import AgentContainerConfig
+from kotoyose.provider_egress import (EgressRoute, EgressSpec, EgressUpstream, ProviderEgress, RELAY_HOST)
 
 CAPABILITY = "cap-" + "x" * 40
 REAL_KEY = "sk\x2dreal-provider-secret-0123456789"
@@ -383,24 +383,24 @@ def test_spec_rejects_unsafe_configuration(overrides):
 
 
 def test_agent_container_config_defaults_and_short_socket_root():
-    config = AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/ahs/home")
+    config = AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/kotoyose/home")
 
     assert config.cpus == 2
     assert config.workspace_memory_bytes == 6 * 1024**3
     assert config.pids_limit == 2048
-    assert config.egress_socket_root == "/run/ahs"
+    assert config.egress_socket_root == "/run/kotoyose"
     overridden = AgentContainerConfig(
-        agent_root="/opt/agent", home_root="/var/lib/ahs/home", cpus=4, workspace_memory_bytes=8 * 1024**3,
+        agent_root="/opt/agent", home_root="/var/lib/kotoyose/home", cpus=4, workspace_memory_bytes=8 * 1024**3,
     )
     assert overridden.cpus == 4
     assert overridden.workspace_memory_bytes == 8 * 1024**3
     with pytest.raises(ValidationError):
-        AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/ahs/home",
+        AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/kotoyose/home",
                              egress_socket_root="/" + "r" * 60)
     with pytest.raises(ValidationError):
-        AgentContainerConfig(agent_root="opt/agent", home_root="/var/lib/ahs/home")
+        AgentContainerConfig(agent_root="opt/agent", home_root="/var/lib/kotoyose/home")
     with pytest.raises(ValidationError):
-        AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/ahs/home", unknown=1)
+        AgentContainerConfig(agent_root="/opt/agent", home_root="/var/lib/kotoyose/home", unknown=1)
 
 
 async def test_connection_beyond_the_cap_gets_503_and_is_not_served(upstream, broker):

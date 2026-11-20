@@ -17,28 +17,28 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
-from harness import auth as auth_module
-from harness import db as db_module
-from harness.app import app
-from harness.chat_completion import CompletionPorts, TurnContext
-from harness.chat_streaming import StreamContext, StreamingPorts, stream_chat_response
-from harness.config import Connection, HarnessConfig, reload_config, save_config
-from harness.connection_state_store import ConnectionStateStore, set_connection_state_store
-from harness.connections_probe import (
+from kotoyose import auth as auth_module
+from kotoyose import db as db_module
+from kotoyose.app import app
+from kotoyose.chat_completion import CompletionPorts, TurnContext
+from kotoyose.chat_streaming import StreamContext, StreamingPorts, stream_chat_response
+from kotoyose.config import Connection, HarnessConfig, reload_config, save_config
+from kotoyose.connection_state_store import ConnectionStateStore, set_connection_state_store
+from kotoyose.connections_probe import (
     classify_expiry_auth,
     connection_probe_loop,
     probe_all_connections,
     probe_codex_connection,
     record_claude_rate_limit,
 )
-from harness.execution_agent import _ProgressWriter
-from harness.execution_limits import ProviderUsageLimit
-from harness.execution_service import ExecutionService
-from harness.model_pools import ModelPools
-from harness.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
-from harness.runtime.claude import ClaudeRuntimeSession
-from harness.runtime.cursor import CursorRuntimeSession, build_cursor_session
-from harness.secret_store import SecretStore, set_secret_store
+from kotoyose.execution_agent import _ProgressWriter
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.execution_service import ExecutionService
+from kotoyose.model_pools import ModelPools
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
+from kotoyose.runtime.claude import ClaudeRuntimeSession
+from kotoyose.runtime.cursor import CursorRuntimeSession, build_cursor_session
+from kotoyose.secret_store import SecretStore, set_secret_store
 
 
 def _write_fake_auth_file(path: Path, exp: float, *, token_sentinel: str = "fake-token-sentinel-secret") -> None:
@@ -176,10 +176,10 @@ def _write_fake_codex_script(
 def isolated_connection_env(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.yml"
     cfg_path.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
     # app の lifespan は structlog を cache_logger_on_first_use=True で設定する。ここで走らせると
     # 共有の logger が本番の処理系で cache され、後の試験の capture_logs が何も拾えなくなる。
-    monkeypatch.setattr("harness.app.configure_logging", lambda: None)
+    monkeypatch.setattr("kotoyose.app.configure_logging", lambda: None)
     monkeypatch.setattr(auth_module, "API_KEY", None)
     monkeypatch.setattr(db_module, "_pool", None)
     store = ConnectionStateStore(None)
@@ -336,7 +336,7 @@ async def test_claude_never_actively_probed_and_captures_rate_limit_events(isola
         config=SimpleNamespace(drivers={"claude.agent-sdk": SimpleNamespace(cli_binary=fake_claude_bin)})
     )
 
-    with patch("harness.connections_probe.probe_codex_connection", new=AsyncMock()) as codex_probe_mock:
+    with patch("kotoyose.connections_probe.probe_codex_connection", new=AsyncMock()) as codex_probe_mock:
         results = await probe_all_connections(cfg=cfg, execution_service=fake_exec_service, store=store)
     codex_probe_mock.assert_not_awaited()
     assert results["claude-sub"]["cli_version"] == "2.1.50 (Claude Code)"
@@ -384,9 +384,9 @@ async def test_claude_never_actively_probed_and_captures_rate_limit_events(isola
                 result="done",
             )
 
-    with patch("harness.runtime.claude.OBSERVATION_MESSAGES", (_FakeRateLimitEvent,)):
+    with patch("kotoyose.runtime.claude.OBSERVATION_MESSAGES", (_FakeRateLimitEvent,)):
         with patch(
-            "harness.runtime.claude.claude_observation",
+            "kotoyose.runtime.claude.claude_observation",
             side_effect=lambda msg, session_id=None: RuntimeEvent(
                 kind="rate_limit",
                 summary="Claude rate limit",
@@ -566,8 +566,8 @@ def test_admin_connections_api_includes_state_and_probe_endpoint(isolated_connec
         close=AsyncMock(),
     )
 
-    with patch("harness.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)):
-        with patch("harness.app.connection_probe_loop", new=AsyncMock()):
+    with patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=fake_exec_service)):
+        with patch("kotoyose.app.connection_probe_loop", new=AsyncMock()):
             with TestClient(app) as client:
                 list_resp = client.get("/admin/connections")
                 assert list_resp.status_code == 200
@@ -632,8 +632,8 @@ async def test_cursor_runtime_uses_route_connection_with_discovery_fallback(isol
         fake_bridge = AsyncMock(return_value=SimpleNamespace(aclose=AsyncMock()))
         preset = cfg.preset_for("cursor-alias")
         with (
-            patch("harness.runtime.cursor.AsyncClient.launch_bridge", new=fake_bridge),
-            patch("harness.runtime.cursor.AsyncAgent.create", side_effect=fake_create),
+            patch("kotoyose.runtime.cursor.AsyncClient.launch_bridge", new=fake_bridge),
+            patch("kotoyose.runtime.cursor.AsyncAgent.create", side_effect=fake_create),
         ):
             session = build_cursor_session(preset, cwd_override="/tmp", session_id=None)
             assert session.connection == "cursor-b"
@@ -694,8 +694,8 @@ def test_app_lifespan_starts_and_stops_connection_probe_task(isolated_connection
             cancelled = True
             raise
 
-    with patch("harness.app.start_execution_service", new=AsyncMock(return_value=None)):
-        with patch("harness.app.connection_probe_loop", side_effect=fake_loop):
+    with patch("kotoyose.app.start_execution_service", new=AsyncMock(return_value=None)):
+        with patch("kotoyose.app.connection_probe_loop", side_effect=fake_loop):
             with TestClient(app):
                 assert started is True
     assert cancelled is True

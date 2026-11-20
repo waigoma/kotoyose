@@ -2,8 +2,8 @@
 
 import pytest
 
-from harness.codex_model_policy import model_catalog
-from harness.codex_preferences import resolve_codex_preferences
+from kotoyose.codex_model_policy import model_catalog
+from kotoyose.codex_preferences import resolve_codex_preferences
 
 
 def test_sol_review_requires_exact_saved_xhigh_and_disables_tools():

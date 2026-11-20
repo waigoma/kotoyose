@@ -11,10 +11,10 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from harness import auth
-from harness.api_key_store import ApiKeyStore
-from harness.app import app
-from harness.config import (
+from kotoyose import auth
+from kotoyose.api_key_store import ApiKeyStore
+from kotoyose.app import app
+from kotoyose.config import (
     AliasAllow,
     AllowCapability,
     Client,
@@ -23,9 +23,9 @@ from harness.config import (
     ModelPreset,
     save_config,
 )
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_service import ExecutionService
-from harness.routes import chat
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_service import ExecutionService
+from kotoyose.routes import chat
 
 
 def test_connection_on_validation_and_serialization():
@@ -138,9 +138,9 @@ def test_client_normalizes_jail_place_and_tracks_allow_full():
 
 def _setup_allow_full_app(tmp_path: Path, monkeypatch, *, with_execution_service: bool):
     cfg_path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
-    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
+    monkeypatch.delenv("KOTOYOSE_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
 
     cfg = HarnessConfig.model_validate({
         "connections": {

@@ -7,10 +7,10 @@ import threading
 
 import pytest
 
-from harness.artifact_blob_store import ArtifactBlob, ArtifactStorageError
-from harness.artifact_file import ArtifactFile, ArtifactFileError, CHUNK_BYTES
-from harness.execution_artifacts import ArtifactCaptureSpec, collect_execution_artifacts, read_artifact_file
-from harness.local_artifact_store import LocalArtifactStore
+from kotoyose.artifact_blob_store import ArtifactBlob, ArtifactStorageError
+from kotoyose.artifact_file import ArtifactFile, ArtifactFileError, CHUNK_BYTES
+from kotoyose.execution_artifacts import ArtifactCaptureSpec, collect_execution_artifacts, read_artifact_file
+from kotoyose.local_artifact_store import LocalArtifactStore
 
 
 def capture(workspace, limit, name='result.bin'):

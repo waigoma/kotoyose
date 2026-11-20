@@ -11,7 +11,7 @@ import tempfile
 import pytest
 import structlog
 
-from harness.print_cli_egress import (
+from kotoyose.print_cli_egress import (
     DEFAULT_MAX_TUNNELS,
     PrintCliEgress,
 )

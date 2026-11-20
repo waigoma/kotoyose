@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.native_codex import NativeCodexWorker
+from kotoyose.native_codex import NativeCodexWorker
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.fixtures.loop_limits import isolated_limits
 from tests.test_execution_agent import _resources, _service_for_admission
@@ -32,13 +32,13 @@ async def test_launch_outcome_reaches_limits_and_stop_evidence(tmp_path, monkeyp
             return 'unconfirmed' if case == 'cancel_during_broker_start' else 'confirmed'
         def redact(self, content):
             return content
-    monkeypatch.setattr('harness.native_codex.CodexEgress', Egress)
+    monkeypatch.setattr('kotoyose.native_codex.CodexEgress', Egress)
     if case == 'ambiguous_launch':
         async def unknown_spawn(*args, **kwargs):
             raise TimeoutError
-        monkeypatch.setattr('harness.native_codex.asyncio.create_subprocess_exec', unknown_spawn)
+        monkeypatch.setattr('kotoyose.native_codex.asyncio.create_subprocess_exec', unknown_spawn)
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, _, app):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, _, app):
         service, _ = await _service_for_admission(store, tmp_path)
         policy = clients()['caller-a']
         request, _, _ = await _resources(service, policy, tmp_path / 'workspace', tool_refs=[])
@@ -85,9 +85,9 @@ def test_docker_suite_missing_database_fails_instead_of_skipping():
     import sys
 
     env = dict(os.environ)
-    env.pop('HARNESS_EXECUTION_SERVICE_TEST_DATABASE_URL', None)
-    env.pop('HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL', None)
-    env['HARNESS_DOCKER_TEST_IMAGE'] = 'fixture'
+    env.pop('KOTOYOSE_EXECUTION_SERVICE_TEST_DATABASE_URL', None)
+    env.pop('KOTOYOSE_EXECUTION_AGENT_TEST_DATABASE_URL', None)
+    env['KOTOYOSE_DOCKER_TEST_IMAGE'] = 'fixture'
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:randomly', '--tb=short',
         'tests/test_execution_service.py::test_cancel_by_key_fences_late_dispatch_without_starting_a_worker[sandbox]',
         'tests/test_execution_agent.py::test_caller_cannot_issue_trusted_definition_or_input_without_provenance_authority'],
@@ -102,13 +102,13 @@ def test_docker_suite_missing_database_fails_instead_of_skipping():
 async def test_store_preserves_unknown_launch_lower_bound(tmp_path, monkeypatch, state, known_ms):
     from tests.test_execution_store import _admit_ready
 
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, app):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, app):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         snapshot.update(kind='agent', limits_mode='agent_work_v1')
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
         await store.mark_running(attempt['id'])
-        await store.pool.execute('UPDATE harness.execution_attempts SET limits_state=$2, limits_active_ms=$3 WHERE id=$1',
+        await store.pool.execute('UPDATE kotoyose.execution_attempts SET limits_state=$2, limits_active_ms=$3 WHERE id=$1',
                                  attempt['id'], state, known_ms)
         await store.finish(attempt['id'], 'failed', 'launch_unknown', 'unconfirmed', None, {}, launch_outcome='unknown')
         observed = (await service.describe_limits('caller-a', attempt['id']))['execution_time']
@@ -119,7 +119,7 @@ async def test_store_preserves_unknown_launch_lower_bound(tmp_path, monkeypatch,
 
 async def _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state):
     from types import SimpleNamespace
-    from harness.execution_resources import ExecutionError
+    from kotoyose.execution_resources import ExecutionError
 
     runner, _ = await _service_for_admission(store, tmp_path)
     request, _, _ = await _resources(runner, clients()['caller-a'], tmp_path / 'preflight', tool_refs=[])
@@ -139,7 +139,7 @@ async def _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state):
         attempt['snapshot']['runtime_profile'] = 'retired-route'
         expected = ('request_conflict', 409, 'Runtime profile changed after admission')
     else:
-        monkeypatch.delenv('AHS_AGENT_PROVIDER_TOKEN', raising=False)
+        monkeypatch.delenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', raising=False)
         expected = ('authentication_failed', 401, 'Runtime credential is unavailable')
     errors = []
     execute = runner.agent_executor.execute
@@ -168,20 +168,20 @@ async def _check_prelaunch_refusal(store, app, tmp_path, monkeypatch, state):
 
 
 async def _check_runtime_entered_failure(store, app, runner, tmp_path, monkeypatch, errors, finish_calls):
-    from harness.agent_deadlines import AgentStartRejected
-    from harness.execution_resources import ExecutionError
-    from harness.native_claude import NativeClaudeWorker
+    from kotoyose.agent_deadlines import AgentStartRejected
+    from kotoyose.execution_resources import ExecutionError
+    from kotoyose.native_claude import NativeClaudeWorker
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'fixture-token')
+    monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'fixture-token')
     request, _, _ = await _resources(runner, clients()['caller-a'], tmp_path / 'typed', tool_refs=[])
     request = request.model_copy(update={'limits_mode': 'agent_work_v1'})
     snapshot = await runner.admission.resolve('caller-a', clients()['caller-a'], request)
     attempt, _ = await store.admit('caller-a', request.model_dump(mode='json'), snapshot, 2)
     runner.agent_executor.runtime = NativeClaudeWorker()
     client = Mock()
-    monkeypatch.setattr('harness.native_claude.ClaudeSDKClient', client)
+    monkeypatch.setattr('kotoyose.native_claude.ClaudeSDKClient', client)
     original_validate = runner.agent_executor._validate_start
     runner.agent_executor._validate_start = AsyncMock(side_effect=AgentStartRejected(
         'grant_expired_before_start', 'fixture grant expired', 409))

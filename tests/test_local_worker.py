@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-from harness.local_worker import CommandJob, DockerLocalWorker
-from harness.execution_service import ExecutionService
+from kotoyose.local_worker import CommandJob, DockerLocalWorker
+from kotoyose.execution_service import ExecutionService
 
 
 IMAGE_ID = "sha256:" + "a" * 64
@@ -145,14 +145,14 @@ def _fake_docker(
                 bool(state["running"]), state["exit_code"], state["status"],
                 container_id="container-id",
                 labels=inspect_labels if inspect_labels is not None else {
-                    "ahs.attempt_id": "attempt-1", "ahs.generation": "3",
+                    "kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "3",
                 },
             )])
         if command == "stop":
             state["running"] = False
             state["status"] = "exited"
             state["exit_code"] = state["exit_code"] if state["exit_code"] is not None else 137
-            return _FakeProcess(stdout=[b"ahs-container\n"], stderr=[])
+            return _FakeProcess(stdout=[b"kotoyose-container\n"], stderr=[])
         if command == "image":
             return _FakeProcess(stdout=[b"[]"], stderr=[])
         if command == "rm":
@@ -184,7 +184,7 @@ def _reaper_case(entries, owners, *, batch_size=100, active=()):
     async def fake_docker(*args: str, **_kwargs: object) -> _FakeProcess:
         calls.append(args)
         if args[1] == "ps":
-            assert "label=ahs.attempt_id" in args
+            assert "label=kotoyose.attempt_id" in args
             assert "status=exited" in args and "status=dead" in args
             rows = [f"{item['id']} {item['name']}" for item in entries]
             return _FakeProcess(stdout=[("\n".join(rows) + "\n").encode()])
@@ -205,8 +205,8 @@ def _reaper_case(entries, owners, *, batch_size=100, active=()):
 
 def _reaper_entry(attempt_id, *, finished_at=None, running=False, label_id=None):
     return {
-        "id": f"id-{attempt_id}", "name": f"ahs-{attempt_id}-0",
-        "labels": {"ahs.attempt_id": label_id or attempt_id, "ahs.generation": "0"},
+        "id": f"id-{attempt_id}", "name": f"kotoyose-{attempt_id}-0",
+        "labels": {"kotoyose.attempt_id": label_id or attempt_id, "kotoyose.generation": "0"},
         "finished_at": finished_at, "running": running,
     }
 
@@ -269,7 +269,7 @@ def test_constructor_rejects_tags_and_root_execution():
     """image tag と root uid は実行境界へ入れない。"""
     with pytest.raises(ValueError, match="sha256"):
         DockerLocalWorker("alpine:latest")
-    with patch("harness.local_worker.os.getuid", return_value=0):
+    with patch("kotoyose.local_worker.os.getuid", return_value=0):
         with pytest.raises(ValueError, match="root"):
             DockerLocalWorker(IMAGE_ID)
 
@@ -324,7 +324,7 @@ def test_create_command_has_required_isolation_and_only_workspace_mount(tmp_path
     """create argv に hardening と workspace だけが deterministic に含まれる。"""
     worker = DockerLocalWorker(IMAGE_ID)
     job = _job(tmp_path, cwd="src", env={"LANG": "C", "TASK": "one"})
-    argv = worker._create_argv(job, tmp_path.resolve(), "ahs-attempt-1-3")
+    argv = worker._create_argv(job, tmp_path.resolve(), "kotoyose-attempt-1-3")
     assert argv[0] == "create"
     assert "--pull=never" in argv
     assert "--restart=no" in argv
@@ -399,7 +399,7 @@ async def test_finished_container_with_different_generation_is_not_removed(tmp_p
     state = {"running": False, "status": "exited", "exit_code": 0}
     with patch("asyncio.create_subprocess_exec", new=_fake_docker(
         calls, state=state,
-        inspect_labels={"ahs.attempt_id": "attempt-1", "ahs.generation": "4"},
+        inspect_labels={"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "4"},
     )):
         result = await DockerLocalWorker(IMAGE_ID).execute(_job(tmp_path), asyncio.Event())
     assert result.status == "worker_lost"
@@ -560,10 +560,10 @@ async def test_stop_created_container_is_unconfirmed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_stop_fences_created_container_after_identity_check(tmp_path):
-    """created container は immutable ID と AHS labels を確認してから削除する。"""
+    """created container は immutable ID と Kotoyose labels を確認してから削除する。"""
     calls: list[tuple[str, ...]] = []
     identity = "container-created-1"
-    labels = {"ahs.attempt_id": "attempt-1", "ahs.generation": "3"}
+    labels = {"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "3"}
 
     async def fake_fence(*args: str, **kwargs: object) -> _FakeProcess:
         calls.append(args)
@@ -594,9 +594,9 @@ async def test_stop_fences_created_container_after_identity_check(tmp_path):
 @pytest.mark.parametrize(
     "labels,container_id",
     [
-        ({"ahs.attempt_id": "other", "ahs.generation": "3"}, "other-id"),
-        ({"ahs.attempt_id": "attempt-1", "ahs.generation": "4"}, "other-id"),
-        ({"ahs.attempt_id": "attempt-1", "ahs.generation": "3"}, None),
+        ({"kotoyose.attempt_id": "other", "kotoyose.generation": "3"}, "other-id"),
+        ({"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "4"}, "other-id"),
+        ({"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "3"}, None),
     ],
 )
 async def test_stop_created_does_not_remove_wrong_or_unknown_identity(
@@ -629,7 +629,7 @@ async def test_stop_created_does_not_remove_wrong_or_unknown_identity(
 async def test_stop_created_unknown_rm_response_is_unconfirmed(tmp_path):
     """fencing の rm 応答が不明なら停止確認を返さない。"""
     identity = "container-created-1"
-    labels = {"ahs.attempt_id": "attempt-1", "ahs.generation": "3"}
+    labels = {"kotoyose.attempt_id": "attempt-1", "kotoyose.generation": "3"}
     rm = _FakeProcess(returncode=None, stdout=[], stderr=[], wait_gate=asyncio.Event())
 
     async def fake_unknown_rm(*args: str, **kwargs: object) -> _FakeProcess:
@@ -649,7 +649,7 @@ async def test_stop_created_unknown_rm_response_is_unconfirmed(tmp_path):
         raise AssertionError(args)
 
     with patch("asyncio.create_subprocess_exec", new=fake_unknown_rm):
-        with patch("harness.local_worker._CONTROL_DEADLINE_SECONDS", 0.01):
+        with patch("kotoyose.local_worker._CONTROL_DEADLINE_SECONDS", 0.01):
             confirmation = await DockerLocalWorker(IMAGE_ID).stop("attempt-1", 3, 0)
 
     assert confirmation == "unconfirmed"
@@ -683,7 +683,7 @@ async def test_control_cli_deadline_terminates_hanging_process(tmp_path):
     process = _FakeProcess(returncode=None, wait_gate=asyncio.Event())
     process.stdout = _FakeStream(gate=asyncio.Event())
     process.stderr = _FakeStream(gate=asyncio.Event())
-    with patch("harness.local_worker._CONTROL_DEADLINE_SECONDS", 0.01):
+    with patch("kotoyose.local_worker._CONTROL_DEADLINE_SECONDS", 0.01):
         with pytest.raises(asyncio.TimeoutError):
             await worker._communicate_control(process)
 
@@ -732,12 +732,12 @@ async def test_probe_inspects_image_without_pull(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(
-    not os.environ.get("HARNESS_DOCKER_TEST_IMAGE"),
-    reason="set HARNESS_DOCKER_TEST_IMAGE=sha256:... to run the Docker integration test",
+    not os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE"),
+    reason="set KOTOYOSE_DOCKER_TEST_IMAGE=sha256:... to run the Docker integration test",
 )
 async def test_real_docker_image_is_isolated_and_can_write_workspace(tmp_path):
     """opt-in 実 Docker で workspace 書込み、資格情報遮断、network none を確認する。"""
-    image_id = os.environ["HARNESS_DOCKER_TEST_IMAGE"]
+    image_id = os.environ["KOTOYOSE_DOCKER_TEST_IMAGE"]
     outside = tmp_path.parent / "host-outside-sentinel"
     outside.write_text("host-only")
     script = (
@@ -768,8 +768,8 @@ async def test_real_docker_image_is_isolated_and_can_write_workspace(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(
-    not os.environ.get("HARNESS_DOCKER_TEST_IMAGE"),
-    reason="set HARNESS_DOCKER_TEST_IMAGE=sha256:... to run the Docker integration test",
+    not os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE"),
+    reason="set KOTOYOSE_DOCKER_TEST_IMAGE=sha256:... to run the Docker integration test",
 )
 async def test_real_docker_cancel_stops_child_processes(tmp_path):
     """opt-in 実 Docker で cancel 後に child を含む container 停止を確認する。"""
@@ -780,7 +780,7 @@ async def test_real_docker_cancel_stops_child_processes(tmp_path):
         argv=("sh", "-c", "sleep 300 & child=$!; wait $child"),
         timeout_seconds=20,
     )
-    worker = DockerLocalWorker(os.environ["HARNESS_DOCKER_TEST_IMAGE"])
+    worker = DockerLocalWorker(os.environ["KOTOYOSE_DOCKER_TEST_IMAGE"])
     task = asyncio.create_task(worker.execute(job, cancel))
     try:
         await asyncio.sleep(0.2)

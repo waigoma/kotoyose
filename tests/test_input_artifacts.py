@@ -12,14 +12,14 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from harness.app import app
-from harness.execution_resources import NativeExecutionConfig
-from harness.execution_store import ExecutionStore
-from harness.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
-from harness.input_artifacts import InputArtifactLimits
+from kotoyose.app import app
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.artifact_blob_store import ArtifactBlob, ArtifactBlobRegistry, ArtifactStorageError
+from kotoyose.input_artifacts import InputArtifactLimits
 
 
-DATABASE_URL = os.environ.get("HARNESS_INPUT_ARTIFACT_TEST_DATABASE_URL")
+DATABASE_URL = os.environ.get("KOTOYOSE_INPUT_ARTIFACT_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
     not DATABASE_URL, reason="Input artifact integration requires an explicitly isolated Postgres test DB",
 )
@@ -33,10 +33,10 @@ async def input_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=4, command_timeout=10)
     database = await pool.fetchval("SELECT current_database()")
     assert database.startswith("ahs_execution_test"), "Refusing a non-test database"
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
     store = ExecutionStore(pool)
     await store.initialize()
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
     from tests.fixtures.api_keys import fixture_key_store
 
     clients = {"caller-a": {
@@ -45,7 +45,7 @@ async def input_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "max_processes": 8, "max_cpus": 1, "max_concurrent_runs": 1,
         }}
     clients["another-caller"] = {}
-    monkeypatch.setattr("harness.config._config", HarnessConfig(clients=clients))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(clients=clients))
     monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'caller-a': 'input-token', 'another-caller': 'another-caller'}))
     config = NativeExecutionConfig.model_validate({
         "schema_version": "1", "image_id": "sha256:" + "a" * 64,
@@ -57,12 +57,12 @@ async def input_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
-            headers={"Authorization": "Bearer ahs_input-token"},
+            headers={"Authorization": "Bearer kys_input-token"},
         ) as client:
             yield client, store, config
     finally:
         app.state.execution_service = previous
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE")
         await pool.close()
 
 
@@ -96,10 +96,10 @@ async def test_http_upload_is_immutable_principal_scoped_and_readable(input_runt
     assert changed.status_code == 201
     assert changed.json()["artifact"]["ref"] != artifact["ref"]
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='active'"
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE state='active'"
     ) == 2
     denied = await client.get(
-        "/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer ahs_another-caller"},
+        "/v1/artifacts/" + artifact["ref"], headers={"Authorization": "Bearer kys_another-caller"},
     )
     assert denied.status_code == 401
 
@@ -125,7 +125,7 @@ async def test_input_artifact_store_is_not_an_attempt_artifact(input_runtime):
     row = await store.artifact("caller-a", ref)
     assert row["content"] == PNG
     assert row["attempt_id"] is None
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
 
 
 @pytest.mark.asyncio
@@ -136,7 +136,7 @@ async def test_expired_input_is_not_readable(input_runtime):
     assert response.status_code == 201, response.text
     ref = response.json()["artifact"]["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     downloaded = await client.get("/v1/artifacts/" + ref)
     assert downloaded.status_code == 410
@@ -150,11 +150,11 @@ async def test_expired_input_gc_tombstones_without_deleting_identity(input_runti
     assert response.status_code == 201, response.text
     ref = response.json()["artifact"]["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     assert await store.gc_expired_input_artifacts() == 1
     row = await store.pool.fetchrow(
-        "SELECT ref,state,content FROM harness.execution_input_artifacts WHERE ref=$1", ref,
+        "SELECT ref,state,content FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref,
     )
     assert row["ref"] == ref and row["state"] == "tombstone" and row["content"] is None
     assert (await client.get("/v1/artifacts/" + ref)).status_code == 410
@@ -168,11 +168,11 @@ async def test_admin_retention_pin_blocks_expiry_gc(input_runtime):
     assert response.status_code == 201, response.text
     ref = response.json()["artifact"]["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET expires_at=now()-interval '1 second' WHERE ref=$1", ref,
     )
     assert await store.gc_expired_input_artifacts() == 0
     assert await store.pool.fetchval(
-        "SELECT state FROM harness.execution_input_artifacts WHERE ref=$1", ref,
+        "SELECT state FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref,
     ) == "active"
 
 
@@ -189,7 +189,7 @@ async def test_input_quota_is_serialized_for_concurrent_uploads(input_runtime):
     )
     assert sorted(response.status_code for response in responses) == [201, 400]
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='active'"
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE state='active'"
     ) == 1
 
 
@@ -201,12 +201,12 @@ async def test_tampered_input_bytes_are_never_returned(input_runtime):
     assert response.status_code == 201, response.text
     ref = response.json()["artifact"]["ref"]
     await store.pool.execute(
-        "UPDATE harness.execution_input_artifacts SET content=$1 WHERE ref=$2", b"tampered", ref,
+        "UPDATE kotoyose.execution_input_artifacts SET content=$1 WHERE ref=$2", b"tampered", ref,
     )
     downloaded = await client.get("/v1/artifacts/" + ref)
     assert downloaded.status_code == 503
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE ref=$1", ref,
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE ref=$1", ref,
     ) == 1
 
 
@@ -231,10 +231,10 @@ async def test_provider_failure_does_not_leave_input_metadata(input_runtime):
     response = await client.post("/v1/input-artifacts", json=_upload(PNG + b"-second"))
     assert response.status_code == 503, response.text
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='active'"
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE state='active'"
     ) == 1
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='pending'"
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE state='pending'"
     ) == 1
     retained = await client.get("/v1/artifacts/" + existing_ref)
     assert retained.status_code == 200 and retained.content == PNG
@@ -246,5 +246,5 @@ async def test_provider_failure_does_not_leave_input_metadata(input_runtime):
     store.artifact_storage = ArtifactBlobRegistry("broken", {"broken": RecoveringBackend()})
     assert await store.reconcile_input_artifacts() == 0
     assert await store.pool.fetchval(
-        "SELECT count(*) FROM harness.execution_input_artifacts WHERE state='active'"
+        "SELECT count(*) FROM kotoyose.execution_input_artifacts WHERE state='active'"
     ) == 2

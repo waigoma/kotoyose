@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from harness import agent_container as ac
-from harness import agent_container_launcher as launcher
+from kotoyose import agent_container as ac
+from kotoyose import agent_container_launcher as launcher
 
 
 SECRET_VALUE = "sk\x2dlive-do-not-print-987"
@@ -23,11 +23,11 @@ GITHUB_VALUE = "ghp_do-not-print-654"
 
 def _base_env(**overrides: str) -> dict[str, str]:
     env = {
-        "AHS_AGENT_CONTAINER": "ahs-agent-job-1",
-        "AHS_AGENT_BINARY": "/opt/agent/bin/claude",
-        "AHS_AGENT_SECRET_ENV": "ANTHROPIC_API_KEY,GH_TOKEN",
-        "AHS_AGENT_ENV": json.dumps({"AHS_MODE": "fast", "LANG": "C.UTF-8"}),
-        "AHS_DOCKER_BINARY": "/usr/bin/docker",
+        "KOTOYOSE_AGENT_CONTAINER": "kotoyose-agent-job-1",
+        "KOTOYOSE_AGENT_BINARY": "/opt/agent/bin/claude",
+        "KOTOYOSE_AGENT_SECRET_ENV": "ANTHROPIC_API_KEY,GH_TOKEN",
+        "KOTOYOSE_AGENT_ENV": json.dumps({"KOTOYOSE_MODE": "fast", "LANG": "C.UTF-8"}),
+        "KOTOYOSE_DOCKER_BINARY": "/usr/bin/docker",
         "ANTHROPIC_API_KEY": SECRET_VALUE,
         "GH_TOKEN": GITHUB_VALUE,
         "PATH": "/usr/bin",
@@ -47,11 +47,11 @@ def test_builds_exact_docker_exec_argv_without_secret_values():
     assert program == "/usr/bin/docker"
     assert argv == [
         "/usr/bin/docker", "exec", "-i",
-        "-e", "AHS_MODE=fast",
+        "-e", "KOTOYOSE_MODE=fast",
         "-e", "LANG=C.UTF-8",
         "-e", "ANTHROPIC_API_KEY",
         "-e", "GH_TOKEN",
-        "ahs-agent-job-1",
+        "kotoyose-agent-job-1",
         "/opt/agent/bin/claude",
         "--print", "--output-format", "stream-json",
     ]
@@ -61,27 +61,27 @@ def test_builds_exact_docker_exec_argv_without_secret_values():
 
 
 def test_default_docker_binary_and_no_secret_env_gives_minimal_argv():
-    env = {"AHS_AGENT_CONTAINER": "ahs-agent-j", "AHS_AGENT_BINARY": "/opt/agent/bin/codex"}
+    env = {"KOTOYOSE_AGENT_CONTAINER": "kotoyose-agent-j", "KOTOYOSE_AGENT_BINARY": "/opt/agent/bin/codex"}
     with patch.object(launcher.os, "execvp") as execvp:
         assert launcher.main(argv=[], environ=env) == 0
-    assert execvp.call_args.args[1] == ["docker", "exec", "-i", "ahs-agent-j", "/opt/agent/bin/codex"]
+    assert execvp.call_args.args[1] == ["docker", "exec", "-i", "kotoyose-agent-j", "/opt/agent/bin/codex"]
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"AHS_AGENT_CONTAINER": "not-an-agent-container"},
-        {"AHS_AGENT_CONTAINER": "ahs-agent-bad/job"},
-        {"AHS_AGENT_BINARY": "relative/claude"},
-        {"AHS_AGENT_BINARY": "/opt/agent/bin/claude\n--x"},
-        {"AHS_DOCKER_BINARY": "-H"},
-        {"AHS_AGENT_SECRET_ENV": "NOT_SET_ANYWHERE"},
-        {"AHS_AGENT_SECRET_ENV": "BAD-NAME"},
-        {"AHS_AGENT_ENV": "{not json"},
-        {"AHS_AGENT_ENV": json.dumps(["A", "B"])},
-        {"AHS_AGENT_ENV": json.dumps({"OPENAI_API_KEY": SECRET_VALUE})},
-        {"AHS_AGENT_ENV": json.dumps({"LANG": 1})},
-        {"AHS_AGENT_ENV": json.dumps({"ANTHROPIC_API_KEY": "x"}), "AHS_AGENT_SECRET_ENV": "ANTHROPIC_API_KEY"},
+        {"KOTOYOSE_AGENT_CONTAINER": "not-an-agent-container"},
+        {"KOTOYOSE_AGENT_CONTAINER": "kotoyose-agent-bad/job"},
+        {"KOTOYOSE_AGENT_BINARY": "relative/claude"},
+        {"KOTOYOSE_AGENT_BINARY": "/opt/agent/bin/claude\n--x"},
+        {"KOTOYOSE_DOCKER_BINARY": "-H"},
+        {"KOTOYOSE_AGENT_SECRET_ENV": "NOT_SET_ANYWHERE"},
+        {"KOTOYOSE_AGENT_SECRET_ENV": "BAD-NAME"},
+        {"KOTOYOSE_AGENT_ENV": "{not json"},
+        {"KOTOYOSE_AGENT_ENV": json.dumps(["A", "B"])},
+        {"KOTOYOSE_AGENT_ENV": json.dumps({"OPENAI_API_KEY": SECRET_VALUE})},
+        {"KOTOYOSE_AGENT_ENV": json.dumps({"LANG": 1})},
+        {"KOTOYOSE_AGENT_ENV": json.dumps({"ANTHROPIC_API_KEY": "x"}), "KOTOYOSE_AGENT_SECRET_ENV": "ANTHROPIC_API_KEY"},
     ],
 )
 def test_bad_config_exits_78_without_echoing_values(overrides, capsys):
@@ -115,7 +115,7 @@ def test_other_exec_failure_returns_126(capsys):
 @pytest.mark.parametrize("raw", ["[" * 100000 + "]" * 100000, "{not json", "[1,2"])
 def test_json_failures_including_recursion_exit_78(raw, capsys):
     with patch.object(launcher.os, "execvp") as execvp:
-        code = launcher.main(argv=[], environ=_base_env(AHS_AGENT_ENV=raw))
+        code = launcher.main(argv=[], environ=_base_env(KOTOYOSE_AGENT_ENV=raw))
     assert code == 78
     execvp.assert_not_called()
     assert raw[:5] not in capsys.readouterr().err
@@ -123,7 +123,7 @@ def test_json_failures_including_recursion_exit_78(raw, capsys):
 
 @pytest.mark.parametrize("name", ["PATH", "DOCKER_HOST", "DOCKER_CONFIG"])
 def test_reserved_secret_names_are_rejected(name, capsys):
-    env = _base_env(AHS_AGENT_SECRET_ENV=name, **{name: "x"})
+    env = _base_env(KOTOYOSE_AGENT_SECRET_ENV=name, **{name: "x"})
     with patch.object(launcher.os, "execvp") as execvp:
         assert launcher.main(argv=[], environ=env) == 78
     execvp.assert_not_called()
@@ -155,23 +155,23 @@ def test_launcher_is_stdlib_only():
 
 
 def test_build_exec_argv_is_pure_and_deduplicates_secret_names():
-    env = _base_env(AHS_AGENT_SECRET_ENV="GH_TOKEN, ,GH_TOKEN")
+    env = _base_env(KOTOYOSE_AGENT_SECRET_ENV="GH_TOKEN, ,GH_TOKEN")
     argv = launcher.build_exec_argv(env, [])
     assert argv.count("GH_TOKEN") == 1
     assert "ANTHROPIC_API_KEY" not in argv
 
 
 def test_relay_socket_wraps_the_cli_in_the_container_relay():
-    env = _base_env(AHS_AGENT_RELAY_SOCKET="/run/egress/egress.sock", AHS_AGENT_WORKDIR="/workspace")
+    env = _base_env(KOTOYOSE_AGENT_RELAY_SOCKET="/run/egress/egress.sock", KOTOYOSE_AGENT_WORKDIR="/workspace")
     argv = launcher.build_exec_argv(env, ["-p", "--output-format", "stream-json"])
     assert argv == [
         "/usr/bin/docker", "exec", "-i",
         "--workdir", "/workspace",
-        "-e", "AHS_MODE=fast",
+        "-e", "KOTOYOSE_MODE=fast",
         "-e", "LANG=C.UTF-8",
         "-e", "ANTHROPIC_API_KEY",
         "-e", "GH_TOKEN",
-        "ahs-agent-job-1",
+        "kotoyose-agent-job-1",
         "python3", "/opt/agent/egress_relay.py", "/run/egress/egress.sock", "--",
         "/opt/agent/bin/claude", "-p", "--output-format", "stream-json",
     ]
@@ -185,7 +185,7 @@ def test_relay_is_not_used_without_a_socket():
     assert argv[-1] == "/opt/agent/bin/claude"
 
 
-@pytest.mark.parametrize("name", ["AHS_AGENT_RELAY_SOCKET", "AHS_AGENT_WORKDIR"])
+@pytest.mark.parametrize("name", ["KOTOYOSE_AGENT_RELAY_SOCKET", "KOTOYOSE_AGENT_WORKDIR"])
 @pytest.mark.parametrize("value", ["relative/path", "/run/egress\nx", "/run/egress\x00x"])
 def test_relay_and_workdir_must_be_absolute_container_paths(name, value):
     with pytest.raises(launcher.LauncherConfigError):

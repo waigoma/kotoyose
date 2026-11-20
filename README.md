@@ -1,13 +1,15 @@
-# Agent Harness Server
+# Kotoyose
 
-**AI の作業環境を一度定義すれば、どこからでも同じ AI が呼び出せます。**
+**ことばひとつで、いつもの AI を呼び寄せる。**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
 [English](README.en.md)
 
-Agent Harness Server (AHS) は、Claude Code や OpenAI Codex などの公式 CLI / SDK を束ねるセルフホストのサーバーです。system prompt、skill、MCP サーバー、使ってよい道具、実行場所を一つの `alias` に定義し、OpenAI 互換 API やタスク実行 API から呼び出せます。各社のサブスクリプション枠を残量を見ながら使い分けられ、外部のチャット UI や自動化ツールから同じ作業環境をそのまま利用できます。
+Kotoyose の名前は「言 (こと)」と「口寄せ」に由来します。
+
+Kotoyose は、Claude Code や OpenAI Codex などの公式 CLI / SDK を束ねるセルフホストのサーバーです。system prompt、skill、MCP サーバー、使ってよい道具、実行場所を一つの `alias` に定義し、OpenAI 互換 API やタスク実行 API から呼び出せます。各社のサブスクリプション枠を残量を見ながら使い分けられ、外部のチャット UI や自動化ツールから同じ作業環境をそのまま利用できます。
 
 ## なぜ作ったのか
 
@@ -15,14 +17,14 @@ Agent Harness Server (AHS) は、Claude Code や OpenAI Codex などの公式 CL
 
 一方で、あらゆる skill や MCP サーバーを詰め込んだ環境を作ると、用途に無関係な道具の説明まで context に載ります。その結果、毎回余分なトークンを消費してしまいます。
 
-さらに、契約しているサブスクリプションは専用アプリの中でしか使えないことが多く、外から呼べる非公式な道具の多くは認証トークンを抜き取って通信するため、規約違反やアカウント停止の危険があります。AHS は、作業環境の定義をサーバー側に一か所で持ち、公式の CLI / SDK を安全な手順のまま外部から呼べるようにするために作りました。
+さらに、契約しているサブスクリプションは専用アプリの中でしか使えないことが多く、外から呼べる非公式な道具の多くは認証トークンを抜き取って通信するため、規約違反やアカウント停止の危険があります。Kotoyose は、作業環境の定義をサーバー側に一か所で持ち、公式の CLI / SDK を安全な手順のまま外部から呼べるようにするために作りました。
 
 ## できること
 
 - **AI の作業環境を一度定義すれば、どこからでも同じ AI が使える**: system prompt (prompt ファイル)、skill、MCP サーバー、subagent の定義、使ってよい道具 (`tools` / `deny`)、実行場所 (`host` / `isolated`) を `alias` という名前に束ねて定義できます。チャット UI、n8n、Discord の bot、自作のタスク管理、curl のどこから呼んでも、同じ名前を指定すれば同じ環境の AI が出てきます。prompt・skill・MCP などの部品は一か所に登録し、複数の `alias` から参照して使い回せます。
 - **用途ごとに必要なものだけを持たせるので、トークン効率が良い**: skill や MCP サーバーは `alias` ごとに定義します。その用途に要る部品だけが context に載るため、全部入りの環境に比べて無関係な道具の説明でトークンを消費しません。
 - **契約しているサブスクの枠を、うまく使い切れる**: 各社の公式 CLI / SDK をそのまま動かすため、API の別料金ではなくサブスクリプションの枠で動作します。残量 (5 時間枠・週の枠) は公式の口から取得してダッシュボードに表示します。複数の `alias` を束ねる `combo` を使うと、枠を使い切った候補をリセットまで飛ばして次を使ったり、複数のサブスクに負荷を散らしたりできます。
-- **トークンを抜かない**: ログインはコードの貼り付け、ブラウザ、デバイスコードといった各社の公式の手順で管理コンソールから行います。トークンは CLI 自身が AHS 専用のディレクトリで保持し、AHS は読み取りも転送もしません。
+- **トークンを抜かない**: ログインはコードの貼り付け、ブラウザ、デバイスコードといった各社の公式の手順で管理コンソールから行います。トークンは CLI 自身が Kotoyose 専用のディレクトリで保持し、Kotoyose は読み取りも転送もしません。
 - **エージェントを閉じ込める**: コーディングエージェントは jail (bubblewrap やコンテナ) の中で動き、許可した宛先にしか通信できません。出力に認証情報が混ざった場合は、外に出る前に止めます。
 - **学習に使われる経路は明示の承諾が要る**: 接続ごとに「入力が学習に使われるか」を宣言します。学習に使われる経路や不明な経路では MCP サーバーや道具などは既定で使えず、`alias` ごとに承諾して初めて使えるようになります。
 - **OpenAI 互換 API とタスク実行 API を備える**: `POST /v1/chat/completions` はストリーミングと画像入力に対応し、Open WebUI、n8n、OpenAI SDK、curl からそのまま呼べます。`POST /v1/executions` を使うと、外部のタスク管理からコーディングエージェントを jail で走らせて差分を受け取れ、上限時間、利用枠の回復待ち、中止、再開にも対応します。
@@ -55,7 +57,7 @@ flowchart LR
         A[チャット UI / n8n / bot]
         B[タスク管理 / curl]
     end
-    subgraph ahs[Agent Harness Server]
+    subgraph kotoyose[Kotoyose]
         ALIAS["alias<br/>prompt · skill · MCP · 道具 · 実行場所"]
         ROUTE[route] --> CONN["connection<br/>ログイン · 学習の方針 · 残量"]
         ALIAS --> ROUTE
@@ -92,8 +94,8 @@ flowchart LR
 ## 大事な注意
 
 - 各 AI サービスの利用規約を守る責任は利用者にあります。
-- AHS のリポジトリには、各社の公式 CLI やバイナリを同梱していません。
-- AHS は表に記載した各社と提携していません。
+- Kotoyose のリポジトリには、各社の公式 CLI やバイナリを同梱していません。
+- Kotoyose は表に記載した各社と提携していません。
 - 記載している会社名、製品名、サービス名は各社の商標または登録商標です。
 
 ## はじめる
@@ -101,21 +103,21 @@ flowchart LR
 必要なもの: Linux、Python 3.11 以上、[`uv`](https://docs.astral.sh/uv/)。API キーの保存とタスク実行 API には PostgreSQL、jail には `bwrap` と Linux の名前空間 (またはコンテナ用の Docker) が要ります。
 
 ```sh
-git clone '<PUBLIC_REPOSITORY_URL>' agent-harness-server
-cd agent-harness-server
+git clone '<PUBLIC_REPOSITORY_URL>' kotoyose
+cd kotoyose
 uv sync
 cp .env.example .env
 cp config.example.yml config.yml
-mkdir -p ~/harness-workspace
+mkdir -p ~/kotoyose-workspace
 ```
 
-`.env` に管理用のパスワード `HARNESS_TOKEN` を設定してから起動します。
+`.env` に管理用のパスワード `KOTOYOSE_TOKEN` を設定してから起動します。
 
 ```sh
-uv run uvicorn harness.app:app --host localhost --port 8000
+uv run uvicorn kotoyose.app:app --host localhost --port 8000
 ```
 
-[コンソール](http://localhost:8000/admin/ui) に `HARNESS_BASIC_USER` (既定は `harness-service`) と `HARNESS_TOKEN` でログインします。**Providers** で接続を作って公式の手順でログインし、**Routes** と **Aliases** で呼び出す名前を作ります。**Endpoint** で API キーを発行すれば、すぐに呼べます。
+[コンソール](http://localhost:8000/admin/ui) に `KOTOYOSE_BASIC_USER` (既定は `kotoyose-service`) と `KOTOYOSE_TOKEN` でログインします。**Providers** で接続を作って公式の手順でログインし、**Routes** と **Aliases** で呼び出す名前を作ります。**Endpoint** で API キーを発行すれば、すぐに呼べます。
 
 ```sh
 curl http://localhost:8000/v1/chat/completions \

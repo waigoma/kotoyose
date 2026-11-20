@@ -1,6 +1,6 @@
-# Agent Harness Server 利用ガイド
+# Kotoyose 利用ガイド
 
-Agent Harness Server は Claude を OpenAI 互換 API でラップする AI 実行ハーネスです。
+Kotoyose は Claude を OpenAI 互換 API でラップする AI 実行ハーネスです。
 Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。
 
 ---
@@ -19,7 +19,7 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 
 ## 2. 認証
 
-管理画面 (`/admin/ui`) の Basic 認証には `HARNESS_BASIC_USER` と `HARNESS_TOKEN` を使います。`HARNESS_TOKEN` は管理者パスワードです。
+管理画面 (`/admin/ui`) の Basic 認証には `KOTOYOSE_BASIC_USER` と `KOTOYOSE_TOKEN` を使います。`KOTOYOSE_TOKEN` は管理者パスワードです。
 
 モデル利用には管理画面の **API keys** でクライアントごとにキーを発行し、Bearer ヘッダーに指定します。
 
@@ -51,7 +51,7 @@ Client の定義は `config.yml` の `clients:` に置きます（名前は `^[a
 | `execution.json` | `callers` | 削除。呼び出し元の設定を `config.yml` の `clients` に移す |
 | `execution.json` | `worker_capabilities.local-legacy-agent` | 明示設定している場合は削除。host の print CLI 用には `local-print-cli` が自動登録される |
 
-`HARNESS_TOKEN` は管理画面の Basic 認証パスワードとして使います。orchestrator がセッションを復旧するときは、Client API キーで `GET /v1/sessions/{conversation_key}` を呼びます。参照できる interaction は同じキー名で記録されたものです。
+`KOTOYOSE_TOKEN` は管理画面の Basic 認証パスワードとして使います。orchestrator がセッションを復旧するときは、Client API キーで `GET /v1/sessions/{conversation_key}` を呼びます。参照できる interaction は同じキー名で記録されたものです。
 
 DB 未設定時の API キーはメモリに保持され、再起動すると消えます。認証なしモードは開発専用です。
 
@@ -65,10 +65,10 @@ DB 未設定時の API キーはメモリに保持され、再起動すると消
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $AHS_API_KEY" \
+  -H "Authorization: Bearer $KOTOYOSE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "harness-chat",
+    "model": "kotoyose-chat",
     "messages": [
       {"role": "user", "content": "今日のタスク整理を手伝って"}
     ]
@@ -79,11 +79,11 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $AHS_API_KEY" \
+  -H "Authorization: Bearer $KOTOYOSE_API_KEY" \
   -H "Content-Type: application/json" \
   --no-buffer \
   -d '{
-    "model": "harness-chat",
+    "model": "kotoyose-chat",
     "messages": [
       {"role": "user", "content": "長めの回答をストリーミングで"}
     ],
@@ -103,10 +103,10 @@ Antigravity provider は画像を黙って破棄せず `400` を返します。
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $AHS_API_KEY" \
+  -H "Authorization: Bearer $KOTOYOSE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "harness-chat",
+    "model": "kotoyose-chat",
     "messages": [{
       "role": "user",
       "content": [
@@ -121,11 +121,11 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $AHS_API_KEY" \
+  -H "Authorization: Bearer $KOTOYOSE_API_KEY" \
   -H "Content-Type: application/json" \
   -H "X-Conversation-Key: my-session-001" \
   -d '{
-    "model": "harness-chat",
+    "model": "kotoyose-chat",
     "messages": [
       {"role": "user", "content": "さっきの続きだけど..."}
     ]
@@ -143,7 +143,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 | 項目 | 値 |
 |------|-----|
 | Method | POST |
-| URL | `http://<harness-host>:8000/v1/chat/completions` |
+| URL | `http://<kotoyose-host>:8000/v1/chat/completions` |
 | Authentication | Header Auth |
 | Header Name | `Authorization` |
 | Header Value | `Bearer <API key>` |
@@ -153,7 +153,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```json
 {
-  "model": "harness-chat",
+  "model": "kotoyose-chat",
   "messages": [
     {
       "role": "user",
@@ -179,7 +179,7 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 ```json
 {
-  "model": "harness-news",
+  "model": "kotoyose-news",
   "messages": [
     {
       "role": "user",
@@ -221,7 +221,7 @@ const message = $input.first().json.content;
 
 return {
   json: {
-    model: "harness-chat",
+    model: "kotoyose-chat",
     messages: [
       { role: "user", content: message }
     ],
@@ -236,7 +236,7 @@ return {
 
 | 項目 | 値 |
 |------|-----|
-| URL | `http://<harness-host>:8000/v1/chat/completions` |
+| URL | `http://<kotoyose-host>:8000/v1/chat/completions` |
 | Headers | `X-Conversation-Key: {{ $json.headers["X-Conversation-Key"] }}` |
 | Body | `{ "model": "{{ $json.model }}", "messages": {{ $json.messages }} }` |
 
@@ -252,14 +252,14 @@ HTTP Request の応答から `choices[0].message.content` を取り出して Dis
 
 1. Open WebUI の Settings → Connections を開く
 2. OpenAI API の接続を追加:
-   - **API Base URL**: `http://<harness-host>:8000/v1`
+   - **API Base URL**: `http://<kotoyose-host>:8000/v1`
    - **API Key**: 発行した API キー
-3. 保存後、モデル選択で `harness-chat` などが表示される
+3. 保存後、モデル選択で `kotoyose-chat` などが表示される
 
 ### 6.2 動作
 
 - Open WebUI は `X-Conversation-Key` ヘッダを送らない
-- Agent Harness Server は messages 履歴のハッシュで会話を自動追跡 (v2 ハッシュパス)
+- Kotoyose は messages 履歴のハッシュで会話を自動追跡 (v2 ハッシュパス)
 - ストリーミング (`stream: true`) に対応済み
 
 ---
@@ -273,7 +273,7 @@ Claude SDK が起動時に MCP サーバーへ接続します。
 
 ```yaml
 models:
-  harness-chat:
+  kotoyose-chat:
     mcp_servers:
       mem0:
         type: http
@@ -287,7 +287,7 @@ models:
 
 ```yaml
 models:
-  harness-dev:
+  kotoyose-dev:
     mcp_servers:
       filesystem:
         command: "npx"
@@ -345,7 +345,7 @@ models:
   "id": "chatcmpl-abc123def456",
   "object": "chat.completion",
   "created": 1712707200,
-  "model": "harness-chat",
+  "model": "kotoyose-chat",
   "choices": [
     {
       "index": 0,
@@ -417,7 +417,7 @@ Attempt の受理時に、`official` でなければ snapshot へ任意の `sanc
 
 ### 10.2 pool alias (候補から 1 つを受理時に選ぶ)
 
-Hub は用途ごとに 1 つの名前を選び続け、AHS がその名前の候補 alias から、利用枠の状況で 1 つを選ぶ。`models` に、`route` も `agent` も持たない次の形の項目を書く。
+Hub は用途ごとに 1 つの名前を選び続け、Kotoyose がその名前の候補 alias から、利用枠の状況で 1 つを選ぶ。`models` に、`route` も `agent` も持たない次の形の項目を書く。
 
 ```yaml
 models:
@@ -431,13 +431,13 @@ models:
 
 読込時に落ちるもの: 候補が無い、候補が存在しない、候補が pool alias (入れ子)、候補に `agent` が無い、候補の `agent.place` か `agent.surface` が揃っていない、未知の `policy`、未知の `requires`。pool alias が 1 つも無い config は、これまでと何も変わらない。
 
-**pool と状態。** route の `pool`（無ければ route 名）が 1 つの利用枠を表す。状態は `available | limited(until) | auth_expired | unknown` で、`harness.model_pool_state` に保存する（スキーマは `ExecutionStore.initialize` が流す）。AHS が既に持つ証拠でだけ更新し、問い合わせはしない。
+**pool と状態。** route の `pool`（無ければ route 名）が 1 つの利用枠を表す。状態は `available | limited(until) | auth_expired | unknown` で、`kotoyose.model_pool_state` に保存する（スキーマは `ExecutionStore.initialize` が流す）。Kotoyose が既に持つ証拠でだけ更新し、問い合わせはしない。
 - attempt が provider の利用枠の観測つきで終わると `limited`。`until` は観測された reset に 5 秒足した時刻。reset が無ければ観測時刻から 15 分（hub の probe backoff の最長）。
 - その pool の attempt が成功すると `available`。`until` を過ぎた `limited` は使えるものとして扱う。
 - 受理中の解決が `authentication_failed`（Codex の ChatGPT login が無い）で落ちると `auth_expired`（5 分後に自然に再試行される）。それ以外の認証失敗には正規化された信号が無いので、この状態にはならない。
 - 書き込むのは pool alias の候補が使う pool だけ。chat の legacy 経路には利用枠の正規化が無く、証拠にならない（native 経路は attempt なので証拠になる）。
 
-**戦略。** `src/harness/pool_strategies.py` の registry（`名前 -> (候補, 文脈) -> 並べた候補`）。`first_available` は使える（`limited`/`auth_expired` の `until` が過ぎている、または `available`/`unknown`）かつ `requires` を満たす最初の候補。`balanced` は最後に選ばれた時刻が古い順（未選択が先）で、選択履歴は `harness.model_pool_selections` に pool alias の排他の下で記録するので、再起動と同時の受理に耐える。戦略は `@register_strategy("名前")` を持つ関数を足すだけで増やせる（受理側のコードは触らない）。
+**戦略。** `src/kotoyose/pool_strategies.py` の registry（`名前 -> (候補, 文脈) -> 並べた候補`）。`first_available` は使える（`limited`/`auth_expired` の `until` が過ぎている、または `available`/`unknown`）かつ `requires` を満たす最初の候補。`balanced` は最後に選ばれた時刻が古い順（未選択が先）で、選択履歴は `kotoyose.model_pool_selections` に pool alias の排他の下で記録するので、再起動と同時の受理に耐える。戦略は `@register_strategy("名前")` を持つ関数を足すだけで増やせる（受理側のコードは触らない）。
 
 **選択。** pool alias を名指した Agent の受理（Hub の Execution 作成を含む）と chat で、受理時に 1 回だけ候補 1 つに解き、以後は「その候補が名指された」と同じ検査に進む（権限は pool alias の名前に対して見る）。選んだ候補は attempt の snapshot の任意 key `resolved_model` と `requested_model` に pin し、resume は pin された候補だけを使って選び直さない（pin が無い元 attempt の resume は `resume_unsafe` / `runtime_mismatch`）。Hub が predecessor で safe_resume するときも predecessor が選んだ候補を使う。動いている attempt は別の候補へ移さない。`describe` と chat の応答には `resolved_model`（chat は `X-Resolved-Model` header も）が付く。`sanction_enforcement` が断る設定のとき（agent 受理は `agent`/`all`、chat は `all`）、`needs_ack` の route を持つ候補は選ばない。全候補が使えなければ `429 capacity_exhausted`（`reason_code: provider_usage_limit`）を返し、本文に最も早い回復時刻 `recovery_at` を含める。`requires` や sanction で候補が 1 つも残らないときは `422 pool_no_candidate`。
 
@@ -448,7 +448,7 @@ models:
 
 `/admin/ui` から、config.yml を手で書き換えずに route・alias・pool alias・client・risk 承諾を編集できる。保存は MCP などと同じ経路（複製 → 変更 → `save_config` の全体検証 → config.yml の書き込みと再読込）で、読込時の規則に反する変更は 422 で拒否され、config.yml は変わらない。保存しても無関係な項目（mcps・settings・skill など）は意味を変えない（既定値は書き出される）。機械ごとの設定（`execution.json` の driver・`sanction_enforcement`）は UI の対象外で、これまでどおりファイルで編集する。
 
-サーバーパス欄では **Browse…** でファイルやディレクトリを選択できます。パスの直接入力もできます。ブラウズ範囲はサービスのホーム、alias の `cwd` / `cwd_allowed_roots`、および `HARNESS_BROWSE_ROOTS` で指定したディレクトリです。
+サーバーパス欄では **Browse…** でファイルやディレクトリを選択できます。パスの直接入力もできます。ブラウズ範囲はサービスのホーム、alias の `cwd` / `cwd_allowed_roots`、および `KOTOYOSE_BROWSE_ROOTS` で指定したディレクトリです。
 
 | 画面 | API (すべて `/admin` 配下) | 内容 |
 | --- | --- | --- |
@@ -462,42 +462,42 @@ models:
 | ROUTES | `POST/DELETE /admin/routes/{name}/ack` | `needs_ack` の route に、その時点の digest と理由を持つ承諾を記録する（Acknowledge risk）。`acknowledged_by` は認証した admin の名前、`at` は UTC の現在時刻、`note` は任意。Revoke は承諾を消す。公式の route への承諾と、有効な承諾への二重記録は 409 |
 
 route の判定（`official` / `acknowledged` / `needs_ack` と理由）は ROUTES の画面と `GET /admin/config` の `route_sanctions` に出る。route を書き換えて digest が合わなくなった承諾は `ack_stale: true` で、画面に「古くなっている」と出て再承諾できる（再承諾は古い記録を置き換える）。env 変数名だけの変更は digest を動かさない。
-承諾を書く経路は `/admin` の Basic 認証（`HARNESS_BASIC_USER` と `HARNESS_TOKEN`）だけで、agent や Client の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。
+承諾を書く経路は `/admin` の Basic 認証（`KOTOYOSE_BASIC_USER` と `KOTOYOSE_TOKEN`）だけで、agent や Client の Bearer token では 401 になる。選択肢（driver 表・戦略・`requires`）は `GET /admin/config` の `catalog` が返す。
 
 ## 11. Encrypted Secrets Store
 
-API key・MCP header/env・endpoint 認証鍵などの秘密値は、`config.yml` に平文で置かず AES-256-GCM で暗号化して `harness.secrets` に保存し、名前で参照できる（write-only: 管理 API も管理 UI も一度保存した秘密値を読み返せない）。
+API key・MCP header/env・endpoint 認証鍵などの秘密値は、`config.yml` に平文で置かず AES-256-GCM で暗号化して `kotoyose.secrets` に保存し、名前で参照できる（write-only: 管理 API も管理 UI も一度保存した秘密値を読み返せない）。
 
 > **認証必須・管理者の信頼境界**:
-> - `HARNESS_TOKEN` が未設定（Basic 認証無効）の場合、起動時に secret store の有効化を拒否する（秘密値を認証なしで登録・削除させないため）。
+> - `KOTOYOSE_TOKEN` が未設定（Basic 認証無効）の場合、起動時に secret store の有効化を拒否する（秘密値を認証なしで登録・削除させないため）。
 > - 管理者は信頼された主体として扱う（管理者が MCP probe や route の endpoint に任意のホストを指定すれば、保存済み secret をそのホストへ送信できる）。
 
 ### Master key の作成 (ファイルまたは systemd credential)
 
-AHS は起動時に 32 バイトの master key を次の順で読み込む。1・2 のどちらも未設定の場合は 3 のデフォルト場所を使用する（ファイル未作成なら起動時に自動生成し、バックアップを促す警告ログを 1 行出力する）。
+Kotoyose は起動時に 32 バイトの master key を次の順で読み込む。1・2 のどちらも未設定の場合は 3 のデフォルト場所を使用する（ファイル未作成なら起動時に自動生成し、バックアップを促す警告ログを 1 行出力する）。
 
-1. **systemd credential**: `$CREDENTIALS_DIRECTORY/ahs-master`
-   `systemd` ユニットの `LoadCredential=ahs-master:/etc/ahs/master.key` などで渡す（ファイル権限は `0400` または `0600`、シンボリックリンク不可）。
-2. **key file**: 環境変数 `AHS_MASTER_KEY_FILE` が指すファイル（権限 `0600`・実行ユーザー所有・シンボリックリンク不可が必須。緩い権限や所有者不一致では secret store の起動を拒否する）。
-3. **デフォルト key file**: `${XDG_DATA_HOME:-~/.local/share}/agent-harness/master.key`
+1. **systemd credential**: `$CREDENTIALS_DIRECTORY/kotoyose-master`
+   `systemd` ユニットの `LoadCredential=kotoyose-master:/etc/kotoyose/master.key` などで渡す（ファイル権限は `0400` または `0600`、シンボリックリンク不可）。
+2. **key file**: 環境変数 `KOTOYOSE_MASTER_KEY_FILE` が指すファイル（権限 `0600`・実行ユーザー所有・シンボリックリンク不可が必須。緩い権限や所有者不一致では secret store の起動を拒否する）。
+3. **デフォルト key file**: `${XDG_DATA_HOME:-~/.local/share}/kotoyose/master.key`
    存在しない場合は起動時にディレクトリを `0700`、ファイルを `0600`（32 バイト乱数、`O_CREAT|O_EXCL`）で自動作成する。既存の場合は 2 と同じ検査を行って読み込む。
 
 新しい key file を手動作成するには同梱スクリプトを使う（既存ファイルの上書きは拒否する）:
 
 ```bash
-uv run python scripts/create_master_key.py /etc/ahs/master.key
+uv run python scripts/create_master_key.py /etc/kotoyose/master.key
 ```
 
 ### Master key のバックアップとローテーション
 
-- **バックアップ**: `harness.secrets` の暗号文はすべてこの master key（SHA-256 先頭 8 hex 文字の `key_id` と行名・version を AAD に束縛）でのみ復号できる。**key file を失うと保存済み secret はすべて永久に復号できなくなる**ため、自動作成された場合も含め安全なオフライン保管先へ必ずバックアップすること。
-- **ローテーション**: **必ず先に AHS サーバーを停止してから**（stop the server first）新しい key file を作成して全行を再暗号化し（トランザクション内で `LOCK TABLE harness.secrets IN ACCESS EXCLUSIVE MODE` を取得）、`AHS_MASTER_KEY_FILE` / systemd credential / デフォルト key file を切り替えて**後から再起動する**（restart after）:
+- **バックアップ**: `kotoyose.secrets` の暗号文はすべてこの master key（SHA-256 先頭 8 hex 文字の `key_id` と行名・version を AAD に束縛）でのみ復号できる。**key file を失うと保存済み secret はすべて永久に復号できなくなる**ため、自動作成された場合も含め安全なオフライン保管先へ必ずバックアップすること。
+- **ローテーション**: **必ず先に Kotoyose サーバーを停止してから**（stop the server first）新しい key file を作成して全行を再暗号化し（トランザクション内で `LOCK TABLE kotoyose.secrets IN ACCESS EXCLUSIVE MODE` を取得）、`KOTOYOSE_MASTER_KEY_FILE` / systemd credential / デフォルト key file を切り替えて**後から再起動する**（restart after）:
 
 ```bash
-# 1. Stop the AHS server first
-uv run python scripts/create_master_key.py /etc/ahs/master.key.new
-uv run python scripts/rotate_master_key.py --old-key /etc/ahs/master.key --new-key /etc/ahs/master.key.new
-# 2. Switch the key file / configuration and restart the AHS server after
+# 1. Stop the Kotoyose server first
+uv run python scripts/create_master_key.py /etc/kotoyose/master.key.new
+uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --new-key /etc/kotoyose/master.key.new
+# 2. Switch the key file / configuration and restart the Kotoyose server after
 ```
 
 ### 既存キーからの移行 (`secret:` / `{"secret": "NAME"}`)

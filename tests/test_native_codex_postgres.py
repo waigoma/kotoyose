@@ -12,25 +12,25 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
-from harness.codex_rootfs import rootfs_digest
-from harness.execution_contract import ResumeRequest, RuntimeAuthenticationResolution
-from harness.execution_resources import (
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, get_config
+from kotoyose.codex_rootfs import rootfs_digest
+from kotoyose.execution_contract import ResumeRequest, RuntimeAuthenticationResolution
+from kotoyose.execution_resources import (
     AgentDefinition, CallerPolicy, DriverCell, DriverInstall, ExecutionError,
     ExecutionGrant, NativeExecutionConfig, content_digest,
 )
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_worker import DockerLocalWorker
 from tests.test_execution_agent import _resources
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.codex_fake_api import fake_api
 from tests.codex_subscription_fixture import subscription_auth
-from harness.codex_subscription import read_subscription
+from kotoyose.codex_subscription import read_subscription
 
 
-DATABASE_URL = os.environ.get("HARNESS_NATIVE_CODEX_TEST_DATABASE_URL")
-IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+DATABASE_URL = os.environ.get("KOTOYOSE_NATIVE_CODEX_TEST_DATABASE_URL")
+IMAGE_ID = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID, reason="Dedicated Codex test DB and image required")
 
 
@@ -71,7 +71,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
         "max_run_seconds": 30, "max_memory_bytes": 128 * 1024 * 1024, "max_processes": 32, "max_cpus": 1,
         "max_concurrent_runs": 2,
     }
-    monkeypatch.setattr("harness.config._config", HarnessConfig(
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(
         connections={"codex-api": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"automatic": AgentRoute(
             driver="codex.app-server", model="gpt-6-luna", connection="codex-api",
@@ -93,7 +93,7 @@ async def codex_service(tmp_path, monkeypatch, provider):
     )
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=8, command_timeout=10)
     assert (await pool.fetchval("SELECT current_database()")).startswith("ahs_execution_test_codex_")
-    await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+    await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
     service = ExecutionService(config, ExecutionStore(pool), DockerLocalWorker(IMAGE_ID))
     await service.start()
     policy = get_config().clients["caller-a"]
@@ -112,14 +112,14 @@ async def codex_service(tmp_path, monkeypatch, provider):
         yield service, policy, request, tmp_path / "workspace"
     finally:
         await service.close()
-        rows = await pool.fetch("SELECT id,generation FROM harness.execution_attempts")
-        operations = await pool.fetch("SELECT id FROM harness.execution_operations WHERE kind='sandbox_command'")
+        rows = await pool.fetch("SELECT id,generation FROM kotoyose.execution_attempts")
+        operations = await pool.fetch("SELECT id FROM kotoyose.execution_operations WHERE kind='sandbox_command'")
         for row in operations:
             for generation in {r["generation"] for r in rows}:
-                process = await asyncio.create_subprocess_exec("docker", "rm", "-f", f"ahs-{row['id']}-{generation}",
+                process = await asyncio.create_subprocess_exec("docker", "rm", "-f", f"kotoyose-{row['id']}-{generation}",
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
                 await process.wait()
-        await pool.execute("DROP SCHEMA harness CASCADE")
+        await pool.execute("DROP SCHEMA kotoyose CASCADE")
         await pool.close()
 
 
@@ -147,11 +147,11 @@ async def test_concurrent_submission_admits_once_and_executes_real_sandbox_tool(
     assert "fake-provider-secret" not in str(attempt)
 
 
-@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
 @pytest.mark.parametrize("authentication", ["subscription", "api"])
 async def test_actual_cli_fake_api_executes_journaled_real_docker_tool(codex_service, monkeypatch, authentication):
     service, policy, request, workspace = codex_service
-    _install(service).cli_binary = Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])
+    _install(service).cli_binary = Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"])
     token = None
     if authentication == "subscription":
         path, token = subscription_auth(workspace.parent)
@@ -226,7 +226,7 @@ async def test_agent_execution_pinned_authentication_rejects_drift_before_admiss
             await service.dispatch("caller-a", policy, request)
     assert error.value.reason_code == ("authentication_mode_mismatch" if change == "mode" else "authentication_binding_mismatch")
     assert calls == [] and not (workspace / "marker").exists()
-    assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
 
 
 async def test_subscription_pin_accepts_same_account_at_new_path_before_admission(codex_service, monkeypatch):
@@ -260,17 +260,17 @@ async def test_subscription_pin_is_required_before_admission(codex_service, miss
     with pytest.raises(ExecutionError) as error:
         await service.dispatch("caller-a", policy, request)
     assert error.value.reason_code == "authentication_binding_required"
-    assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
 
 
-@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
 @pytest.mark.parametrize("change", ["account", "source", "token"])
 async def test_provider_rechecks_binding_after_tls_before_any_model_request(codex_service, monkeypatch, change):
-    from harness import codex_egress
+    from kotoyose import codex_egress
     service, policy, request, workspace = codex_service
     path, _ = subscription_auth(workspace.parent)
     credential = _use_subscription(
-        service, path, cli_binary=Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]),
+        service, path, cli_binary=Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"]),
     )
     binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
     request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
@@ -298,15 +298,15 @@ async def test_provider_rechecks_binding_after_tls_before_any_model_request(code
     assert not (workspace / "marker").exists()
 
 
-@pytest.mark.skipif(not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"), reason="Explicit pinned CLI fixture required")
 @pytest.mark.parametrize("stage", ["process_start", "tool_followup"])
 @pytest.mark.parametrize("change", ["expired", "deleted", "account"])
 async def test_production_authorize_preserves_auth_failure_before_start_or_followup(codex_service, monkeypatch, caplog,
                                                                                    stage, change):
-    from harness import codex_egress
+    from kotoyose import codex_egress
     service, policy, request, workspace = codex_service
     path, token = subscription_auth(workspace.parent)
-    _use_subscription(service, path, cli_binary=Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+    _use_subscription(service, path, cli_binary=Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"]))
     binding = service.resolve_runtime_authentication(policy, RuntimeAuthenticationResolution(schema_version="1", model="automatic"))
     request = request.model_copy(update={"required_authentication_mode": "chatgpt_subscription",
         "expected_authentication_binding_digest": binding["runtime_authentication"]["binding_digest"]})
@@ -350,7 +350,7 @@ async def test_production_authorize_preserves_auth_failure_before_start_or_follo
 
 
 async def test_codex_root_gone_does_not_release_writer_on_reconcile_or_restart(codex_service, monkeypatch):
-    from harness.native_claude import NativeAgentResult
+    from kotoyose.native_claude import NativeAgentResult
     service, policy, request, workspace = codex_service
 
     async def root_exits(job, cancel, tool, *, on_process_started):
@@ -374,7 +374,7 @@ async def test_codex_root_gone_does_not_release_writer_on_reconcile_or_restart(c
         assert result["stop_confirmation"] == "unconfirmed"
         operations = await service.store.operations(attempt_id)
         assert any(item["state"] == "unknown" for item in operations)
-        row = await service.store.pool.fetchrow("SELECT writer_attempt,generation FROM harness.execution_workspaces WHERE id=$1", attempt["workspace_id"])
+        row = await service.store.pool.fetchrow("SELECT writer_attempt,generation FROM kotoyose.execution_workspaces WHERE id=$1", attempt["workspace_id"])
         assert row["writer_attempt"] == attempt_id and row["generation"] == attempt["generation"]
 
 
@@ -493,7 +493,7 @@ async def test_durable_resume_rejects_other_valid_reviewed_rootfs(codex_service,
         with pytest.raises(ExecutionError) as caught:
             await service.resume("caller-a", policy, old_id, resume)
         assert (caught.value.code, caught.value.reason_code) == ("resume_unsafe", "runtime_mismatch")
-        assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 1
+        assert await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 1
         assert await service.store.operations(old_id) == operations_before
         assert (await service.store.attempt("caller-a", old_id))["resumed_by"] is None
         assert (workspace / "marker").read_text() == "ok"
@@ -518,8 +518,8 @@ async def test_cancelled_codex_process_resumes_only_after_confirmed_stop(codex_s
             await asyncio.sleep(0.02)
         # 外側 launcher の記録と private PID namespace の成立には時間差がある。
         # confirmed stop/resume を試すため、namespace init の実在を先に観測する。
-        from harness.codex_process_stop import _children, _private_init
-        from harness.process_identity import ProcessIdentity
+        from kotoyose.codex_process_stop import _children, _private_init
+        from kotoyose.process_identity import ProcessIdentity
         while True:
             operation = next(item for item in await service.store.operations(old_id)
                              if item["kind"] == "provider_process" and item["result"])

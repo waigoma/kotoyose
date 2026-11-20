@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from harness.admission_quarantine import count_admission_reservations, seal_admission_quarantine
-from harness.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
-from harness.execution_resources import ExecutionError, ResourceEnvelope
+from kotoyose.admission_quarantine import count_admission_reservations, seal_admission_quarantine
+from kotoyose.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
+from kotoyose.execution_resources import ExecutionError, ResourceEnvelope
 from tests.test_codex_stop_store import journal as journal
 
 
@@ -22,7 +22,7 @@ async def terminal(journal):
     await store.record_codex_stop(operation, proof.model_dump())
     await store.finish(attempt['id'], 'worker_lost', 'worker_lost', 'unconfirmed', None, {})
     row = await store.pool.fetchrow("SELECT request_digest,encode(sha256(convert_to(snapshot::text,'UTF8')),'hex') AS snapshot_digest "
-                                    "FROM harness.execution_attempts WHERE id=$1", attempt['id'])
+                                    "FROM kotoyose.execution_attempts WHERE id=$1", attempt['id'])
     args = dict(request_digest=row['request_digest'], snapshot_digest=row['snapshot_digest'], proof_digest=proof.digest,
                 authorization_ref='test-owned-approval', expires_at=datetime.now(timezone.utc)+timedelta(hours=1))
     return store, attempt, operation, args
@@ -34,14 +34,14 @@ async def original_rows(store, attempt):
             ('execution_operations','attempt_id=$1',attempt['id']),('execution_events','attempt_id=$1',attempt['id']),
             ('execution_workspaces','id=$1',attempt['workspace_id'])]:
         result[table] = await store.pool.fetchval(f"SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text)::text,'[]') "
-                                                 f"FROM harness.{table} t WHERE {where}", value)
+                                                 f"FROM kotoyose.{table} t WHERE {where}", value)
     return result
 
 
 async def test_quarantine_is_idempotent_and_preserves_all_original_rows_and_budget(journal):
     store, attempt, _, args = await terminal(journal)
     before = await original_rows(store, attempt)
-    resources = await store.pool.fetchval("SELECT jsonb_agg(payload ORDER BY ref)::text FROM harness.execution_resources "
+    resources = await store.pool.fetchval("SELECT jsonb_agg(payload ORDER BY ref)::text FROM kotoyose.execution_resources "
                                          "WHERE payload->>'kind'='budget'")
     assert await count_admission_reservations(store.pool, 'caller-a') == 1
     ref = await seal_admission_quarantine(store.pool, 'caller-a', attempt['id'], **args)
@@ -50,9 +50,9 @@ async def test_quarantine_is_idempotent_and_preserves_all_original_rows_and_budg
     with pytest.raises(ExecutionError):
         await store.authorize_provider_request(attempt['id'],'caller-a')
     assert await original_rows(store, attempt) == before
-    assert resources == await store.pool.fetchval("SELECT jsonb_agg(payload ORDER BY ref)::text FROM harness.execution_resources "
+    assert resources == await store.pool.fetchval("SELECT jsonb_agg(payload ORDER BY ref)::text FROM kotoyose.execution_resources "
                                                   "WHERE payload->>'kind'='budget'")
-    sealed = json.loads(await store.pool.fetchval('SELECT payload FROM harness.execution_admission_quarantines WHERE id=$1', ref))
+    sealed = json.loads(await store.pool.fetchval('SELECT payload FROM kotoyose.execution_admission_quarantines WHERE id=$1', ref))
     with pytest.raises(ValidationError):
         ResourceEnvelope.model_validate({'resource':sealed})
     assert await count_admission_reservations(store.pool, 'other-caller') == 0
@@ -64,13 +64,13 @@ async def test_wrong_or_live_target_never_gets_an_exclusion(journal, drift):
     principal = 'caller-a'
     if drift == 'principal':principal = 'other-caller'
     elif drift in ['request','snapshot','proof']:args[drift+'_digest'] = '0'*64
-    elif drift == 'writer':await store.pool.execute('UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1',attempt['workspace_id'])
-    elif drift == 'generation':await store.pool.execute('UPDATE harness.execution_workspaces SET generation=1 WHERE id=$1',attempt['workspace_id'])
-    elif drift == 'running':await store.pool.execute("UPDATE harness.execution_attempts SET finished_at=NULL,status='running' WHERE id=$1",attempt['id'])
-    elif drift == 'external':await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'client_tool','unknown')",str(uuid4()),attempt['id'])
+    elif drift == 'writer':await store.pool.execute('UPDATE kotoyose.execution_workspaces SET writer_attempt=NULL WHERE id=$1',attempt['workspace_id'])
+    elif drift == 'generation':await store.pool.execute('UPDATE kotoyose.execution_workspaces SET generation=1 WHERE id=$1',attempt['workspace_id'])
+    elif drift == 'running':await store.pool.execute("UPDATE kotoyose.execution_attempts SET finished_at=NULL,status='running' WHERE id=$1",attempt['id'])
+    elif drift == 'external':await store.pool.execute("INSERT INTO kotoyose.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,'client_tool','unknown')",str(uuid4()),attempt['id'])
     elif drift == 'expired':args['expires_at'] = datetime.now(timezone.utc)-timedelta(seconds=1)
     with pytest.raises(ExecutionError):await seal_admission_quarantine(store.pool,principal,attempt['id'],**args)
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_admission_quarantines") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_admission_quarantines") == 0
 
 
 @pytest.mark.parametrize('drift', ['request','snapshot','proof','writer','generation','expired','revoked'])
@@ -78,13 +78,13 @@ async def test_post_seal_drift_restores_reservation_count(journal, drift):
     store, attempt, operation, args = await terminal(journal)
     ref = await seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args)
     assert await count_admission_reservations(store.pool,'caller-a') == 0
-    if drift == 'request':await store.pool.execute("UPDATE harness.execution_attempts SET request_digest=$2 WHERE id=$1",attempt['id'],'0'*64)
-    elif drift == 'snapshot':await store.pool.execute("UPDATE harness.execution_attempts SET snapshot=snapshot||'{\"changed\":true}'::jsonb WHERE id=$1",attempt['id'])
-    elif drift == 'proof':await store.pool.execute("UPDATE harness.execution_operations SET result=jsonb_set(result,'{codex_stop_evidence,digest}',to_jsonb($2::text)) WHERE id=$1",operation,'0'*64)
-    elif drift == 'writer':await store.pool.execute('UPDATE harness.execution_workspaces SET writer_attempt=NULL WHERE id=$1',attempt['workspace_id'])
-    elif drift == 'generation':await store.pool.execute('UPDATE harness.execution_workspaces SET generation=1 WHERE id=$1',attempt['workspace_id'])
-    elif drift == 'expired':await store.pool.execute("UPDATE harness.execution_admission_quarantines SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE id=$1",ref)
-    elif drift == 'revoked':await store.pool.execute('UPDATE harness.execution_admission_quarantines SET revoked_at=now() WHERE id=$1',ref)
+    if drift == 'request':await store.pool.execute("UPDATE kotoyose.execution_attempts SET request_digest=$2 WHERE id=$1",attempt['id'],'0'*64)
+    elif drift == 'snapshot':await store.pool.execute("UPDATE kotoyose.execution_attempts SET snapshot=snapshot||'{\"changed\":true}'::jsonb WHERE id=$1",attempt['id'])
+    elif drift == 'proof':await store.pool.execute("UPDATE kotoyose.execution_operations SET result=jsonb_set(result,'{codex_stop_evidence,digest}',to_jsonb($2::text)) WHERE id=$1",operation,'0'*64)
+    elif drift == 'writer':await store.pool.execute('UPDATE kotoyose.execution_workspaces SET writer_attempt=NULL WHERE id=$1',attempt['workspace_id'])
+    elif drift == 'generation':await store.pool.execute('UPDATE kotoyose.execution_workspaces SET generation=1 WHERE id=$1',attempt['workspace_id'])
+    elif drift == 'expired':await store.pool.execute("UPDATE kotoyose.execution_admission_quarantines SET payload=jsonb_set(payload,'{expires_at}',to_jsonb((now()-interval '1 second')::text)) WHERE id=$1",ref)
+    elif drift == 'revoked':await store.pool.execute('UPDATE kotoyose.execution_admission_quarantines SET revoked_at=now() WHERE id=$1',ref)
     assert await count_admission_reservations(store.pool,'caller-a') == 1
     if drift == 'revoked':
         with pytest.raises(ExecutionError):await seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args)
@@ -115,16 +115,16 @@ async def test_exclusion_does_not_raise_the_new_admission_limit(journal,tmp_path
 async def test_rechecking_unknown_does_not_rewrite_historical_operation_timestamp(journal):
     store, attempt, operation, _ = await terminal(journal)
     await store.resolve_operation(operation,'unconfirmed')
-    before = await store.pool.fetchrow('SELECT * FROM harness.execution_operations WHERE id=$1',operation)
+    before = await store.pool.fetchrow('SELECT * FROM kotoyose.execution_operations WHERE id=$1',operation)
     await store.resolve_operation(operation,'unconfirmed')
-    after = await store.pool.fetchrow('SELECT * FROM harness.execution_operations WHERE id=$1',operation)
+    after = await store.pool.fetchrow('SELECT * FROM kotoyose.execution_operations WHERE id=$1',operation)
     assert before == after
 
 
 async def wait_past_expiry_while_caller_locked(store, expires_at, operation):
     task = None
     async with store.pool.acquire() as blocker:
-        await blocker.execute("SELECT pg_advisory_lock(hashtextextended($1,0))",'ahs-caller:caller-a')
+        await blocker.execute("SELECT pg_advisory_lock(hashtextextended($1,0))",'kotoyose-caller:caller-a')
         try:
             task = asyncio.create_task(operation())
             async with asyncio.timeout(3):
@@ -135,7 +135,7 @@ async def wait_past_expiry_while_caller_locked(store, expires_at, operation):
             await asyncio.sleep(max(0,(expires_at-datetime.now(timezone.utc)).total_seconds())+.03)
             assert await blocker.fetchval('SELECT clock_timestamp()') > expires_at
         finally:
-            await blocker.execute("SELECT pg_advisory_unlock(hashtextextended($1,0))",'ahs-caller:caller-a')
+            await blocker.execute("SELECT pg_advisory_unlock(hashtextextended($1,0))",'kotoyose-caller:caller-a')
     assert task is not None
     return await task
 
@@ -152,7 +152,7 @@ async def test_admission_waiting_across_expiry_counts_the_original_reservation(j
     with pytest.raises(ExecutionError,match='concurrency reservation'):
         await wait_past_expiry_while_caller_locked(store,args['expires_at'],
             lambda:store.admit('caller-a',request,snapshot,1))
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts WHERE idempotency_key='after-expiry'") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts WHERE idempotency_key='after-expiry'") == 0
 
 
 async def test_sealing_waiting_across_expiry_does_not_write_an_audit(journal):
@@ -161,14 +161,14 @@ async def test_sealing_waiting_across_expiry_does_not_write_an_audit(journal):
     with pytest.raises(ExecutionError,match='expired'):
         await wait_past_expiry_while_caller_locked(store,args['expires_at'],
             lambda:seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args))
-    assert await store.pool.fetchval('SELECT count(*) FROM harness.execution_admission_quarantines') == 0
+    assert await store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_admission_quarantines') == 0
 
 
 @pytest.mark.parametrize('kind',['client_tool','mcp_tool','sandbox_command'])
 async def test_external_operation_downgrade_after_sealing_restores_reservation(journal,kind):
     store, attempt, _, args = await terminal(journal)
     external = str(uuid4())
-    await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,$3,'confirmed')",
+    await store.pool.execute("INSERT INTO kotoyose.execution_operations(id,attempt_id,kind,state) VALUES($1,$2,$3,'confirmed')",
                              external,attempt['id'],kind)
     await seal_admission_quarantine(store.pool,'caller-a',attempt['id'],**args)
     assert await count_admission_reservations(store.pool,'caller-a') == 0

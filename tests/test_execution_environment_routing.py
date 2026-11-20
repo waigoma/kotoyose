@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.execution_resources import (
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_resources import (
     DriverInstall, resolve_agent_model,
 )
 
@@ -146,8 +146,8 @@ def test_alias_without_agent_cannot_run_as_agent():
 
 
 def test_identity_revalidation_does_not_read_current_preferences_or_prompts(monkeypatch):
-    import harness.codex_preferences as preferences
-    import harness.preset_prompts as prompts
+    import kotoyose.codex_preferences as preferences
+    import kotoyose.preset_prompts as prompts
     config = agent_config(execution_environment="isolated")
     config.models["coding"].codex = {"sandbox": "future-setting", "timeout": "invalid"}
     config.models["coding"].effort = "invalid"
@@ -184,7 +184,7 @@ def test_other_explicit_host_providers_use_existing_legacy_adapter(provider):
 
 
 async def test_session_isolated_rejects_before_cache_database_auth_or_provider(monkeypatch):
-    import harness.session as session
+    import kotoyose.session as session
     config = HarnessConfig(models={"coding": preset(execution_environment="isolated")})
     monkeypatch.setattr(session, "get_config", lambda: config)
     monkeypatch.setattr(session, "sessions", {"existing": SimpleNamespace(provider="codex")})
@@ -197,7 +197,7 @@ async def test_session_isolated_rejects_before_cache_database_auth_or_provider(m
 
 
 def test_explicit_host_cache_identity_pins_environment_and_sdk_sandbox():
-    from harness.session import _cache_identity
+    from kotoyose.session import _cache_identity
     args = ("codex", "coding", "gpt-6-luna", [], None)
     historical = _cache_identity(*args)
     assert _cache_identity(*args, codex_sandbox="danger-full-access") == historical
@@ -207,7 +207,7 @@ def test_explicit_host_cache_identity_pins_environment_and_sdk_sandbox():
 
 
 async def test_session_explicit_host_passes_effective_sandbox_to_existing_adapter(monkeypatch):
-    import harness.session as session
+    import kotoyose.session as session
     config = HarnessConfig(models={"coding": preset(execution_environment="host")})
     monkeypatch.setattr(session, "get_config", lambda: config)
     builder = Mock(return_value=SimpleNamespace(provider="codex"))
@@ -219,7 +219,7 @@ async def test_session_explicit_host_passes_effective_sandbox_to_existing_adapte
 
 
 async def test_switching_to_explicit_host_discards_old_cached_and_persisted_session(monkeypatch):
-    import harness.session as session
+    import kotoyose.session as session
     config = HarnessConfig(models={"coding": preset(execution_environment="host")})
     monkeypatch.setattr(session, "get_config", lambda: config)
     cached = SimpleNamespace(provider="codex", disconnect=AsyncMock())

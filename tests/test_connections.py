@@ -12,11 +12,11 @@ import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from harness.app import app
-from harness.config import AgentRoute, Connection, HarnessConfig, HarnessSettings, reload_config, save_config
-from harness.execution_limits import ProviderUsageLimit
-from harness.execution_resources import DriverInstall
-from harness.model_pools import ModelPools, pool_name
+from kotoyose.app import app
+from kotoyose.config import AgentRoute, Connection, HarnessConfig, HarnessSettings, reload_config, save_config
+from kotoyose.execution_limits import ProviderUsageLimit
+from kotoyose.execution_resources import DriverInstall
+from kotoyose.model_pools import ModelPools, pool_name
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
@@ -169,9 +169,9 @@ def isolated_admin_config(tmp_path, monkeypatch):
         }),
         encoding="utf-8",
     )
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.setenv("HARNESS_EXECUTION_CONFIG", str(exe_path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.setenv("KOTOYOSE_EXECUTION_CONFIG", str(exe_path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
     yield path
     reload_config()
@@ -266,7 +266,7 @@ async def test_pool_state_key_is_connection_and_shared_between_routes():
 
 def test_connection_show_quota_config_roundtrip(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(cfg_path))
 
     cfg = HarnessConfig.model_validate({
         "connections": {

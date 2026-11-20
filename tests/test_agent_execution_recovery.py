@@ -23,13 +23,13 @@ async def test_wait_survives_restart(running_agent_execution_harness):
     hub.runtime.script = 'provider'
     _, key = await create(hub)
     before = await wait_snapshot(hub, key, lambda s: s['state'] == 'waiting_provider')
-    step = await hub.store.pool.fetchval('SELECT probe_step FROM harness.agent_executions')
+    step = await hub.store.pool.fetchval('SELECT probe_step FROM kotoyose.agent_executions')
     await hub.crash()
     await hub.restart()
     after = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert (after['next_probe_at'], after['activation']['nonce'], after['fault_retries_used']) == (before['next_probe_at'], before['activation']['nonce'], before['fault_retries_used'])
-    assert await hub.store.pool.fetchval('SELECT probe_step FROM harness.agent_executions') == step
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
+    assert await hub.store.pool.fetchval('SELECT probe_step FROM kotoyose.agent_executions') == step
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 1
 
 
 @pytest.mark.asyncio
@@ -45,7 +45,7 @@ async def test_running_activation_restart_does_not_retry(running_agent_execution
     assert not final['usage']['complete'] and final['usage']['active_ms'] >= before['usage']['active_ms']
     assert final['fault_retries_used'] == 0
     assert final['receipts'][0]['outcome'] == 'executed' and final['receipts'][0]['execution_confirmed']
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_activations') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_activations') == 1
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_retry_record_survives_restart(running_agent_execution_harness):
     after = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert after['fault_retries_used'] == 1 and after['activation']['nonce'] == before['activation']['nonce']
     assert after['activation']['authority_required']
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts') == 1
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,7 @@ async def test_cancel_completes_without_complete_usage(running_agent_execution_h
     await wait_snapshot(hub, key, lambda s: s['cancel_requested'])
     await hub.crash()
     # The next coordinator cannot yet confirm physical stop.
-    from harness.execution_service import ExecutionService
+    from kotoyose.execution_service import ExecutionService
     monkeypatch.setattr(ExecutionService, '_stop_attempt', AsyncMock(return_value='unconfirmed'))
     await hub.restart()
     pending = (await hub.client.get('/v1/executions/by-key/' + key)).json()
@@ -146,9 +146,9 @@ async def test_unconfirmed_stop_is_settled_after_restart(running_agent_execution
     await hub.restart()
     final = await wait_snapshot(hub, key, lambda s: s['state'] == 'terminal')
     assert final['stop_confirmation'] == 'confirmed' and final['workspace_ref'] is not None
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions')
     await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock())
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') == generation
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions') == generation
 
 
 @pytest.mark.asyncio
@@ -158,17 +158,17 @@ async def test_recovery_settles_a_confirmed_stop_after_the_last_reconciliation(r
     hub = running_agent_execution_harness
     raw, _, key, attempt, call, _ = await stopped_with_unknown(hub)
     nonce = raw['execution']['initial_authorization']['activation_nonce']
-    execution_id = await hub.store.pool.fetchval('SELECT id FROM harness.agent_executions')
+    execution_id = await hub.store.pool.fetchval('SELECT id FROM kotoyose.agent_executions')
     await hub.store.client_tools.save_result('caller-a', attempt, call['id'], 'client:fixture', 0, {'value': 'done'},
         tool_ref=call['tool_ref'], arguments_digest=call['arguments_digest'], disposition='applied',
         reconciliation_ref='evidence:1', agent_execution_context=(execution_id, nonce, attempt, True))
     before = await hub.store.attempt('caller-a', attempt)
     assert before['side_effect_resolution'] == 'unresolved'
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions')
     assert await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock()) == 1
     after = await hub.store.attempt('caller-a', attempt)
     assert after['side_effect_resolution'] == 'resolved'
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') > generation
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions') > generation
 
 
 @pytest.mark.asyncio
@@ -177,20 +177,20 @@ async def test_recovery_leaves_an_unresolved_call_alone(running_agent_execution_
     hub = running_agent_execution_harness
     _, _, _, attempt, call, _ = await stopped_with_unknown(hub)
     before = await hub.store.attempt('caller-a', attempt)
-    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions')
+    generation = await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions')
     assert await hub.agent_executions.recovery.reconcile_pass(hub.agent_executions.clock()) == 0
     assert await hub.store.attempt('caller-a', attempt) == before
-    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM harness.agent_executions') == generation
-    assert await hub.store.pool.fetchval('SELECT state FROM harness.execution_client_calls WHERE id=$1', call['id']) == 'unknown'
+    assert await hub.store.pool.fetchval('SELECT workspace_generation FROM kotoyose.agent_executions') == generation
+    assert await hub.store.pool.fetchval('SELECT state FROM kotoyose.execution_client_calls WHERE id=$1', call['id']) == 'unknown'
 
 
 @pytest.mark.asyncio
 async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_restart(running_agent_execution_harness, monkeypatch):
     # 本番の Run 403 と同じ形: lease 失効で取消された coding attempt の停止証拠が egress だけ未確認、
     # activation は ended、execution は running のまま。再起動後の通常の照合だけで終端まで進む。
-    from harness import codex_egress_owner
-    from harness.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
-    from harness.process_identity import capture_process_identity
+    from kotoyose import codex_egress_owner
+    from kotoyose.codex_stop_evidence import STAGES, StopComponents, make_stop_evidence, stop_evidence_context
+    from kotoyose.process_identity import capture_process_identity
     import json
     import os
     hub = running_agent_execution_harness
@@ -199,24 +199,24 @@ async def test_egress_only_stop_left_by_a_previous_coordinator_settles_after_res
     _, key = await create(hub)
     pending = await wait_snapshot(hub, key, lambda s: s['usage']['state'] == 'unknown')
     assert pending['state'] == 'running' and pending['terminal'] is None
-    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations')
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations')
     attempt = await hub.store.attempt('caller-a', attempt_id)
-    workspace = await hub.store.pool.fetchrow('SELECT device,inode FROM harness.execution_workspaces WHERE id=$1', attempt['workspace_id'])
+    workspace = await hub.store.pool.fetchrow('SELECT device,inode FROM kotoyose.execution_workspaces WHERE id=$1', attempt['workspace_id'])
     snapshot = {**attempt['snapshot'], 'kind': 'agent', 'backend': 'native', 'provider': 'codex',
                 'codex_execution_mode': 'host_native_coding_v1',
                 'workspace_device': workspace['device'], 'workspace_inode': workspace['inode']}
-    await hub.store.pool.execute('''UPDATE harness.execution_attempts SET snapshot=$2::jsonb,status='cancelled',
+    await hub.store.pool.execute('''UPDATE kotoyose.execution_attempts SET snapshot=$2::jsonb,status='cancelled',
         reason='cancelled',limits_state='unknown',limits_finished_at=NULL WHERE id=$1''', attempt_id, json.dumps(snapshot))
     attempt = await hub.store.attempt('caller-a', attempt_id)
     me = capture_process_identity(os.getpid())
     ownership = {'pid': 11, 'start_ticks': 12, 'boot_id': me.boot_id, 'uid': me.uid,
-                 'codex_provider_scope': {'unit': f"ahs-native-{attempt_id}-provider-{attempt['generation']}.scope",
+                 'codex_provider_scope': {'unit': f"kotoyose-native-{attempt_id}-provider-{attempt['generation']}.scope",
                      'control_group': '/gone-scope', 'device': 31, 'inode': 32,
                      'namespace_init': {'pid': 21, 'start_ticks': 22, 'boot_id': me.boot_id, 'uid': me.uid}}}
     # 実行中に記録された provider の identity を、host coding の所有 identity に置き換える。
-    operation = await hub.store.pool.fetchval("SELECT id FROM harness.execution_operations "
+    operation = await hub.store.pool.fetchval("SELECT id FROM kotoyose.execution_operations "
                                               "WHERE attempt_id=$1 AND kind='provider_process'", attempt_id)
-    await hub.store.pool.execute('UPDATE harness.execution_operations SET result=$2::jsonb WHERE id=$1',
+    await hub.store.pool.execute('UPDATE kotoyose.execution_operations SET result=$2::jsonb WHERE id=$1',
                                  operation, json.dumps(ownership))
     source = make_stop_evidence(stop_evidence_context(attempt), ownership,
         StopComponents(**{**dict.fromkeys(STAGES, 'confirmed'), 'egress': 'unconfirmed'}), 0)

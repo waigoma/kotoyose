@@ -20,13 +20,13 @@ skills/<bundle-name>/
 dev:
   bare: true
   plugins:
-    - ~/agent-harness-server/skills/example-bundle
-  skills: ["hello-harness"]   # 束の中の特定 skill のみ有効化
+    - ~/kotoyose/skills/example-bundle
+  skills: ["hello-kotoyose"]   # 束の中の特定 skill のみ有効化
 
 design:
   bare: true
   plugins:
-    - ~/agent-harness-server/skills/example-bundle
+    - ~/kotoyose/skills/example-bundle
   skills: "all"                       # 束の中を全部有効化
 ```
 

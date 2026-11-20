@@ -8,14 +8,14 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from harness.app import app
-from harness.artifact_blob_store import ArtifactBlobRegistry, ArtifactStorageError
-from harness.artifact_retention import ArtifactRetentionChange, OutputArtifactLimits
-from harness.execution_resources import ExecutionError, NativeExecutionConfig
-from harness.execution_store import ExecutionStore
-from harness.local_artifact_store import LocalArtifactStore
+from kotoyose.app import app
+from kotoyose.artifact_blob_store import ArtifactBlobRegistry, ArtifactStorageError
+from kotoyose.artifact_retention import ArtifactRetentionChange, OutputArtifactLimits
+from kotoyose.execution_resources import ExecutionError, NativeExecutionConfig
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_artifact_store import LocalArtifactStore
 from tests.test_execution_store import _admit_ready, store  # noqa: F401
-from harness.config import Client
+from kotoyose.config import Client
 from tests.fixtures.clients import set_client
 
 
@@ -67,7 +67,7 @@ async def test_administrator_limits_apply_to_new_changes_but_do_not_invalidate_r
 async def test_pending_policy_pin_cas_gc_tombstone_and_principal_scope(store, tmp_path):
     attempt, ref = await artifact(store, tmp_path)
     assert (await store.artifact_retention.get('caller-a', ref))['pins'] == ['caller-policy-pending']
-    await store.pool.execute("UPDATE harness.execution_artifact_retention SET expires_at=now()-interval '1 day'")
+    await store.pool.execute("UPDATE kotoyose.execution_artifact_retention SET expires_at=now()-interval '1 day'")
     assert await store.artifact_retention.gc() == 0
     request = policy()
     receipt = await store.artifact_retention.change('caller-a', ref, request)
@@ -99,9 +99,9 @@ async def test_all_mechanical_and_caller_holds_dominate_expiry(store, tmp_path, 
     action = {'kind': 'approval', 'call_id': 'approval-call'} if reason == 'required_action' else None
     attempt, ref = await artifact(store, tmp_path, stop='unconfirmed' if reason == 'process' else 'confirmed', required_action=action)
     if reason == 'side_effect':
-        await store.pool.execute("UPDATE harness.execution_attempts SET side_effect_resolution='unresolved' WHERE id=$1", attempt['id'])
+        await store.pool.execute("UPDATE kotoyose.execution_attempts SET side_effect_resolution='unresolved' WHERE id=$1", attempt['id'])
     if reason == 'operation':
-        await store.pool.execute("INSERT INTO harness.execution_operations(id,attempt_id,kind,state) VALUES('unknown-operation',$1,'fixture','unknown')", attempt['id'])
+        await store.pool.execute("INSERT INTO kotoyose.execution_operations(id,attempt_id,kind,state) VALUES('unknown-operation',$1,'fixture','unknown')", attempt['id'])
     await store.artifact_retention.change('caller-a', ref, policy(pins=['budget:held'] if reason == 'pin' else []))
     assert await store.artifact_retention.gc() == 0
     assert (await store.artifact('caller-a', ref))['content'] == b'retention-evidence'
@@ -185,7 +185,7 @@ async def test_retention_http_requires_caller_authorization_and_returns_deleted_
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             assert (await client.get(f'/v1/artifacts/{ref}/retention')).status_code == 401
-            headers = {'Authorization': 'Bearer ahs_retention-fixture-token'}
+            headers = {'Authorization': 'Bearer kys_retention-fixture-token'}
             raw = policy().model_dump(mode='json')
             first = await client.put(f'/v1/artifacts/{ref}/retention', json=raw, headers=headers)
             assert first.status_code == 200, first.text

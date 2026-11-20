@@ -1,7 +1,7 @@
 """会話キー導出ロジックのユニットテスト。"""
 
-from harness.conversation_key import derive_conversation_key
-from harness.models import ChatMessage
+from kotoyose.conversation_key import derive_conversation_key
+from kotoyose.models import ChatMessage
 
 
 def _msgs(*pairs):
@@ -57,7 +57,7 @@ def test_no_messages_and_no_header_returns_stateless():
     assert key == "stateless"
 
 
-from harness.conversation_key import (
+from kotoyose.conversation_key import (
     derive_lookup_key,
     derive_storage_key,
 )

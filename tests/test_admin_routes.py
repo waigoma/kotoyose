@@ -4,9 +4,9 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from harness.agent_sanction import route_digest
-from harness.app import app
-from harness.config import AgentRoute, Connection, get_config, reload_config
+from kotoyose.agent_sanction import route_digest
+from kotoyose.app import app
+from kotoyose.config import AgentRoute, Connection, get_config, reload_config
 
 client = TestClient(app)
 
@@ -35,9 +35,9 @@ def _read(path):
 @pytest.fixture
 def config_path(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     _write(path, {
         "connections": CONNECTIONS,
         "routes": {"main": OFFICIAL, "router": RISKY, "codex": CODEX},
@@ -201,8 +201,8 @@ def test_env_name_change_does_not_stale_an_ack(config_path):
 
 
 def test_ack_endpoints_need_admin_basic_auth_and_record_the_admin_name(config_path, monkeypatch):
-    monkeypatch.setattr("harness.auth.API_KEY", "owner-secret")
-    monkeypatch.setattr("harness.auth.BASIC_AUTH_USER", "owner-name")
+    monkeypatch.setattr("kotoyose.auth.API_KEY", "owner-secret")
+    monkeypatch.setattr("kotoyose.auth.BASIC_AUTH_USER", "owner-name")
     bearer = {"Authorization": "Bearer owner-secret"}
     for method, path, body in [
         ("post", "/admin/routes/router/ack", {}),

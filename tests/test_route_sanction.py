@@ -14,15 +14,15 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from harness import config as config_module
-from harness.agent_sanction import (
+from kotoyose import config as config_module
+from kotoyose.agent_sanction import (
     alias_route_sanction, reset_warned_routes, route_digest, route_sanction, sanction_reasons,
     with_sanction,
 )
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, RiskAck
-from harness.execution_contract import ResumeRequest
-from harness.execution_resources import ExecutionError, content_digest
-from harness.runtime.resume import ResumeSupport
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset, RiskAck
+from kotoyose.execution_contract import ResumeRequest
+from kotoyose.execution_resources import ExecutionError, content_digest
+from kotoyose.runtime.resume import ResumeSupport
 from tests.test_alias_execution_routing import routing as routing  # noqa: F401
 from tests.test_codex_host_admission import admitted as admitted  # noqa: F401
 
@@ -210,7 +210,7 @@ async def test_acknowledged_route_passes_enforcement(admitted, monkeypatch):  # 
 
 
 def test_enforcement_default_is_off():
-    from harness.execution_resources import NativeExecutionConfig
+    from kotoyose.execution_resources import NativeExecutionConfig
     fields = NativeExecutionConfig.model_fields
     assert fields["sanction_enforcement"].default == "off"
     with pytest.raises(ValidationError):
@@ -219,7 +219,7 @@ def test_enforcement_default_is_off():
 
 
 def test_warning_is_logged_once_per_route(admitted, monkeypatch):  # noqa: F811
-    from harness import agent_sanction
+    from kotoyose import agent_sanction
     seen = []
     monkeypatch.setattr(agent_sanction.log, "warning", lambda event, **kw: seen.append((event, kw)))
     reset_warned_routes()
@@ -236,7 +236,7 @@ def _chat_client(monkeypatch, config, enforcement):
     from types import SimpleNamespace
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from harness.routes import chat as chat_routes
+    from kotoyose.routes import chat as chat_routes
     monkeypatch.setattr(chat_routes, "get_config", lambda: config)
     app = FastAPI()
     app.state.execution_service = SimpleNamespace(config=SimpleNamespace(sanction_enforcement=enforcement))
@@ -293,7 +293,7 @@ def test_script_prints_candidates_without_secrets(tmp_path, monkeypatch):
 
 def test_models_api_publishes_sanction(monkeypatch):
     from types import SimpleNamespace
-    from harness.routes import models_api
+    from kotoyose.routes import models_api
     config = _config()
     monkeypatch.setattr(models_api, "published_agent", lambda alias, policy, settings, config: {"place": "isolated"})
     service = SimpleNamespace(config=None)
@@ -303,8 +303,8 @@ def test_models_api_publishes_sanction(monkeypatch):
 
 
 def test_v1_models_and_admin_publish_sanction(routing):
-    from harness.config import get_config, save_config
-    from harness.execution_resources import DriverInstall
+    from kotoyose.config import get_config, save_config
+    from kotoyose.execution_resources import DriverInstall
     cfg = get_config().model_copy(deep=True)
     cfg.connections["router-conn"] = ROUTER_CONN
     cfg.connections["claude-oauth"] = OFFICIAL_CONN

@@ -8,13 +8,13 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-import harness.session as session_module
-from harness.app import app
-import harness.config as config_module
-from harness.config import _inject_mcp_request_headers, _load_yaml_config, reload_config
-from harness.models import ChatMessage
-from harness.chat_session import rotate_hash_key
-from harness.chat_usage import build_response_usage
+import kotoyose.session as session_module
+from kotoyose.app import app
+import kotoyose.config as config_module
+from kotoyose.config import _inject_mcp_request_headers, _load_yaml_config, reload_config
+from kotoyose.models import ChatMessage
+from kotoyose.chat_session import rotate_hash_key
+from kotoyose.chat_usage import build_response_usage
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -92,14 +92,14 @@ async def test_v2_key_rotation_preserves_session_identity(monkeypatch):
     session_module.sessions.clear()
     session_module.session_cache_identities.clear()
     client = object()
-    identity = ("claude", "harness-chat", "identity-digest")
-    monkeypatch.setattr("harness.chat_session.safe_upsert_session", AsyncMock())
+    identity = ("claude", "kotoyose-chat", "identity-digest")
+    monkeypatch.setattr("kotoyose.chat_session.safe_upsert_session", AsyncMock())
 
     storage_key = await rotate_hash_key(
         lookup_key=None,
         messages=[ChatMessage(role="user", content="hello")],
         answer="world",
-        model="harness-chat",
+        model="kotoyose-chat",
         runtime_session_id=None,
         client=client,
         session_identity=identity,
@@ -119,8 +119,8 @@ def test_pm_request_without_mcp_token_is_rejected_before_runtime(
           taskhub-pm:
             required_request_headers: [X-Pm-Mcp-Token]
     """))
-    monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(config_path))
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     reload_config()
 
     response = client.post("/v1/chat/completions", headers=TEST_API_HEADERS, json={
@@ -175,7 +175,7 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
             codex: {sandbox: read-only, timeout: 300}
     """))
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("HARNESS_CONFIG", str(config_path))
+        monkeypatch.setenv("KOTOYOSE_CONFIG", str(config_path))
         config = _load_yaml_config()
 
     assert config.preset_for("research").allow_cwd_override is True

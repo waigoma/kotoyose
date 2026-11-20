@@ -1,6 +1,6 @@
 """AgentContainer の argv、secret の経路、停止確認、掃除を fake docker で検証する。
 
-実 Docker は使わない。AHS_DOCKER_IT=1 のときだけ実 daemon で一周する統合テストを行う。
+実 Docker は使わない。KOTOYOSE_DOCKER_IT=1 のときだけ実 daemon で一周する統合テストを行う。
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-from harness import agent_container as ac
-from harness.agent_container import (
+from kotoyose import agent_container as ac
+from kotoyose.agent_container import (
     AgentContainer,
     AgentContainerOutputLimit,
     AgentContainerOwnershipError,
@@ -23,7 +23,7 @@ from harness.agent_container import (
     AgentContainerTimeout,
     AgentContainerError,
 )
-from harness.agent_container import INSTANCE_LABEL
+from kotoyose.agent_container import INSTANCE_LABEL
 
 
 IMAGE_ID = "sha256:" + "a" * 64
@@ -216,7 +216,7 @@ async def test_create_argv_has_isolation_flags_and_entrypoint(docker, dirs):
     assert f"{INSTANCE_LABEL}={INSTANCE}" in argv
     assert argv[argv.index("--entrypoint") : argv.index("--entrypoint") + 3] == ["--entrypoint", "sleep", IMAGE_ID]
     assert argv[-1] == "600"
-    assert argv[argv.index("--name") + 1] == "ahs-agent-job-1"
+    assert argv[argv.index("--name") + 1] == "kotoyose-agent-job-1"
     assert "--pull=never" in argv and "--restart=no" in argv
     assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
     assert "--read-only" in argv
@@ -224,8 +224,8 @@ async def test_create_argv_has_isolation_flags_and_entrypoint(docker, dirs):
     assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
     assert argv[argv.index("--memory") + 1] == argv[argv.index("--memory-swap") + 1] == str(512 * 1024 * 1024)
     assert argv[argv.index("--pids-limit") + 1] == "128"
-    assert "ahs.agent_job=job-1" in argv
-    assert argv[argv.index("--label") + 1] == "ahs.agent_job=job-1"
+    assert "kotoyose.agent_job=job-1" in argv
+    assert argv[argv.index("--label") + 1] == "kotoyose.agent_job=job-1"
     assert "--env" in argv and "HOME=/home/agent" in argv and "LANG=C.UTF-8" in argv
 
 
@@ -322,7 +322,7 @@ async def test_exec_puts_secret_names_in_argv_and_values_only_in_child_env(docke
     process = await container.exec(
         "job-1",
         ["/opt/agent/bin/claude", "--print"],
-        env={"AHS_MODE": "fast"},
+        env={"KOTOYOSE_MODE": "fast"},
         secret_env={"ANTHROPIC_API_KEY": "sk-live-value-123"},
         workdir="/workspace",
     )
@@ -332,9 +332,9 @@ async def test_exec_puts_secret_names_in_argv_and_values_only_in_child_env(docke
     assert argv[:2] == ["exec", "-i"]
     assert "ANTHROPIC_API_KEY" in argv
     assert argv[argv.index("ANTHROPIC_API_KEY") - 1] == "-e"
-    assert "AHS_MODE=fast" in argv
+    assert "KOTOYOSE_MODE=fast" in argv
     assert argv[argv.index("--workdir") + 1] == "/workspace"
-    assert argv[argv.index("ahs-agent-job-1") + 1 :] == ["/opt/agent/bin/claude", "--print"]
+    assert argv[argv.index("kotoyose-agent-job-1") + 1 :] == ["/opt/agent/bin/claude", "--print"]
     assert not any("sk-live-value-123" in item for item in argv)
 
     child_env = docker.exec_kwargs["env"]
@@ -386,7 +386,7 @@ async def test_run_at_exact_cap_is_allowed(docker):
 
 
 async def test_remove_confirms_when_final_inspect_reports_missing(docker):
-    container_id = docker.add("ahs-agent-job-1", "job-1", running=True)
+    container_id = docker.add("kotoyose-agent-job-1", "job-1", running=True)
     assert await AgentContainer(instance=INSTANCE).remove("job-1", 2) == "confirmed"
     assert container_id not in docker.containers
     stop = [args for args, _ in docker.calls if args[0] == "stop"]
@@ -398,13 +398,13 @@ async def test_remove_is_confirmed_when_nothing_exists(docker):
 
 
 async def test_remove_unconfirmed_when_rm_fails_and_container_survives(docker):
-    docker.add("ahs-agent-job-1", "job-1", running=True)
+    docker.add("kotoyose-agent-job-1", "job-1", running=True)
     docker.rm_fails = True
     assert await AgentContainer(instance=INSTANCE).remove("job-1", 0) == "unconfirmed"
 
 
 async def test_remove_unconfirmed_when_final_inspect_errors(docker):
-    docker.add("ahs-agent-job-1", "job-1", running=True)
+    docker.add("kotoyose-agent-job-1", "job-1", running=True)
     docker.inspect_error = True
     assert await AgentContainer(instance=INSTANCE).remove("job-1", 0) == "unconfirmed"
 
@@ -415,7 +415,7 @@ async def test_remove_unconfirmed_not_confirmed_by_inspect_error_on_absent_name(
 
 
 async def test_remove_refuses_container_with_other_job_label(docker):
-    container_id = docker.add("ahs-agent-job-1", "someone-else", running=True)
+    container_id = docker.add("kotoyose-agent-job-1", "someone-else", running=True)
     with pytest.raises(AgentContainerOwnershipError):
         await AgentContainer(instance=INSTANCE).remove("job-1", 0)
     assert container_id in docker.containers
@@ -423,7 +423,7 @@ async def test_remove_refuses_container_with_other_job_label(docker):
 
 
 async def test_remove_refuses_container_without_label(docker):
-    container_id = docker.add("ahs-agent-job-1", None, running=True)
+    container_id = docker.add("kotoyose-agent-job-1", None, running=True)
     with pytest.raises(AgentContainerOwnershipError):
         await AgentContainer(instance=INSTANCE).remove("job-1", 0)
     assert container_id in docker.containers
@@ -432,7 +432,7 @@ async def test_remove_refuses_container_without_label(docker):
 async def test_exists_reports_presence_and_raises_on_inspect_failure(docker):
     container = AgentContainer(instance=INSTANCE)
     assert await container.exists("job-1") is False
-    docker.add("ahs-agent-job-1", "job-1")
+    docker.add("kotoyose-agent-job-1", "job-1")
     assert await container.exists("job-1") is True
     docker.inspect_error = True
     with pytest.raises(AgentContainerError):
@@ -440,7 +440,7 @@ async def test_exists_reports_presence_and_raises_on_inspect_failure(docker):
 
 
 async def test_running_jobs_asks_docker_for_running_containers_only(docker):
-    docker.ps_stdout = b"ahs-agent-live live\n"
+    docker.ps_stdout = b"kotoyose-agent-live live\n"
     jobs = await AgentContainer(instance=INSTANCE).running_jobs()
     assert jobs == ["live"]
     args = docker.calls[-1][0]
@@ -449,10 +449,10 @@ async def test_running_jobs_asks_docker_for_running_containers_only(docker):
 
 
 async def test_sweep_removes_only_unkept_jobs(docker):
-    keep_id = docker.add("ahs-agent-keep-me", "keep-me", running=True)
-    gone_id = docker.add("ahs-agent-drop-me", "drop-me", running=True)
-    docker.add("ahs-agent-unrelated", None)  # label なしは列挙されない
-    docker.add("ahs-agent-renamed", "other-job", running=True)  # name と label がずれたものは触らない
+    keep_id = docker.add("kotoyose-agent-keep-me", "keep-me", running=True)
+    gone_id = docker.add("kotoyose-agent-drop-me", "drop-me", running=True)
+    docker.add("kotoyose-agent-unrelated", None)  # label なしは列挙されない
+    docker.add("kotoyose-agent-renamed", "other-job", running=True)  # name と label がずれたものは触らない
 
     removed = await AgentContainer(instance=INSTANCE).sweep(lambda job: job == "keep-me")
 
@@ -479,7 +479,7 @@ async def test_exec_rejects_reserved_secret_names(docker):
 
 
 async def test_remove_refuses_container_from_another_instance(docker):
-    container_id = docker.add("ahs-agent-job-1", "job-1", labels={INSTANCE_LABEL: "other"}, running=True)
+    container_id = docker.add("kotoyose-agent-job-1", "job-1", labels={INSTANCE_LABEL: "other"}, running=True)
     with pytest.raises(AgentContainerOwnershipError):
         await AgentContainer(instance=INSTANCE).remove("job-1", 0)
     assert container_id in docker.containers
@@ -487,15 +487,15 @@ async def test_remove_refuses_container_from_another_instance(docker):
 
 
 async def test_remove_uses_force_and_drops_volumes(docker):
-    container_id = docker.add("ahs-agent-job-1", "job-1", running=True)
+    container_id = docker.add("kotoyose-agent-job-1", "job-1", running=True)
     await AgentContainer(instance=INSTANCE).remove("job-1", 0)
     rm = [args for args, _ in docker.calls if args[0] == "rm"]
     assert rm == [("rm", "-f", "-v", container_id)]
 
 
 async def test_sweep_skips_foreign_ownership_and_continues(docker):
-    docker.add("ahs-agent-aaa", "aaa", running=True)
-    docker.add("ahs-agent-bbb", "bbb", running=True)
+    docker.add("kotoyose-agent-aaa", "aaa", running=True)
+    docker.add("kotoyose-agent-bbb", "bbb", running=True)
     real_remove = AgentContainer.remove
 
     async def remove(self, job_id, grace_seconds):
@@ -523,9 +523,9 @@ async def test_bad_job_id_rejected_before_docker(docker):
     assert docker.calls == []
 
 
-@pytest.mark.skipif(os.environ.get("AHS_DOCKER_IT") != "1", reason="set AHS_DOCKER_IT=1 to run against a real Docker daemon")
+@pytest.mark.skipif(os.environ.get("KOTOYOSE_DOCKER_IT") != "1", reason="set KOTOYOSE_DOCKER_IT=1 to run against a real Docker daemon")
 async def test_real_container_lifecycle(tmp_path):
-    image = os.environ.get("AHS_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
+    image = os.environ.get("KOTOYOSE_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
     dirs = {}
     for name in ("workspace", "home", "agent"):
         dirs[name] = tmp_path / name
@@ -646,15 +646,15 @@ async def test_image_env_parses_env_and_rejects_tags_and_bad_output(docker):
     assert await container.image_env(IMAGE_ID) == {}
 
 
-@pytest.mark.skipif(os.environ.get("AHS_DOCKER_IT") != "1", reason="set AHS_DOCKER_IT=1 to run against a real Docker daemon")
+@pytest.mark.skipif(os.environ.get("KOTOYOSE_DOCKER_IT") != "1", reason="set KOTOYOSE_DOCKER_IT=1 to run against a real Docker daemon")
 async def test_real_codex_binary_runs_read_only_inside_container(tmp_path):
     import shutil
-    from harness import egress_relay
+    from kotoyose import egress_relay
 
-    image = os.environ.get("AHS_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
-    binary_name = os.environ.get("AHS_DOCKER_IT_CODEX") or shutil.which("codex")
+    image = os.environ.get("KOTOYOSE_DOCKER_IT_IMAGE", REAL_IMAGE_ID)
+    binary_name = os.environ.get("KOTOYOSE_DOCKER_IT_CODEX") or shutil.which("codex")
     if not binary_name or not Path(binary_name).resolve().is_file():
-        pytest.skip("AHS_DOCKER_IT_CODEX must name a codex binary")
+        pytest.skip("KOTOYOSE_DOCKER_IT_CODEX must name a codex binary")
     binary = Path(binary_name).resolve()
     for name in ("workspace", "home"):
         (tmp_path / name).mkdir()
@@ -684,7 +684,7 @@ async def test_real_codex_binary_runs_read_only_inside_container(tmp_path):
             env={"CODEX_HOME": "/home/agent/.codex"}, limit=1 << 20)
         try:
             request = {"id": 1, "method": "initialize", "params": {
-                "clientInfo": {"name": "ahs-it", "title": "ahs-it", "version": "0"}}}
+                "clientInfo": {"name": "kotoyose-it", "title": "kotoyose-it", "version": "0"}}}
             process.stdin.write((json.dumps(request) + "\n").encode())
             await process.stdin.drain()
             line = await asyncio.wait_for(process.stdout.readline(), 60)

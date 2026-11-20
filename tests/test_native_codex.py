@@ -11,11 +11,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
-from harness.execution_jobs import WorkerResult
-from harness.execution_resources import NativeRuntimeProfile, NativeExecutionConfig, resolve_agent_model, agent_execution_mode
-from harness.native_codex import NativeCodexWorker
-from harness.provider_jail import provider_environment
+from kotoyose.config import AgentRoute, AliasAgent, Connection, HarnessConfig, ModelPreset
+from kotoyose.execution_jobs import WorkerResult
+from kotoyose.execution_resources import NativeRuntimeProfile, NativeExecutionConfig, resolve_agent_model, agent_execution_mode
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.provider_jail import provider_environment
 from tests.test_native_claude import _job
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 
@@ -33,7 +33,7 @@ import json,sys,time
 import os,socket
 def request_response():
  s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
- s.connect(os.environ['AHS_NATIVE_CODEX_EGRESS_SOCKET'])
+ s.connect(os.environ['KOTOYOSE_NATIVE_CODEX_EGRESS_SOCKET'])
  body=json.dumps({'model':'gpt-6-luna','stream':True,'store':False,
   'tools':([{'type':'function','name':'sandbox_exec','parameters':{'type':'object','additionalProperties':False,'required':['argv','cwd'],'properties':{'argv':{'type':'array','minItems':1,'items':{'type':'string'}},'cwd':{'type':'string'}}}}] if mode=='quota-after-model' else [])}).encode()
  s.sendall(b'POST /v1/responses HTTP/1.1\\r\\nHost: 127.0.0.1:18080\\r\\nAuthorization: Bearer '+os.environ['OPENAI_API_KEY'].encode()+b'\\r\\nContent-Length: '+str(len(body)).encode()+b'\\r\\n\\r\\n'+body)
@@ -58,16 +58,16 @@ for line in sys.stdin:
  elif method in ['thread/start','thread/resume']:
   mode=p['developerInstructions'].splitlines()[0]
   assert p['sandbox']=='read-only' and p['approvalPolicy']=='never'
-  assert p['config']['features.shell_tool'] is False and p['modelProvider']=='ahs_native'
+  assert p['config']['features.shell_tool'] is False and p['modelProvider']=='kotoyose_native'
   if mode in ['resume-first','resume-next']:
    thread='00000000-0000-4000-8000-000000000001'
    assert (method=='thread/start') == (mode=='resume-first')
    assert (p.get('ephemeral') is False if mode=='resume-first' else p.get('threadId')==thread and p.get('excludeTurns') is True)
-   thread_info={'id':thread,'path':'/home/ahs/.codex/sessions/'+thread+'.jsonl'}
+   thread_info={'id':thread,'path':'/home/kotoyose/.codex/sessions/'+thread+'.jsonl'}
   else:
    assert p['ephemeral'] and p['environments']==[]
    thread_info={'id':'thread'}
-  emit({'id':m['id'],'result':{'thread':thread_info,'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'ahs_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
+  emit({'id':m['id'],'result':{'thread':thread_info,'model':'other' if mode=='wrong-model' else p['model'],'modelProvider':'other' if mode=='wrong-provider' else 'kotoyose_native','reasoningEffort':p['config'].get('model_reasoning_effort')}})
  elif method=='turn/start':
   emit({'id':m['id'],'result':{'turn':{'id':'turn'}}})
   if mode in ['quota','quota-direct']:
@@ -150,14 +150,14 @@ async def run(provider, tmp_path, mode="answer", **values):
 @asynccontextmanager
 async def attempt_counter_fixture(provider, tmp_path, monkeypatch):
     """Two fake provider executions on one retained session, with distinct responses."""
-    from harness import codex_egress
-    from harness.native_sessions import CodexSessionDirectory
+    from kotoyose import codex_egress
+    from kotoyose.native_sessions import CodexSessionDirectory
     provider.sessions = CodexSessionDirectory(tmp_path / 'retained-sessions')
     scope = 'a' * 64
     thread = '00000000-0000-4000-8000-000000000001'
     path = provider.sessions.directory(scope) / (thread + '.jsonl')
     path.write_text('fixture')
-    ref = provider.sessions.reference(thread, '/home/ahs/.codex/sessions/' + path.name)
+    ref = provider.sessions.reference(thread, '/home/kotoyose/.codex/sessions/' + path.name)
     statuses = [200, 200, 200, 429, 200, 200]
     calls = []
     async def respond(reader, writer):
@@ -196,7 +196,7 @@ async def test_workspace_contract_preserves_instructions_and_provider_policy(tmp
     rpc.send = AsyncMock()
     rpc.request = AsyncMock(side_effect=[
         {},
-        {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "ahs_native"},
+        {"thread": {"id": "thread"}, "model": "gpt-6-luna", "modelProvider": "kotoyose_native"},
         {"turn": {"id": "turn"}},
     ])
     rpc.next = AsyncMock(side_effect=[
@@ -204,14 +204,14 @@ async def test_workspace_contract_preserves_instructions_and_provider_policy(tmp
             "item": {"type": "agentMessage", "id": "answer", "text": "answer"}}},
         {"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn", "status": "completed"}}},
     ])
-    from harness.native_codex import _CONFIG
+    from kotoyose.native_codex import _CONFIG
     current_job = job(tmp_path, instructions, tool_refs=("builtin:sandbox-exec@1",) if granted else ())
     result = await NativeCodexWorker()._run(rpc, current_job, asyncio.Event(), AsyncMock(), {}, {}, dict(_CONFIG))
     assert result == b"answer"
     params = rpc.request.await_args_list[1].args[1]
     assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
     assert params["environments"] == [] and params["ephemeral"] is True
-    assert params["cwd"] == "/tmp" and params["modelProvider"] == "ahs_native"
+    assert params["cwd"] == "/tmp" and params["modelProvider"] == "kotoyose_native"
     assert params["config"] == _CONFIG
     for key in (
         "features.shell_tool", "features.code_mode_host", "features.goals", "features.sleep_tool",
@@ -227,8 +227,8 @@ async def test_workspace_contract_preserves_instructions_and_provider_policy(tmp
     prefix = instructions + "\n\n"
     assert params["developerInstructions"].startswith(prefix)
     contract = params["developerInstructions"][len(prefix):]
-    assert contract.startswith("AHS workspace tool contract:\n")
-    assert "read-only sandbox is separate from the admitted AHS workspace" in contract
+    assert contract.startswith("Kotoyose workspace tool contract:\n")
+    assert "read-only sandbox is separate from the admitted Kotoyose workspace" in contract
     assert "use sandbox_exec to edit workspace files and run tests" in contract
     assert "user-authorized task" in contract and "actual tool errors" in contract
     assert "Do not conclude that all editing or testing is unavailable from that metadata alone" in contract
@@ -273,7 +273,7 @@ async def test_real_codex_launcher_protocol_roundtrip(provider, tmp_path):
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
 @pytest.mark.parametrize("inventory", ["all", "namespace_init_only"])
 async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path, monkeypatch, inventory):
-    from harness.process_identity import _pidfd_backend
+    from kotoyose.process_identity import _pidfd_backend
     open_pidfd, _ = _pidfd_backend()
     assert callable(open_pidfd)
     text = provider.launcher_path.read_text().replace("import json,sys,time", "import json,sys,time,os")
@@ -299,7 +299,7 @@ async def test_real_jail_cancel_removes_provider_descendants(provider, tmp_path,
     async def tool(argv, cwd):
         descendants(outer)
         if inventory == "namespace_init_only":
-            from harness import codex_process_stop
+            from kotoyose import codex_process_stop
             original = codex_process_stop._children
 
             def init_only(identity):
@@ -449,7 +449,7 @@ def test_codex_environment_is_exact_and_cannot_inherit_host_state():
                                         "OPENAI_BASE_URL": "https://host.invalid", "LD_PRELOAD": "/host.so",
                                         "CLAUDE_CODE_OAUTH_TOKEN": "other-provider", "GH_TOKEN": "host"}, provider="codex")
     assert set(environment) == {"OPENAI_API_KEY", "PATH", "HOME", "LANG", "CODEX_HOME", "OPENAI_BASE_URL"}
-    assert environment["HOME"] == "/home/ahs" and environment["CODEX_HOME"] == "/home/ahs/.codex"
+    assert environment["HOME"] == "/home/kotoyose" and environment["CODEX_HOME"] == "/home/kotoyose/.codex"
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
@@ -459,7 +459,7 @@ async def test_real_provider_jail_hides_host_config_and_workspace(provider, tmp_
 assert not os.path.exists('/srv/sample-user') and not os.path.exists('/etc/ssl/private')
 assert not os.path.exists('/usr/local') and not os.path.exists('/workspace')
 assert not os.environ.get('GH_TOKEN') and not os.environ.get('ANTHROPIC_API_KEY')
-assert os.path.isdir('/home/ahs/.codex')
+assert os.path.isdir('/home/kotoyose/.codex')
 s=socket.socket();s.settimeout(.2)
 try:s.connect(('169.254.169.254',80));raise AssertionError('network escaped')
 except OSError:pass
@@ -524,8 +524,8 @@ async def test_wrong_rootfs_digest_is_rejected_before_launch(provider, tmp_path)
 
 
 def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
-    from harness import codex_provider_jail
-    monkeypatch.setenv("AHS_NATIVE_CODEX_BINARY", "/usr/bin/sh")
+    from kotoyose import codex_provider_jail
+    monkeypatch.setenv("KOTOYOSE_NATIVE_CODEX_BINARY", "/usr/bin/sh")
     monkeypatch.setenv("OPENAI_API_KEY", "fake")
     monkeypatch.setattr(codex_provider_jail.shutil, "which", lambda name: None)
     execve = Mock(side_effect=RuntimeError("host_exec_called"))
@@ -536,7 +536,7 @@ def test_codex_launcher_without_bwrap_refuses_host_fallback(monkeypatch):
 
 
 def test_agent_binding_selects_sandbox_and_chat_alias_does_not(tmp_path):
-    from harness.config import Client
+    from kotoyose.config import Client
     config = HarnessConfig(
         connections={"reviewed-conn": Connection(provider="codex", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CODEX_TOKEN")},
         routes={"reviewed": AgentRoute(
@@ -586,7 +586,7 @@ async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, 
     assert success.turns is None and success.output_bytes == len(b'answer')
     rpc = Mock(image_uris=(), turn_id=None, session_ref=None)
     rpc.send = AsyncMock()
-    rpc.request = AsyncMock(side_effect=[{}, {'thread': {'id': 'thread'}, 'model': 'gpt-6-luna', 'modelProvider': 'ahs_native'}, {'turn': {'id': 'turn'}}])
+    rpc.request = AsyncMock(side_effect=[{}, {'thread': {'id': 'thread'}, 'model': 'gpt-6-luna', 'modelProvider': 'kotoyose_native'}, {'turn': {'id': 'turn'}}])
     rpc.next = AsyncMock(side_effect=[
         {'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'thread', 'turnId': 'turn', 'tokenUsage': {'total': {'inputTokens': 10000}}}},
         {'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn', 'item': {'type': 'agentMessage', 'id': 'new', 'text': 'ok'}}},
@@ -603,7 +603,7 @@ async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, 
         second = await execute('resume-next', 'second-attempt')
         assert (second.status, second.output_bytes, second.turns, second.provider_session_id) == ('succeeded', 42, 2, ref)
         assert calls == [200, 200, 200, 429, 200, 200]
-    from harness import codex_egress
+    from kotoyose import codex_egress
     from contextlib import asynccontextmanager
     @asynccontextmanager
     async def upstream(statuses):
@@ -639,7 +639,7 @@ async def test_codex_quota_error_is_typed_and_turns_are_attempt_local(provider, 
     async with upstream([200, 200, 200]) as calls:
         multi, _ = await run(provider, tmp_path, 'multi-complete', limits_mode='agent_work_v1', max_turns=10)
         assert multi.status == 'succeeded' and multi.turns == 3 and calls == [200, 200, 200]
-    from harness.codex_response_counter import ResponseCounter
+    from kotoyose.codex_response_counter import ResponseCounter
     incomplete = ResponseCounter()
     pending = incomplete.begin()
     pending.feed_http(b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n')

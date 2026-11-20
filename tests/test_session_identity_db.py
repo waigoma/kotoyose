@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from harness import db
+from kotoyose import db
 
 
 @pytest.mark.asyncio
@@ -34,7 +34,7 @@ async def test_upsert_session_keeps_metadata_when_identity_is_missing(monkeypatc
     await db.upsert_session("legacy:key", "sdk-session", "legacy")
 
     sql, *args = pool.execute.await_args.args
-    assert "WHEN $6::text IS NULL THEN COALESCE(harness.sessions.metadata, '{}'::jsonb)" in sql
+    assert "WHEN $6::text IS NULL THEN COALESCE(kotoyose.sessions.metadata, '{}'::jsonb)" in sql
     assert args[-1] is None
 
 

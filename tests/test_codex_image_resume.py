@@ -8,10 +8,10 @@ from uuid import uuid4
 
 import pytest
 
-from harness.execution_artifacts import CapturedArtifact
-from harness.execution_contract import ExecutionInput, ResumeRequest, RuntimeAuthenticationResolution
-from harness.execution_resources import AgentDefinition, ExecutionError, content_digest
-from harness import codex_egress
+from kotoyose.execution_artifacts import CapturedArtifact
+from kotoyose.execution_contract import ExecutionInput, ResumeRequest, RuntimeAuthenticationResolution
+from kotoyose.execution_resources import AgentDefinition, ExecutionError, content_digest
+from kotoyose import codex_egress
 from tests.codex_fake_api import fake_api
 from tests.codex_subscription_fixture import subscription_auth
 from tests.test_codex_images import png
@@ -23,7 +23,7 @@ from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.fixtures.clients import clients, set_client
 
 
-pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID or not os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"),
+pytestmark = pytest.mark.skipif(not DATABASE_URL or not IMAGE_ID or not os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"),
     reason="Owned Codex PG, reviewed Docker image and pinned CLI with fake API required")
 
 
@@ -50,7 +50,7 @@ async def image_request(service, request, workspace, *, authentication="api"):
     request = request.model_copy(update={"agent_definition_ref": definition, "tool_refs": [],
         "execution_grant_ref": await service.store.put_resource("caller-a", updated),
         "inputs": [ExecutionInput(kind="image", provenance="project", content_ref=ref)]})
-    _install(service).cli_binary = Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"])
+    _install(service).cli_binary = Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"])
     if authentication == "subscription":
         path, _ = subscription_auth(workspace.parent)
         _use_subscription(service, path)
@@ -81,12 +81,12 @@ async def test_image_resume_readmits_bytes_and_requires_new_grant_stop_and_gener
         resume = ResumeRequest(schema_version="1", predecessor_snapshot_digest=content_digest(old["snapshot"]), execution=continuation)
         if change == "revoked_grant": await service.store.revoke_grant("caller-a", fresh_ref)
         elif change == "digest":
-            await service.store.pool.execute("UPDATE harness.execution_artifacts SET content=$2 WHERE ref=$1", image_ref, b"changed")
+            await service.store.pool.execute("UPDATE kotoyose.execution_artifacts SET content=$2 WHERE ref=$1", image_ref, b"changed")
         elif change == "mime":
-            await service.store.pool.execute("UPDATE harness.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
+            await service.store.pool.execute("UPDATE kotoyose.execution_artifacts SET media_type='image/jpeg' WHERE ref=$1", image_ref)
         elif change == "unconfirmed":
-            await service.store.pool.execute("UPDATE harness.execution_attempts SET stop_confirmation='unconfirmed' WHERE id=$1", old_id)
-        before = await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts")
+            await service.store.pool.execute("UPDATE kotoyose.execution_attempts SET stop_confirmation='unconfirmed' WHERE id=$1", old_id)
+        before = await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts")
         if change == "none":
             ids = await asyncio.gather(*(service.resume("caller-a", policy, old_id, resume) for _ in range(4)))
             assert len(set(ids)) == 1
@@ -101,7 +101,7 @@ async def test_image_resume_readmits_bytes_and_requires_new_grant_stop_and_gener
         else:
             with pytest.raises(ExecutionError): await service.resume("caller-a", policy, old_id, resume)
             assert len(calls) == 1
-            assert await service.store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == before
+            assert await service.store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == before
             assert (await service.store.attempt("caller-a", old_id))["resumed_by"] is None
 
 

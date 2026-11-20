@@ -11,10 +11,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
-from harness.execution_resources import CallerPolicy, ExecutionError
-from harness.mcp_contract import ExternalMcpServerConfig, McpPinRequest, validate_mcp_schema
-from harness.mcp_resources import McpResourceResolver, server_for_pin, verify_mcp_surface
-from harness.mcp_transport import StreamableMcpTransport
+from kotoyose.execution_resources import CallerPolicy, ExecutionError
+from kotoyose.mcp_contract import ExternalMcpServerConfig, McpPinRequest, validate_mcp_schema
+from kotoyose.mcp_resources import McpResourceResolver, server_for_pin, verify_mcp_surface
+from kotoyose.mcp_transport import StreamableMcpTransport
 
 
 TOOL = {'name': 'append', 'description': 'Append one fixture value.',
@@ -26,7 +26,7 @@ TOOL = {'name': 'append', 'description': 'Append one fixture value.',
 async def remote(monkeypatch, tmp_path):
     app = FastAPI()
     state = SimpleNamespace(tool=dict(TOOL), calls=[], headers=[], mode='normal', before_call=None)
-    monkeypatch.setenv('AHS_MCP_FIXTURE_TOKEN', 'mcp-fixture-only')
+    monkeypatch.setenv('KOTOYOSE_MCP_FIXTURE_TOKEN', 'mcp-fixture-only')
     @app.api_route('/mcp', methods=['GET', 'POST', 'DELETE'])
     async def mcp(request: Request):
         state.headers.append(dict(request.headers))
@@ -67,7 +67,7 @@ async def remote(monkeypatch, tmp_path):
                     await serving
                 await asyncio.sleep(0.01)
         config = ExternalMcpServerConfig(endpoint=endpoint, server_name='fixture', server_version='1',
-            trust_profile_ref='operator:fixture', credential_env='AHS_MCP_FIXTURE_TOKEN', allow_insecure_loopback=True,
+            trust_profile_ref='operator:fixture', credential_env='KOTOYOSE_MCP_FIXTURE_TOKEN', allow_insecure_loopback=True,
             max_metadata_bytes=1024, tools={'append': {'effect': 'write', 'max_result_bytes': 1024}})
         policy = CallerPolicy(workspace_roots=[tmp_path], mcp_servers=['fixture'],
             max_seconds=60, max_memory_bytes=67108864, max_pids=8, max_cpus=1, max_concurrent=1)
@@ -121,7 +121,7 @@ async def test_real_http_pin_uses_admin_effect_and_separates_credentials_from_re
         result = await session.call_tool('append', {'value': 'one'}, 'operation:fixed', 2)
     assert result['content'][0]['text'] == 'done'
     assert len(state.calls) == 1
-    assert state.calls[0]['params']['_meta']['ahs_operation_id'] == 'operation:fixed'
+    assert state.calls[0]['params']['_meta']['kotoyose_operation_id'] == 'operation:fixed'
 
 
 @pytest.mark.asyncio

@@ -9,17 +9,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import config as config_module
-from harness.config import AliasAgent
-from harness.codex_coding_policy import HOST_MODE, DEFAULT_CODEX_MODE, resolve_codex_sandbox
-from harness.execution_agent import AgentExecutor
-from harness.execution_contract import ResumeRequest
-from harness.execution_resources import DriverCell, ExecutionError, content_digest, resolve_agent_model
-from harness.execution_service import ExecutionService
-from harness.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
-from harness.native_claude import NativeAgentResult
-from harness.native_codex import NativeCodexWorker
-from harness.runtime.resume import ResumeSupport
+from kotoyose import config as config_module
+from kotoyose.config import AliasAgent
+from kotoyose.codex_coding_policy import HOST_MODE, DEFAULT_CODEX_MODE, resolve_codex_sandbox
+from kotoyose.execution_agent import AgentExecutor
+from kotoyose.execution_contract import ResumeRequest
+from kotoyose.execution_resources import DriverCell, ExecutionError, content_digest, resolve_agent_model
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_snapshot import ResolvedAttemptSnapshot, resolved_attempt_snapshot
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.native_codex import NativeCodexWorker
+from kotoyose.runtime.resume import ResumeSupport
 from tests.test_codex_host_admission import admitted as admitted, pinned
 from tests.test_codex_host_coding import ScriptedRPC, answer, event, job
 
@@ -93,7 +93,7 @@ async def test_native_bypass_flag_cannot_override_saved_setting(admitted, value)
 
 @pytest.mark.parametrize("saved", [None, "read-only", "workspace-write", "danger-full-access"])
 def test_new_legacy_admission_preserves_omission_but_refuses_incompatible_selection(admitted, saved):
-    from harness.config import Connection
+    from kotoyose.config import Connection
     cfg = config_module._config
     cfg.models["saved-coding"].agent = AliasAgent(place="isolated", surface="exec")
     cfg.models["saved-coding"].codex = {} if saved is None else {"sandbox": saved}

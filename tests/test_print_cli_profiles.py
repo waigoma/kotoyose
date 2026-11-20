@@ -8,15 +8,15 @@ import json
 
 import pytest
 
-from harness.print_cli_events import create_print_cli_parser
-from harness.print_cli_profiles import (
+from kotoyose.print_cli_events import create_print_cli_parser
+from kotoyose.print_cli_profiles import (
     AGY_PROFILE,
     PrintCliLoginSpec,
     get_print_cli_profile,
     get_print_cli_profile_for_provider,
     list_print_cli_profiles,
 )
-from harness.provider_usage_limits import classify_print_cli_usage_limit, normalize_provider_usage_limit
+from kotoyose.provider_usage_limits import classify_print_cli_usage_limit, normalize_provider_usage_limit
 
 
 def test_agy_profile_fields_and_registry() -> None:

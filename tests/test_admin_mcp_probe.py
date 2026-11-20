@@ -22,10 +22,10 @@ import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from harness import mcp_probe
-from harness.config import get_config, reload_config
-from harness.middleware import RequestIDMiddleware
-from harness.routes.admin import router
+from kotoyose import mcp_probe
+from kotoyose.config import get_config, reload_config
+from kotoyose.middleware import RequestIDMiddleware
+from kotoyose.routes.admin import router
 
 
 pytestmark = pytest.mark.skipif(os.name != 'posix', reason='Probe worker owns a POSIX process group')
@@ -37,9 +37,9 @@ TOOL = {'name': 'inspect_fixture', 'description': 'Metadata only', 'inputSchema'
 def isolated_config(tmp_path, monkeypatch):
     path = tmp_path / 'config.yml'
     path.write_text('models: {}\nmcps: {}\n')
-    monkeypatch.setenv('HARNESS_CONFIG', str(path))
-    monkeypatch.delenv('HARNESS_EXECUTION_CONFIG', raising=False)
-    monkeypatch.setattr('harness.auth.API_KEY', None)
+    monkeypatch.setenv('KOTOYOSE_CONFIG', str(path))
+    monkeypatch.delenv('KOTOYOSE_EXECUTION_CONFIG', raising=False)
+    monkeypatch.setattr('kotoyose.auth.API_KEY', None)
     reload_config()
     yield path
     reload_config()
@@ -282,8 +282,8 @@ async def test_deeply_nested_json_is_a_safe_validation_error(admin_client):
 
 @pytest.mark.parametrize('endpoint', ['/admin/mcp-probe', '/admin/mcps/unknown/probe'])
 async def test_both_endpoints_require_admin_basic_auth(admin_client, monkeypatch, endpoint):
-    monkeypatch.setattr('harness.auth.API_KEY', 'fixture-admin-password')
-    monkeypatch.setattr('harness.auth.BASIC_AUTH_USER', 'fixture-admin')
+    monkeypatch.setattr('kotoyose.auth.API_KEY', 'fixture-admin-password')
+    monkeypatch.setattr('kotoyose.auth.BASIC_AUTH_USER', 'fixture-admin')
     for headers in ({}, {'Authorization': 'Bearer fixture-admin-password'}):
         response = await admin_client.post(endpoint, json={'server': {}}, headers=headers)
         assert response.status_code == 401
@@ -445,7 +445,7 @@ async def test_full_allowed_inventory_exceeds_64k_worker_output_without_truncati
     {'url': 'http://example.invalid/mcp/secret-token-value'},
 ])
 def test_tool_name_normalization_cannot_reconstruct_secrets(server):
-    from harness.mcp_probe_worker import safe_name
+    from kotoyose.mcp_probe_worker import safe_name
     name = 'tool_secret-\x00token-\nvalue'
     assert safe_name(name, server) == 'tool_[redacted]'
 
@@ -455,7 +455,7 @@ def test_tool_name_normalization_cannot_reconstruct_secrets(server):
 def test_sdk_timeout_is_classified_separately_from_protocol_error(nested, rpc_code, expected):
     from mcp.shared.exceptions import McpError
     from mcp.types import ErrorData
-    from harness.mcp_probe_worker import error_code
+    from kotoyose.mcp_probe_worker import error_code
     error = McpError(ErrorData(code=rpc_code, message='private SDK diagnostic secret-value'))
     if nested:
         error = ExceptionGroup('outer private secret-value', [ExceptionGroup('inner private secret-value', [error])])

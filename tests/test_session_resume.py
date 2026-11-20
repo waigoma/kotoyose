@@ -11,16 +11,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
-import harness.session as session_module
-from harness.config import HarnessConfig, ModelPreset
-from harness.session import SDKConnectionError, _cache_identity, get_or_resume_client
+import kotoyose.session as session_module
+from kotoyose.config import HarnessConfig, ModelPreset
+from kotoyose.session import SDKConnectionError, _cache_identity, get_or_resume_client
 
 
 @pytest.fixture(autouse=True)
 def reset_session_state(monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}, "taskhub-pm": {}, "invalid-preset": {}}))
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig(models={"cc/claude-sonnet-5": {}, "taskhub-pm": {}, "invalid-preset": {}}))
     # Synthetic clients must not inherit the developer's provider credentials.
-    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    monkeypatch.setattr("kotoyose.config._get_oauth_token", lambda: None)
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     session_module.sessions.clear()
     session_module.session_last_used.clear()
@@ -38,9 +38,9 @@ async def test_oauth_bare_failure_precedes_subprocess_and_session_registration()
         extra_args={"bare": None},
     )
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="existing-session")),
-        patch("harness.session.build_options", return_value=options),
-        patch("harness.session.ClaudeSDKClient") as constructor,
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value="existing-session")),
+        patch("kotoyose.session.build_options", return_value=options),
+        patch("kotoyose.session.ClaudeSDKClient") as constructor,
     ):
         with pytest.raises(SDKConnectionError, match="subscription OAuth") as exc:
             await get_or_resume_client("oauth:bare", "cc/claude-sonnet-5")
@@ -62,8 +62,8 @@ async def test_resume_option_injected_when_session_exists():
         return c
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
         client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
@@ -84,8 +84,8 @@ async def test_no_resume_when_no_existing_session():
         return c
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
         client, was_resumed = await get_or_resume_client("brand-new:key", "cc/claude-sonnet-5")
 
@@ -99,9 +99,9 @@ async def test_no_lookup_when_lookup_key_is_none():
     """lookup_key=None (初回ハッシュパス) は DB 照会せず即新規。"""
     lookup_mock = AsyncMock()
     with (
-        patch("harness.session.lookup_session", new=lookup_mock),
+        patch("kotoyose.session.lookup_session", new=lookup_mock),
         patch(
-            "harness.session.ClaudeSDKClient",
+            "kotoyose.session.ClaudeSDKClient",
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
@@ -123,7 +123,7 @@ async def test_in_memory_cache_hit_skips_lookup():
     )
 
     lookup_mock = AsyncMock(return_value="ignored")
-    with patch("harness.session.lookup_session", new=lookup_mock):
+    with patch("kotoyose.session.lookup_session", new=lookup_mock):
         client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
     assert client is cached_client
@@ -145,10 +145,10 @@ async def test_cache_rebuilds_when_required_request_header_changes():
     lookup_mock = AsyncMock(return_value="old-session-id")
 
     with (
-        patch("harness.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
-        patch("harness.session.lookup_session", new=lookup_mock),
-        patch("harness.session.build_options", return_value=MagicMock()),
-        patch("harness.session.ClaudeSDKClient", return_value=new_sdk_client),
+        patch("kotoyose.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
+        patch("kotoyose.session.lookup_session", new=lookup_mock),
+        patch("kotoyose.session.build_options", return_value=MagicMock()),
+        patch("kotoyose.session.ClaudeSDKClient", return_value=new_sdk_client),
     ):
         client, _ = await get_or_resume_client(
             "pm:conversation", "taskhub-pm", request_headers={"x-pm-mcp-token": "new-token"}
@@ -178,9 +178,9 @@ async def test_required_header_preset_resumes_when_persisted_identity_matches():
         return MagicMock(connect=AsyncMock())
 
     with (
-        patch("harness.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
-        patch("harness.session.lookup_session", new=lookup_mock),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+        patch("kotoyose.session.get_config", return_value=MagicMock(preset_for=lambda _: preset)),
+        patch("kotoyose.session.lookup_session", new=lookup_mock),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
         _, was_resumed = await get_or_resume_client(
             "pm:conversation", "taskhub-pm", request_headers=headers
@@ -210,9 +210,9 @@ async def test_does_not_upsert_session_at_connect():
     """connect 時点では DB upsert は行われない (chat.py が真の session_id で行う)。"""
     assert not hasattr(session_module, "upsert_session")
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
         patch(
-            "harness.session.ClaudeSDKClient",
+            "kotoyose.session.ClaudeSDKClient",
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
@@ -231,8 +231,8 @@ async def test_empty_string_session_id_treated_as_no_resume():
         return c
 
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value="")),
-        patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value="")),
+        patch("kotoyose.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
         client, was_resumed = await get_or_resume_client("buggy:key", "cc/claude-sonnet-5")
 
@@ -244,8 +244,8 @@ async def test_empty_string_session_id_treated_as_no_resume():
 async def test_build_options_exception_propagates():
     """build_options が例外を投げた場合、run_in_executor を通して伝播する。"""
     with (
-        patch("harness.session.lookup_session", new=AsyncMock(return_value=None)),
-        patch("harness.session.build_options", side_effect=ValueError("Invalid preset")),
+        patch("kotoyose.session.lookup_session", new=AsyncMock(return_value=None)),
+        patch("kotoyose.session.build_options", side_effect=ValueError("Invalid preset")),
     ):
         with pytest.raises(ValueError, match="Invalid preset"):
             await get_or_resume_client("test:key", "invalid-preset")

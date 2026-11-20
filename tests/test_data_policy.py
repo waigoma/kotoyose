@@ -7,12 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from harness.app import app
-from harness.config import Connection, HarnessConfig, TrainingAck
-from harness.data_policy import alias_data_policy, connection_data_policy, training_digest
-from harness.execution_resources import ExecutionError
-from harness.model_pools import ModelPools
-from harness.routes import chat
+from kotoyose.app import app
+from kotoyose.config import Connection, HarnessConfig, TrainingAck
+from kotoyose.data_policy import alias_data_policy, connection_data_policy, training_digest
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.model_pools import ModelPools
+from kotoyose.routes import chat
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -45,11 +45,11 @@ def test_explicit_connection_policy_is_used(policy):
 
 
 def test_missing_data_policy_is_rejected_at_load_and_save(tmp_path, monkeypatch):
-    from harness.config import _load_yaml_config, save_config
+    from kotoyose.config import _load_yaml_config, save_config
 
     path = tmp_path / "config.yml"
     path.write_text("connections: {codex-host: {provider: codex, kind: subscription}}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
     message = r"connection 'codex-host': set data_policy \(no_training, trains or unknown\)"
     with pytest.raises(ValidationError, match=message):
         _load_yaml_config()
@@ -103,8 +103,8 @@ def test_acknowledgement_binds_alias_route_connection_and_capabilities(mutation)
 @pytest.fixture
 def http(monkeypatch):
     cfg = config()
-    monkeypatch.setattr("harness.config._config", cfg)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     monkeypatch.setattr(app.state, "execution_service", None, raising=False)
     monkeypatch.setattr(chat, "get_or_resume_client", AsyncMock(return_value=(AsyncMock(), False)))
     monkeypatch.setattr(chat, "ask_claude", AsyncMock(return_value=("answer", None, None)))
@@ -196,7 +196,7 @@ async def test_pool_skips_only_candidates_missing_requested_capability():
 
 @pytest.mark.asyncio
 async def test_policy_change_invalidates_an_existing_host_chat_session(monkeypatch):
-    from harness import session
+    from kotoyose import session
 
     trusted = config()
     trusted.connections["gateway"].data_policy = "no_training"

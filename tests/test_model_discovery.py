@@ -8,9 +8,9 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from harness.app import app
-from harness.config import ModelPreset, reload_config
-from harness.model_discovery import (
+from kotoyose.app import app
+from kotoyose.config import ModelPreset, reload_config
+from kotoyose.model_discovery import (
     BUNDLED_CATALOGS,
     CAPTURE_LIMIT_BYTES,
     _read_limited,
@@ -42,7 +42,7 @@ def isolated_config(tmp_path, monkeypatch):
     """認証状態と設定ファイルをテストごとに分離する。"""
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("CODEX_HOME", raising=False)
     # Every SDK path is stubbed by default: cache tests must never start Codex or
@@ -51,8 +51,8 @@ def isolated_config(tmp_path, monkeypatch):
         def __init__(self, config):
             raise FileNotFoundError("mocked unavailable Codex")
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", UnavailableCodex)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", UnavailableCodex)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     clear_connection_discovery_cache()
     reload_config()
     yield path
@@ -80,8 +80,8 @@ async def test_discover_cursor_models_from_json(monkeypatch):
         return [type("Model", (), {"id": "cursor-fast"})(), type("Model", (), {"id": "cursor-smart"})()]
 
     monkeypatch.setenv("CURSOR_API_KEY", "test")
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
-    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCursor.models.list", fake_list)
 
     result = await discover_models("cursor")
 
@@ -96,7 +96,7 @@ async def test_discover_cursor_models_from_json(monkeypatch):
 @pytest.mark.asyncio
 async def test_discover_cursor_models_uses_settings_key_over_environment(monkeypatch):
     """Cursor model discovery も Settings 優先で SDK に key を渡す。"""
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
 
     captured = {}
 
@@ -111,13 +111,13 @@ async def test_discover_cursor_models_uses_settings_key_over_environment(monkeyp
         captured["api_key"] = api_key
         return []
 
-    from harness.config import Connection, HarnessConfig
+    from kotoyose.config import Connection, HarnessConfig
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
-    monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
-    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
+    monkeypatch.setattr("kotoyose.model_discovery.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCursor.models.list", fake_list)
     await discover_models("cursor")
     assert captured["api_key"] == "settings-key"
 
@@ -125,7 +125,7 @@ async def test_discover_cursor_models_uses_settings_key_over_environment(monkeyp
 @pytest.mark.asyncio
 async def test_discover_cursor_models_uses_settings_key_without_environment(monkeypatch):
     """CURSOR_API_KEY がなくても cursor connection の key だけでモデル一覧を取得できる。"""
-    from harness.config import Connection, HarnessConfig
+    from kotoyose.config import Connection, HarnessConfig
 
     captured = {}
 
@@ -143,9 +143,9 @@ async def test_discover_cursor_models_uses_settings_key_without_environment(monk
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
-    monkeypatch.setattr("harness.model_discovery.get_config", lambda: cfg)
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
-    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_list)
+    monkeypatch.setattr("kotoyose.model_discovery.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCursor.models.list", fake_list)
     await discover_models("cursor")
     assert captured["api_key"] == "settings-key"
 
@@ -157,7 +157,7 @@ async def test_discover_models_command_failure_is_warning(monkeypatch):
     async def missing_command(*command):
         raise FileNotFoundError(command[0])
 
-    monkeypatch.setattr("harness.model_discovery._run_command", missing_command)
+    monkeypatch.setattr("kotoyose.model_discovery._run_command", missing_command)
 
     result = await discover_models("antigravity")
 
@@ -177,7 +177,7 @@ async def test_discover_cursor_models_timeout_is_warning(monkeypatch):
         raise TimeoutError
 
     monkeypatch.setenv("CURSOR_API_KEY", "test")
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", timed_out)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", timed_out)
 
     result = await discover_models("cursor")
 
@@ -205,7 +205,7 @@ async def test_discover_models_nonzero_exit_is_warning(monkeypatch):
     async def unauthenticated(*command):
         return 1, b"", b"authentication required"
 
-    monkeypatch.setattr("harness.model_discovery._run_command", unauthenticated)
+    monkeypatch.setattr("kotoyose.model_discovery._run_command", unauthenticated)
 
     result = await discover_models("antigravity")
 
@@ -238,7 +238,7 @@ def test_provider_models_endpoint_forwards_runtime_endpoint(monkeypatch):
         )
         return {"provider": provider, "models": ["endpoint-model"]}
 
-    monkeypatch.setattr("harness.routes.admin.discover_models", fake_discover_models)
+    monkeypatch.setattr("kotoyose.routes.admin.discover_models", fake_discover_models)
 
     response = client.get(
         "/admin/providers/codex/models",
@@ -273,10 +273,10 @@ async def test_discover_claude_models_without_token_falls_back_to_bundled_catalo
     clear_claude_auth_env, monkeypatch
 ):
     """認証情報が一切ない場合はネットワークへ出ずに bundled catalog を返す。"""
-    # _build_auth_env() は harness.config モジュール内で _get_oauth_token() を
-    # 未修飾呼び出しするため、パッチ対象は harness.config 側にする必要がある
-    # (harness.model_discovery 側には同名の名前は存在しない)。
-    monkeypatch.setattr("harness.config._get_oauth_token", lambda: None)
+    # _build_auth_env() は kotoyose.config モジュール内で _get_oauth_token() を
+    # 未修飾呼び出しするため、パッチ対象は kotoyose.config 側にする必要がある
+    # (kotoyose.model_discovery 側には同名の名前は存在しない)。
+    monkeypatch.setattr("kotoyose.config._get_oauth_token", lambda: None)
 
     result = await discover_models("claude")
 
@@ -302,8 +302,8 @@ async def test_discover_claude_models_queries_base_url_with_both_auth_headers(
         captured["headers"] = headers
         return b'{"data":[{"id":"router-model-a"},{"id":"router-model-b"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
-    monkeypatch.setattr("harness.model_discovery._build_auth_env", unexpected_default_auth)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._build_auth_env", unexpected_default_auth)
 
     result = await discover_models(
         "claude",
@@ -333,7 +333,7 @@ async def test_discover_claude_models_queries_api_anthropic_com_without_base_url
         captured["headers"] = headers
         return b'{"data":[{"id":"claude-sonnet-5"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
 
     result = await discover_models("claude")
 
@@ -353,7 +353,7 @@ async def test_discover_claude_models_fetch_error_falls_back_to_bundled_catalog(
     async def failing_fetch_url(url, headers):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", failing_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", failing_fetch_url)
 
     result = await discover_models("claude")
 
@@ -376,7 +376,7 @@ async def test_discover_claude_models_malformed_response_falls_back_to_bundled_c
         # model ID 扱いされてしまうため、JSON parse 失敗として検出できるか検証する。
         return b'{"data":[{"id":"router-model-a"},{"id":"trunca'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", truncated_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", truncated_fetch_url)
 
     result = await discover_models("claude")
 
@@ -399,7 +399,7 @@ async def test_discover_claude_models_retries_with_v1_suffix_when_base_url_lacks
             raise urllib.error.URLError("404 not found")
         return b'{"data":[{"id":"router-model-a"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
 
     result = await discover_models(
         "claude", endpoint_base_url="https://9router.example.net"
@@ -424,7 +424,7 @@ async def test_discover_codex_models_queries_runtime_endpoint(monkeypatch):
         captured["headers"] = headers
         return b'{"models":[{"id":"gpt-router-a"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
 
     result = await discover_models(
         "codex",
@@ -449,7 +449,7 @@ async def test_runtime_endpoint_with_unknown_token_env_falls_back(
     async def unexpected_fetch_url(url, headers):
         pytest.fail(f"unexpected endpoint request: {url} {headers}")
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", unexpected_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", unexpected_fetch_url)
 
     result = await discover_models(
         provider,
@@ -602,7 +602,7 @@ def _mock_codex_catalog(monkeypatch, catalog=None, error=None):
         async def close(self):
             captured["closed"] = True
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", FakeCodex)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", FakeCodex)
     return captured
 
 
@@ -640,7 +640,7 @@ async def test_codex_sdk_catalog_preserves_metadata_and_filters_hidden(monkeypat
 
 @pytest.mark.asyncio
 async def test_codex_sdk_uses_effective_preset_config_command_home_and_provider(monkeypatch, tmp_path):
-    from harness.runtime.codex import CodexRuntimeSession
+    from kotoyose.runtime.codex import CodexRuntimeSession
 
     captured = _mock_codex_catalog(monkeypatch)
     monkeypatch.setenv("CODEX_HOME", "/other/home")
@@ -701,8 +701,8 @@ async def test_codex_sdk_timeout_closes_client(monkeypatch):
             nonlocal closed
             closed = True
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledCodex)
-    monkeypatch.setattr("harness.model_discovery.DISCOVERY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", StalledCodex)
+    monkeypatch.setattr("kotoyose.model_discovery.DISCOVERY_TIMEOUT_SECONDS", 0.01)
     result = await discover_models("codex")
     assert closed
     assert result["error_code"] == "timeout"
@@ -728,7 +728,7 @@ async def test_codex_sdk_cancel_closes_client_and_preserves_cancellation(monkeyp
             nonlocal closed
             closed = True
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledCodex)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", StalledCodex)
     task = asyncio.create_task(discover_models("codex"))
     await started.wait()
     task.cancel()
@@ -749,8 +749,8 @@ async def test_codex_sdk_cleanup_failure_is_bounded_and_visible(monkeypatch):
         async def close(self):
             await asyncio.Event().wait()
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", StalledClose)
-    monkeypatch.setattr("harness.model_discovery.CODEX_CLEANUP_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", StalledClose)
+    monkeypatch.setattr("kotoyose.model_discovery.CODEX_CLEANUP_TIMEOUT_SECONDS", 0.01)
     result = await asyncio.wait_for(discover_models("codex"), timeout=1)
     assert result["models"] == ["provider-model"]
     assert "終了処理" in result["warning"]
@@ -765,7 +765,7 @@ async def test_codex_sdk_auth_failure_is_redacted_and_cleanup_runs(monkeypatch):
         monkeypatch, error=JsonRpcError(-32000, f"authentication failed: Authorization Bearer {secret}"),
     )
     logs = []
-    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+    monkeypatch.setattr("kotoyose.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
     result = await discover_models("codex")
     assert captured["closed"] is True
     assert result["error_code"] == "authentication_failed"
@@ -831,7 +831,7 @@ async def test_codex_home_custom_provider_config_excludes_unscoped_fallback(monk
 
 
 def test_codex_discovery_timeout_respects_shorter_explicit_preset_deadline():
-    from harness.model_discovery import _codex_discovery_timeout
+    from kotoyose.model_discovery import _codex_discovery_timeout
 
     assert _codex_discovery_timeout(None) == 10.0
     assert _codex_discovery_timeout(ModelPreset(provider="codex", codex={"timeout": 1})) == 1.0
@@ -885,7 +885,7 @@ async def test_codex_oversized_cache_is_not_parsed(tmp_path):
 async def test_codex_invalid_provider_config_does_not_leak_config_or_read_fallback(monkeypatch):
     secret = "secret-endpoint-invalid-config"
     logs = []
-    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+    monkeypatch.setattr("kotoyose.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
     result = await discover_models("codex", preset=ModelPreset(
         provider="codex", codex={"model_provider": {"id": secret + "/bad", "base_url": "https://router.test"}},
     ))
@@ -902,14 +902,14 @@ async def test_endpoint_discovery_never_logs_credential_urls_or_exception_text(m
     url = f"https://user:{secret}@router.example/v1?api_key={secret}#{secret}"
     logs = []
     monkeypatch.setenv("TEST_DISCOVERY_KEY", secret)
-    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
+    monkeypatch.setattr("kotoyose.model_discovery.log.warning", lambda *args, **kwargs: logs.append((args, kwargs)))
 
     async def fake_fetch(request_url, headers):
         if failure == "fetch":
             raise urllib.error.URLError(f"{request_url} Authorization Bearer {secret}")
         return f"invalid JSON {secret}".encode()
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch)
     result = await discover_models(provider, endpoint_base_url=url, endpoint_api_key_env="TEST_DISCOVERY_KEY")
     assert result["source"] == "bundled_catalog"
     assert logs
@@ -929,7 +929,7 @@ async def test_endpoint_discovery_redacts_source_credentials_and_preserves_reque
         captured.append(request_url)
         return b'{"data":[{"id":"endpoint-model"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch)
     result = await discover_models(provider, endpoint_base_url=url, endpoint_api_key_env="TEST_DISCOVERY_KEY")
     assert captured == [f"https://user:{secret}@router.example:8443/v1/models?api_key={secret}"]
     assert result["source"] == "https://router.example:8443/v1/models"
@@ -948,8 +948,8 @@ async def test_codex_discovery_rejects_ambiguous_preset_and_endpoint(monkeypatch
     async def unexpected_fetch(*args, **kwargs):
         pytest.fail("Ambiguous discovery must not call an endpoint")
 
-    monkeypatch.setattr("harness.model_discovery.AsyncCodex", unexpected_sdk)
-    monkeypatch.setattr("harness.model_discovery._fetch_url", unexpected_fetch)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCodex", unexpected_sdk)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", unexpected_fetch)
     with pytest.raises(ValueError, match="either a model alias or an explicit endpoint"):
         await discover_models("codex", preset=ModelPreset(provider="codex"), **endpoint_args)
 
@@ -987,7 +987,7 @@ def _mock_claude_sdk(monkeypatch, *, server_info=None, connect_error=None, stall
         p = Path(raw)
         return p.iterdir() if p.is_dir() else []
 
-    monkeypatch.setattr("harness.model_discovery.ClaudeSDKClient", FakeClaudeClient)
+    monkeypatch.setattr("kotoyose.model_discovery.ClaudeSDKClient", FakeClaudeClient)
     return captured
 
 
@@ -1049,7 +1049,7 @@ async def test_claude_subscription_secret_connection_uses_sdk_initialize_and_str
         assert name == "claude-oauth-secret"
         return secret_token
 
-    monkeypatch.setattr("harness.model_discovery.resolve_secret_async", fake_resolve_secret)
+    monkeypatch.setattr("kotoyose.model_discovery.resolve_secret_async", fake_resolve_secret)
     captured = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
 
     isolated_config.write_text(
@@ -1157,7 +1157,7 @@ async def test_claude_subscription_missing_config_dir_falls_back_without_launchi
     def unexpected_sdk(options):
         pytest.fail("missing config_dir must not launch ClaudeSDKClient")
 
-    monkeypatch.setattr("harness.model_discovery.ClaudeSDKClient", unexpected_sdk)
+    monkeypatch.setattr("kotoyose.model_discovery.ClaudeSDKClient", unexpected_sdk)
 
     isolated_config.write_text(
         "connections:\n"
@@ -1182,7 +1182,7 @@ async def test_claude_subscription_timeout_falls_back_to_bundled_and_is_not_cach
     isolated_config, monkeypatch
 ):
     monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", "fake-oauth-token")
-    monkeypatch.setattr("harness.model_discovery.CLAUDE_CLI_DISCOVERY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("kotoyose.model_discovery.CLAUDE_CLI_DISCOVERY_TIMEOUT_SECONDS", 0.01)
     captured = _mock_claude_sdk(monkeypatch, stall=True)
 
     isolated_config.write_text(
@@ -1218,7 +1218,7 @@ async def test_claude_subscription_login_error_falls_back_with_login_reason_and_
     secret_token = "super-secret-oauth-token-123"
     monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", secret_token)
     logs = []
-    monkeypatch.setattr("harness.model_discovery.log.warning", lambda *a, **kw: logs.append((a, kw)))
+    monkeypatch.setattr("kotoyose.model_discovery.log.warning", lambda *a, **kw: logs.append((a, kw)))
     captured = _mock_claude_sdk(
         monkeypatch,
         connect_error=RuntimeError(f"Not logged in: invalid token {secret_token}"),
@@ -1248,7 +1248,7 @@ async def test_connection_discovery_cache_hits_within_10_minutes_and_expires_aft
 ):
     monkeypatch.setenv("FAKE_CLAUDE_SUB_TOKEN", "fake-oauth-token")
     clock = {"now": 1000.0}
-    monkeypatch.setattr("harness.model_discovery.time.monotonic", lambda: clock["now"])
+    monkeypatch.setattr("kotoyose.model_discovery.time.monotonic", lambda: clock["now"])
     captured = _mock_claude_sdk(monkeypatch, server_info=_canned_claude_server_info())
 
     isolated_config.write_text(
@@ -1293,13 +1293,13 @@ async def test_endpoint_connection_uses_connection_secret_without_leaking_token(
         captured["headers"] = headers
         return b'{"data":[{"id":"router-claude-1"}]}'
 
-    from harness.secret_store import SecretStore
+    from kotoyose.secret_store import SecretStore
 
     store = SecretStore(master_key=b"\x07" * 32)
     await store.set("router-secret", secret_token)
-    monkeypatch.setattr("harness.config.get_secret_store", lambda: store)
-    monkeypatch.setattr("harness.model_discovery.resolve_secret_async", fake_resolve_secret)
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.config.get_secret_store", lambda: store)
+    monkeypatch.setattr("kotoyose.model_discovery.resolve_secret_async", fake_resolve_secret)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
 
     isolated_config.write_text(
         "connections:\n"
@@ -1336,7 +1336,7 @@ async def test_api_key_connections_dispatch_by_provider(isolated_config, monkeyp
         captured_claude["headers"] = headers
         return b'{"data":[{"id":"claude-opus-5"}]}'
 
-    monkeypatch.setattr("harness.model_discovery._fetch_url", fake_fetch_url)
+    monkeypatch.setattr("kotoyose.model_discovery._fetch_url", fake_fetch_url)
 
     class FakeCursorClient:
         async def aclose(self):
@@ -1351,8 +1351,8 @@ async def test_api_key_connections_dispatch_by_provider(isolated_config, monkeyp
         captured_cursor["api_key"] = api_key
         return [type("M", (), {"id": "cursor-model-x"})()]
 
-    monkeypatch.setattr("harness.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
-    monkeypatch.setattr("harness.model_discovery.AsyncCursor.models.list", fake_cursor_list)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncClient.launch_bridge", fake_launch_bridge)
+    monkeypatch.setattr("kotoyose.model_discovery.AsyncCursor.models.list", fake_cursor_list)
 
     isolated_config.write_text(
         "connections:\n"
@@ -1412,8 +1412,8 @@ async def test_codex_subscription_connection_uses_connection_codex_home(
 
     from pathlib import Path
 
-    from harness import model_discovery
-    from harness.config import ModelPreset
+    from kotoyose import model_discovery
+    from kotoyose.config import ModelPreset
 
     # 本番の機械には ModelPreset の既定 cwd が無く、app-server の起動が落ちていた。
     seen_cwd = {}

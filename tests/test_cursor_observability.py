@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from harness.runtime.base import RuntimeEvent, RuntimeResult
-from harness.runtime.cursor import CursorRuntimeSession, _runtime_event_from_message
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult
+from kotoyose.runtime.cursor import CursorRuntimeSession, _runtime_event_from_message
 
 
 class FakeRun:

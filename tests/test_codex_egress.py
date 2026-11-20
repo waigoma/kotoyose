@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import codex_egress
-from harness.codex_egress import CodexEgress, parse_request, public_address
-from harness.codex_rootfs import rootfs_digest, validate_rootfs
+from kotoyose import codex_egress
+from kotoyose.codex_egress import CodexEgress, parse_request, public_address
+from kotoyose.codex_rootfs import rootfs_digest, validate_rootfs
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 
 

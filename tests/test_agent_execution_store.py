@@ -7,14 +7,14 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from harness.agent_execution_digest import agent_utc, agent_work_digest
+from kotoyose.agent_execution_digest import agent_utc, agent_work_digest
 from tests.fixtures.agent_execution import isolated_agent_execution_harness
 
 
 @pytest.fixture
 async def hub(tmp_path, monkeypatch):
-    async with isolated_agent_execution_harness(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as harness:
-        yield harness
+    async with isolated_agent_execution_harness(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL'), tmp_path, monkeypatch) as kotoyose:
+        yield kotoyose
 
 
 def redigest(raw):
@@ -31,8 +31,8 @@ async def test_create_is_idempotent_under_race(hub):
     assert all(x.json() == responses[0].json() for x in responses)
     for table, count in [('agent_executions', 1), ('agent_execution_activations', 1), ('agent_execution_charge_units', 1),
                          ('agent_execution_authorizations', 1), ('execution_attempts', 0)]:
-        assert await hub.store.pool.fetchval(f'SELECT count(*) FROM harness.{table}') == count
-    plan = await hub.store.pool.fetchval('SELECT pinned_plan FROM harness.agent_executions')
+        assert await hub.store.pool.fetchval(f'SELECT count(*) FROM kotoyose.{table}') == count
+    plan = await hub.store.pool.fetchval('SELECT pinned_plan FROM kotoyose.agent_executions')
     assert raw['execution']['work']['resource_refs'][0] in plan
 
 
@@ -74,7 +74,7 @@ async def test_create_validates_before_storing(hub):
     for value, status, code in variants:
         response = await hub.client.post('/v1/executions', json=value)
         assert response.status_code == status and response.json()['error']['code'] == code, response.text
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 0
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_executions') == 0
     now = datetime.now(timezone.utc) - timedelta(minutes=2)
     raw['execution']['initial_authorization'].update(issued_at=agent_utc(now), not_before=agent_utc(now), expires_at=agent_utc(now + timedelta(seconds=30)))
     response = await hub.client.post('/v1/executions', json=raw)
@@ -112,18 +112,18 @@ async def test_receipts_page_by_cursor(hub):
     _, _, attempt_request, attempt_plan = await _admit_ready(hub.store, artifact_root)
     attempt, _ = await hub.store.admit('caller-a', attempt_request, attempt_plan, 1)
     await hub.store.finish(attempt['id'], 'succeeded', 'done', 'confirmed', 0, {'result': b'answer'})
-    await hub.store.pool.execute("UPDATE harness.agent_execution_activations SET attempt_id=$2,state='ended',launch='started',measurement='complete',turns=1,output_bytes=6 WHERE execution_id=$1", eid, attempt['id'])
+    await hub.store.pool.execute("UPDATE kotoyose.agent_execution_activations SET attempt_id=$2,state='ended',launch='started',measurement='complete',turns=1,output_bytes=6 WHERE execution_id=$1", eid, attempt['id'])
     snapshot = (await hub.client.get('/v1/executions/by-key/' + key)).json()
     assert snapshot['artifacts'][0]['name'] == 'result' and snapshot['artifacts'][0]['size'] == 6
-    for command in ('UPDATE harness.agent_execution_receipts SET digest=digest', 'DELETE FROM harness.agent_execution_receipts'):
+    for command in ('UPDATE kotoyose.agent_execution_receipts SET digest=digest', 'DELETE FROM kotoyose.agent_execution_receipts'):
         with pytest.raises(asyncpg.RaiseError):
             await hub.store.pool.execute(command)
 
 
 @pytest.mark.asyncio
 async def test_input_pin_is_atomic_and_replay_does_not_increment(hub):
-    from harness.agent_execution_contract import AgentExecutionError
-    from harness.agent_execution_digest import agent_request_digest
+    from kotoyose.agent_execution_contract import AgentExecutionError
+    from kotoyose.agent_execution_digest import agent_request_digest
 
     refs = await hub.register_work()
     raw = hub.create_body(refs)
@@ -136,33 +136,33 @@ async def test_input_pin_is_atomic_and_replay_does_not_increment(hub):
             'pinned_plan': plan, 'now': datetime.now(timezone.utc)}
     with pytest.raises(AgentExecutionError):
         await hub.agent_executions.store.create('caller-a', raw, **args)
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 0
-    await hub.store.pool.execute('''INSERT INTO harness.execution_input_artifacts
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_executions') == 0
+    await hub.store.pool.execute('''INSERT INTO kotoyose.execution_input_artifacts
         (ref,principal,digest,content,media_type,byte_size,expires_at,state)
         VALUES($1,'caller-a',$2,$3,'image/png',3,$4,'active')''',
         ref, 'a' * 64, b'png', datetime.now(timezone.utc) + timedelta(minutes=1))
     first, created = await hub.agent_executions.store.create('caller-a', raw, **args)
     again, replay_created = await hub.agent_executions.store.create('caller-a', raw, **args)
     assert created and not replay_created and first['id'] == again['id']
-    assert await hub.store.pool.fetchval('SELECT pin_count FROM harness.execution_input_artifacts WHERE ref=$1', ref) == 1
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_input_pins') == 1
+    assert await hub.store.pool.fetchval('SELECT pin_count FROM kotoyose.execution_input_artifacts WHERE ref=$1', ref) == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_input_pins') == 1
 
 
 @pytest.mark.asyncio
 async def test_initialize_agent_execution_schema_migrates_legacy_hub_tables(hub):
-    from harness.agent_execution_schema import initialize_agent_execution_schema
+    from kotoyose.agent_execution_schema import initialize_agent_execution_schema
 
     pool = hub.store.pool
     await pool.execute("""
-        DROP TRIGGER IF EXISTS agent_execution_receipts_immutable ON harness.agent_execution_receipts;
-        DROP TRIGGER IF EXISTS agent_execution_authorizations_immutable ON harness.agent_execution_authorizations;
-        DROP TRIGGER IF EXISTS agent_execution_cancellations_immutable ON harness.agent_execution_cancellations;
-        DROP TABLE IF EXISTS harness.agent_execution_client_replays, harness.agent_execution_input_pins,
-            harness.agent_execution_cancellations, harness.agent_execution_actions,
-            harness.agent_execution_authorizations, harness.agent_execution_receipts,
-            harness.agent_execution_charge_units, harness.agent_execution_activations,
-            harness.agent_execution_snapshot_digests, harness.agent_executions CASCADE;
-        CREATE TABLE harness.hub_executions (id uuid PRIMARY KEY, principal text NOT NULL, idempotency_key text NOT NULL,
+        DROP TRIGGER IF EXISTS agent_execution_receipts_immutable ON kotoyose.agent_execution_receipts;
+        DROP TRIGGER IF EXISTS agent_execution_authorizations_immutable ON kotoyose.agent_execution_authorizations;
+        DROP TRIGGER IF EXISTS agent_execution_cancellations_immutable ON kotoyose.agent_execution_cancellations;
+        DROP TABLE IF EXISTS kotoyose.agent_execution_client_replays, kotoyose.agent_execution_input_pins,
+            kotoyose.agent_execution_cancellations, kotoyose.agent_execution_actions,
+            kotoyose.agent_execution_authorizations, kotoyose.agent_execution_receipts,
+            kotoyose.agent_execution_charge_units, kotoyose.agent_execution_activations,
+            kotoyose.agent_execution_snapshot_digests, kotoyose.agent_executions CASCADE;
+        CREATE TABLE kotoyose.hub_executions (id uuid PRIMARY KEY, principal text NOT NULL, idempotency_key text NOT NULL,
             request_digest text NOT NULL, work_digest text NOT NULL, caller_run_ref text NOT NULL, request jsonb NOT NULL,
             pinned_plan jsonb NOT NULL, predecessor_execution_id text, predecessor_key text, predecessor_relation text,
             state text NOT NULL, state_revision bigint NOT NULL, sequence bigint NOT NULL, current_nonce text NOT NULL,
@@ -171,21 +171,21 @@ async def test_initialize_agent_execution_schema_migrates_legacy_hub_tables(hub)
             pause jsonb, provider_limit jsonb, next_probe_at timestamptz, probe_step integer NOT NULL DEFAULT 0,
             last_try_now_at timestamptz, terminal jsonb, workspace_id text NOT NULL, workspace_generation bigint NOT NULL,
             workspace_ref text, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, UNIQUE (principal,idempotency_key));
-        CREATE UNIQUE INDEX hub_predecessor_once ON harness.hub_executions(principal,predecessor_execution_id) WHERE predecessor_execution_id IS NOT NULL;
-        CREATE TABLE harness.hub_execution_snapshot_digests (execution_id uuid PRIMARY KEY REFERENCES harness.hub_executions(id), digest text NOT NULL, sequence bigint NOT NULL);
-        CREATE TABLE harness.hub_execution_activations (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), nonce text NOT NULL, ordinal bigint NOT NULL, reason text NOT NULL, unit_ordinal bigint NOT NULL, state text NOT NULL, launch text NOT NULL, measurement text NOT NULL, PRIMARY KEY (execution_id,nonce));
-        CREATE TABLE harness.hub_execution_charge_units (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), unit_ordinal bigint NOT NULL, state text NOT NULL, PRIMARY KEY (execution_id,unit_ordinal));
-        CREATE TABLE harness.hub_execution_receipts (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), cursor bigint NOT NULL, receipt_id text NOT NULL UNIQUE, unit_ordinal bigint NOT NULL, body jsonb NOT NULL, digest text NOT NULL, PRIMARY KEY (execution_id,cursor));
-        CREATE TABLE harness.hub_execution_authorizations (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), revision bigint NOT NULL, nonce text NOT NULL, decision text NOT NULL, body jsonb NOT NULL, digest text NOT NULL, PRIMARY KEY (execution_id,revision));
-        CREATE TABLE harness.hub_execution_actions (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), action_key text NOT NULL, kind text NOT NULL, body_digest text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY (execution_id,action_key));
-        CREATE TABLE harness.hub_execution_cancellations (principal text NOT NULL, idempotency_key text NOT NULL, action_key text NOT NULL, reason text NOT NULL, proof_ref text NOT NULL UNIQUE, created_at timestamptz NOT NULL, PRIMARY KEY (principal,idempotency_key));
-        CREATE TABLE harness.hub_execution_input_pins (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), artifact_ref text NOT NULL, principal text NOT NULL, released_at timestamptz, PRIMARY KEY (execution_id,artifact_ref));
-        CREATE TABLE harness.hub_execution_client_replays (execution_id uuid NOT NULL REFERENCES harness.hub_executions(id), call_id text NOT NULL, tool_ref text NOT NULL, arguments_digest text NOT NULL, PRIMARY KEY (execution_id,call_id));
-        CREATE FUNCTION harness.reject_hub_immutable_mutation() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'hub execution record is immutable'; END; $$ LANGUAGE plpgsql;
-        CREATE TRIGGER hub_execution_receipts_immutable BEFORE UPDATE OR DELETE ON harness.hub_execution_receipts FOR EACH ROW EXECUTE FUNCTION harness.reject_hub_immutable_mutation();
-        INSERT INTO harness.hub_executions VALUES ('00000000-0000-0000-0000-000000000001','caller-a','k-old','a','b','run:1','{}','{}',NULL,NULL,NULL,'terminal',1,1,'n',1,0,0,false,true,false,NULL,NULL,NULL,0,NULL,'{"kind":"succeeded"}','w',1,NULL,now(),now());
+        CREATE UNIQUE INDEX hub_predecessor_once ON kotoyose.hub_executions(principal,predecessor_execution_id) WHERE predecessor_execution_id IS NOT NULL;
+        CREATE TABLE kotoyose.hub_execution_snapshot_digests (execution_id uuid PRIMARY KEY REFERENCES kotoyose.hub_executions(id), digest text NOT NULL, sequence bigint NOT NULL);
+        CREATE TABLE kotoyose.hub_execution_activations (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), nonce text NOT NULL, ordinal bigint NOT NULL, reason text NOT NULL, unit_ordinal bigint NOT NULL, state text NOT NULL, launch text NOT NULL, measurement text NOT NULL, PRIMARY KEY (execution_id,nonce));
+        CREATE TABLE kotoyose.hub_execution_charge_units (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), unit_ordinal bigint NOT NULL, state text NOT NULL, PRIMARY KEY (execution_id,unit_ordinal));
+        CREATE TABLE kotoyose.hub_execution_receipts (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), cursor bigint NOT NULL, receipt_id text NOT NULL UNIQUE, unit_ordinal bigint NOT NULL, body jsonb NOT NULL, digest text NOT NULL, PRIMARY KEY (execution_id,cursor));
+        CREATE TABLE kotoyose.hub_execution_authorizations (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), revision bigint NOT NULL, nonce text NOT NULL, decision text NOT NULL, body jsonb NOT NULL, digest text NOT NULL, PRIMARY KEY (execution_id,revision));
+        CREATE TABLE kotoyose.hub_execution_actions (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), action_key text NOT NULL, kind text NOT NULL, body_digest text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY (execution_id,action_key));
+        CREATE TABLE kotoyose.hub_execution_cancellations (principal text NOT NULL, idempotency_key text NOT NULL, action_key text NOT NULL, reason text NOT NULL, proof_ref text NOT NULL UNIQUE, created_at timestamptz NOT NULL, PRIMARY KEY (principal,idempotency_key));
+        CREATE TABLE kotoyose.hub_execution_input_pins (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), artifact_ref text NOT NULL, principal text NOT NULL, released_at timestamptz, PRIMARY KEY (execution_id,artifact_ref));
+        CREATE TABLE kotoyose.hub_execution_client_replays (execution_id uuid NOT NULL REFERENCES kotoyose.hub_executions(id), call_id text NOT NULL, tool_ref text NOT NULL, arguments_digest text NOT NULL, PRIMARY KEY (execution_id,call_id));
+        CREATE FUNCTION kotoyose.reject_hub_immutable_mutation() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'hub execution record is immutable'; END; $$ LANGUAGE plpgsql;
+        CREATE TRIGGER hub_execution_receipts_immutable BEFORE UPDATE OR DELETE ON kotoyose.hub_execution_receipts FOR EACH ROW EXECUTE FUNCTION kotoyose.reject_hub_immutable_mutation();
+        INSERT INTO kotoyose.hub_executions VALUES ('00000000-0000-0000-0000-000000000001','caller-a','k-old','a','b','run:1','{}','{}',NULL,NULL,NULL,'terminal',1,1,'n',1,0,0,false,true,false,NULL,NULL,NULL,0,NULL,'{"kind":"succeeded"}','w',1,NULL,now(),now());
     """)
     await initialize_agent_execution_schema(pool)
     await initialize_agent_execution_schema(pool)
-    assert await pool.fetchval("SELECT to_regclass('harness.hub_executions')") is None
-    assert await pool.fetchval("SELECT count(*) FROM harness.agent_executions WHERE idempotency_key='k-old'") == 1
+    assert await pool.fetchval("SELECT to_regclass('kotoyose.hub_executions')") is None
+    assert await pool.fetchval("SELECT count(*) FROM kotoyose.agent_executions WHERE idempotency_key='k-old'") == 1

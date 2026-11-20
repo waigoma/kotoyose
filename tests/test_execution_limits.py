@@ -8,17 +8,17 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from harness.execution_contract import AgentExecution, ResumeRequest
-from harness.execution_limits import ExecutionTime, ProviderUsageLimit, AgentResourceUsage, AttemptLimits
-from harness.execution_resources import content_digest
-from harness.execution_store import ExecutionStore
+from kotoyose.execution_contract import AgentExecution, ResumeRequest
+from kotoyose.execution_limits import ExecutionTime, ProviderUsageLimit, AgentResourceUsage, AttemptLimits
+from kotoyose.execution_resources import content_digest
+from kotoyose.execution_store import ExecutionStore
 from tests.fixtures.loop_limits import isolated_limits
 from tests.test_execution_store import _admit_ready
 
 
 @pytest.fixture
 async def limits(tmp_path):
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as fixture:
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as fixture:
         store, service, app = fixture
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
@@ -28,27 +28,27 @@ async def limits(tmp_path):
 async def test_legacy_attempt_is_unmeasured(limits):
     store, service, _, attempt = limits
     # 先行実装済みの列も nullable / default なしに戻せることを確認する。
-    await store.pool.execute('UPDATE harness.execution_attempts SET limits_sequence=0 WHERE id=$1', attempt['id'])
-    await store.pool.execute('ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence SET DEFAULT 0')
-    await store.pool.execute('ALTER TABLE harness.execution_attempts ALTER COLUMN limits_sequence SET NOT NULL')
+    await store.pool.execute('UPDATE kotoyose.execution_attempts SET limits_sequence=0 WHERE id=$1', attempt['id'])
+    await store.pool.execute('ALTER TABLE kotoyose.execution_attempts ALTER COLUMN limits_sequence SET DEFAULT 0')
+    await store.pool.execute('ALTER TABLE kotoyose.execution_attempts ALTER COLUMN limits_sequence SET NOT NULL')
     await store.initialize()
     column = await store.pool.fetchrow("SELECT is_nullable, column_default FROM information_schema.columns "
-                                       "WHERE table_schema='harness' AND table_name='execution_attempts' "
+                                       "WHERE table_schema='kotoyose' AND table_name='execution_attempts' "
                                        "AND column_name='limits_sequence'")
     assert column['is_nullable'] == 'YES' and column['column_default'] is None
     # 既存 row を残したまま旧 schema を再現し、列追加時に値を補完しないことを確認する。
-    await store.pool.execute('ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
+    await store.pool.execute('ALTER TABLE kotoyose.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
     columns = ('state', 'active_ms', 'started_at', 'observed_at', 'finished_at', 'output_bytes', 'turns',
                'provider', 'window', 'reset_at', 'detected_at', 'resume', 'unavailable_reason', 'sequence')
-    await store.pool.execute('ALTER TABLE harness.execution_attempts ' +
+    await store.pool.execute('ALTER TABLE kotoyose.execution_attempts ' +
                              ', '.join('DROP COLUMN limits_' + column for column in columns))
     await store.initialize()
     row = await store.pool.fetchrow('SELECT ' + ', '.join('limits_' + column for column in columns) +
-                                    ' FROM harness.execution_attempts WHERE id=$1', attempt['id'])
+                                    ' FROM kotoyose.execution_attempts WHERE id=$1', attempt['id'])
     assert all(value is None for value in row.values())
     assert await store.mark_running(attempt['id'])
     row = await store.pool.fetchrow('SELECT ' + ', '.join('limits_' + column for column in columns) +
-                                    ' FROM harness.execution_attempts WHERE id=$1', attempt['id'])
+                                    ' FROM kotoyose.execution_attempts WHERE id=$1', attempt['id'])
     assert all(value is None for value in row.values())
     result = await service.describe_limits('caller-a', attempt['id'])
     assert result['execution_time']['state'] == 'unmeasured'
@@ -67,14 +67,14 @@ async def test_v1_attempt_shape_is_unchanged(limits):
     statuses = ('accepted', 'dispatched', 'running', 'cancelling', 'succeeded', 'failed', 'cancelled',
                 'timeout', 'worker_lost', 'budget_exceeded', 'approval_required')
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        initial = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
+        initial = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer kys_caller-a'})
         assert initial.status_code == 200 and initial.json()['status'] == 'dispatched'
         assert await store.mark_running(attempt['id'])
-        running = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
+        running = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer kys_caller-a'})
         assert running.status_code == 200 and running.json()['status'] == 'running'
         for status in statuses:
-            await store.pool.execute('UPDATE harness.execution_attempts SET status=$2 WHERE id=$1', attempt['id'], status)
-            response = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer ahs_caller-a'})
+            await store.pool.execute('UPDATE kotoyose.execution_attempts SET status=$2 WHERE id=$1', attempt['id'], status)
+            response = await client.get(f"/v1/attempts/{attempt['id']}", headers={'Authorization': 'Bearer kys_caller-a'})
             assert response.status_code == 200
             assert set(response.json()) == expected_keys
             assert response.json()['status'] == status
@@ -126,7 +126,7 @@ def test_absent_limits_mode_preserves_request_digest():
 
 
 async def test_opted_in_start_is_unknown_until_measured(tmp_path):
-    async with isolated_limits(os.environ.get('HARNESS_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
+    async with isolated_limits(os.environ.get('KOTOYOSE_EXECUTION_TEST_DATABASE_URL')) as (store, service, _):
         _, _, request, snapshot = await _admit_ready(store, tmp_path)
         request['limits_mode'] = 'agent_work_v1'
         attempt, _ = await store.admit('caller-a', request, snapshot, 1)
@@ -145,7 +145,7 @@ async def test_database_rejects_invalid_observation(limits):
     for assignment in ["limits_state='legacy_unmeasured', limits_observed_at=now()", "limits_active_ms=-1", "limits_sequence=-1", "limits_output_bytes=-1", "limits_turns=-1",
                        "limits_state='unknown'", "limits_provider='codex'", "limits_observed_at=now()"]:
         with pytest.raises(asyncpg.CheckViolationError):
-            await store.pool.execute(f'UPDATE harness.execution_attempts SET {assignment} WHERE id=$1', attempt['id'])
+            await store.pool.execute(f'UPDATE kotoyose.execution_attempts SET {assignment} WHERE id=$1', attempt['id'])
 
 
 async def test_initialize_rebuilds_limits_check_for_new_providers(limits):
@@ -153,13 +153,13 @@ async def test_initialize_rebuilds_limits_check_for_new_providers(limits):
     store, _, _, attempt = limits
     old = await store.pool.fetchval(
         "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-        "WHERE conrelid='harness.execution_attempts'::regclass AND conname='execution_attempt_limits_valid'")
+        "WHERE conrelid='kotoyose.execution_attempts'::regclass AND conname='execution_attempt_limits_valid'")
     narrowed = old.replace(", 'print_cli'::text", "")
     assert narrowed != old
-    await store.pool.execute('ALTER TABLE harness.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
-    await store.pool.execute(f'ALTER TABLE harness.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid {narrowed}')
+    await store.pool.execute('ALTER TABLE kotoyose.execution_attempts DROP CONSTRAINT execution_attempt_limits_valid')
+    await store.pool.execute(f'ALTER TABLE kotoyose.execution_attempts ADD CONSTRAINT execution_attempt_limits_valid {narrowed}')
 
-    update = ("UPDATE harness.execution_attempts SET limits_provider='print_cli', limits_window='unknown', "
+    update = ("UPDATE kotoyose.execution_attempts SET limits_provider='print_cli', limits_window='unknown', "
               "limits_detected_at=now(), limits_resume='unavailable', limits_unavailable_reason='adapter_unsupported', "
               "limits_state='not_started', limits_observed_at=now(), limits_active_ms=0 WHERE id=$1")
     with pytest.raises(asyncpg.CheckViolationError):

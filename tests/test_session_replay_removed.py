@@ -3,7 +3,7 @@
 session_store 導入後はこの関数は不要になり、N+1 倍コスト爆発の根源だった。
 """
 
-import harness.session as session_module
+import kotoyose.session as session_module
 
 
 def test_replay_messages_is_removed():

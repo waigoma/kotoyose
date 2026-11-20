@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 from httpx import ASGITransport, AsyncClient
 
-from harness.app import app
-from harness.config import HarnessConfig, ModelPreset
+from kotoyose.app import app
+from kotoyose.config import HarnessConfig, ModelPreset
 
 
 def _config() -> HarnessConfig:
@@ -23,8 +23,8 @@ def _config() -> HarnessConfig:
 
 async def test_playground_presets_use_loaded_config():
     """preset 一覧が既存 HarnessConfig の runtime 解決結果を返す。"""
-    with patch("harness.auth.API_KEY", None), patch(
-        "harness.routes.playground.get_config", return_value=_config()
+    with patch("kotoyose.auth.API_KEY", None), patch(
+        "kotoyose.routes.playground.get_config", return_value=_config()
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             response = await ac.get("/internal/playground/presets")
@@ -60,10 +60,10 @@ async def test_playground_mcp_tools_use_sdk_status():
 
     fake = FakeClient()
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.playground.get_config", return_value=_config()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.playground.get_config", return_value=_config()),
         patch(
-            "harness.routes.playground.get_or_resume_client",
+            "kotoyose.routes.playground.get_or_resume_client",
             new=AsyncMock(return_value=(fake, False)),
         ),
     ):
@@ -88,13 +88,13 @@ async def test_playground_chat_streams_runtime_chunks():
         yield (None, {"output_tokens": 1}, "session-id")
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.playground.get_config", return_value=_config()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.playground.get_config", return_value=_config()),
         patch(
-            "harness.routes.playground.get_or_resume_client",
+            "kotoyose.routes.playground.get_or_resume_client",
             new=AsyncMock(return_value=(FakeClient(), False)),
         ),
-        patch("harness.routes.playground.stream_claude", new=fake_stream),
+        patch("kotoyose.routes.playground.stream_claude", new=fake_stream),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             response = await ac.post(

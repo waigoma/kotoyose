@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from harness.process_identity import (
+from kotoyose.process_identity import (
     ProcessIdentity,
     _pidfd_backend,
     capture_process_identity,
@@ -38,7 +38,7 @@ def test_capture_parses_comm_with_spaces_and_parentheses(monkeypatch, tmp_path):
     real_read_text = Path.read_text
     real_stat = Path.stat
     with (
-        patch("harness.process_identity._BOOT_ID", boot),
+        patch("kotoyose.process_identity._BOOT_ID", boot),
         patch.object(Path, "read_text", autospec=True) as read_text,
         patch.object(Path, "stat", autospec=True) as stat,
     ):
@@ -86,7 +86,7 @@ async def test_forged_starttime_does_not_signal_live_pid():
     try:
         identity = capture_process_identity(child.pid)
         forged = replace(identity, start_ticks=identity.start_ticks + 1)
-        with patch("harness.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
+        with patch("kotoyose.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
             assert await stop_identified_process(forged, 0.05) == "confirmed"
         assert child.poll() is None
     finally:
@@ -100,7 +100,7 @@ async def test_boot_mismatch_does_not_signal_live_pid():
     child = _child("import time; time.sleep(30)")
     try:
         identity = capture_process_identity(child.pid)
-        with patch("harness.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
+        with patch("kotoyose.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
             assert await stop_identified_process(replace(identity, boot_id="other-boot"), 0.05) == "confirmed"
         assert child.poll() is None
     finally:
@@ -114,7 +114,7 @@ async def test_uid_mismatch_is_unconfirmed_without_signal():
     child = _child("import time; time.sleep(30)")
     try:
         identity = capture_process_identity(child.pid)
-        with patch("harness.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
+        with patch("kotoyose.process_identity.os.kill", side_effect=AssertionError("os.kill is forbidden")):
             assert await stop_identified_process(replace(identity, uid=identity.uid + 1), 0.05) == "unconfirmed"
         assert child.poll() is None
     finally:
@@ -129,7 +129,7 @@ async def test_pidfd_permission_failure_is_unconfirmed_without_kill():
     try:
         identity = capture_process_identity(child.pid)
         with patch(
-            "harness.process_identity._pidfd_backend",
+            "kotoyose.process_identity._pidfd_backend",
             return_value=(_permission_denied, lambda _fd, _sig: None),
         ):
             assert await stop_identified_process(identity, 0.05) == "unconfirmed"
@@ -145,7 +145,7 @@ async def test_pidfd_api_absence_is_unconfirmed_without_kill():
     child = _child("import time; time.sleep(30)")
     try:
         identity = capture_process_identity(child.pid)
-        with patch("harness.process_identity._pidfd_backend", return_value=(None, None)):
+        with patch("kotoyose.process_identity._pidfd_backend", return_value=(None, None)):
             assert await stop_identified_process(identity, 0.05) == "unconfirmed"
         assert child.poll() is None
     finally:
@@ -182,7 +182,7 @@ async def test_sigterm_ignored_child_is_killed_with_bounded_recovery():
 
 def test_capture_errors_do_not_include_proc_contents_or_credentials(monkeypatch):
     """procfs parse error は安全な定型文だけを返し、credential 値を漏らさない。"""
-    with patch("harness.process_identity._read_identity", side_effect=ValueError("provider-secret")):
+    with patch("kotoyose.process_identity._read_identity", side_effect=ValueError("provider-secret")):
         with pytest.raises(ValueError) as error:
             capture_process_identity(123)
     assert "provider-secret" not in str(error.value)

@@ -1,4 +1,4 @@
-# AHS の文書
+# Kotoyose の文書
 
 - [使い方](usage-guide.md) — チャット API、クライアント接続、運用設定。
 - [実行 API v1](hub-execution-v1.md) — タスクオーケストレーターが使う実行、権限、再開の契約。

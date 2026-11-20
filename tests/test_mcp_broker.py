@@ -7,12 +7,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from harness.app import app
-from harness.execution_resources import ExecutionError
-from harness.execution_service import ExecutionService
-from harness.execution_snapshot import resolved_attempt_snapshot
-from harness.mcp_contract import McpPinRequest
-from harness.native_claude import NativeAgentResult, _validate_job
+from kotoyose.app import app
+from kotoyose.execution_resources import ExecutionError
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_snapshot import resolved_attempt_snapshot
+from kotoyose.mcp_contract import McpPinRequest
+from kotoyose.native_claude import NativeAgentResult, _validate_job
 from tests.fixtures.api_keys import fixture_key_store
 from tests.test_execution_agent import _config, _NoopWorker, _resources
 from tests.test_execution_store import store  # noqa: F401
@@ -47,13 +47,13 @@ async def admitted(store, remote, root, *, pin_request=None):
 @pytest.mark.asyncio
 async def test_journal_is_committed_before_actual_post_and_only_pinned_alias_reaches_provider(store, remote, tmp_path, monkeypatch):
     service, attempt, tool, state = await admitted(store, remote, tmp_path)
-    monkeypatch.setenv('AHS_AGENT_PROVIDER_TOKEN', 'provider-fixture-only')
+    monkeypatch.setenv('KOTOYOSE_AGENT_PROVIDER_TOKEN', 'provider-fixture-only')
     async def before_call(body):
-        identity = body['params']['_meta']['ahs_operation_id']
-        row = await store.pool.fetchrow('SELECT * FROM harness.execution_mcp_calls WHERE id=$1', identity)
+        identity = body['params']['_meta']['kotoyose_operation_id']
+        row = await store.pool.fetchrow('SELECT * FROM kotoyose.execution_mcp_calls WHERE id=$1', identity)
         assert row['state'] == 'sent' and row['tool_ref'] == tool
         assert json.loads(row['arguments']) == {'value': 'one'}
-        assert await store.pool.fetchval('SELECT state FROM harness.execution_operations WHERE id=$1', identity) == 'sent'
+        assert await store.pool.fetchval('SELECT state FROM kotoyose.execution_operations WHERE id=$1', identity) == 'sent'
     state.before_call = before_call
     async def execute(job, cancel, execute_tool, *, on_process_started):
         _validate_job(job)
@@ -95,7 +95,7 @@ async def test_response_loss_holds_writer_until_exact_human_reconciliation_and_d
     path = f"/v1/attempts/{attempt['id']}/mcp-calls/{call['id']}/reconciliation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
         assert (await client.post(path, json=evidence)).status_code == 401
-        client.headers['Authorization'] = 'Bearer ahs_caller-fixture'
+        client.headers['Authorization'] = 'Bearer kys_caller-fixture'
         assert (await client.post(path, json={**evidence, 'arguments_digest': 'f' * 64})).status_code == 409
         response = await client.post(path, json=evidence)
         assert response.status_code == 200, response.text
@@ -106,7 +106,7 @@ async def test_response_loss_holds_writer_until_exact_human_reconciliation_and_d
     final = await store.attempt('caller-a', attempt['id'])
     assert final['status'] == 'failed' and final['finished_at'] == stopped['finished_at']
     assert final['side_effect_resolution'] == 'resolved'
-    workspace = await store.pool.fetchrow('SELECT * FROM harness.execution_workspaces WHERE id=$1', attempt['workspace_id'])
+    workspace = await store.pool.fetchrow('SELECT * FROM kotoyose.execution_workspaces WHERE id=$1', attempt['workspace_id'])
     assert workspace['writer_attempt'] is None and workspace['generation'] == attempt['generation'] + 1
     assert len(state.calls) == 1
 

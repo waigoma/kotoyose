@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from harness.agent_execution_digest import parse_agent_utc
+from kotoyose.agent_execution_digest import parse_agent_utc
 
 from tests.fixtures.agent_execution_scenarios import SCENARIOS, run_scenario
 from tests.test_agent_execution_routes import public_agent_execution_harness  # noqa: F401
@@ -72,9 +72,9 @@ async def test_ac01_create_replay_conflict_and_closed_key(public_agent_execution
     changed = deepcopy(raw)
     changed['execution']['initial_authorization']['charge']['reservation_ref'] = 'different'
     assert (await hub.client.post('/v1/executions', json=changed)).status_code == 409
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_executions') == 1
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_activations') == 1
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.agent_execution_charge_units') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_executions') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_activations') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.agent_execution_charge_units') == 1
     assert len(hub.runtime.jobs) == 1
     closed = hub.create_body(await hub.register_work(tool_refs=[]))
     result = await hub.client.post(_path(closed) + '/cancel', json={'action_key': 'close', 'reason': 'owner_abort'})
@@ -101,8 +101,8 @@ async def test_ac02_known_reset_and_ac06_zero_turn(public_agent_execution_harnes
 @pytest.mark.asyncio
 async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_agent_execution_harness, monkeypatch):
     from datetime import timedelta
-    from harness.execution_limits import ProviderUsageLimit
-    from harness.agent_execution_digest import agent_utc
+    from kotoyose.execution_limits import ProviderUsageLimit
+    from kotoyose.agent_execution_digest import agent_utc
     from tests.fixtures.agent_execution import FakeClock
 
     hub = public_agent_execution_harness
@@ -123,7 +123,7 @@ async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_agent_execut
     assert first.status_code == second.status_code == 202
     assert first.json()['activation']['nonce'] == second.json()['activation']['nonce']
     monkeypatch.setattr(hub.agent_executions, '_probe', probe)
-    await hub.store.pool.execute('UPDATE harness.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
+    await hub.store.pool.execute('UPDATE kotoyose.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
                                  raw['execution']['idempotency_key'], clock())
     await hub.agent_executions.run_due()
     resume = await _snapshot(hub, raw, lambda s: s['state'] == 'resuming')
@@ -139,7 +139,7 @@ async def test_ac03_unknown_reset_try_now_and_ac09_old_grant(public_agent_execut
     assert again['fault_retries_used'] == 0 and len(hub.runtime.jobs) == 2
     assert len({r['activation_nonces'][0] for r in again['receipts']}) == 2
     for ordinal, seconds in enumerate((240, 480, 900, 900), 3):
-        await hub.store.pool.execute('UPDATE harness.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
+        await hub.store.pool.execute('UPDATE kotoyose.agent_executions SET next_probe_at=$2 WHERE idempotency_key=$1',
                                      raw['execution']['idempotency_key'], clock())
         await hub.agent_executions.run_due()
         resume = await _snapshot(hub, raw, lambda s: s['state'] == 'resuming')
@@ -172,7 +172,7 @@ async def test_ac04_session_disappears_after_probe(public_agent_execution_harnes
     final = await _snapshot(hub, raw, lambda s: s['state'] == 'terminal')
     assert final['terminal']['kind'] == 'resume_unavailable' and final['terminal']['cause'] == 'not_retained'
     assert [r['outcome'] for r in final['receipts']] == ['provider_zero_turn', 'not_started_closed']
-    assert await hub.store.pool.fetchval('SELECT count(*) FROM harness.execution_attempts WHERE limits_started_at IS NOT NULL') == 1
+    assert await hub.store.pool.fetchval('SELECT count(*) FROM kotoyose.execution_attempts WHERE limits_started_at IS NOT NULL') == 1
 
 
 @pytest.mark.asyncio
@@ -267,7 +267,7 @@ async def test_ac12_cancel_waits_for_stop_evidence(public_agent_execution_harnes
     pending = await _snapshot(hub, raw, lambda s: s['usage']['state'] == 'unknown')
     assert pending['terminal'] is None and pending['cancel_requested']
     assert pending['stop_confirmation'] == 'unconfirmed' and pending['receipts'] == []
-    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM harness.agent_execution_activations')
+    attempt_id = await hub.store.pool.fetchval('SELECT attempt_id FROM kotoyose.agent_execution_activations')
     # The fake process has exited; record the independent stop confirmation.
     assert hub.runtime.ended_at is not None
     await hub.store.confirm_stop(attempt_id)
@@ -281,7 +281,7 @@ async def test_ac12_cancel_waits_for_stop_evidence(public_agent_execution_harnes
 async def test_ac16_crash_before_launch_evidence_then_cancel(public_agent_execution_harness, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
-    from harness.execution_service import ExecutionService
+    from kotoyose.execution_service import ExecutionService
     hub = public_agent_execution_harness
     entered = asyncio.Event()
     async def interrupted_launch(job, cancel, execute_tool, *, on_process_started):

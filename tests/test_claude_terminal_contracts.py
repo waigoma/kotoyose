@@ -18,8 +18,8 @@ from claude_agent_sdk import (
     TaskProgressMessage,
 )
 
-from harness.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
-from harness.runtime.claude import ClaudeRuntimeSession
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
+from kotoyose.runtime.claude import ClaudeRuntimeSession
 
 
 def result(**overrides) -> ResultMessage:
@@ -378,8 +378,8 @@ async def test_successful_terminal_stream_close_keeps_client_reusable():
 
 @pytest.mark.asyncio
 async def test_cancelled_ask_invalidates_cached_session_and_prevents_resume(monkeypatch, tmp_path):
-    from harness.config import HarnessConfig, ModelPreset
-    from harness import session as session_module
+    from kotoyose.config import HarnessConfig, ModelPreset
+    from kotoyose import session as session_module
 
     waiting = asyncio.Event()
     closed = asyncio.Event()
@@ -428,7 +428,7 @@ async def test_cancelled_ask_invalidates_cached_session_and_prevents_resume(monk
 
 @pytest.mark.asyncio
 async def test_incomplete_cleanup_is_bounded_when_sdk_disconnect_ignores_cancellation(monkeypatch):
-    import harness.runtime.claude as claude_module
+    import kotoyose.runtime.claude as claude_module
 
     release = asyncio.Event()
     cleanup_stopped = asyncio.Event()

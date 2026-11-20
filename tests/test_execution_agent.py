@@ -16,8 +16,8 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from harness.execution_contract import AgentExecution, ExecutionInput
-from harness.execution_resources import (
+from kotoyose.execution_contract import AgentExecution, ExecutionInput
+from kotoyose.execution_resources import (
     AgentDefinition,
     CallerPolicy,
     ExecutionBudget,
@@ -31,16 +31,16 @@ from harness.execution_resources import (
     TimeoutPolicy,
     WorkspaceRegistration,
 )
-from harness.execution_service import ExecutionService
-from harness.execution_store import ExecutionStore
-from harness.local_worker import DockerLocalWorker
-from harness.native_claude import NativeAgentResult
-from harness.runtime.base import RuntimeEvent
+from kotoyose.execution_service import ExecutionService
+from kotoyose.execution_store import ExecutionStore
+from kotoyose.local_worker import DockerLocalWorker
+from kotoyose.native_claude import NativeAgentResult
+from kotoyose.runtime.base import RuntimeEvent
 from tests.fixtures.clients import clients
 
 
-DATABASE_URL = os.environ.get("HARNESS_EXECUTION_AGENT_TEST_DATABASE_URL")
-IMAGE_ID = os.environ.get("HARNESS_DOCKER_TEST_IMAGE")
+DATABASE_URL = os.environ.get("KOTOYOSE_EXECUTION_AGENT_TEST_DATABASE_URL")
+IMAGE_ID = os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE")
 pytestmark = pytest.mark.skipif(
     not IMAGE_ID,
     reason="Agent conformance requires a Docker test image ID",
@@ -53,32 +53,32 @@ def _database_name(url: str) -> str:
 
 @pytest_asyncio.fixture
 async def store() -> ExecutionStore:
-    """test 専用 DB だけを harness schema ごと初期化し、終了時に破棄する。"""
+    """test 専用 DB だけを kotoyose schema ごと初期化し、終了時に破棄する。"""
     assert DATABASE_URL is not None, "Dedicated test database connection is required"
     if not _database_name(DATABASE_URL).startswith("ahs_execution_test_agent"):
         pytest.fail("refusing to connect: database name must start with ahs_execution_test_agent")
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=8, command_timeout=15)
     try:
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE; CREATE SCHEMA harness")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE; CREATE SCHEMA kotoyose")
         result = ExecutionStore(pool)
         await result.initialize()
         yield result
     finally:
-        rows = await pool.fetch("SELECT id, generation FROM harness.execution_attempts")
+        rows = await pool.fetch("SELECT id, generation FROM kotoyose.execution_attempts")
         for row in rows:
             process = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", f"ahs-{row['id']}-{row['generation']}",
+                "docker", "rm", "-f", f"kotoyose-{row['id']}-{row['generation']}",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await process.wait()
-        await pool.execute("DROP SCHEMA IF EXISTS harness CASCADE")
+        await pool.execute("DROP SCHEMA IF EXISTS kotoyose CASCADE")
         await pool.close()
 
 
 def _ensure_profile_agent() -> None:
     """DB 付き agent 試験が route と agent を解決できるようにする。既存の chat 設定は残す。"""
-    from harness import config as config_module
-    from harness.config import AgentRoute, AliasAgent, Connection, ModelPreset
+    from kotoyose import config as config_module
+    from kotoyose.config import AgentRoute, AliasAgent, Connection, ModelPreset
 
     current = config_module.get_config()
     preset = current.models.get("profile-agent")
@@ -87,7 +87,7 @@ def _ensure_profile_agent() -> None:
     connections = dict(current.connections)
     routes = dict(current.routes)
     models = dict(current.models)
-    connections["profile-conn"] = Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:AHS_AGENT_PROVIDER_TOKEN")
+    connections["profile-conn"] = Connection(provider="claude", kind="api_key", data_policy="no_training", secret="env:KOTOYOSE_AGENT_PROVIDER_TOKEN")
     routes["profile-agent"] = AgentRoute(
         driver="claude.agent-sdk", model="claude-sonnet-4-5", connection="profile-conn",
     )
@@ -99,8 +99,8 @@ def _ensure_profile_agent() -> None:
 
 
 def _config(root: Path, *, trusted: bool = True, caller_profiles: list[str] | None = None) -> NativeExecutionConfig:
-    from harness import config as config_module
-    from harness.config import Client
+    from kotoyose import config as config_module
+    from kotoyose.config import Client
 
     provenance = ["project", "agent_generated", "external_untrusted", "mixed"]
     if trusted:
@@ -289,7 +289,7 @@ async def test_agent_profile_must_be_known_and_scoped_before_attempt_or_worker(s
         request = request.model_copy(update={"model": "unknown-profile", "runtime_profile": None})
     with pytest.raises(ExecutionError):
         await service.dispatch("caller-a", policy, request)
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
     worker.execute.assert_not_awaited()
 
 
@@ -306,7 +306,7 @@ async def test_input_provenance_and_instruction_trusted_requirement_are_enforced
     request = request.model_copy(update={"inputs": [ExecutionInput(kind=kind, provenance=provenance, content_ref=refs["content"]) ]})
     with pytest.raises(ExecutionError):
         await service.dispatch("caller-a", policy, request)
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
     worker.execute.assert_not_awaited()
 
 
@@ -320,15 +320,15 @@ async def test_agent_skill_mcp_and_unknown_tool_refs_are_rejected_before_dispatc
     request = request.model_copy(update={field: ["unknown-ref"]})
     with pytest.raises(ExecutionError):
         await service.dispatch("caller-a", policy, request)
-    assert await store.pool.fetchval("SELECT count(*) FROM harness.execution_attempts") == 0
+    assert await store.pool.fetchval("SELECT count(*) FROM kotoyose.execution_attempts") == 0
     worker.execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_agent_fake_runtime_executes_real_docker_tool_and_persists_identity_artifact_usage(store, tmp_path, monkeypatch):
     """fake provider runtime でも PID identity、Docker tool、artifact、usage、世代を一貫保存する。"""
-    monkeypatch.setenv("AHS_AGENT_CALLER_TOKEN", "caller-agent-token")
-    monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "provider-agent-token")
+    monkeypatch.setenv("KOTOYOSE_AGENT_CALLER_TOKEN", "caller-agent-token")
+    monkeypatch.setenv("KOTOYOSE_AGENT_PROVIDER_TOKEN", "provider-agent-token")
     root = tmp_path / "root"
     root.mkdir()
     workspace = root / "workspace"
@@ -378,8 +378,8 @@ async def test_agent_fake_runtime_executes_real_docker_tool_and_persists_identit
 @pytest.mark.asyncio
 async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_rewriting_terminal(store, tmp_path, monkeypatch):
     """停止未確認時は writer を保持し、後日の confirm_stop で世代だけ解放する。"""
-    monkeypatch.setenv("AHS_AGENT_CALLER_TOKEN", "caller-agent-token")
-    monkeypatch.setenv("AHS_AGENT_PROVIDER_TOKEN", "provider-agent-token")
+    monkeypatch.setenv("KOTOYOSE_AGENT_CALLER_TOKEN", "caller-agent-token")
+    monkeypatch.setenv("KOTOYOSE_AGENT_PROVIDER_TOKEN", "provider-agent-token")
     root = tmp_path / "root"
     root.mkdir()
     workspace = root / "workspace"
@@ -387,7 +387,7 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
     config = _config(root)
     def no_clock(*args, **kwargs):
         raise AssertionError("legacy attempt must not create a clock")
-    monkeypatch.setattr("harness.execution_agent.WorkClockTracker", no_clock)
+    monkeypatch.setattr("kotoyose.execution_agent.WorkClockTracker", no_clock)
     service = ExecutionService(config, store, _NoopWorker())
     service.agent_executor.runtime = _FakeAgentRuntime(stop_confirmation="unconfirmed")
     await service.start()
@@ -405,7 +405,7 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
                        for event in await store.events("caller-a", attempt_id, 0, 100))
         assert before["status"] == "succeeded"
         assert before["stop_confirmation"] == "unconfirmed"
-        assert (await store.pool.fetchval("SELECT writer_attempt FROM harness.execution_workspaces WHERE id=$1", before["workspace_id"])) == attempt_id
+        assert (await store.pool.fetchval("SELECT writer_attempt FROM kotoyose.execution_workspaces WHERE id=$1", before["workspace_id"])) == attempt_id
         await store.confirm_stop(attempt_id)
         await store.append_event(attempt_id, "late_event", {"status": "failed"})
         await store.finish(attempt_id, "failed", "late", "confirmed", 9, {})
@@ -422,8 +422,8 @@ async def test_unconfirmed_agent_stop_keeps_writer_until_confirm_stop_without_re
 @pytest.mark.asyncio
 async def test_progress_writer_finish_stops_writer_before_terminal_event():
     """取消が遅れて効く DB でも、finish が返る前に writer が止まり、後から書かれない。"""
-    from harness.execution_agent import _ProgressWriter
-    from harness.runtime.base import RuntimeEvent
+    from kotoyose.execution_agent import _ProgressWriter
+    from kotoyose.runtime.base import RuntimeEvent
 
     order: list[str] = []
 

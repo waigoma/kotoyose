@@ -6,7 +6,7 @@ import pytest
 import pytest
 from fastapi.testclient import TestClient
 
-from harness.app import app
+from kotoyose.app import app
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -15,12 +15,12 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def _no_auth(monkeypatch):
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
 
 
 def test_get_interactions_returns_envelope():
     fake_data = {"items": [{"id": 1, "model": "x", "source": "native-agent"}], "total": 1, "limit": 50, "offset": 0}
-    with patch("harness.routes.observability.list_interactions", new=AsyncMock(return_value=fake_data)):
+    with patch("kotoyose.routes.observability.list_interactions", new=AsyncMock(return_value=fake_data)):
         res = client.get("/admin/interactions")
     assert res.status_code == 200
     body = res.json()
@@ -36,7 +36,7 @@ def test_get_interactions_passes_query_params():
         captured.update(kw)
         return {"items": [], "total": 0, "limit": kw["limit"], "offset": kw["offset"]}
 
-    with patch("harness.routes.observability.list_interactions", new=fake_list):
+    with patch("kotoyose.routes.observability.list_interactions", new=fake_list):
         res = client.get(
             "/admin/interactions?limit=10&offset=20&model=grok-test&source=native-agent&status=completed"
         )
@@ -50,7 +50,7 @@ def test_get_interactions_passes_query_params():
 
 def test_get_interaction_detail():
     with patch(
-        "harness.routes.observability.get_interaction",
+        "kotoyose.routes.observability.get_interaction",
         new=AsyncMock(return_value={"id": 7, "prompt": "hi"}),
     ):
         res = client.get("/admin/interactions/7")
@@ -59,7 +59,7 @@ def test_get_interaction_detail():
 
 
 def test_get_interaction_detail_404():
-    with patch("harness.routes.observability.get_interaction", new=AsyncMock(return_value=None)):
+    with patch("kotoyose.routes.observability.get_interaction", new=AsyncMock(return_value=None)):
         res = client.get("/admin/interactions/9999")
     assert res.status_code == 404
 
@@ -76,11 +76,11 @@ def test_get_interaction_events_passes_after_seq():
     }
     with (
         patch(
-            "harness.routes.observability.get_interaction",
+            "kotoyose.routes.observability.get_interaction",
             new=AsyncMock(return_value={"id": 7, "status": "completed"}),
         ),
         patch(
-            "harness.routes.observability.list_interaction_events",
+            "kotoyose.routes.observability.list_interaction_events",
             new=AsyncMock(return_value=[row]),
         ) as list_events,
     ):
@@ -108,11 +108,11 @@ def test_admin_interaction_events_stream_is_sse():
     }]
     with (
         patch(
-            "harness.routes.observability.get_interaction",
+            "kotoyose.routes.observability.get_interaction",
             new=AsyncMock(side_effect=[{"id": 7}, {"id": 7, "status": "completed"}, {"id": 7, "status": "completed"}]),
         ),
         patch(
-            "harness.activity.list_interaction_events",
+            "kotoyose.activity.list_interaction_events",
             new=AsyncMock(side_effect=[rows, [], []]),
         ),
     ):
@@ -136,15 +136,15 @@ def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
     }]
     with (
         patch(
-            "harness.routes.chat.get_interaction_for_conversation",
+            "kotoyose.routes.chat.get_interaction_for_conversation",
             new=AsyncMock(return_value={"id": 12, "status": "completed"}),
         ) as target,
         patch(
-            "harness.activity.list_interaction_events",
+            "kotoyose.activity.list_interaction_events",
             new=AsyncMock(side_effect=[rows, [], []]),
         ) as list_events,
         patch(
-            "harness.activity.get_interaction",
+            "kotoyose.activity.get_interaction",
             new=AsyncMock(return_value={"id": 12, "status": "completed"}),
         ),
     ):
@@ -159,7 +159,7 @@ def test_conversation_events_stream_uses_latest_interaction_and_after_seq():
 
 def test_get_sessions_envelope():
     with patch(
-        "harness.routes.observability.list_sessions",
+        "kotoyose.routes.observability.list_sessions",
         new=AsyncMock(return_value={"items": [], "total": 0, "limit": 50, "offset": 0}),
     ):
         res = client.get("/admin/sessions")
@@ -169,7 +169,7 @@ def test_get_sessions_envelope():
 
 def test_get_session_detail():
     with patch(
-        "harness.routes.observability.get_session_turns",
+        "kotoyose.routes.observability.get_session_turns",
         new=AsyncMock(return_value=[{"id": 1, "prompt": "a"}, {"id": 2, "prompt": "b"}]),
     ):
         res = client.get("/admin/sessions/channel:42")
@@ -182,7 +182,7 @@ def test_get_session_detail():
 
 def test_get_session_detail_preserves_legacy_response_field():
     """旧 query parameter を使う client は response からも同じ field を読める。"""
-    with patch("harness.routes.observability.get_session_turns", new=AsyncMock(return_value=[])):
+    with patch("kotoyose.routes.observability.get_session_turns", new=AsyncMock(return_value=[])):
         res = client.get("/admin/sessions/channel:42?claude_session_id=sess_legacy")
 
     assert res.status_code == 200
@@ -192,7 +192,7 @@ def test_get_session_detail_preserves_legacy_response_field():
 def test_get_session_detail_accepts_runtime_session_and_provider():
     """Sessions UI は非 Claude の provider 固有 runtime ID で詳細を取得できる。"""
     get_turns = AsyncMock(return_value=[])
-    with patch("harness.routes.observability.get_session_turns", new=get_turns):
+    with patch("kotoyose.routes.observability.get_session_turns", new=get_turns):
         res = client.get("/admin/sessions/task:42?runtime_session_id=thread_codex&provider=codex")
 
     assert res.status_code == 200
@@ -211,7 +211,7 @@ def test_get_stats():
                     "avg_duration_ms": 1100, "by_model": {}, "by_source": {}},
     }
     with patch(
-        "harness.routes.observability.compute_stats",
+        "kotoyose.routes.observability.compute_stats",
         new=AsyncMock(return_value=fake_stats),
     ):
         res = client.get("/admin/stats")

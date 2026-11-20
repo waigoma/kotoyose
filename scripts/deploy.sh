@@ -22,8 +22,8 @@ SERVICE_UNIT="harness.service"
 
 # 再起動後の生存確認。unit の ExecStart が --port 8000 を直に指すため既定も 8000。
 # 試験から差し替えられるよう環境変数で上書きできる。
-HEALTH_TIMEOUT="${HARNESS_HEALTH_TIMEOUT:-40}"
-HEALTH_PORT="${HARNESS_HEALTH_PORT:-8000}"
+HEALTH_TIMEOUT="${KOTOYOSE_HEALTH_TIMEOUT:-40}"
+HEALTH_PORT="${KOTOYOSE_HEALTH_PORT:-8000}"
 
 # 変更ファイル一覧から実行すべき工程を決める。
 # 副作用を持たない純関数として切り出してあり、scripts/tests/deploy.test.sh が
@@ -92,7 +92,7 @@ resolve_base() {
 
 # ── 稼働中のセッション ──────────────────────────────────────────────────
 #
-# 数え先は /health の active_sessions。DB ではなく HTTP を引くのは、AHS の
+# 数え先は /health の active_sessions。DB ではなく HTTP を引くのは、Kotoyose の
 # セッションが原則プロセス内キャッシュで、DB には会話履歴しか無いためである。
 #
 # 答えられないときは "unknown" を返し、判断は呼び出し側へ委ねる。
@@ -107,7 +107,7 @@ count_active_sessions() {
 # 稼働中のセッションを見て、配備を続けてよいかを決める。
 # 副作用を持たない純関数として切り出してあり、試験がこれだけを source して検証する。
 #
-# task-hub と違い block はしない。AHS の active_sessions は「実行中の turn」では
+# task-hub と違い block はしない。Kotoyose の active_sessions は「実行中の turn」では
 # なく「TTL 内で保持している会話」の数で、待っても TTL (既定 30 分) が切れるまで
 # 減らない。ここで止めると --force が常態化し、門が読まれなくなる。
 # また Postgres を設定していれば会話は再起動を跨いで継続する。

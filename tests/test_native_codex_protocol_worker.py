@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from harness.execution_agent import _ProgressWriter
-from harness.native_codex import NativeCodexWorker, _Protocol
+from kotoyose.execution_agent import _ProgressWriter
+from kotoyose.native_codex import NativeCodexWorker, _Protocol
 from tests.codex_runtime_fixture import codex_rootfs  # noqa: F401
 from tests.test_native_claude import _job
 from tests.test_native_codex_diagnostics import Journal
@@ -30,7 +30,7 @@ for line in sys.stdin:
  if method=="initialize":emit({"id":m["id"],"result":{}})
  elif method=="thread/start":
   mode=m["params"]["developerInstructions"]
-  emit({"id":m["id"],"result":{"thread":{"id":"thread"},"model":m["params"]["model"],"modelProvider":"ahs_native"}})
+  emit({"id":m["id"],"result":{"thread":{"id":"thread"},"model":m["params"]["model"],"modelProvider":"kotoyose_native"}})
  elif method=="turn/start":
   emit({"id":m["id"],"result":{"turn":{"id":"turn"}}})
   if mode in ("frames","mixed","hang","partial_hang"):

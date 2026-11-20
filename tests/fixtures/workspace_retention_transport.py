@@ -1,8 +1,8 @@
-"""実 AHS の workspace GC を TaskHub adapter から検証する専用 fixture。"""
+"""実 Kotoyose の workspace GC を TaskHub adapter から検証する専用 fixture。"""
 
 from pathlib import Path
 
-from harness.workspace_gc import WorkspaceCollector
+from kotoyose.workspace_gc import WorkspaceCollector
 from tests.fixtures.checkpoint_transport import app
 from tests.fixtures.clients import clients, set_client
 
@@ -20,7 +20,7 @@ async def workspace_gc_observation(workspace_ref: str):
     """Runtime metadata とディレクトリ実体の両方を照合する。"""
     service = app.state.execution_service
     snapshot = await service.store.workspace_retention.get('caller-a', workspace_ref)
-    path = Path(await service.store.pool.fetchval('SELECT path FROM harness.execution_workspaces WHERE id=$1', snapshot['workspace_identity']))
+    path = Path(await service.store.pool.fetchval('SELECT path FROM kotoyose.execution_workspaces WHERE id=$1', snapshot['workspace_identity']))
     if not path.is_relative_to(app.state.fixture_root):
         raise ValueError('Workspace is outside fixture root')
     return {'state': snapshot['state'], 'exists': path.exists()}

@@ -14,9 +14,9 @@ from claude_agent_sdk import (
 )
 from httpx import AsyncClient, ASGITransport
 
-from harness import activity
-from harness.runtime.base import RuntimeEvent
-from harness.runtime.claude import ClaudeRuntimeSession
+from kotoyose import activity
+from kotoyose.runtime.base import RuntimeEvent
+from kotoyose.runtime.claude import ClaudeRuntimeSession
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("client_api_key", "configured_chat_alias")
 @pytest.mark.asyncio
 async def test_chat_records_interaction_on_completion():
     """同期パスの完了時に record_received → record_completed が呼ばれる。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     received_calls = []
     completed_calls = []
@@ -40,15 +40,15 @@ async def test_chat_records_interaction_on_completion():
         completed_calls.append(kw)
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("お答え", {"input_tokens": 11, "output_tokens": 3}, "sess_test_001")),
         ),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=fake_completed),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=fake_completed),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -57,7 +57,7 @@ async def test_chat_records_interaction_on_completion():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "ごきげんよう"}],
                     "stream": False,
                 },
@@ -65,7 +65,7 @@ async def test_chat_records_interaction_on_completion():
             )
     assert resp.status_code == 200
     assert len(received_calls) == 1
-    assert received_calls[0]["model"] == "harness-chat"
+    assert received_calls[0]["model"] == "kotoyose-chat"
     assert received_calls[0]["provider"] == "claude"
     assert received_calls[0]["prompt"] == "ごきげんよう"
     assert len(completed_calls) == 1
@@ -83,23 +83,23 @@ async def test_chat_records_interaction_on_completion():
 @pytest.mark.asyncio
 async def test_chat_upsert_session_failure_does_not_break_response():
     """応答後の session 永続化が失敗しても chat response は 200 のまま返る。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     async def fake_received(**kw):
         return 43
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("お答え", None, "sess_upsert_fail")),
         ),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
             patch(
-                "harness.chat_session.upsert_session",
+                "kotoyose.chat_session.upsert_session",
             new=AsyncMock(side_effect=RuntimeError("db down")),
         ),
     ):
@@ -110,7 +110,7 @@ async def test_chat_upsert_session_failure_does_not_break_response():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "ごきげんよう"}],
                     "stream": False,
                 },
@@ -124,7 +124,7 @@ async def test_chat_upsert_session_failure_does_not_break_response():
 @pytest.mark.asyncio
 async def test_chat_records_failed_on_sdk_error():
     """ask_claude が例外を上げると record_failed が呼ばれる。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     failed_calls = []
 
@@ -135,12 +135,12 @@ async def test_chat_records_failed_on_sdk_error():
         return 99
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(side_effect=RuntimeError("SDK boom"))),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=fake_failed),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.routes.chat.ask_claude", new=AsyncMock(side_effect=RuntimeError("SDK boom"))),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=fake_failed),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -149,7 +149,7 @@ async def test_chat_records_failed_on_sdk_error():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "boom"}],
                     "stream": False,
                 },
@@ -164,21 +164,21 @@ async def test_chat_records_failed_on_sdk_error():
 @pytest.mark.asyncio
 async def test_chat_record_received_returns_none_does_not_break():
     """DB 未設定 (record_received が None を返す) でもレスポンスは 200。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     async def fake_received(**kw):
         return None
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(return_value=("ok", None, None)),
         ),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -187,7 +187,7 @@ async def test_chat_record_received_returns_none_does_not_break():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -199,7 +199,7 @@ async def test_chat_record_received_returns_none_does_not_break():
 @pytest.mark.asyncio
 async def test_chat_streaming_records_interaction_on_completion():
     """ストリーミングパスでも record_received → record_completed が呼ばれる。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     received_calls = []
     completed_calls = []
@@ -217,12 +217,12 @@ async def test_chat_streaming_records_interaction_on_completion():
         yield (None, {"input_tokens": 22, "output_tokens": 6}, "sess_test_002")
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
-        patch("harness.routes.chat.stream_claude", new=fake_stream),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=fake_completed),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.routes.chat.stream_claude", new=fake_stream),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=fake_completed),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -232,7 +232,7 @@ async def test_chat_streaming_records_interaction_on_completion():
                 "POST",
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "ごきげんよう"}],
                     "stream": True,
                 },
@@ -255,8 +255,8 @@ async def test_chat_streaming_records_interaction_on_completion():
 @pytest.mark.asyncio
 async def test_event_db_failure_does_not_interrupt_streaming_response():
     """activity event の DB 書込み失敗時も本文と [DONE] まで返す。"""
-    from harness import activity
-    from harness.app import app
+    from kotoyose import activity
+    from kotoyose.app import app
 
     async def fake_stream(client, prompt):
         yield RuntimeEvent(kind="tool_use", tool_name="Bash", summary="pytest")
@@ -264,18 +264,18 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
         yield (None, None, None)
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(AsyncMock(), False))),
-        patch("harness.routes.chat.stream_claude", new=fake_stream),
-        patch("harness.routes.chat.record_received", new=AsyncMock(return_value=88)),
-        patch("harness.activity.record_event", new=AsyncMock(side_effect=RuntimeError("db down"))),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(AsyncMock(), False))),
+        patch("kotoyose.routes.chat.stream_claude", new=fake_stream),
+        patch("kotoyose.routes.chat.record_received", new=AsyncMock(return_value=88)),
+        patch("kotoyose.activity.record_event", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "run"}],
                     "stream": True,
                 },
@@ -291,14 +291,14 @@ async def test_event_db_failure_does_not_interrupt_streaming_response():
 @pytest.mark.asyncio
 async def test_event_writer_caps_interaction_at_5000_with_final_error():
     """5,000 件目を打切り error とし、それ以降は保存しない。"""
-    from harness import activity
+    from kotoyose import activity
 
     saved = []
 
     async def fake_record(*args):
         saved.append(args)
 
-    with patch("harness.activity.record_event", new=fake_record):
+    with patch("kotoyose.activity.record_event", new=fake_record):
         queue = activity.start_event_writer(99)
         for index in range(5002):
             queue.put_nowait(RuntimeEvent(kind="text", summary=str(index)))
@@ -314,8 +314,8 @@ async def test_event_writer_caps_interaction_at_5000_with_final_error():
 @pytest.mark.asyncio
 async def test_chat_503_calls_record_failed():
     """SDKConnectionError (503) でも record_failed が呼ばれる (interaction を in_progress に放置しない)。"""
-    from harness.app import app
-    from harness.session import SDKConnectionError
+    from kotoyose.app import app
+    from kotoyose.session import SDKConnectionError
 
     failed_calls = []
 
@@ -326,14 +326,14 @@ async def test_chat_503_calls_record_failed():
         return 100
 
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         patch(
-            "harness.routes.chat.get_or_resume_client",
+            "kotoyose.routes.chat.get_or_resume_client",
             new=AsyncMock(side_effect=SDKConnectionError("connect refused")),
         ),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=fake_failed),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=fake_failed),
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -341,7 +341,7 @@ async def test_chat_503_calls_record_failed():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -361,7 +361,7 @@ async def test_chat_streaming_records_failed_when_cancelled():
     CancelledError は BaseException 由来なので `except Exception` を通り抜け、
     record_failed が呼ばれずに interaction が in_progress のまま残っていた。
     """
-    from harness.app import app
+    from kotoyose.app import app
 
     failed_calls = []
     completed_calls = []
@@ -383,12 +383,12 @@ async def test_chat_streaming_records_failed_when_cancelled():
         raise asyncio.CancelledError()
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
-        patch("harness.routes.chat.stream_claude", new=fake_stream),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=fake_completed),
-        patch("harness.routes.chat.record_failed", new=fake_failed),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.routes.chat.stream_claude", new=fake_stream),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=fake_completed),
+        patch("kotoyose.routes.chat.record_failed", new=fake_failed),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -399,7 +399,7 @@ async def test_chat_streaming_records_failed_when_cancelled():
                     "POST",
                     "/v1/chat/completions",
                     json={
-                        "model": "harness-chat",
+                        "model": "kotoyose-chat",
                         "messages": [{"role": "user", "content": "ごきげんよう"}],
                         "stream": True,
                     },
@@ -430,7 +430,7 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
     しか無く、runtime の idle timeout (task cancel) 経路では送られていなかった。
     合図が届かないと、呼び出し側は自分の timeout まで待たされる。
     """
-    from harness.app import app
+    from kotoyose.app import app
 
     async def fake_received(**kw):
         return 123
@@ -441,12 +441,12 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
 
     body = ""
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_get,
-        patch("harness.routes.chat.stream_claude", new=fake_stream),
-        patch("harness.routes.chat.record_received", new=fake_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_get,
+        patch("kotoyose.routes.chat.stream_claude", new=fake_stream),
+        patch("kotoyose.routes.chat.record_received", new=fake_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         mock_get.return_value = (AsyncMock(), False)
         async with AsyncClient(
@@ -457,7 +457,7 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
                     "POST",
                     "/v1/chat/completions",
                     json={
-                        "model": "harness-chat",
+                        "model": "kotoyose-chat",
                         "messages": [{"role": "user", "content": "ごきげんよう"}],
                         "stream": True,
                     },
@@ -475,7 +475,7 @@ async def test_chat_streaming_emits_terminal_chunk_when_cancelled():
 @pytest.mark.asyncio
 async def test_chat_sync_records_runtime_tool_events():
     """非ストリーミング /v1/chat/completions でも RuntimeEvent が interaction_events に記録される。"""
-    from harness.app import app
+    from kotoyose.app import app
 
     async def fake_receive():
         yield AssistantMessage(
@@ -516,18 +516,18 @@ async def test_chat_sync_records_runtime_tool_events():
         recorded_events.append((interaction_id, seq, kind, tool_name, summary, payload))
 
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(runtime, False))),
-        patch("harness.routes.chat.record_received", new=AsyncMock(return_value=55)),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
-        patch("harness.activity.record_event", new=fake_record_event),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(runtime, False))),
+        patch("kotoyose.routes.chat.record_received", new=AsyncMock(return_value=55)),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.activity.record_event", new=fake_record_event),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS) as ac:
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "確認して"}],
                     "stream": False,
                 },

@@ -18,15 +18,15 @@ from claude_agent_sdk import (
     MirrorErrorMessage, RateLimitEvent, RateLimitInfo, SystemMessage, TaskUpdatedMessage,
 )
 
-from harness.native_claude import (
+from kotoyose.native_claude import (
     NativeAgentJob, NativeClaudeWorker, NativeImageInput, _extract_json_object, _is_json_object,
     _build_options,
 )
-from harness.execution_resources import NativeRuntimeProfile
-from harness.provider_jail import provider_environment
-from harness.client_tool_bridge import ClientToolCallOutcome
-from harness.execution_agent import _ProgressWriter
-from harness.runtime.base import RuntimeEvent
+from kotoyose.execution_resources import NativeRuntimeProfile
+from kotoyose.provider_jail import provider_environment
+from kotoyose.client_tool_bridge import ClientToolCallOutcome
+from kotoyose.execution_agent import _ProgressWriter
+from kotoyose.runtime.base import RuntimeEvent
 
 
 def _job(tmp_path: Path, **overrides: object) -> NativeAgentJob:
@@ -154,7 +154,7 @@ async def test_sdk_observations_are_passive_in_native_worker(tmp_path):
         _result_message(usage={"input_tokens": 3, "output_tokens": 4}),
     ]
     progress, activity = [], []
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
             _job(tmp_path, progress_event=progress.append, activity_event=activity.append),
             asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0),
@@ -181,7 +181,7 @@ async def test_observation_callback_failure_does_not_fail_native_turn(tmp_path, 
     def unavailable_callback(_event):
         raise RuntimeError("SECRET callback failure")
 
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
             _job(tmp_path, **{callback_name: unavailable_callback}), asyncio.Event(),
             _successful_tool, on_process_started=lambda _: asyncio.sleep(0),
@@ -204,7 +204,7 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
     async def on_started(pid: int) -> None:
         started.append(pid)
 
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker(Path("/repo/scripts/native-claude")).execute(
             _job(tmp_path, activity_event=activity.append, on_runtime_stopped=lambda: stopped.append(True)), asyncio.Event(), _successful_tool,
             on_process_started=on_started,
@@ -240,7 +240,7 @@ async def test_minimal_session_builds_restricted_options_and_reports_usage(tmp_p
         "ANTHROPIC_API_KEY": "dummy-secret",
         "ANTHROPIC_AUTH_TOKEN": "",
         "ANTHROPIC_BASE_URL": "",
-        "AHS_NATIVE_CLAUDE_BINARY": "/usr/local/bin/claude",
+        "KOTOYOSE_NATIVE_CLAUDE_BINARY": "/usr/local/bin/claude",
     }
 
 
@@ -278,8 +278,8 @@ async def test_native_sdk_progress_matches_legacy_event_shape_and_order(tmp_path
     async def execute_tool(_argv, _cwd):
         return SimpleNamespace(status="succeeded", exit_code=0, stdout=b"hello\n", stderr=b"")
 
-    with patch("harness.native_claude.create_sdk_mcp_server", side_effect=server), \
-            patch("harness.native_claude.ClaudeSDKClient", ProgressClient):
+    with patch("kotoyose.native_claude.create_sdk_mcp_server", side_effect=server), \
+            patch("kotoyose.native_claude.ClaudeSDKClient", ProgressClient):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, tool_refs=("builtin:sandbox-exec@1",),
                  progress_event=lambda event: events.append(asdict(event))),
@@ -314,7 +314,7 @@ async def test_native_progress_truncation_and_attempt_cap(tmp_path: Path):
     long_text = "x" * 900
     _Client.messages = [AssistantMessage(content=[TextBlock(text=long_text)], model="claude-test"),
                         _result_message()]
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, output_limit_bytes=1000, progress_event=writer.emit),
             asyncio.Event(), _successful_tool, on_process_started=lambda _pid: asyncio.sleep(0),
@@ -342,7 +342,7 @@ async def test_native_progress_append_failure_does_not_fail_attempt(tmp_path: Pa
     writer = _ProgressWriter(store, "attempt-1")
     _Client.messages = [AssistantMessage(content=[TextBlock(text="ok")], model="claude-test"),
                         _result_message()]
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, progress_event=writer.emit), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -360,7 +360,7 @@ async def test_image_input_uses_sdk_streaming_base64_content_block(tmp_path: Pat
     content = b"\x89PNG\r\n\x1a\nimage"
     digest = hashlib.sha256(content).hexdigest()
     image = NativeImageInput("artifact:attempt:image:" + digest, digest, "image/png", content)
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, image_inputs=(image,)), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -383,7 +383,7 @@ async def test_image_input_enforces_count_and_total_size_bound_before_sdk(tmp_pa
     content = b"\x89PNG\r\n\x1a\nimage"
     digest = hashlib.sha256(content).hexdigest()
     image = NativeImageInput("artifact:attempt:image:" + digest, digest, "image/png", content)
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, image_inputs=(image,) * 11), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -397,7 +397,7 @@ async def test_image_input_enforces_count_and_total_size_bound_before_sdk(tmp_pa
 async def test_sdk_anyio_scope_is_owned_by_one_task(tmp_path: Path):
     _ScopedClient.instances.clear()
     _ScopedClient.messages = [_result_message()]
-    with patch("harness.native_claude.ClaudeSDKClient", _ScopedClient):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _ScopedClient):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -410,7 +410,7 @@ async def test_sdk_anyio_scope_is_owned_by_one_task(tmp_path: Path):
 async def test_builtin_tool_ref_exposes_only_exact_mcp_tool(tmp_path: Path):
     _Client.instances.clear()
     _Client.messages = [_result_message()]
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, tool_refs=("builtin:sandbox-exec@1",)),
             asyncio.Event(),
@@ -426,7 +426,7 @@ async def test_builtin_tool_ref_exposes_only_exact_mcp_tool(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_unknown_tool_ref_is_rejected_before_sdk(tmp_path: Path):
     _Client.instances.clear()
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path, tool_refs=("mcp:unknown",)),
             asyncio.Event(),
@@ -446,7 +446,7 @@ async def test_process_identity_callback_failure_skips_query(tmp_path: Path):
     async def reject(_pid: int) -> None:
         raise RuntimeError("private detail")
 
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         result = await NativeClaudeWorker().execute(
             _job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=reject
         )
@@ -464,7 +464,7 @@ async def test_cancellation_disconnects_and_is_never_confirmation(tmp_path: Path
     _Client.wait_for_messages = True
     cancel = asyncio.Event()
     try:
-        with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
             task = asyncio.create_task(
                 NativeClaudeWorker().execute(
                     _job(tmp_path), cancel, _successful_tool,
@@ -488,7 +488,7 @@ async def test_caller_task_cancellation_still_disconnects(tmp_path: Path):
     _Client.messages = []
     _Client.wait_for_messages = True
     try:
-        with patch("harness.native_claude.ClaudeSDKClient", _Client):
+        with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
             task = asyncio.create_task(
                 NativeClaudeWorker().execute(
                     _job(tmp_path), asyncio.Event(), _successful_tool,
@@ -511,7 +511,7 @@ async def test_json_contract_and_output_limit(tmp_path: Path):
         AssistantMessage(content=[TextBlock(text="free prose")], model="claude-test"),
         _result_message(),
     ]
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         invalid = await NativeClaudeWorker().execute(
             _job(tmp_path, output_contract="json"), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -523,7 +523,7 @@ async def test_json_contract_and_output_limit(tmp_path: Path):
         AssistantMessage(content=[TextBlock(text=json.dumps({"ok": True}))], model="claude-test"),
         _result_message(),
     ]
-    with patch("harness.native_claude.ClaudeSDKClient", _Client):
+    with patch("kotoyose.native_claude.ClaudeSDKClient", _Client):
         limited = await NativeClaudeWorker().execute(
             _job(tmp_path, output_limit_bytes=3), asyncio.Event(), _successful_tool,
             on_process_started=lambda _pid: asyncio.sleep(0),
@@ -631,7 +631,7 @@ async def test_client_approval_mechanically_stops_provider_without_sandbox_expos
         return ClientToolCallOutcome("failed", {"outcome": "approval_required"}, action, "call:1")
 
     _Client.instances.clear()
-    with patch.object(worker, "_build_server", capture), patch("harness.native_claude.ClaudeSDKClient", ApprovalClient):
+    with patch.object(worker, "_build_server", capture), patch("kotoyose.native_claude.ClaudeSDKClient", ApprovalClient):
         result = await worker.execute(_job(tmp_path, tool_refs=("builtin:request-approval@1",),
             approval_bindings=({"approval_id": approval_id, "subject_digest": "a" * 64, "wait_seconds": 300, "mode": "blocking"},),
             client_tool_call=call), asyncio.Event(), _successful_tool,
@@ -660,7 +660,7 @@ async def test_unavailable_client_is_a_tool_error_without_stopping_attempt(tmp_p
 
 @pytest.mark.parametrize("failure", ["authentication failed", "subscription quota exhausted", "provider unavailable"])
 async def test_custom_route_failure_has_no_alternate_credential_or_model(tmp_path, failure, monkeypatch):
-    """Synthetic SDK failure tests AHS behavior; upstream router policy is owner-declared."""
+    """Synthetic SDK failure tests Kotoyose behavior; upstream router policy is owner-declared."""
     class FailingClient(_Client):
         instances = []
         async def query(self, prompt):
@@ -668,7 +668,7 @@ async def test_custom_route_failure_has_no_alternate_credential_or_model(tmp_pat
             raise RuntimeError(failure)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-unselected-api-key")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-unselected-oauth-token")
-    monkeypatch.setattr("harness.native_claude.ClaudeSDKClient", FailingClient)
+    monkeypatch.setattr("kotoyose.native_claude.ClaudeSDKClient", FailingClient)
     job = _job(tmp_path, model="opaque-model", base_url="http://127.0.0.1:19999/v1",
                credential_name="ANTHROPIC_AUTH_TOKEN", credential_value="synthetic-route-token")
     async def on_started(pid):
@@ -688,7 +688,7 @@ async def test_custom_route_failure_has_no_alternate_credential_or_model(tmp_pat
 @pytest.mark.asyncio
 async def test_claude_rejected_limit_and_legacy_request(tmp_path):
     _Client.messages = [RateLimitEvent(RateLimitInfo('rejected', rate_limit_type='five_hour', resets_at=1767229200), 'event', 'session')]
-    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+    with patch('kotoyose.native_claude.ClaudeSDKClient', _Client):
         result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
         legacy = await NativeClaudeWorker().execute(_job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
     assert result.reason == 'provider_usage_limit' and result.turns == 0
@@ -700,7 +700,7 @@ async def test_claude_rejected_limit_and_legacy_request(tmp_path):
         message.api_error_status = status
         message.terminal_reason = 'api_error'
         _Client.messages = [message]
-        with patch('harness.native_claude.ClaudeSDKClient', _Client):
+        with patch('kotoyose.native_claude.ClaudeSDKClient', _Client):
             current = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
             old = await NativeClaudeWorker().execute(_job(tmp_path), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
         assert old.reason == 'provider_error'
@@ -716,7 +716,7 @@ async def test_claude_turn_limit_is_not_provider_error(tmp_path):
     message = _result_message(error=True)
     message.subtype = 'error_max_turns'
     _Client.messages = [message]
-    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+    with patch('kotoyose.native_claude.ClaudeSDKClient', _Client):
         result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1'), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
     assert result.reason == 'turn_limit_exceeded' and result.provider_limit is None and result.turns == 0
 
@@ -724,6 +724,6 @@ async def test_claude_turn_limit_is_not_provider_error(tmp_path):
 @pytest.mark.asyncio
 async def test_claude_output_limit_is_not_quota(tmp_path):
     _Client.messages = [AssistantMessage([TextBlock('abcdef')], 'fixture')]
-    with patch('harness.native_claude.ClaudeSDKClient', _Client):
+    with patch('kotoyose.native_claude.ClaudeSDKClient', _Client):
         result = await NativeClaudeWorker().execute(_job(tmp_path, limits_mode='agent_work_v1', output_limit_bytes=3), asyncio.Event(), _successful_tool, on_process_started=lambda _: asyncio.sleep(0))
     assert result.reason == 'output_limit_exceeded' and result.provider_limit is None and result.output_bytes == 6

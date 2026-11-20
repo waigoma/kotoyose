@@ -4,15 +4,15 @@ from pathlib import Path
 import pytest
 from structlog.testing import capture_logs
 
-from harness.config import HarnessConfig, ModelPreset
-from harness.model_discovery import _cursor_model_details
-from harness.runtime.cursor import (
+from kotoyose.config import HarnessConfig, ModelPreset
+from kotoyose.model_discovery import _cursor_model_details
+from kotoyose.runtime.cursor import (
     _CURSOR_FALLBACK_EFFORTS,
     CursorRuntimeSession,
     _cursor_model_params,
     build_cursor_session,
 )
-from harness.runtime.translation import translate_runtime_config
+from kotoyose.runtime.translation import translate_runtime_config
 
 
 def _fallback_warnings(entries):
@@ -44,7 +44,7 @@ def test_cursor_model_params_rejects_non_scalar_values(value):
 
 
 def test_cursor_builder_maps_common_effort_and_provider_params(tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_cursor_session(
         ModelPreset(
             provider="cursor",
@@ -60,7 +60,7 @@ def test_cursor_builder_maps_common_effort_and_provider_params(tmp_path, monkeyp
 
 
 def test_cursor_provider_specific_effort_wins_over_common_effort(tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_cursor_session(
         ModelPreset(
             provider="cursor",
@@ -101,8 +101,8 @@ async def test_cursor_agent_options_receive_model_params(monkeypatch):
         return FakeAgent()
 
     monkeypatch.setenv("CURSOR_API_KEY", "test")
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", create)
     await CursorRuntimeSession(
         "grok-4.6",
         "/tmp",
@@ -150,7 +150,7 @@ def test_cursor_common_effort_outside_fallback_is_forwarded_with_warning(
     tmp_path, monkeypatch
 ):
     """catalog を引けない値域外 effort は drop せず転送し、警告だけ残す。"""
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     with capture_logs() as cap:
         session = build_cursor_session(
             ModelPreset(
@@ -168,7 +168,7 @@ def test_cursor_common_effort_outside_fallback_is_forwarded_with_warning(
 
 
 def test_cursor_common_effort_inside_fallback_is_silent(tmp_path, monkeypatch):
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     with capture_logs() as cap:
         session = build_cursor_session(
             ModelPreset(
@@ -188,7 +188,7 @@ def test_cursor_explicit_model_params_effort_bypasses_fallback_warning(
     tmp_path, monkeypatch
 ):
     """provider 固有の明示指定は escape hatch なので値域チェックの対象外。"""
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     with capture_logs() as cap:
         session = build_cursor_session(
             ModelPreset(

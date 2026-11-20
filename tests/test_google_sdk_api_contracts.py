@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.runtime.antigravity_sdk import _build_sdk_config_kwargs, _load_sdk
-from harness.runtime.translation import TranslatedRuntimeConfig
+from kotoyose.runtime.antigravity_sdk import _build_sdk_config_kwargs, _load_sdk
+from kotoyose.runtime.translation import TranslatedRuntimeConfig
 
 
 def _translated():

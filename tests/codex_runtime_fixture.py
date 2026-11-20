@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from harness.codex_rootfs import rootfs_digest
+from kotoyose.codex_rootfs import rootfs_digest
 
 
 @pytest.fixture(scope="session")
@@ -24,8 +24,8 @@ def codex_rootfs(tmp_path_factory):
         "__pycache__", "site-packages", "dist-packages", "test", "tests", "idlelib", "tkinter",
         "sitecustomize.py", "usercustomize.py", "*.pth"))
     binaries = [interpreter, *destination.rglob("*.so")]
-    if os.environ.get("HARNESS_CODEX_CONFORMANCE_BINARY"):
-        binaries.append(Path(os.environ["HARNESS_CODEX_CONFORMANCE_BINARY"]))
+    if os.environ.get("KOTOYOSE_CODEX_CONFORMANCE_BINARY"):
+        binaries.append(Path(os.environ["KOTOYOSE_CODEX_CONFORMANCE_BINARY"]))
     dependencies = set()
     for binary in binaries:
         output = subprocess.run(["ldd", str(binary)], capture_output=True, text=True).stdout

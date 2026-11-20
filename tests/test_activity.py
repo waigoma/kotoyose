@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness import activity
+from kotoyose import activity
 
 
 def test_public_activity_data_omits_internal_payload():

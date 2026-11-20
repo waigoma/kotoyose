@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from harness.execution_store import ExecutionStore
+from kotoyose.execution_store import ExecutionStore
 from tests.test_local_worker import _reaper_case, _reaper_entry
 from tests.test_execution_store import _admit_ready, store as postgres_store
 
@@ -24,26 +24,26 @@ class _Pool:
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
         self.connection.executescript("""
-            ATTACH DATABASE ':memory:' AS harness;
+            ATTACH DATABASE ':memory:' AS kotoyose;
             CREATE TABLE candidates (id TEXT);
-            CREATE TABLE harness.execution_attempts (
+            CREATE TABLE kotoyose.execution_attempts (
                 id TEXT PRIMARY KEY, generation INTEGER, finished_at TEXT,
                 stop_confirmation TEXT
             );
-            CREATE TABLE harness.execution_operations (
+            CREATE TABLE kotoyose.execution_operations (
                 id TEXT PRIMARY KEY, attempt_id TEXT, kind TEXT, state TEXT
             );
         """)
 
     def attempt(self, attempt_id="parent", *, generation=0, finished=True, stop="confirmed"):
         self.connection.execute(
-            "INSERT INTO harness.execution_attempts VALUES (?, ?, ?, ?)",
+            "INSERT INTO kotoyose.execution_attempts VALUES (?, ?, ?, ?)",
             (attempt_id, generation, "2026-10-01T00:00:00Z" if finished else None, stop),
         )
 
     def operation(self, operation_id="sandbox", *, attempt_id="parent", kind="sandbox_command", state="confirmed"):
         self.connection.execute(
-            "INSERT INTO harness.execution_operations VALUES (?, ?, ?, ?)",
+            "INSERT INTO kotoyose.execution_operations VALUES (?, ?, ?, ?)",
             (operation_id, attempt_id, kind, state),
         )
 
@@ -153,7 +153,7 @@ async def test_gc_waits_for_durable_sandbox_confirmation_then_removes_exact_cont
     with patch("asyncio.create_subprocess_exec", new=fake):
         assert await service._reap_containers_once() == 0
         assert not [call for call in calls if call[1] == "rm"]
-        pool.connection.execute("UPDATE harness.execution_operations SET state='confirmed' WHERE id='sandbox'")
+        pool.connection.execute("UPDATE kotoyose.execution_operations SET state='confirmed' WHERE id='sandbox'")
         assert await service._reap_containers_once() == 1
     assert [call[2] for call in calls if call[1] == "rm"] == ["id-sandbox"]
 
@@ -189,7 +189,7 @@ async def test_gc_malformed_or_missing_owner_never_becomes_confirmation(owner):
 async def test_gc_retention_diagnostic_is_one_bounded_count_per_batch():
     entries = [_reaper_entry(f"missing-{index}") for index in range(8)]
     service, calls, fake = _reaper_case(entries, {}, batch_size=2)
-    with patch("asyncio.create_subprocess_exec", new=fake), patch("harness.execution_service.log") as logger:
+    with patch("asyncio.create_subprocess_exec", new=fake), patch("kotoyose.execution_service.log") as logger:
         assert await service._reap_containers_once() == 0
     logger.info.assert_called_once_with("execution.container_cleanup_retained", reasons={
         "missing_owner": 2, "malformed_owner": 0, "unconfirmed_stop": 0, "generation_mismatch": 0,
@@ -224,12 +224,12 @@ async def test_gc_postgres_exact_persisted_confirmation(postgres_store, tmp_path
     assert await postgres_store.container_attempt_owners(ids) == {attempt_id: allowed, operation_id: allowed}
 
     await postgres_store.pool.execute(
-        "UPDATE harness.execution_operations SET kind='provider_process' WHERE id=$1", operation_id,
+        "UPDATE kotoyose.execution_operations SET kind='provider_process' WHERE id=$1", operation_id,
     )
     assert (await postgres_store.container_attempt_owners(ids))[operation_id] == denied
-    await postgres_store.pool.execute("DELETE FROM harness.execution_operations WHERE id=$1", operation_id)
+    await postgres_store.pool.execute("DELETE FROM kotoyose.execution_operations WHERE id=$1", operation_id)
     assert await postgres_store.container_attempt_owners(ids) == {attempt_id: allowed}
     await postgres_store.pool.execute(
-        "UPDATE harness.execution_operations SET state='unknown' WHERE id=$1", "execution:" + attempt_id,
+        "UPDATE kotoyose.execution_operations SET state='unknown' WHERE id=$1", "execution:" + attempt_id,
     )
     assert await postgres_store.container_attempt_owners(ids) == {attempt_id: denied}

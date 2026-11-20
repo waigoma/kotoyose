@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient, ASGITransport
 
-from harness.app import app
+from kotoyose.app import app
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -29,10 +29,10 @@ async def _fake_stream(client, prompt: str):
 async def test_streaming_sse_format():
     """stream=true で SSE 行が正しい形式で返る。"""
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.stream_claude", new=_fake_stream),
-        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_resume,
+        patch("kotoyose.routes.chat.stream_claude", new=_fake_stream),
+        patch("kotoyose.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
 
@@ -43,7 +43,7 @@ async def test_streaming_sse_format():
                 "POST",
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": True,
                 },
@@ -74,10 +74,10 @@ async def test_streaming_sse_format():
 async def test_non_streaming_still_works():
     """stream=false (デフォルト) で通常の JSON レスポンスが返る。"""
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client") as mock_resume,
-        patch("harness.routes.chat.ask_claude", new=AsyncMock(return_value=("hi!", None, None))),
-        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client") as mock_resume,
+        patch("kotoyose.routes.chat.ask_claude", new=AsyncMock(return_value=("hi!", None, None))),
+        patch("kotoyose.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         mock_resume.return_value = (AsyncMock(), False)
 
@@ -87,7 +87,7 @@ async def test_non_streaming_still_works():
             resp = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -103,16 +103,16 @@ async def test_first_turn_sync_error_disconnects_uncached_client():
     """初回応答の失敗時に、cache 未登録 runtime を残さない。"""
     client = AsyncMock()
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         patch(
-            "harness.routes.chat.get_or_resume_client",
+            "kotoyose.routes.chat.get_or_resume_client",
             new=AsyncMock(return_value=(client, False)),
         ),
         patch(
-            "harness.routes.chat.ask_claude",
+            "kotoyose.routes.chat.ask_claude",
             new=AsyncMock(side_effect=RuntimeError("boom")),
         ),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -120,7 +120,7 @@ async def test_first_turn_sync_error_disconnects_uncached_client():
             response = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": False,
                 },
@@ -140,13 +140,13 @@ async def test_first_turn_stream_error_disconnects_uncached_client():
         yield  # pragma: no cover
 
     with (
-        patch("harness.auth.API_KEY", None),
+        patch("kotoyose.auth.API_KEY", None),
         patch(
-            "harness.routes.chat.get_or_resume_client",
+            "kotoyose.routes.chat.get_or_resume_client",
             new=AsyncMock(return_value=(client, False)),
         ),
-        patch("harness.routes.chat.stream_claude", new=failing_stream),
-        patch("harness.routes.chat.record_failed", new=AsyncMock()),
+        patch("kotoyose.routes.chat.stream_claude", new=failing_stream),
+        patch("kotoyose.routes.chat.record_failed", new=AsyncMock()),
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -154,7 +154,7 @@ async def test_first_turn_stream_error_disconnects_uncached_client():
             response = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [{"role": "user", "content": "hi"}],
                     "stream": True,
                 },

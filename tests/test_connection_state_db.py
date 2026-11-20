@@ -7,12 +7,12 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from harness.connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES, ConnectionStateStore
+from kotoyose.connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES, ConnectionStateStore
 
 
 @pytest.fixture
 async def pool():
-    url = os.environ.get("HARNESS_RUNTIME_IDENTITY_TEST_DATABASE_URL")
+    url = os.environ.get("KOTOYOSE_RUNTIME_IDENTITY_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Isolated CI test database is not configured")
     assert urlparse(url).path.lstrip("/").startswith("ahs_execution_test"), "refusing a non-test database"
@@ -33,8 +33,8 @@ async def pool():
 async def test_initialize_widens_constraints_of_an_existing_table(pool):
     # S4b 時点の表 (login_required と claude_cli_usage を知らない CHECK) から始める。
     await pool.execute("""
-        CREATE SCHEMA harness;
-        CREATE TABLE harness.connection_state (
+        CREATE SCHEMA kotoyose;
+        CREATE TABLE kotoyose.connection_state (
             connection TEXT PRIMARY KEY,
             auth TEXT NOT NULL CHECK (auth IN ('ok', 'expiring', 'expired', 'logged_out', 'unknown')),
             expires_at TIMESTAMPTZ, plan TEXT,
@@ -50,8 +50,37 @@ async def test_initialize_widens_constraints_of_an_existing_table(pool):
     for auth in sorted(VALID_AUTH_STATES):
         for source in sorted(VALID_QUOTA_SOURCES):
             await pool.execute(
-                "INSERT INTO harness.connection_state (connection, auth, quota_source) VALUES ($1, $2, $3)",
+                "INSERT INTO kotoyose.connection_state (connection, auth, quota_source) VALUES ($1, $2, $3)",
                 f"{auth}-{source}", auth, source,
             )
     with pytest.raises(asyncpg.CheckViolationError):
-        await pool.execute("INSERT INTO harness.connection_state (connection, auth) VALUES ('x', 'bogus')")
+        await pool.execute("INSERT INTO kotoyose.connection_state (connection, auth) VALUES ('x', 'bogus')")
+
+
+@pytest.mark.parametrize("has_new_schema", [False, True])
+async def test_startup_renames_only_when_new_schema_is_absent(pool, monkeypatch, has_new_schema):
+    from kotoyose import db
+
+    await pool.execute("""
+        CREATE SCHEMA harness;
+        CREATE TABLE harness.rename_probe (value text);
+        INSERT INTO harness.rename_probe VALUES ('preserved');
+    """)
+    if has_new_schema:
+        await pool.execute("CREATE SCHEMA kotoyose")
+    async def create_pool(*args, **kwargs):
+        return pool
+
+    monkeypatch.setattr(db, "DATABASE_URL", "isolated-test")
+    monkeypatch.setattr(db.asyncpg, "create_pool", create_pool)
+    try:
+        for _ in range(2):
+            await db.init_db()
+            assert await pool.fetchval("SELECT to_regclass('kotoyose.sessions') IS NOT NULL")
+            assert await pool.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'harness')"
+            ) is has_new_schema
+            schema = "harness" if has_new_schema else "kotoyose"
+            assert await pool.fetchval(f"SELECT value FROM {schema}.rename_probe") == "preserved"
+    finally:
+        db._pool = None

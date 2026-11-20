@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from harness.local_worker import DockerLocalWorker
+from kotoyose.local_worker import DockerLocalWorker
 from tests.command_stop_fixture import _DockerBoundary, _agent
 from tests.test_local_worker import IMAGE_ID
 

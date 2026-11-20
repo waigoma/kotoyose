@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from harness.codex_soft_stop import CodexSoftStop
+from kotoyose.codex_soft_stop import CodexSoftStop
 
 
 def item(item_id="command-1", kind="commandExecution", status="inProgress"):

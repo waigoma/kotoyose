@@ -8,20 +8,20 @@ import shutil
 
 import pytest
 
-from harness.runtime.antigravity import (
+from kotoyose.runtime.antigravity import (
     AntigravityRuntimeSession,
     _extract_session_id,
     _extract_text_delta,
     _extract_usage,
     build_antigravity_session,
 )
-from harness.runtime.antigravity_probe import _parse_cli_version
-from harness.runtime.antigravity_workspace import (
+from kotoyose.runtime.antigravity_probe import _parse_cli_version
+from kotoyose.runtime.antigravity_workspace import (
     AntigravityWorkspaceOverlay,
     _translate_mcp_server,
 )
-from harness.runtime.base import RuntimeEvent, RuntimeResult
-from harness.runtime.translation import RuntimeSkill, TranslatedRuntimeConfig
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult
+from kotoyose.runtime.translation import RuntimeSkill, TranslatedRuntimeConfig
 
 
 def test_extracts_antigravity_result_fields():
@@ -140,7 +140,7 @@ def test_translate_stdio_mcp_to_sparse_cli_schema():
 
 
 def test_workspace_overlay_stages_mcp_skill_agent_and_git_exclude(tmp_path):
-    from harness.config import AgentPreset
+    from kotoyose.config import AgentPreset
 
     git_info = tmp_path / ".git" / "info"
     git_info.mkdir(parents=True)
@@ -181,7 +181,7 @@ def test_workspace_overlay_stages_mcp_skill_agent_and_git_exclude(tmp_path):
     root = overlay.plugin_root
 
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["name"].startswith("harness-runtime-")
+    assert manifest["name"].startswith("kotoyose-runtime-")
     mcp = json.loads((root / "mcp_config.json").read_text(encoding="utf-8"))
     assert mcp["mcpServers"]["memory"]["serverUrl"] == "https://example.test/mcp"
     assert (root / "skills" / "review" / "SKILL.md").is_file()
@@ -189,7 +189,7 @@ def test_workspace_overlay_stages_mcp_skill_agent_and_git_exclude(tmp_path):
     assert "subagent: true" in agent_md
     assert "model: flash" in agent_md
     assert "view_file" in agent_md
-    assert "/.agents/plugins/.harness-runtime-*" in (
+    assert "/.agents/plugins/.kotoyose-runtime-*" in (
         git_info / "exclude"
     ).read_text(encoding="utf-8")
 
@@ -249,13 +249,13 @@ def _reader(lines: list[dict] | None = None, *, eof: bool = False) -> asyncio.St
 
 @pytest.fixture
 def patch_which(monkeypatch):
-    monkeypatch.setattr("harness.runtime.antigravity.shutil.which", lambda _: "/usr/bin/agy")
+    monkeypatch.setattr("kotoyose.runtime.antigravity.shutil.which", lambda _: "/usr/bin/agy")
 
     async def accept_version(_command):
         return None
 
     monkeypatch.setattr(
-        "harness.runtime.antigravity._verify_cli_version", accept_version
+        "kotoyose.runtime.antigravity._verify_cli_version", accept_version
     )
 
 
@@ -412,7 +412,7 @@ async def test_one_shot_result_exit_timeout_kills_and_reaps_process(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create)
     monkeypatch.setattr(
-        "harness.runtime.antigravity._PROCESS_EXIT_TIMEOUT_SECONDS", 0.001
+        "kotoyose.runtime.antigravity._PROCESS_EXIT_TIMEOUT_SECONDS", 0.001
     )
     session = AntigravityRuntimeSession(
         model=None, cwd="/tmp", config={"persistent": False}
@@ -569,13 +569,13 @@ def test_native_plugin_partial_copy_is_tracked_for_cleanup(tmp_path):
         overlay.prepare()
     overlay.cleanup()
 
-    assert not list((workspace / ".agents" / "plugins").glob(".harness-runtime-*"))
+    assert not list((workspace / ".agents" / "plugins").glob(".kotoyose-runtime-*"))
 
 
 def test_build_antigravity_session_resolves_mcp_without_unsupported_warning(tmp_path, monkeypatch):
     from structlog.testing import capture_logs
 
-    from harness.config import HarnessConfig, McpDefinition, ModelPreset
+    from kotoyose.config import HarnessConfig, McpDefinition, ModelPreset
 
     cfg = HarnessConfig(
         mcps={
@@ -591,7 +591,7 @@ def test_build_antigravity_session_resolves_mcp_without_unsupported_warning(tmp_
         mcp_refs=["memory"],
         effort="high",
     )
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
 
     with capture_logs() as cap:
         session = build_antigravity_session(preset, None, None)
@@ -610,7 +610,7 @@ def test_build_antigravity_session_resolves_mcp_without_unsupported_warning(tmp_
 
 @pytest.mark.parametrize("status", ["ERROR", "CANCELLED", "TIMEOUT", "MAX_TURNS", "", "FUTURE_STATUS"])
 async def test_partial_failure_retains_usage_and_never_returns_success(status):
-    from harness.runtime.base import RuntimeTurnError
+    from kotoyose.runtime.base import RuntimeTurnError
     reader = _reader([
         {"event": "init", "init": {"conversation_id": "turn-session"}},
         {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "partial"}},
@@ -632,7 +632,7 @@ async def test_partial_failure_retains_usage_and_never_returns_success(status):
 
 @pytest.mark.parametrize("result_status", ["SUCCESS", "ERROR", None])
 async def test_one_shot_exit3_uses_only_typed_agy_error_metadata(monkeypatch, patch_which, result_status):
-    from harness.runtime.base import RuntimeTurnError
+    from kotoyose.runtime.base import RuntimeTurnError
     stdout = _reader([
         {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "partial"}},
         *([{"event": "result", "result": {"status": result_status, "usage": {"output_tokens": 2}}}] if result_status else []),
@@ -662,7 +662,7 @@ async def test_one_shot_exit3_uses_only_typed_agy_error_metadata(monkeypatch, pa
 
 
 def test_agy_error_parser_ignores_untyped_or_sensitive_fields():
-    from harness.runtime.antigravity import _parse_agy_error
+    from kotoyose.runtime.antigravity import _parse_agy_error
     assert _parse_agy_error('AGY_ERROR: {"status":"SECRET","code":"429","retryable":"false","error_id":"token-secret"}') == {}
     assert _parse_agy_error("AGY_ERROR: invalid") == {}
     assert _parse_agy_error('prefix AGY_ERROR: {"code":429}') == {}
@@ -693,25 +693,25 @@ async def test_ask_consumes_terminal_before_reusing_persistent_process(monkeypat
 
 
 def test_build_antigravity_session_uses_connection_login_home_and_minimal_env(tmp_path, monkeypatch):
-    """chat の agy も AHS の環境変数を引き継がず、route の connection の login home を HOME にする。"""
-    from harness.config import HarnessConfig, ModelPreset
+    """chat の agy も Kotoyose の環境変数を引き継がず、route の connection の login home を HOME にする。"""
+    from kotoyose.config import HarnessConfig, ModelPreset
 
     login_home = tmp_path / "agy-home"
     login_home.mkdir()
-    monkeypatch.setenv("AHS_SENTINEL_SECRET", "must-not-leak")
+    monkeypatch.setenv("KOTOYOSE_SENTINEL_SECRET", "must-not-leak")
     cfg = HarnessConfig(
         connections={"agy-home": {"provider": "antigravity", "kind": "subscription", "data_policy": "no_training", "config_dir": str(login_home)}},
         routes={"agy-route": {"driver": "antigravity.agy", "model": "gemini-3.8-flash", "connection": "agy-home"}},
         models={"agy-chat": {"route": "agy-route", "cwd": str(tmp_path)}},
     )
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     preset = cfg.preset_for("agy-chat")
     assert preset.route == "agy-route"
 
     session = build_antigravity_session(preset, None, None)
     assert session.env is not None
     assert session.env["HOME"] == str(login_home)
-    assert "AHS_SENTINEL_SECRET" not in session.env
+    assert "KOTOYOSE_SENTINEL_SECRET" not in session.env
     assert set(session.env) <= {"PATH", "LANG", "TERM", "HOME"}
 
     # 専用の home が無い connection でも、この機械の HOME と allowlist だけ。
@@ -719,7 +719,7 @@ def test_build_antigravity_session_uses_connection_login_home_and_minimal_env(tm
     other.mkdir()
     plain = ModelPreset(provider="antigravity", model="gemini-3.8-flash", cwd=str(other))
     session_plain = build_antigravity_session(plain, None, None)
-    assert "AHS_SENTINEL_SECRET" not in session_plain.env
+    assert "KOTOYOSE_SENTINEL_SECRET" not in session_plain.env
     assert set(session_plain.env) <= {"PATH", "LANG", "TERM", "HOME"}
     for item in (session, session_plain):
         if item.overlay is not None:

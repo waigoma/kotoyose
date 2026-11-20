@@ -7,14 +7,14 @@ from httpx import ASGITransport, AsyncClient
 from openai_codex import ImageInput, TextInput
 from cursor_sdk import UserMessage
 
-from harness.app import app
-from harness.config import HarnessConfig
-from harness.conversation_key import derive_lookup_key, derive_storage_key
-from harness.models import ChatMessage
-from harness.runtime.base import RuntimeImageInput, RuntimeTextInput
-from harness.runtime.claude import _claude_query_input
-from harness.runtime.codex import _codex_turn_input
-from harness.runtime.cursor import _cursor_user_message
+from kotoyose.app import app
+from kotoyose.config import HarnessConfig
+from kotoyose.conversation_key import derive_lookup_key, derive_storage_key
+from kotoyose.models import ChatMessage
+from kotoyose.runtime.base import RuntimeImageInput, RuntimeTextInput
+from kotoyose.runtime.claude import _claude_query_input
+from kotoyose.runtime.codex import _codex_turn_input
+from kotoyose.runtime.cursor import _cursor_user_message
 
 from tests.fixtures.api_keys import TEST_API_HEADERS
 
@@ -83,7 +83,7 @@ def test_chat_message_rejects_unsupported_or_malformed_image_urls():
 
 def test_chat_message_rejects_oversized_image(monkeypatch):
     """上限を超える base64 画像は provider 呼び出し前に拒否する。"""
-    monkeypatch.setattr("harness.models._MAX_IMAGE_DATA_BYTES", 2)
+    monkeypatch.setattr("kotoyose.models._MAX_IMAGE_DATA_BYTES", 2)
     with pytest.raises(ValueError, match="20 MiB image limit"):
         ChatMessage.model_validate(
             {
@@ -184,12 +184,12 @@ async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
 
     record_received = AsyncMock(return_value=1)
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(AsyncMock(), False))),
-        patch("harness.routes.chat.ask_claude", new=fake_ask),
-        patch("harness.routes.chat.record_received", new=record_received),
-        patch("harness.routes.chat.record_completed", new=AsyncMock()),
-        patch("harness.routes.chat._rotate_hash_key", new=AsyncMock()),
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock(return_value=(AsyncMock(), False))),
+        patch("kotoyose.routes.chat.ask_claude", new=fake_ask),
+        patch("kotoyose.routes.chat.record_received", new=record_received),
+        patch("kotoyose.routes.chat.record_completed", new=AsyncMock()),
+        patch("kotoyose.routes.chat._rotate_hash_key", new=AsyncMock()),
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -197,7 +197,7 @@ async def test_chat_route_forwards_images_but_redacts_them_from_interactions():
             response = await client.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "harness-chat",
+                    "model": "kotoyose-chat",
                     "messages": [_multimodal_message().model_dump(mode="json")],
                 },
             )
@@ -214,9 +214,9 @@ async def test_chat_route_rejects_images_for_provider_without_safe_image_path():
     """Antigravity では画像を黙って捨てず、明示的な 400 を返す。"""
     config = HarnessConfig(models={"agy-model": {"provider": "antigravity"}})
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_config", return_value=config),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_config", return_value=config),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -240,9 +240,9 @@ async def test_chat_route_rejects_historical_image_for_unsupported_provider():
     """最新 turn が text-only でも履歴内画像を非対応 provider で見逃さない。"""
     config = HarnessConfig(models={"antigravity-model": {"provider": "antigravity"}})
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_config", return_value=config),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_config", return_value=config),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS
@@ -271,9 +271,9 @@ async def test_chat_route_rejects_remote_image_url_for_local_provider(provider, 
     """Codex が未対応の remote URL を SDK の不透明な 500 にせず 400 にする。"""
     config = HarnessConfig(models={f"{provider}-model": {"provider": provider}})
     with (
-        patch("harness.auth.API_KEY", None),
-        patch("harness.routes.chat.get_config", return_value=config),
-        patch("harness.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
+        patch("kotoyose.auth.API_KEY", None),
+        patch("kotoyose.routes.chat.get_config", return_value=config),
+        patch("kotoyose.routes.chat.get_or_resume_client", new=AsyncMock()) as dispatch,
     ):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers=TEST_API_HEADERS

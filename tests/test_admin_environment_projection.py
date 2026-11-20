@@ -20,14 +20,14 @@ _PROVIDERS = ("claude", "codex", "cursor", "antigravity")
 def admin_client(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
     path.write_text("models: {}\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_CONFIG", str(path))
-    monkeypatch.delenv("HARNESS_EXECUTION_CONFIG", raising=False)
-    monkeypatch.delenv("HARNESS_COMPATIBILITY_CONFIG", raising=False)
+    monkeypatch.setenv("KOTOYOSE_CONFIG", str(path))
+    monkeypatch.delenv("KOTOYOSE_EXECUTION_CONFIG", raising=False)
+    monkeypatch.delenv("KOTOYOSE_COMPATIBILITY_CONFIG", raising=False)
 
     # Import after selecting the temporary configuration. Restore the prior
     # singleton on teardown so this module can run beside the full admin suite.
-    from harness import config
-    from harness.routes import admin
+    from kotoyose import config
+    from kotoyose.routes import admin
 
     monkeypatch.setattr(config, "_config", config.get_config())
     app = FastAPI()
@@ -167,7 +167,7 @@ def test_route_round_trip_uses_effective_codex_provider(admin_client, environmen
     assert _get_config(client) == before
     assert _saved(admin_client)["models"]["review"]["execution_environment"] == environment
 
-    from harness.config import get_config
+    from kotoyose.config import get_config
 
     effective = get_config().preset_for("review")
     assert effective.provider == "codex"

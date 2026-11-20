@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.runtime.base import RuntimeResult
-from harness.runtime.cursor import (
+from kotoyose.runtime.base import RuntimeResult
+from kotoyose.runtime.cursor import (
     CursorRuntimeSession,
     _cursor_setting_sources,
     _normalize_usage,
@@ -87,9 +87,9 @@ def sdk(monkeypatch):
         calls["resume"] = (agent_id, options)
         return calls["agent"]
     monkeypatch.setenv("CURSOR_API_KEY", "test")
-    monkeypatch.setattr("harness.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.create", create)
-    monkeypatch.setattr("harness.runtime.cursor.AsyncAgent.resume", resume)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncClient.launch_bridge", launch_bridge)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.create", create)
+    monkeypatch.setattr("kotoyose.runtime.cursor.AsyncAgent.resume", resume)
     return client, calls
 
 
@@ -116,51 +116,51 @@ async def test_resume_omits_preamble(sdk):
 
 async def test_settings_cursor_key_overrides_environment_key(sdk, monkeypatch):
     """Cursor SDK へ cursor connection 優先の API key を明示注入する。"""
-    from harness.config import Connection, HarnessConfig
+    from kotoyose.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.setenv("CURSOR_API_KEY", "env-key")
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
 
 
 async def test_settings_cursor_key_is_used_without_environment_key(sdk, monkeypatch):
     """CURSOR_API_KEY がなくても cursor connection の key だけで Cursor SDK を起動できる。"""
-    from harness.config import Connection, HarnessConfig
+    from kotoyose.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp")._ensure_agent()
     assert calls["create_api_key"] == "settings-key"
 
 
 async def test_cursor_key_missing_fails_fast_with_settings_guidance(sdk, monkeypatch):
     """connection と環境変数の両方がない場合は設定先を示して失敗する。"""
-    from harness.config import HarnessConfig
+    from kotoyose.config import HarnessConfig
 
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: HarnessConfig())
+    monkeypatch.setattr("kotoyose.runtime.cursor.get_config", lambda: HarnessConfig())
     with pytest.raises(RuntimeError, match="Connections 画面 .*CURSOR_API_KEY"):
         await CursorRuntimeSession(None, "/tmp")._ensure_agent()
 
 
 async def test_resume_passes_settings_cursor_key_in_agent_options(sdk, monkeypatch):
     """SDK の resume 契約に合わせ、API key は AgentOptions で渡す。"""
-    from harness.config import Connection, HarnessConfig
+    from kotoyose.config import Connection, HarnessConfig
 
     _, calls = sdk
     calls["agent"] = FakeAgent(run=FakeRun([]))
     monkeypatch.setenv("FIXTURE_CURSOR_KEY", "settings-key")
     cfg = HarnessConfig(connections={"cursor": Connection(provider="cursor", kind="api_key", data_policy="no_training", secret="env:FIXTURE_CURSOR_KEY")})
-    monkeypatch.setattr("harness.runtime.cursor.get_config", lambda: cfg)
+    monkeypatch.setattr("kotoyose.runtime.cursor.get_config", lambda: cfg)
     await CursorRuntimeSession(None, "/tmp", session_id="existing-agent")._ensure_agent()
     assert calls["resume"][1].api_key == "settings-key"
 
@@ -203,14 +203,14 @@ async def test_idle_timeout_becomes_runtime_error(sdk):
 
 
 def test_builder_resolves_preamble_mcp_and_cwd(tmp_path, monkeypatch):
-    from harness.config import HarnessConfig, McpDefinition, ModelPreset, PromptFileDefinition
+    from kotoyose.config import HarnessConfig, McpDefinition, ModelPreset, PromptFileDefinition
     prompt = tmp_path / "role.md"
     prompt.write_text("role")
     cfg = HarnessConfig(
         prompt_files={"p": PromptFileDefinition(path=str(prompt))},
         mcps={"m": McpDefinition(server={"command": "tool"})},
     )
-    monkeypatch.setattr("harness.config._config", cfg)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
     session = build_cursor_session(
         ModelPreset(provider="cursor", cwd="/ignored", prompt_file_refs=["p"], mcp_refs=["m"]),
         str(tmp_path),
@@ -223,9 +223,9 @@ def test_builder_resolves_preamble_mcp_and_cwd(tmp_path, monkeypatch):
 
 def test_builder_maps_cursor_sdk_1_native_options(tmp_path, monkeypatch):
     """Cursor SDK 1.x が追加した tool policy、agent、setting source を配線する。"""
-    from harness.config import AgentPreset, HarnessConfig, ModelPreset
+    from kotoyose.config import AgentPreset, HarnessConfig, ModelPreset
 
-    monkeypatch.setattr("harness.config._config", HarnessConfig())
+    monkeypatch.setattr("kotoyose.config._config", HarnessConfig())
     session = build_cursor_session(
         ModelPreset(
             provider="cursor",

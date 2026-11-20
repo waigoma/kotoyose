@@ -7,7 +7,7 @@ CLI・認証と同じ値である。この写しの profile は rootfs を持た
 
 再生成 (同じ関数が golden.json を上書きする):
 
-    AHS_REGENERATE_AGENT_RESOLUTION_GOLDEN=1 \\
+    KOTOYOSE_REGENERATE_AGENT_RESOLUTION_GOLDEN=1 \\
       uv run --extra dev pytest -q -p no:cacheprovider tests/test_agent_resolution_golden.py
 """
 
@@ -20,17 +20,17 @@ from unittest.mock import patch
 
 import yaml
 
-from harness.agent_spec import accepted_runs, rootfs_digest_is_coding
-from harness.config import HarnessConfig
-from harness.execution_resources import (
+from kotoyose.agent_spec import accepted_runs, rootfs_digest_is_coding
+from kotoyose.config import HarnessConfig
+from kotoyose.execution_resources import (
     NativeExecutionConfig,
     resolve_agent_model,
 )
-from harness.provider_jail import _trusted_binary as _real_trusted_binary
+from kotoyose.provider_jail import _trusted_binary as _real_trusted_binary
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agent_resolution"
 GOLDEN = FIXTURE / "golden.json"
-REGEN = "AHS_REGENERATE_AGENT_RESOLUTION_GOLDEN"
+REGEN = "KOTOYOSE_REGENERATE_AGENT_RESOLUTION_GOLDEN"
 
 def _offline_claude(value: str) -> Path:
     """CLI の absolute 条件は残し、stat と実行ビットだけを外す。"""
@@ -42,7 +42,7 @@ def _offline_claude(value: str) -> Path:
 
 def _plugin_dir_present(self: Path) -> bool:
     """skill 定義の plugin ディレクトリは解決の入力ではない。欠落で読込を落とさない。"""
-    if self.name == "harness-skills" or ".claude-plugin" in self.parts:
+    if self.name == "kotoyose-skills" or ".claude-plugin" in self.parts:
         return True
     return _real_is_dir(self)
 
@@ -150,7 +150,7 @@ def resolution_table(config=None, settings=None) -> dict:
     """models の全 alias を名前順で解く。材料は解決結果の path をそのまま残す。"""
     config = load_config() if config is None else config
     settings = load_settings() if settings is None else settings
-    with patch("harness.provider_jail._trusted_binary", _offline_claude):
+    with patch("kotoyose.provider_jail._trusted_binary", _offline_claude):
         table = {alias: _row(alias, config, settings) for alias in sorted(config.models)}
     if set(table) != set(config.models):
         raise AssertionError("resolution table dropped a models alias")
@@ -164,7 +164,7 @@ def _dump(table: dict) -> str:
 # origin/main の agent_sandbox_profiles が指す profile。rootfs も egress も無い。
 # coding かどうかだけ execution mode が違う。
 _OLD_CODEX_CLI = (
-    "/opt/fixture/programming/agent-harness-server/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex"
+    "/opt/fixture/programming/kotoyose/.venv/lib/python3.13/site-packages/codex_cli_bin/bin/codex"
 )
 _OLD_CODEX_AUTH = "/opt/fixture/.codex/auth.json"
 _OLD_CODEX_CODING = {
@@ -196,7 +196,7 @@ def test_agent_resolution_matches_golden():
         GOLDEN.write_text(text, encoding="utf-8")
     assert GOLDEN.is_file(), (
         "golden.json が無い。再生成: "
-        "AHS_REGENERATE_AGENT_RESOLUTION_GOLDEN=1 "
+        "KOTOYOSE_REGENERATE_AGENT_RESOLUTION_GOLDEN=1 "
         "uv run --extra dev pytest -q -p no:cacheprovider tests/test_agent_resolution_golden.py"
     )
     assert GOLDEN.read_text(encoding="utf-8") == text

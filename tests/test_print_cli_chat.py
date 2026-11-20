@@ -10,15 +10,15 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from harness import process_env, session
-from harness.app import app
-from harness.config import HarnessConfig
-from harness.conversation.contracts import Limits
-from harness.conversation.service import Conversations
-from harness.execution_resources import NativeExecutionConfig
-from harness.print_cli_home import acquire_login_home
-from harness.routes import chat
-from harness.runtime.print_cli import build_print_cli_session
+from kotoyose import process_env, session
+from kotoyose.app import app
+from kotoyose.config import HarnessConfig
+from kotoyose.conversation.contracts import Limits
+from kotoyose.conversation.service import Conversations
+from kotoyose.execution_resources import NativeExecutionConfig
+from kotoyose.print_cli_home import acquire_login_home
+from kotoyose.routes import chat
+from kotoyose.runtime.print_cli import build_print_cli_session
 
 
 PROMPT = "$(touch unwanted) {model} ; --force"
@@ -51,7 +51,7 @@ home = Path(os.environ["HOME"])
     "cwd": str(Path.cwd()),
     "cwd_entries": list(os.listdir()),
     "cwd_mode": stat.S_IMODE(Path.cwd().stat().st_mode),
-    "secret_inherited": any(key.startswith("AHS_PRINT_TEST_") for key in os.environ),
+    "secret_inherited": any(key.startswith("KOTOYOSE_PRINT_TEST_") for key in os.environ),
     "login_config": os.environ["CURSOR_CONFIG_DIR"],
     "fixed_env": os.environ["NODE_USE_ENV_PROXY"],
     "pid": os.getpid(),
@@ -90,15 +90,15 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
         "clients": {"wildcard": {"models": ["*"]},
                     "restricted": {"models": ["print-chat"]}},
     })
-    monkeypatch.setitem(process_env._SCRUBBED, "AHS_PRINT_TEST_SECRET", "synthetic-secret")
-    monkeypatch.setenv("AHS_PRINT_TEST_INHERITED_SECRET", "synthetic-secret")
+    monkeypatch.setitem(process_env._SCRUBBED, "KOTOYOSE_PRINT_TEST_SECRET", "synthetic-secret")
+    monkeypatch.setenv("KOTOYOSE_PRINT_TEST_INHERITED_SECRET", "synthetic-secret")
     from tests.fixtures.api_keys import sync_fixture_key_store
 
     monkeypatch.setattr(app.state, "api_key_store", sync_fixture_key_store(
         wildcard="print-test-caller", restricted="print-test-restricted",
     ))
-    monkeypatch.setattr("harness.config._config", cfg)
-    monkeypatch.setattr("harness.auth.API_KEY", None)
+    monkeypatch.setattr("kotoyose.config._config", cfg)
+    monkeypatch.setattr("kotoyose.auth.API_KEY", None)
     monkeypatch.setattr(app.state, "execution_service", SimpleNamespace(config=settings), raising=False)
     monkeypatch.setattr(app.state, "conversations", Conversations(Limits(), lambda _: pytest.fail("unexpected launch"),
                                                              caller_ids=frozenset({"wildcard", "restricted"})),
@@ -112,7 +112,7 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
                  "_rotate_hash_key", "backfill_conversation_key", "record_connection_auth_failure"):
         monkeypatch.setattr(chat, name, AsyncMock(return_value=None))
     stream_auth_failure = AsyncMock()
-    monkeypatch.setattr("harness.chat_streaming.record_connection_auth_failure", stream_auth_failure)
+    monkeypatch.setattr("kotoyose.chat_streaming.record_connection_auth_failure", stream_auth_failure)
     monkeypatch.setattr(chat, "start_event_writer", lambda *_: asyncio.Queue())
     return SimpleNamespace(
         config=cfg, settings=settings, login_home=login_home, observation=observation,
@@ -123,7 +123,7 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "final answe
 def client(token="print-test-caller"):
     return AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test",
-        headers={"Authorization": f"Bearer ahs_{token}", "X-Conversation-Key": "print-test"},
+        headers={"Authorization": f"Bearer kys_{token}", "X-Conversation-Key": "print-test"},
     )
 
 
