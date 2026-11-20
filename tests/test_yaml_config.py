@@ -1655,9 +1655,9 @@ def test_config_example_loads_and_validates():
 
 
 def test_config_recipes_loads_and_validates():
-    """本番 preset の形を残す config.recipes.yml が検証を通り、隔離契約を保つ。"""
+    """本番 preset の形を残す docs/archive/config.recipes.yml が検証を通り、隔離契約を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
-    recipes = repo_root / "config.recipes.yml"
+    recipes = repo_root / "docs/archive/config.recipes.yml"
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(recipes)}):
         config = _load_yaml_config()
     assert "taskhub-coding" in config.models

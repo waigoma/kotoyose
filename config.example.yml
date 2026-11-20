@@ -253,13 +253,11 @@ models:
   #       反映する (harness コード変更、要レビュー)
   #   (b) この preset に prompt_file_refs で同内容のプロンプトファイルを追加する
   #       (secretary-core の SYSTEM_PROMPT と二重管理になる欠点はあるが今すぐ効く)
-  # cwd は実在するワークスペースを指すこと。このリポジトリでは
-  # /home/user/harness/{airi,cron,oneshot,secretary,taskhub}-workspace が実在し、
-  # secretary-core 関連なので secretary-workspace を使う。
+  # cwd は実在するワークスペースを指すこと。
   secretary-classify:
     provider: claude
     model: haiku
-    cwd: /home/user/harness/secretary-workspace
+    cwd: ~/harness/secretary-workspace
     bare: true
     tools: []                      # Bash も含め built-in tool 一切不要 (JSON 一発仕分けのみ)
     deny: []                       # ← ここに "Skill" を足さない (上記コメント参照)

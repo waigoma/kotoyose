@@ -28,7 +28,6 @@ class CompatibilityProfile(ContractModel):
     instructions: str = Field(min_length=1, max_length=65536)
     accept_system_instructions: bool = False
     tool_refs: list[Literal["builtin:sandbox-exec@1"]] = Field(default_factory=list)
-    # 既定値は docs/features/agent-platform-v2-compatibility.md の例と揃える。
     # chat の 1 往復が収まる長さにし、Caller policy の上限は admission が別に検査する。
     max_turns: int = Field(default=10, ge=1, le=1000)
     timeout: TimeoutPolicy = Field(default_factory=lambda: TimeoutPolicy(

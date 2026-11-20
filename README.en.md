@@ -138,10 +138,15 @@ To keep API keys across restarts, set the PostgreSQL settings (`POSTGRES_URL` an
 
 Every API is documented as OpenAPI at [`/docs`](http://localhost:8000/docs) on the running server.
 
+See the [documentation index](docs/README.md) for usage guides and API contracts.
+
 ## What's next
 
+- Add any agent that speaks the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) with a single launch declaration, with MCP servers and tool permissions applied from the alias in one place.
+- Expose AHS itself as an ACP agent, so T3 Code or Zed can call an alias directly.
 - Treat any OpenAI-compatible endpoint as a provider, so the Gemini free tier, OpenRouter and others work through the same API.
-- Make providers easier to add, shaped by the next provider we actually add.
+
+See the [roadmap](docs/ROADMAP.md) for details.
 
 ## Contributing
 

@@ -135,7 +135,7 @@ def test_pm_request_without_mcp_token_is_rejected_before_runtime(
 def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
     """PM の filesystem 操作は deny で全面禁止し (plan は MCP tool call も塞ぐため
     不採用)、coding MCP の認証例も task-agent と揃える。"""
-    recipes_path = Path(__file__).parents[1] / "config.recipes.yml"
+    recipes_path = Path(__file__).parents[1] / "docs/archive/config.recipes.yml"
     models = yaml.safe_load(recipes_path.read_text())["models"]
 
     pm = models["taskhub-pm"]
@@ -184,11 +184,11 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
 
 
 def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
-    """review-judge preset は config.recipes.yml (本番運用している preset の「形」を
+    """review-judge preset は docs/archive/config.recipes.yml (本番運用している preset の「形」を
     version 管理する唯一の場所) から読み込め、参照する prompt は実在し、受け入れ条件の
     当否を論じず unconditionalBlocker を repair とする旨を含む。"""
     repo_root = Path(__file__).parents[1]
-    recipes_path = repo_root / "config.recipes.yml"
+    recipes_path = repo_root / "docs/archive/config.recipes.yml"
     recipes = yaml.safe_load(recipes_path.read_text())
 
     judge = recipes["models"]["taskhub-review-judge"]

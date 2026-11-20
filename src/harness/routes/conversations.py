@@ -71,7 +71,7 @@ def check_model(request: Request, model: str) -> None:
 
 
 def stream(value: Conversations, execution):
-    """内容は SSE 本文だけに配信する。プロトコルは docs/features/conversations.md。"""
+    """内容は SSE 本文だけに配信する。"""
     async def events():
         async with aclosing(value.events(execution)) as stream_events:
             async for event in stream_events:

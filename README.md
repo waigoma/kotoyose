@@ -138,10 +138,15 @@ API キーを再起動後も残すには PostgreSQL の接続設定 (`POSTGRES_U
 
 起動中のサーバーの [`/docs`](http://localhost:8000/docs) で、すべての API を OpenAPI として確かめられます。
 
+詳しい使い方と API 契約は [文書一覧](docs/README.md) を参照してください。
+
 ## これから
 
+- [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) を話すエージェントを、起動の宣言だけで足せるようにします。MCP の受け渡しと道具の許可も、alias の設定から一か所で効かせます。
+- AHS 自身を ACP のエージェントとして公開し、T3 Code や Zed から alias をそのまま呼べるようにします。
 - OpenAI 互換の endpoint を provider として扱い、Gemini の無料枠や OpenRouter なども同じ口で使えるようにします。
-- 新しい provider を足しやすくする作りを、実際に追加する provider に合わせて整えていきます。
+
+詳しくは [ロードマップ](docs/ROADMAP.md) にあります。
 
 ## 開発に参加する
 
