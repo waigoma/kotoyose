@@ -1,64 +1,81 @@
 # Agent Harness Server
 
-**契約している AI を、ひとつの API にまとめる。トークンは抜かずに。**
+**AI の作業環境を一度定義すれば、どこからでも同じ AI が呼び出せます。**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
 [English](README.en.md)
 
-Agent Harness Server (AHS) は、Claude Code、OpenAI Codex、Cursor、Google Antigravity、xAI Grok Build を、手元のサーバーからひとつの OpenAI 互換 API として使えるようにするセルフホストのハーネスです。各社の**公式の CLI と SDK をそのまま動かし**、その入出力を API に変換します。コーディングエージェントは jail に閉じ込めて走らせ、通信先も絞ります。
+Agent Harness Server (AHS) は、Claude Code や OpenAI Codex などの公式 CLI / SDK を束ねるセルフホストのサーバーです。system prompt、skill、MCP サーバー、使ってよい道具、実行場所を一つの `alias` に定義し、OpenAI 互換 API やタスク実行 API から呼び出せます。各社のサブスクリプション枠を残量を見ながら使い分けられ、外部のチャット UI や自動化ツールから同じ作業環境をそのまま利用できます。
 
 ## なぜ作ったのか
 
-AI のサブスクリプションを複数契約していても、それぞれが使えるのは専用のアプリや CLI の中だけです。自分のチャット UI や n8n、Discord の bot、タスク管理から同じ AI を呼びたいと思うと、壁が 2 つあります。
+普段 AI を使うとき、チャット UI、n8n、Discord の bot、タスク管理ツールなど、呼び出し元のツールごとに設定がばらばらになりがちです。プロンプトや MCP サーバーを各ツールへ何度も書き写す手間がかかり、設定の更新も追いつきません。
 
-- **API は別料金。** サブスクで払っている枠は、API からは使えません。
-- **代わりの道具は危うい。** サブスクを外部から使う道具の多くは、ログイントークンを取り出して非公式に呼び出します。規約に触れやすく、アカウント停止の危険があります。
+一方で、あらゆる skill や MCP サーバーを詰め込んだ環境を作ると、用途に無関係な道具の説明まで context に載ります。その結果、毎回余分なトークンを消費してしまいます。
 
-AHS は、この 2 つを「公式の CLI / SDK を、公式の使い方のまま動かす」ことで両立します。ログインは各社の公式の手順で行い、トークンは CLI 自身が持ちます。AHS はトークンを読みも転送もしません。
+さらに、契約しているサブスクリプションは専用アプリの中でしか使えないことが多く、外から呼べる非公式な道具の多くは認証トークンを抜き取って通信するため、規約違反やアカウント停止の危険があります。AHS は、作業環境の定義をサーバー側に一か所で持ち、公式の CLI / SDK を安全な手順のまま外部から呼べるようにするために作りました。
 
 ## できること
 
-- **ひとつの口で全部の AI。** `POST /v1/chat/completions` は OpenAI 互換です。Open WebUI、n8n、OpenAI SDK、curl から、そのまま使えます。クライアントが指定するのは alias (例: `secretary-chat`) なので、裏の provider や model は設定ひとつで差し替えられます。
-- **トークンを抜かない。** ログインはコンソールから公式の手順で行います (コードの貼り付け、ブラウザ、デバイスコード)。ログイン情報は AHS 専用のディレクトリに置き、個人の設定とは分けます。
-- **エージェントを閉じ込める。** コーディングエージェントは jail (bubblewrap やコンテナ) の中で動きます。通信できるのは許可した宛先だけです。出力に認証情報が混ざっていれば、外に出る前に止めます。
-- **学習に使われる経路は、明示の承諾が要る。** 接続ごとに「入力が学習に使われるか」を宣言します。使われる (または不明な) 経路では、MCP やツールなどの機能は既定で使えません。使うには alias ごとに承諾が要ります。
-- **残量が見える。** 各社の公式の口 (CLI の `/usage` など) から、5 時間枠や週の枠の残りを取り、ダッシュボードに出します。
-- **CLI の導入もコンソールから。** 版を固定し、配布物の整合性を照合してから導入します。配布物に含まれる script は実行しません。
-- **タスク実行 API。** `POST /v1/executions` で、外部のタスク管理がコーディングエージェントを jail で走らせ、差分を受け取れます。上限時間、利用枠の待ち合わせ、中止、再開に対応しています。
+- **AI の作業環境を一度定義すれば、どこからでも同じ AI が使える**: system prompt (prompt ファイル)、skill、MCP サーバー、subagent の定義、使ってよい道具 (`tools` / `deny`)、実行場所 (`host` / `isolated`) を `alias` という名前に束ねて定義できます。チャット UI、n8n、Discord の bot、自作のタスク管理、curl のどこから呼んでも、同じ名前を指定すれば同じ環境の AI が出てきます。prompt・skill・MCP などの部品は一か所に登録し、複数の `alias` から参照して使い回せます。
+- **用途ごとに必要なものだけを持たせるので、トークン効率が良い**: skill や MCP サーバーは `alias` ごとに定義します。その用途に要る部品だけが context に載るため、全部入りの環境に比べて無関係な道具の説明でトークンを消費しません。
+- **契約しているサブスクの枠を、うまく使い切れる**: 各社の公式 CLI / SDK をそのまま動かすため、API の別料金ではなくサブスクリプションの枠で動作します。残量 (5 時間枠・週の枠) は公式の口から取得してダッシュボードに表示します。複数の `alias` を束ねる `combo` を使うと、枠を使い切った候補をリセットまで飛ばして次を使ったり、複数のサブスクに負荷を散らしたりできます。
+- **トークンを抜かない**: ログインはコードの貼り付け、ブラウザ、デバイスコードといった各社の公式の手順で管理コンソールから行います。トークンは CLI 自身が AHS 専用のディレクトリで保持し、AHS は読み取りも転送もしません。
+- **エージェントを閉じ込める**: コーディングエージェントは jail (bubblewrap やコンテナ) の中で動き、許可した宛先にしか通信できません。出力に認証情報が混ざった場合は、外に出る前に止めます。
+- **学習に使われる経路は明示の承諾が要る**: 接続ごとに「入力が学習に使われるか」を宣言します。学習に使われる経路や不明な経路では MCP サーバーや道具などは既定で使えず、`alias` ごとに承諾して初めて使えるようになります。
+- **OpenAI 互換 API とタスク実行 API を備える**: `POST /v1/chat/completions` はストリーミングと画像入力に対応し、Open WebUI、n8n、OpenAI SDK、curl からそのまま呼べます。`POST /v1/executions` を使うと、外部のタスク管理からコーディングエージェントを jail で走らせて差分を受け取れ、上限時間、利用枠の回復待ち、中止、再開にも対応します。
+- **管理コンソールとアクセス制御が揃っている**: コンソールから接続とログイン、残量の確認、`alias`・`route`・prompt・skill・MCP の編集、API キーの発行、実行の記録を行えます。CLI の導入もコンソールから版を固定し、配布物の整合性を照合してから行い、配布物の script は実行しません。`client` と API キーの組み合わせで「誰が、どの `alias` を、どこで使ってよいか」を決められます。
+
+## alias の例
+
+部品を一か所に登録しておき、用途ごとに必要なものだけを `alias` に束ねます。クライアントからはその `alias` の名前を指定するだけで、どこから呼んでも同じ環境が使えます。
+
+```yaml
+models:
+  secretary-chat:                 # クライアントはこの名前を指定するだけ
+    route: claude-opus-subscription
+    prompt_file_refs: [identity, principles]
+    skill_refs: [summarize]
+    mcp_refs: [memory, websearch]
+  taskhub-coding:                 # 同じ部品から、別の用途の環境も作れる
+    route: codex-gpt-subscription
+    prompt_file_refs: [code-comment-rule]
+    agent: { place: isolated, surface: write }
+```
+
+上の例では、対話用の `secretary-chat` には要約 skill や検索系 MCP だけを持たせ、コーディング用の `taskhub-coding` には別の `route` と隔離環境を割り当てています。同じ部品を共有しながら不要な道具を載せないため、context の消費を抑えられます。
 
 ## しくみ
 
 ```mermaid
 flowchart LR
-    subgraph clients[クライアント]
-        A[Open WebUI / n8n / bot]
-        B[タスク管理]
+    subgraph clients[どこからでも]
+        A[チャット UI / n8n / bot]
+        B[タスク管理 / curl]
     end
     subgraph ahs[Agent Harness Server]
-        API["/v1/chat/completions<br/>/v1/executions"]
-        ALIAS[alias] --> ROUTE[route] --> CONN[connection]
-        CONSOLE[管理コンソール]
+        ALIAS["alias<br/>prompt · skill · MCP · 道具 · 実行場所"]
+        ROUTE[route] --> CONN["connection<br/>ログイン · 学習の方針 · 残量"]
+        ALIAS --> ROUTE
     end
     subgraph places[実行場所]
         HOST[host]
         JAIL["jail<br/>通信先を許可リストで制限"]
     end
-    A --> API
-    B --> API
-    API --> ALIAS
+    A --> ALIAS
+    B --> ALIAS
     CONN --> HOST
     CONN --> JAIL
     HOST --> CLI["公式 CLI / SDK<br/>claude · codex · cursor agent · agy · grok"]
     JAIL --> CLI
-    CLI --> P[(各社のサービス)]
 ```
 
-- **connection** は「どのアカウントを、どう認証するか」と、学習の方針です。
-- **route** は「どの driver で、どの model を、どの connection で」です。
-- **alias** は、クライアントが指定する名前です。route と、使ってよい道具や実行場所を束ねます。
-- **client** と **API キー** は「誰が、どの alias を、どこで使ってよいか」です。
+- `connection`: 各社の公式 CLI / SDK のログイン先、入力が学習に使われるかの方針、利用枠の残量を管理する接続です。
+- `route`: どの driver、model、connection で動かすかを決める経路です。
+- `alias`: `route` に prompt ファイル、skill、MCP サーバー、subagent の定義、`tools` / `deny`、実行場所 (`host` / `isolated`)、学習の承諾を束ねた作業環境の名前です。`combo` で複数の `alias` を束ね、空いている方へ振り分けることもできます。
+- `client`: 発行した API キーごとに、誰が、どの `alias` を、どこで使ってよいかを制御する単位です。
 
 ## 対応している AI
 
@@ -70,11 +87,14 @@ flowchart LR
 | Google Antigravity | CLI ログイン、SDK の API キー / Vertex | ✓ | ✓ (CLI) | ✓ |
 | xAI Grok Build | CLI ログイン | ✓ | ✓ | ✓ |
 
-実際に使えるかは、契約しているプラン、OS、導入した CLI の版によります。driver ごとの詳細は [設定例](config.example.yml) を参照してください。
+実際に使えるかは、契約しているプラン、OS、導入した CLI の版によります。
 
 ## 大事な注意
 
-サブスクリプションを自動化して使うことは、各社の利用規約の対象です。**規約を守る責任は利用者にあります。** AHS は各社の CLI やバイナリを同梱しません。利用者の環境に、公式のものを導入して使います。AHS は各社と提携していません。各商標はそれぞれの権利者に帰属します。
+- 各 AI サービスの利用規約を守る責任は利用者にあります。
+- AHS のリポジトリには、各社の公式 CLI やバイナリを同梱していません。
+- AHS は表に記載した各社と提携していません。
+- 記載している会社名、製品名、サービス名は各社の商標または登録商標です。
 
 ## はじめる
 
@@ -89,25 +109,22 @@ cp config.example.yml config.yml
 mkdir -p ~/harness-workspace
 ```
 
-`.env` に管理用のパスワード `HARNESS_TOKEN` を設定します。API キーを再起動後も残すなら、PostgreSQL の接続設定 (`POSTGRES_URL`、`POSTGRES_PORT`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`) も設定します。
-
-いちばん手早く試すなら、Anthropic の API キーを使います。`.env` に `ANTHROPIC_API_KEY` を設定し、`config.yml` の `claude-token` 接続を `kind: api_key`、`secret: "env:ANTHROPIC_API_KEY"` に変えて `quota_from` を消します。`data_policy` はアカウントの設定に合わせ、`claude-sonnet` route の model は、その key で使えるものにします。最後に、`clients` の `chat-app` を有効にします。
+`.env` に管理用のパスワード `HARNESS_TOKEN` を設定してから起動します。
 
 ```sh
 uv run uvicorn harness.app:app --host localhost --port 8000
 ```
 
-[コンソール](http://localhost:8000/admin/ui) を開き、`HARNESS_BASIC_USER` (既定は `harness-service`) と `HARNESS_TOKEN` でログインします。**Endpoint** で `chat-app` の API キーを発行して、呼んでみます。
+[コンソール](http://localhost:8000/admin/ui) に `HARNESS_BASIC_USER` (既定は `harness-service`) と `HARNESS_TOKEN` でログインします。**Providers** で接続を作って公式の手順でログインし、**Routes** と **Aliases** で呼び出す名前を作ります。**Endpoint** で API キーを発行すれば、すぐに呼べます。
 
 ```sh
-AHS_API_KEY='<CLIENT_API_KEY>'
 curl http://localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer $AHS_API_KEY" \
+  -H "Authorization: Bearer <CLIENT_API_KEY>" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"harness-chat","messages":[{"role":"user","content":"こんにちは"}]}'
+  -d '{"model":"<ALIAS>","messages":[{"role":"user","content":"こんにちは"}]}'
 ```
 
-サブスクリプションで使うときは、コンソールの **Providers** で接続を作り、公式の手順でログインします。
+API キーを再起動後も残すには PostgreSQL の接続設定 (`POSTGRES_URL` など) を、細かな設定は [`config.example.yml`](config.example.yml) と [`execution.example.json`](execution.example.json) を参照してください。
 
 ## API
 
@@ -115,24 +132,16 @@ curl http://localhost:8000/v1/chat/completions \
 | --- | --- |
 | `POST /v1/chat/completions` | OpenAI 互換の chat。ストリーミングと画像入力に対応 |
 | `GET /v1/models` | その API キーで使える alias の一覧 |
-| `POST /v1/conversations/executions` | 呼び出し側が履歴を渡す会話 (設定したときだけ) |
 | `POST /v1/executions` | タスク実行 API (設定したときだけ) |
 | `GET /health`、`GET /ready` | 稼働の確認と、タスク実行の受付の可否 |
 | `GET /admin/ui` | 管理コンソール |
 
 起動中のサーバーの [`/docs`](http://localhost:8000/docs) で、すべての API を OpenAPI として確かめられます。
 
-## 設定
-
-- [`config.example.yml`](config.example.yml): connection、route、alias、client の例。置き場所は `HARNESS_CONFIG` で変えられます。
-- [`execution.example.json`](execution.example.json): マシンの実行設定 (jail、driver、実行環境) の例。読み込み先は `~/.config/agent-harness/execution.json` (または `$XDG_CONFIG_HOME/agent-harness/execution.json`) で、`HARNESS_EXECUTION_CONFIG` で変えられます。
-- [`conversation.example.json`](conversation.example.json): 履歴を渡す会話 API の設定の例。
-- 設計の判断: [接続のモデル](docs/adr/0004-connections.md)、[残量を公式の口から取る](docs/adr/0007-quota-from-official-sources.md)。
-
 ## これから
 
-- OpenAI 互換の endpoint を provider として扱い、Gemini の無料枠や OpenRouter などを同じ口で使えるようにする。
-- provider を足しやすくする作り (宣言ひとつで足せる provider) を、実際に足す provider に合わせて整える。
+- OpenAI 互換の endpoint を provider として扱い、Gemini の無料枠や OpenRouter なども同じ口で使えるようにします。
+- 新しい provider を足しやすくする作りを、実際に追加する provider に合わせて整えていきます。
 
 ## 開発に参加する
 
