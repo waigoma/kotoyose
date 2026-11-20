@@ -14,7 +14,7 @@
 #   HARNESS_CONFIG=config.yml .venv/bin/python -c "import harness.config as c; c.get_config()"
 #
 # 相対パス (./skills/... など) はサーバーの作業ディレクトリ = リポジトリ直下から解決されます
-# (systemd の WorkingDirectory / dev.sh いずれもリポジトリ直下)。
+# systemd で起動する場合も同じ WorkingDirectory を指定してください。
 
 # ---------------------------------------------------------------------------
 # 共有リソース — 複数の preset から *_refs で再利用する
@@ -31,7 +31,7 @@ skill_definitions:
     # antigravity では本文を system prompt へ前置する (frontmatter は除去)。
     # 前置に使う凝縮版を別に持ちたいときだけ fallback_prompt を指す。
     # 未指定なら {plugin}/skills/{skill}/SKILL.md がそのまま使われる。
-    # fallback_prompt: ./prompts/fallback/hello-harness.md
+    # fallback_prompt: ./docs/example-prompt.md
 
 # agent_refs で参照する。参照名がそのまま subagent 名になる。
 agent_definitions:
@@ -63,13 +63,11 @@ mcps:
 prompt_files:
   example-prompt:
     description: system prompt へ追記する指示書の例
-    path: ./prompts/irodori-tts/emoji-annotations.md
-  taskhub-coding-gates:
-    description: Cursor でも常時適用できる Task Hub gate authoring の最小規範
-    path: ./prompts/task-hub/task-hub-coding-gates.md
-  taskhub-coding-git:
-    description: Cursor でも常時適用できる Task Hub git 運用の最小規範
-    path: ./prompts/task-hub/task-hub-coding-git.md
+    path: ./docs/example-prompt.md
+  coding-verification:
+    path: ./docs/example-coding-verification.md
+  coding-git:
+    path: ./docs/example-coding-git.md
 
 # connection は利用する account / endpoint / secret 参照を一箇所にまとめる。
 connections:
@@ -78,7 +76,7 @@ connections:
     kind: subscription
     data_policy: no_training
     # host 実行と `/usage` quota 確認専用。端末で `CLAUDE_CONFIG_DIR=<dir> claude` を起動し `/login` する
-    config_dir: /home/you/.local/share/agent-harness/claude-cli
+    config_dir: /srv/operator/.local/share/agent-harness/claude-cli
   claude-token:
     provider: claude
     kind: subscription
@@ -108,21 +106,21 @@ connections:
   #   kind: subscription
   #   data_policy: unknown
   #   profile: agy
-  #   config_dir: /home/you/.local/share/agent-harness/agy-home
+  #   config_dir: /srv/operator/.local/share/agent-harness/agy-home
 
   # cursor-cli-home:
   #   provider: cursor
   #   kind: subscription
   #   data_policy: no_training  # アカウント設定で確認済みの場合
   #   profile: cursor
-  #   config_dir: /home/you/.local/share/agent-harness/cursor-home
+  #   config_dir: /srv/operator/.local/share/agent-harness/cursor-home
 
   # grok-cli-home:
   #   provider: grok
   #   kind: subscription
   #   data_policy: unknown
   #   profile: grok
-  #   config_dir: /home/you/.local/share/agent-harness/grok-home
+  #   config_dir: /srv/operator/.local/share/agent-harness/grok-home
 
 # route は chat と agent の接続先を共通に定義する。
 routes:
@@ -206,8 +204,8 @@ models:
     mcp_refs: [example-mcp]
     prompt_file_refs: [example-prompt]
 
-  # --- claude: 一発分類 preset の例 (secretary-core) -------------------------
-  # secretary-core (app/classifier.py) が捕捉した一言ごとに 1 回だけ叩く
+  # --- claude: 一発分類 preset の例 (assistant-client) -------------------------
+  # assistant-client が捕捉した一言ごとに 1 回だけ叩く
   # プリセット。会話でもコーディングでもなく「JSON 一発仕分け」なので、
   # 何往復もする対話用の重いモデルは過剰 — haiku で足りるモデル層は低くてよい。
   #
@@ -219,8 +217,8 @@ models:
   # memory_enabled: false — 分類は会話ではないので memory hook (旧仕様の
   # round-trip 用キー) 側の記憶に混ぜてはいけない。
   #
-  # 参考: 呼び出し側 (secretary-core) が /v1/chat/completions の system role で
-  # 毎回送ってくる文面そのもの (app/classifier.py の SYSTEM_PROMPT)。
+  # 参考: 呼び出し側 (assistant-client) が /v1/chat/completions の system role で
+  # 毎回送ってくる文面そのもの。
   # 変更するときは両者を同期させること。「判断に迷った場合は必ず work を選ぶ」は
   # 業務情報が私物の memory store へ漏れ込まないための安全側デフォルト。
   #
@@ -244,20 +242,20 @@ models:
   # request.messages の role="system" を実際には一切使わない。build_options() の
   # system_prompt は preset.prompt_file_refs だけから組み立てられ (config.py
   # _build_system_prompt)、chat.py は role=="user" のメッセージしか SDK へ渡さない。
-  # そのため上記 SYSTEM_PROMPT を secretary-core が毎回 system role で送っても、
+  # そのため上記 SYSTEM_PROMPT を assistant-client が毎回 system role で送っても、
   # モデルは Claude Code 既定の system prompt (無指定) を受け取るだけで分類器として
-  # 振る舞わない (JSON を返さず雑談してしまう)。secretary-core 側は classify() が
+  # 振る舞わない (JSON を返さず雑談してしまう)。assistant-client 側は classify() が
   # JSON parse に失敗した捕捉を status='needs_review' に落とすため実害はないが、
   # 分類自体は機能しない。恒久対処は次のいずれか:
   #   (a) chat.py 側で role="system" のメッセージを system_prompt の append に
   #       反映する (harness コード変更、要レビュー)
   #   (b) この preset に prompt_file_refs で同内容のプロンプトファイルを追加する
-  #       (secretary-core の SYSTEM_PROMPT と二重管理になる欠点はあるが今すぐ効く)
+  #       (assistant-client の SYSTEM_PROMPT と二重管理になる欠点はあるが今すぐ効く)
   # cwd は実在するワークスペースを指すこと。
-  secretary-classify:
+  assistant-classify:
     provider: claude
     model: haiku
-    cwd: ~/harness/secretary-workspace
+    cwd: ~/harness/assistant-workspace
     bare: true
     tools: []                      # Bash も含め built-in tool 一切不要 (JSON 一発仕分けのみ)
     deny: []                       # ← ここに "Skill" を足さない (上記コメント参照)
@@ -296,8 +294,8 @@ models:
       # 例: 対応 model では fast: "true"、Router では optimize_for: intelligence。
       # 有効な key/value は account/model ごとに異なるため catalog を正本にしてください。
       model_params: {}
-    # Task Hub coding preset では skill_refs の代替として以下を追加できます。
-    # prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]
+    # 必要に応じて coding 用の指示書も適用する。
+    # prompt_file_refs: [coding-verification, coding-git]
 
   # --- antigravity ---------------------------------------------------------
   # `agy` CLI を subprocess で呼ぶ。plain text 出力のため streaming では
@@ -336,13 +334,13 @@ settings:
 # Console の Endpoint 画面 (/admin/clients) からも作成・編集できる。
 # ---------------------------------------------------------------------------
 # clients:
-#   # Task Hub のようなワークスペース実行クライアント
-#   task-hub:
-#     models: [taskhub-coding, taskhub-review]  # 許可する alias (または ["*"])
+#   # ワークスペース実行クライアント
+#   orchestrator:
+#     models: [orchestrator-coding, orchestrator-review]  # 許可する alias (または ["*"])
 #     places: [isolated]                        # host / isolated (UI 表記: Host / Jail)
 #     max_surface: write                        # none / read / exec / write
 #     workspace_roots:
-#       - /var/lib/task-hub/workspaces          # 絶対パス。空なら chat 専用
+#       - /var/lib/orchestrator/workspaces          # 絶対パス。空なら chat 専用
 #     max_run_seconds: 1800
 #     max_memory_bytes: 6442450944
 #     max_processes: 1024

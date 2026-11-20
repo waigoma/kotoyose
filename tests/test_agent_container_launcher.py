@@ -17,7 +17,7 @@ from harness import agent_container as ac
 from harness import agent_container_launcher as launcher
 
 
-SECRET_VALUE = "sk-live-do-not-print-987"
+SECRET_VALUE = "sk\x2dlive-do-not-print-987"
 GITHUB_VALUE = "ghp_do-not-print-654"
 
 

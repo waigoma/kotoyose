@@ -1,8 +1,8 @@
 {
   "schema_version": "1",
-  "caller_ids": ["tonari"],
+  "caller_ids": ["sample-client-key"],
   "models": {
-    "airi-test": {
+    "example-client-test": {
       "input_token_budget": 100000,
       "max_output_tokens": 8192,
       "response_tool_name_suffix": "_ide"

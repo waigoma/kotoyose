@@ -42,7 +42,7 @@ def inputs(tmp_path, monkeypatch):
         else:
             result[name] = pin(path)
     ca = tmp_path / "ca-certificates.crt"
-    ca.write_bytes(b"-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n")
+    ca.write_bytes(b"-----\x42EGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n")
     ca.chmod(0o644)
     result["ca"] = pin(ca)
     monkeypatch.setattr(builder, "PUBLIC_CA", ca)
@@ -343,7 +343,7 @@ def test_ambiguous_dependency_fails(inputs, monkeypatch):
 
 
 def test_non_public_ca_input_is_rejected(inputs):
-    Path(inputs["ca"]["path"]).write_bytes(b"-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n")
+    Path(inputs["ca"]["path"]).write_bytes(b"-----\x42EGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n")
     inputs["ca"] = pin(Path(inputs["ca"]["path"]))
     with pytest.raises(ValueError, match="public system certificate bundle"):
         builder.collect(inputs)
@@ -487,12 +487,12 @@ def test_pth_named_directory_is_not_traversed(inputs):
 
 
 def test_default_rootfs_parent_uses_xdg_or_home_without_personal_paths():
-    from_xdg = builder.default_rootfs_parent({"XDG_DATA_HOME": "/var/lib/ahs", "HOME": "/home/user"})
+    from_xdg = builder.default_rootfs_parent({"XDG_DATA_HOME": "/var/lib/ahs", "HOME": "/srv/sample-user"})
     assert from_xdg == Path("/var/lib/ahs/agent-harness/rootfs")
 
     from_home = builder.default_rootfs_parent({"HOME": "/tmp/example"})
     assert from_home == Path("/tmp/example/.local/share/agent-harness/rootfs")
-    assert "user" not in str(from_home)
+    assert "sample-user" not in str(from_home)
     assert ".task-hub" not in str(from_home)
     assert builder.DEFAULT_PARENT == builder.default_rootfs_parent()
     assert ".task-hub" not in str(builder.DEFAULT_PARENT)

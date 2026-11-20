@@ -149,7 +149,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Secretary Service",
+    title="Agent Harness Server",
     description=(
         "Claude を OpenAI 互換 API でラップする AI 実行ハーネス。\n\n"
         "Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのまま接続できます。\n\n"

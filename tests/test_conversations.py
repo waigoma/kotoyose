@@ -436,24 +436,24 @@ async def test_http_streamed_oversized_body_rejected_before_json_parsing(monkeyp
 async def test_native_callers_require_explicit_conversation_opt_in_and_existing_model_scope(monkeypatch):
     from harness.config import Client, HarnessConfig
 
-    monkeypatch.setenv("AHS_CONV_TONARI_TOKEN", "tonari-fixture")
+    monkeypatch.setenv("AHS_CONV_EXAMPLE_TOKEN", "sample-client-key-fixture")
     monkeypatch.setenv("AHS_CONV_TASKHUB_TOKEN", "taskhub-fixture")
     monkeypatch.setattr("harness.config._config", HarnessConfig(clients={
-        "tonari": Client(models=["chat"]),
+        "sample-client-key": Client(models=["chat"]),
         "taskhub": Client(models=["chat"]),
     }))
-    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'tonari': 'tonari-fixture', 'taskhub': 'taskhub-fixture'}), raising=False)
+    monkeypatch.setattr(app.state, "api_key_store", await fixture_key_store(**{'sample-client-key': 'sample-client-key-fixture', 'taskhub': 'taskhub-fixture'}), raising=False)
     service = Conversations(Limits(), lambda _: Scripted([]), {
         "chat": Model(input_token_budget=1000, max_output_tokens=100),
-        "outside": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"tonari"}))
+        "outside": Model(input_token_budget=1000, max_output_tokens=100)}, frozenset({"sample-client-key"}))
     monkeypatch.setattr(app.state, "conversations", service, raising=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         denied = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_taskhub-fixture"})
         assert denied.status_code == 403
-        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_tonari-fixture"})
+        allowed = await client.get("/v1/conversations/models", headers={"authorization": "Bearer ahs_sample-client-key-fixture"})
         assert [model["id"] for model in allowed.json()["models"]] == ["chat"]
         outside = await client.post("/v1/conversations/executions", json=start(model="outside").model_dump(),
-                                    headers={"authorization": "Bearer ahs_tonari-fixture"})
+                                    headers={"authorization": "Bearer ahs_sample-client-key-fixture"})
         assert outside.status_code == 403 and service.executions == {}
 
 

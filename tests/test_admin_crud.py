@@ -741,7 +741,7 @@ def test_get_config_includes_memory_fields(isolated_config):
 def test_create_model_with_memory_fields(isolated_config):
     """POST /admin/models で memory_enabled / memory_force を保存できる。"""
     res = client.post("/admin/models", json={
-        "model_id": "airi-preset",
+        "model_id": "example-client-preset",
         "preset": {
             "model": "claude-haiku-4-5",
             "bare": True,
@@ -755,7 +755,7 @@ def test_create_model_with_memory_fields(isolated_config):
     assert res.status_code == 200
 
     cfg = client.get("/admin/config").json()
-    saved = cfg["models"]["airi-preset"]
+    saved = cfg["models"]["example-client-preset"]
     assert saved["memory_enabled"] is True
     assert saved["memory_force"] is True
 
@@ -866,7 +866,7 @@ def test_create_model_rejects_url_without_type(isolated_config):
 def test_create_model_with_memory_source(isolated_config):
     """admin POST: memory_source に valid な Literal を保存できる。"""
     res = client.post("/admin/models", json={
-        "model_id": "airi-preset",
+        "model_id": "example-client-preset",
         "preset": {
             "model": "claude-sonnet-5",
             "bare": True,
@@ -877,7 +877,7 @@ def test_create_model_with_memory_source(isolated_config):
         },
     })
     assert res.status_code == 200
-    saved = client.get("/admin/config").json()["models"]["airi-preset"]
+    saved = client.get("/admin/config").json()["models"]["example-client-preset"]
     assert saved["memory_source"] == "openwebui"
 
 
@@ -887,12 +887,12 @@ def test_create_model_accepts_arbitrary_memory_source(isolated_config):
         "model_id": "custom-source",
         "preset": {
             "model": "claude-sonnet-5",
-            "memory_source": "preset:airi",
+            "memory_source": "preset:example-client",
         },
     })
     assert res.status_code == 200
     saved = client.get("/admin/config").json()["models"]["custom-source"]
-    assert saved["memory_source"] == "preset:airi"
+    assert saved["memory_source"] == "preset:example-client"
 
 
 def test_create_model_with_thinking_disabled(isolated_config):

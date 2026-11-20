@@ -301,6 +301,7 @@ async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeyp
     """F1/F3: 自分の test session だけを対象に、再入取得せず喪失を検出する。"""
     from harness import config as config_module
     from harness.config import Client, HarnessConfig
+    from harness.coordinator_lease import CoordinatorLease
     from harness.execution_resources import NativeExecutionConfig
     from harness.execution_service import ExecutionService
     from unittest.mock import AsyncMock
@@ -317,20 +318,34 @@ async def test_coordinator_detects_session_or_lock_loss(store, tmp_path, monkeyp
     config = NativeExecutionConfig(schema_version="1", image_id="sha256:" + "a" * 64)
     service = ExecutionService(config, store, type("Worker", (), {"probe": AsyncMock(return_value=True)})())
     exited = asyncio.Event()
-    if hasattr(service, "_coordinator"):
-        monkeypatch.setattr("harness.coordinator_lease.HEARTBEAT_INTERVAL_SECONDS", 0.01)
-        monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exited.set)
+    heartbeat_ready = asyncio.Event()
+    lease_queries = asyncio.Lock()
+    verify = CoordinatorLease._verify
+    successful_checks = 0
+
+    async def verify_lease(coordinator):
+        nonlocal successful_checks
+        async with lease_queries:
+            await verify(coordinator)
+            successful_checks += 1
+            if successful_checks == 3:
+                heartbeat_ready.set()
+
+    monkeypatch.setattr(CoordinatorLease, "_verify", verify_lease)
+    monkeypatch.setattr("harness.coordinator_lease.HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr("harness.coordinator_lease.exit_for_restart", exited.set)
     await service.start()
     try:
-        # 正常 heartbeat が複数回走っても unlock は 1 回だけで所有を失う。
-        await asyncio.sleep(0.05)
-        if loss == "released_lock":
-            assert await service._lease.fetchval("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
-            assert await service._lease.fetchval("SELECT 1") == 1
-        else:
-            # fixture の専用 test DB に作った、この coordinator 自身の PID だけを終了する。
-            pid = await service._lease.fetchval("SELECT pg_backend_pid()")
-            assert await store.pool.fetchval("SELECT pg_terminate_backend($1)", pid)
+        # 起動時の確認と正常 heartbeat 2 回を待つ。故障注入は監視と同じ接続を使う。
+        await asyncio.wait_for(heartbeat_ready.wait(), timeout=2)
+        async with lease_queries:
+            if loss == "released_lock":
+                assert await service._lease.fetchval("SELECT pg_advisory_unlock(hashtextextended('ahs-local-worker',0))")
+                assert await service._lease.fetchval("SELECT 1") == 1
+            else:
+                # fixture の専用 test DB に作った、この coordinator 自身の PID だけを終了する。
+                pid = await service._lease.fetchval("SELECT pg_backend_pid()")
+                assert await store.pool.fetchval("SELECT pg_terminate_backend($1)", pid)
         async with asyncio.timeout(0.5):
             while service._accepting:
                 await asyncio.sleep(0.001)

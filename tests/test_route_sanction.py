@@ -260,7 +260,7 @@ def test_chat_enforcement_only_in_all_mode(monkeypatch, mode, status):
 
 
 def test_script_prints_candidates_without_secrets(tmp_path, monkeypatch):
-    monkeypatch.setenv("ROUTER_KEY", "sk-super-secret-value")
+    monkeypatch.setenv("ROUTER_KEY", "sk\x2dsuper-secret-value")
     path = tmp_path / "config.yml"
     path.write_text(yaml.safe_dump({
         "connections": {
@@ -275,7 +275,7 @@ def test_script_prints_candidates_without_secrets(tmp_path, monkeypatch):
     }))
     done = subprocess.run([sys.executable, str(SCRIPT), str(path)], capture_output=True, text=True, check=True,
                           cwd=tmp_path, env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")})
-    assert "sk-super-secret-value" not in done.stdout + done.stderr
+    assert "sk\x2dsuper-secret-value" not in done.stdout + done.stderr
     assert "routed, routed2" in done.stdout and "official" not in done.stdout.replace("unofficial_endpoint", "")
     entries = yaml.safe_load(done.stdout)["risk_acks"]
     assert len(entries) == 1

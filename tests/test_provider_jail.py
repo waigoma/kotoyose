@@ -37,7 +37,7 @@ def test_jail_command_masks_host_root_and_managed_configuration():
     ]
     assert ("--tmpfs", "/home") == tuple(command[command.index("--tmpfs", command.index("/tmp") + 1) :][:2])
     assert ("--dir", "/home/ahs") == tuple(command[command.index("--dir", command.index("/home") + 1) :][:2])
-    assert "/home/user" not in command
+    assert "/srv/sample-user" not in command
     assert "/etc/claude-code" not in command
     assert "/home/.claude" not in command
     assert command.count("--ro-bind") >= 5
@@ -128,8 +128,10 @@ def test_real_bwrap_hides_host_secret_environment_and_filesystem():
             "-c",
             "test \"$CLAUDE_CODE_OAUTH_TOKEN\" = provider-secret && "
             "test -z \"${HOST_ONLY+x}\" && "
-            "test ! -e /home/user && test ! -e /etc/claude-code && "
+            'test ! -e "$1" && test ! -e /etc/claude-code && '
             "test ! -e /tmp/host-secret-marker",
+            "fixture-sh",
+            str(Path.home()),
         ],
     )
     result = subprocess.run(

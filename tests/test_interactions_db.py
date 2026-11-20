@@ -389,7 +389,7 @@ async def test_soft_delete_session_marks_rows():
     from harness import interactions
 
     with patch("harness.interactions._get_pool", return_value=fake_pool):
-        n = await interactions.soft_delete_session("airi:default", "sess_xyz")
+        n = await interactions.soft_delete_session("example-client:default", "sess_xyz")
 
     assert n == 3
     sql, *args = fake_pool.execute.await_args.args
@@ -397,7 +397,7 @@ async def test_soft_delete_session_marks_rows():
     assert "SET deleted_at = NOW()" in sql
     assert "IS NOT DISTINCT FROM" in sql  # NULL-safe match
     assert "deleted_at IS NULL" in sql  # 冪等性のための既存削除済み除外
-    assert "airi:default" in args
+    assert "example-client:default" in args
     assert "sess_xyz" in args
 
 
@@ -444,7 +444,7 @@ async def test_soft_delete_session_idempotent_returns_zero():
     from harness import interactions
 
     with patch("harness.interactions._get_pool", return_value=fake_pool):
-        n = await interactions.soft_delete_session("airi:default", "sess_xyz")
+        n = await interactions.soft_delete_session("example-client:default", "sess_xyz")
 
     assert n == 0
 

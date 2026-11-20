@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import asyncpg
+import pytest
 from fastapi import FastAPI
 
 from harness.app import execution_exception_handler
@@ -23,7 +24,7 @@ from harness.routes.executions import router
 async def isolated_limits(database_url):
     """注入された接続先で自分の DB だけを作成し、終了時に削除する。"""
     if not database_url:
-        raise RuntimeError('Isolated test database connection is required')
+        pytest.skip("isolated PostgreSQL test URL is not configured")
     admin = await asyncpg.connect(database_url)
     name = 'ahs_execution_test_limits_' + uuid4().hex
     pool = None

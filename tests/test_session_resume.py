@@ -65,7 +65,7 @@ async def test_resume_option_injected_when_session_exists():
         patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_xyz")),
         patch("harness.session.ClaudeSDKClient", side_effect=fake_sdk_client_ctor),
     ):
-        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
+        client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
     assert len(captured_options) == 1
     assert getattr(captured_options[0], "resume", None) == "sess_xyz"
@@ -116,15 +116,15 @@ async def test_in_memory_cache_hit_skips_lookup():
     # provider を明示しないと getattr の既定値 "claude" ではなく MagicMock の
     # auto-attribute が返り、provider mismatch と誤判定されてしまう。
     cached_client.provider = "claude"
-    session_module.sessions["airi:default"] = cached_client
+    session_module.sessions["example-client:default"] = cached_client
     preset = session_module.get_config().preset_for("cc/claude-sonnet-5")
-    session_module.session_cache_identities["airi:default"] = _cache_identity(
+    session_module.session_cache_identities["example-client:default"] = _cache_identity(
         "claude", "cc/claude-sonnet-5", preset.model, preset.required_request_headers, None
     )
 
     lookup_mock = AsyncMock(return_value="ignored")
     with patch("harness.session.lookup_session", new=lookup_mock):
-        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
+        client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
     assert client is cached_client
     assert was_resumed is False  # cache hit は resumed ではない
@@ -216,7 +216,7 @@ async def test_does_not_upsert_session_at_connect():
             side_effect=lambda options=None: MagicMock(connect=AsyncMock()),
         ),
     ):
-        await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
+        await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
 
 @pytest.mark.asyncio

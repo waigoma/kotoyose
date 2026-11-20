@@ -844,7 +844,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     class: "input input-mono",
     type: "text",
     value: start.config_dir || "",
-    placeholder: "/home/you/.local/share/agent-harness/claude-host",
+    placeholder: "/srv/operator/.local/share/agent-harness/claude-host",
     "aria-label": "Config dir",
   });
   configDirInput.addEventListener("input", () => {
@@ -949,7 +949,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     }
     configDirInput.placeholder = printCliSub
       ? loginHome
-      : "/home/you/.local/share/agent-harness/claude-host";
+      : "/srv/operator/.local/share/agent-harness/claude-host";
 
     configDirInput.required = Boolean(printCliSub || (claudeSub && claudeAuthMode === "config_dir"));
     endpointInput.required = !endpointField.hidden;

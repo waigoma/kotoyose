@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -595,8 +596,10 @@ async def test_scrubbed_credentials_still_work_end_to_end(monkeypatch, tmp_path)
             captured_boto["kwargs"] = kwargs
             return SimpleNamespace()
 
-    monkeypatch.setitem(__import__("sys").modules, "boto3", _FakeBotoModule())
+    monkeypatch.setitem(sys.modules, "boto3", _FakeBotoModule())
+    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=SimpleNamespace))
     S3ArtifactStore._client(exec_cfg.artifact_storage.backends["s3"])
     assert captured_boto["service"] == "s3"
     assert captured_boto["kwargs"]["aws_access_key_id"] == "s3-access-id"
     assert captured_boto["kwargs"]["aws_secret_access_key"] == "s3-secret-key"
+    assert captured_boto["kwargs"]["config"].signature_version == "s3v4"

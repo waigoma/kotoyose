@@ -31,11 +31,11 @@ routes:
     driver: claude.agent-sdk
     model: cc/claude-sonnet-5-5
     connection: claude-oauth
-  secretary-classify-subscription:
+  assistant-classify-subscription:
     driver: claude.agent-sdk
     model: claude-sonnet-5
     connection: claude-oauth
-  taskhub-maid-subscription:
+  orchestrator-assistant-subscription:
     driver: claude.agent-sdk
     model: claude-sonnet-5-5
     connection: claude-oauth
@@ -47,7 +47,7 @@ routes:
     driver: claude.agent-sdk
     model: light-combo
     connection: claude-oauth
-  taskhub-coding:
+  orchestrator-coding:
     driver: codex.app-server
     model: gpt-6-luna
     connection: codex-chatgpt
@@ -55,7 +55,7 @@ routes:
     driver: codex.app-server
     model: gpt-6-luna
     connection: codex-host
-  taskhub-codex-subscription:
+  orchestrator-codex-subscription:
     driver: codex.app-server
     model: gpt-6.1-sol
     connection: codex-chatgpt
@@ -72,12 +72,12 @@ routes:
     model: grok-4.7
     connection: cursor-api-key
 models:
-  airi-nahida:
+  example-client-chat:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  airi-test:
+  example-client-test:
     route: claude-sonnet
     agent:
       place: isolated
@@ -87,68 +87,68 @@ models:
     agent:
       place: isolated
       surface: write
-  ow-secretary-chat:
+  ow-assistant-chat:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  ow-secretary-chat-gpt:
+  ow-assistant-chat-gpt:
     route: codex-sol
     agent:
       place: host
       surface: write
-  secretary-briefing:
+  assistant-briefing:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  secretary-chat:
+  assistant-chat:
     route: claude-opus
     agent:
       place: isolated
       surface: write
-  secretary-classify:
+  assistant-classify:
     route: claude-haiku
     agent:
       place: isolated
       surface: write
-  secretary-classify-subscription:
-    route: secretary-classify-subscription
+  assistant-classify-subscription:
+    route: assistant-classify-subscription
     agent:
       place: isolated
       surface: write
-  secretary-cron:
+  assistant-cron:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  secretary-triage:
+  assistant-triage:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-codex-subscription:
+  orchestrator-codex-subscription:
     effort: xhigh
-    route: taskhub-codex-subscription
+    route: orchestrator-codex-subscription
     agent:
       place: isolated
       surface: exec
-  taskhub-coding:
+  orchestrator-coding:
     execution_environment: isolated
     effort: max
     codex:
       sandbox: danger-full-access
       timeout: 1800
-    route: taskhub-coding
+    route: orchestrator-coding
     agent:
       place: isolated
       surface: write
-  taskhub-coding-grok:
+  orchestrator-coding-grok:
     route: cursor-grok-coding
     agent:
       place: host
       surface: write
-  taskhub-coding-sol:
+  orchestrator-coding-sol:
     execution_environment: isolated
     effort: high
     codex:
@@ -158,43 +158,43 @@ models:
     agent:
       place: isolated
       surface: write
-  taskhub-coding-sonnet:
+  orchestrator-coding-sonnet:
     route: claude-grok
     agent:
       place: isolated
       surface: write
-  taskhub-decomposer:
+  orchestrator-decomposer:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-maid-subscription:
-    route: taskhub-maid-subscription
+  orchestrator-assistant-subscription:
+    route: orchestrator-assistant-subscription
     agent:
       place: isolated
       surface: write
-  taskhub-pm:
+  orchestrator-pm:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-review:
+  orchestrator-review:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-review-judge:
+  orchestrator-review-judge:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-review-read:
+  orchestrator-review-read:
     effort: high
     route: codex-gpt-6.1-terra
     agent:
       place: isolated
       surface: read
-  taskhub-review-terra:
+  orchestrator-review-terra:
     effort: high
     codex:
       sandbox: read-only
@@ -203,67 +203,67 @@ models:
     agent:
       place: isolated
       surface: exec
-  taskhub-reviewer-bugs-max:
+  orchestrator-reviewer-bugs-max:
     route: codex-sol
     agent:
       place: host
       surface: write
-  taskhub-reviewer-bugs-std:
+  orchestrator-reviewer-bugs-std:
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
-  taskhub-reviewer-quality-max:
+  orchestrator-reviewer-quality-max:
     route: codex-sol
     agent:
       place: host
       surface: write
-  taskhub-reviewer-quality-std:
+  orchestrator-reviewer-quality-std:
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
-  taskhub-reviewer-tests-max:
+  orchestrator-reviewer-tests-max:
     route: codex-sol
     agent:
       place: host
       surface: write
-  taskhub-reviewer-tests-std:
+  orchestrator-reviewer-tests-std:
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
-  taskhub-sidecar-consult:
+  orchestrator-sidecar-consult:
     route: codex-sol
     agent:
       place: host
       surface: write
-  taskhub-sidecar-prepare:
+  orchestrator-sidecar-prepare:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-sidecar-research:
+  orchestrator-sidecar-research:
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
-  taskhub-sidecar-review:
+  orchestrator-sidecar-review:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-sidecar-risk:
+  orchestrator-sidecar-risk:
     route: claude-sonnet
     agent:
       place: isolated
       surface: write
-  taskhub-structurer:
+  orchestrator-structurer:
     route: codex-gpt-6-luna
     agent:
       place: host
       surface: write
-  taskhub-task-agent:
+  orchestrator-task-agent:
     route: claude-sonnet
     agent:
       place: isolated

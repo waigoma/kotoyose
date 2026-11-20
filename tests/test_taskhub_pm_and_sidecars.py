@@ -135,10 +135,10 @@ def test_pm_request_without_mcp_token_is_rejected_before_runtime(
 def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
     """PM の filesystem 操作は deny で全面禁止し (plan は MCP tool call も塞ぐため
     不採用)、coding MCP の認証例も task-agent と揃える。"""
-    recipes_path = Path(__file__).parents[1] / "docs/archive/config.recipes.yml"
+    recipes_path = Path(__file__).parents[1] / "tests/fixtures/public-recipes.yml"
     models = yaml.safe_load(recipes_path.read_text())["models"]
 
-    pm = models["taskhub-pm"]
+    pm = models["orchestrator-pm"]
     # plan は「no tool execution」— PM 自身の /mcp/pm ツール呼び出しまで塞いでしまうため使わない。
     assert pm["permission_mode"] == "bypassPermissions"
     # built-in tools は allowlist (空リスト) で全面封鎖。deny は二重防壁として維持。
@@ -146,13 +146,13 @@ def test_taskhub_example_pm_is_approval_gated_and_coding_mcp_is_authenticated():
     assert "Bash(*)" in pm["deny"]
     assert "Write(*)" in pm["deny"]
     assert "Edit(*)" in pm["deny"]
-    assert models["taskhub-coding"]["mcp_servers"]["ai-task-hub"]["headers"] == {
-        "Authorization": "Bearer <ai-task-hub-mcp-token>",
+    assert models["orchestrator-coding"]["mcp_servers"]["orchestrator"]["headers"] == {
+        "Authorization": "Bearer <orchestrator-mcp-token>",
     }
 
     # decomposer は純テキスト (goal→JSON) 職。built-in tools は allowlist で
-    # 全面封鎖し、deny は二重防壁として維持する (taskhub-pm と同じ縛り方)。
-    decomposer = models["taskhub-decomposer"]
+    # 全面封鎖し、deny は二重防壁として維持する (orchestrator-pm と同じ縛り方)。
+    decomposer = models["orchestrator-decomposer"]
     assert decomposer["tools"] == []
     assert "Bash(*)" in decomposer["deny"]
     assert "Write(*)" in decomposer["deny"]
@@ -184,24 +184,23 @@ def test_sidecar_presets_load_with_static_cwd_contract(tmp_path):
 
 
 def test_taskhub_review_judge_preset_loads_and_pins_prompt_contract():
-    """review-judge preset は docs/archive/config.recipes.yml (本番運用している preset の「形」を
-    version 管理する唯一の場所) から読み込め、参照する prompt は実在し、受け入れ条件の
+    """review-judge preset は tests/fixtures/public-recipes.yml から読み込め、参照する prompt は実在し、受け入れ条件の
     当否を論じず unconditionalBlocker を repair とする旨を含む。"""
     repo_root = Path(__file__).parents[1]
-    recipes_path = repo_root / "docs/archive/config.recipes.yml"
+    recipes_path = repo_root / "tests/fixtures/public-recipes.yml"
     recipes = yaml.safe_load(recipes_path.read_text())
 
-    judge = recipes["models"]["taskhub-review-judge"]
-    sibling = recipes["models"]["taskhub-reviewer-quality-max"]
+    judge = recipes["models"]["orchestrator-review-judge"]
+    sibling = recipes["models"]["orchestrator-reviewer-quality-max"]
     # 読み取り専用 — permission_mode: plan がツール実行そのものを止める書き込みの
     # 防壁で、deny (taskhub_deny anchor) はツール面を閉じるだけ。両方とも判定するのは
     # 「judge が兄弟 preset と同じ縛り方をされている」ことを固定するため。
     assert judge["permission_mode"] == "plan"
     assert sibling["permission_mode"] == "plan"
     assert judge["deny"] == sibling["deny"]
-    assert judge["prompt_file_refs"] == ["taskhub-review-judge"]
+    assert judge["prompt_file_refs"] == ["orchestrator-review-judge"]
 
-    prompt_ref = recipes["prompt_files"]["taskhub-review-judge"]
+    prompt_ref = recipes["prompt_files"]["orchestrator-review-judge"]
     prompt_path = repo_root / prompt_ref["path"]
     assert prompt_path.exists()
 

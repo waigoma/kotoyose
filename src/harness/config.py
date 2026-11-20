@@ -474,17 +474,17 @@ class ModelPreset(BaseModel):
     # 既存 YAML の round-trip だけを維持し、新 Memory Gateway の制御には使用しない。
     memory_enabled: bool = False
     memory_force: bool = False
-    fixed_conversation_key: str | None = None  # ヘッダなしでも v1 パスに固定する key (airi など)
+    fixed_conversation_key: str | None = None  # ヘッダなしでも v1 パスに固定する key (example-client など)
     # 以下 3 項目も旧 hook の後方互換値。新規設定では使用しない。
     # memory_force=True かつ X-Memory-Source ヘッダなし時の fallback source 値。
     # 任意文字列を許容 (中継地点で型を絞らず、判定は memory-service 側に委ねる)。
     # 推奨値は memory-service が現在受け付けている 'discord' / 'openwebui' / 'n8n' / 'manual'。
-    # airi のような OpenWebUI 互換クライアントは 'openwebui' が自然。
+    # example-client のような OpenWebUI 互換クライアントは 'openwebui' が自然。
     # None の場合は 'manual' (汎用) で送信される。
     memory_source: str | None = None
     # X-Memory-Channel ヘッダ未指定時の fallback channel 値。
-    # None の場合は f"preset:{model}" (例: "preset:airi-test") で送信される。
-    # airi のような HEADER 付与困難なクライアントから "airi:default" 等を指定可能にするための設定。
+    # None の場合は f"preset:{model}" (例: "preset:example-client-test") で送信される。
+    # example-client のような HEADER 付与困難なクライアントから "example-client:default" 等を指定可能にするための設定。
     memory_channel: str | None = None
     # X-Memory-Sender ヘッダ未指定時の fallback sender 値。
     # None の場合は "default" で送信される。

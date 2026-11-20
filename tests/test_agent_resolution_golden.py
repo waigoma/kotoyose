@@ -168,10 +168,10 @@ _OLD_CODEX_CLI = (
 )
 _OLD_CODEX_AUTH = "/opt/fixture/.codex/auth.json"
 _OLD_CODEX_CODING = {
-    "taskhub-codex-subscription": False,
-    "taskhub-coding": True,
-    "taskhub-coding-sol": True,
-    "taskhub-review-terra": False,
+    "orchestrator-codex-subscription": False,
+    "orchestrator-coding": True,
+    "orchestrator-coding-sol": True,
+    "orchestrator-review-terra": False,
 }
 
 

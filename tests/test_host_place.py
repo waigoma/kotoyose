@@ -101,8 +101,8 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
     data_dir = default_data_dir(env_home)
     assert cfg_dir == Path("/tmp/example-home/.config/agent-harness")
     assert data_dir == Path("/tmp/example-home/.local/share/agent-harness")
-    assert ".task-hub" not in str(cfg_dir) and "user" not in str(cfg_dir)
-    assert ".task-hub" not in str(data_dir) and "user" not in str(data_dir)
+    assert ".task-hub" not in str(cfg_dir) and "sample-user" not in str(cfg_dir)
+    assert ".task-hub" not in str(data_dir) and "sample-user" not in str(data_dir)
 
     env_xdg = {
         "HOME": "/tmp/example-home",
@@ -131,7 +131,7 @@ def test_config_paths_use_xdg_or_home_without_taskhub_or_personal_paths(
     exec_from_xdg = default_execution_config_path(env_xdg)
     assert exec_from_home == Path("/tmp/example-home/.config/agent-harness/execution.json")
     assert exec_from_xdg == Path("/tmp/custom-xdg-cfg/agent-harness/execution.json")
-    assert ".task-hub" not in str(exec_from_home) and "user" not in str(exec_from_home)
+    assert ".task-hub" not in str(exec_from_home) and "sample-user" not in str(exec_from_home)
 
 
 @pytest.mark.asyncio

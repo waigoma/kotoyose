@@ -34,18 +34,18 @@ Register the pieces once, then give each use case only what it needs. Clients ju
 
 ```yaml
 models:
-  secretary-chat:                 # clients only ask for this name
+  assistant-chat:                 # clients only ask for this name
     route: claude-opus-subscription
     prompt_file_refs: [identity, principles]
     skill_refs: [summarize]
     mcp_refs: [memory, websearch]
-  taskhub-coding:                 # the same pieces build a different environment
+  orchestrator-coding:                 # the same pieces build a different environment
     route: codex-gpt-subscription
     prompt_file_refs: [code-comment-rule]
     agent: { place: isolated, surface: write }
 ```
 
-Here the conversational `secretary-chat` carries only a summarizing skill and search-style MCP servers, while the coding `taskhub-coding` gets a different route and an isolated place. They share pieces without loading tools they do not use, which keeps the context small.
+Here the conversational `assistant-chat` carries only a summarizing skill and search-style MCP servers, while the coding `orchestrator-coding` gets a different route and an isolated place. They share pieces without loading tools they do not use, which keeps the context small.
 
 ## How it works
 

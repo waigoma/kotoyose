@@ -223,7 +223,7 @@ def _setup_allow_full_app(tmp_path: Path, monkeypatch, *, with_execution_service
 @pytest.mark.parametrize("with_execution_service", [True, False])
 async def test_allow_full_models_and_chat_enforcement(tmp_path, monkeypatch, with_execution_service):
     store = _setup_allow_full_app(tmp_path, monkeypatch, with_execution_service=with_execution_service)
-    _, limited_key = await store.create("tonari", "limited")
+    _, limited_key = await store.create("sample-client-key", "limited")
     _, owner_key = await store.create("owner-cli", "owner")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

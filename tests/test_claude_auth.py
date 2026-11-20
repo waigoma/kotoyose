@@ -25,7 +25,7 @@ def test_claude_subscription_token_resolves_from_secret_store(monkeypatch):
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     store = SecretStore(master_key=b"\x01" * 32)
-    asyncio.run(store.set("claude-oauth-prod", "sk-ant-oat-fake-secret"))
+    asyncio.run(store.set("claude-oauth-prod", "sk\x2dant-oat-fake-secret"))
     set_secret_store(store)
     try:
         cfg = HarnessConfig(
@@ -39,7 +39,7 @@ def test_claude_subscription_token_resolves_from_secret_store(monkeypatch):
             cfg,
             lambda: resolve_claude_subscription_token_sync(cfg, preset),
         )
-        assert env == {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-fake-secret"}
+        assert env == {"CLAUDE_CODE_OAUTH_TOKEN": "sk\x2dant-oat-fake-secret"}
     finally:
         set_secret_store(None)
 

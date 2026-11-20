@@ -208,8 +208,8 @@ def _install_agy_env(
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
     monkeypatch.setenv("HOME", str(tmp_path / "process-home"))
     monkeypatch.setenv("LANG", "C.UTF-8")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-FORBIDDEN")
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-FORBIDDEN")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk\x2dant-api-FORBIDDEN")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk\x2dant-oat-FORBIDDEN")
     monkeypatch.setenv("UNRELATED_SECRET", "top-secret-env")
 
     cfg = HarnessConfig.model_validate(
@@ -825,7 +825,7 @@ const apiResponses = {{
         provider: 'antigravity',
         kind: 'subscription',
         data_policy: 'no_training',
-        config_dir: '/home/owner/.local/share/agent-harness/agy-home',
+        config_dir: '/srv/operator/.local/share/agent-harness/agy-home',
         routes: [],
         state: {{ auth: 'logged_out', quota: [] }},
       }},

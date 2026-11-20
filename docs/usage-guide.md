@@ -51,7 +51,7 @@ Client の定義は `config.yml` の `clients:` に置きます（名前は `^[a
 | `execution.json` | `callers` | 削除。呼び出し元の設定を `config.yml` の `clients` に移す |
 | `execution.json` | `worker_capabilities.local-legacy-agent` | 明示設定している場合は削除。host の print CLI 用には `local-print-cli` が自動登録される |
 
-`HARNESS_TOKEN` は管理画面の Basic 認証パスワードとして使います。Task Hub がセッションを復旧するときは、Client API キーで `GET /v1/sessions/{conversation_key}` を呼びます。参照できる interaction は同じキー名で記録されたものです。
+`HARNESS_TOKEN` は管理画面の Basic 認証パスワードとして使います。orchestrator がセッションを復旧するときは、Client API キーで `GET /v1/sessions/{conversation_key}` を呼びます。参照できる interaction は同じキー名で記録されたものです。
 
 DB 未設定時の API キーはメモリに保持され、再起動すると消えます。認証なしモードは開発専用です。
 
@@ -205,7 +205,7 @@ Discord bot を常駐させず、webhook で n8n が中継するアーキテク�
 
 ```
 [Discord Trigger] → [Function] → [HTTP Request] → [Discord (Send)]
-  webhook 受信      メッセージ加工    Secretary 呼出     応答返却
+  webhook 受信      メッセージ加工    Assistant 呼出     応答返却
 ```
 
 ### 5.2 Discord Trigger 設定
@@ -291,7 +291,7 @@ models:
     mcp_servers:
       filesystem:
         command: "npx"
-        args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/docs"]
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "/srv/sample-user/docs"]
       custom-tool:
         command: "python"
         args: ["my_mcp_server.py"]

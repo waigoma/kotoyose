@@ -34,18 +34,18 @@ Agent Harness Server (AHS) は、Claude Code や OpenAI Codex などの公式 CL
 
 ```yaml
 models:
-  secretary-chat:                 # クライアントはこの名前を指定するだけ
+  assistant-chat:                 # クライアントはこの名前を指定するだけ
     route: claude-opus-subscription
     prompt_file_refs: [identity, principles]
     skill_refs: [summarize]
     mcp_refs: [memory, websearch]
-  taskhub-coding:                 # 同じ部品から、別の用途の環境も作れる
+  orchestrator-coding:                 # 同じ部品から、別の用途の環境も作れる
     route: codex-gpt-subscription
     prompt_file_refs: [code-comment-rule]
     agent: { place: isolated, surface: write }
 ```
 
-上の例では、対話用の `secretary-chat` には要約 skill や検索系 MCP だけを持たせ、コーディング用の `taskhub-coding` には別の `route` と隔離環境を割り当てています。同じ部品を共有しながら不要な道具を載せないため、context の消費を抑えられます。
+上の例では、対話用の `assistant-chat` には要約 skill や検索系 MCP だけを持たせ、コーディング用の `orchestrator-coding` には別の `route` と隔離環境を割り当てています。同じ部品を共有しながら不要な道具を載せないため、context の消費を抑えられます。
 
 ## しくみ
 

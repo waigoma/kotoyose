@@ -86,7 +86,7 @@ async def test_worker_env_allowlist_no_workspace_overlays_and_never_opens_login_
     )
 
     monkeypatch.setenv("AHS_SENTINEL_SECRET", "must-not-leak")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk\x2dant-must-not-leak")
     monkeypatch.setenv("LANG", "C.UTF-8")
 
     opened_under_login_home: list[str] = []

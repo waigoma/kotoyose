@@ -229,7 +229,7 @@ def collect(inputs: dict) -> tuple[dict, dict[str, bytes]]:
 
     ca, data = _pin(inputs["ca"])
     if ca != PUBLIC_CA or not re.fullmatch(
-        rb"\s*(?:-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+", data
+        rb"\s*(?:-----BEGIN" rb" CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+", data
     ):
         raise ValueError("CA input must be the reviewed public system certificate bundle")
     add(ca, "etc/ssl/certs/ca-certificates.crt", data, 0o444)

@@ -141,7 +141,7 @@ def fake_binary(tmp_path):
             print("21")
         elif action in {"browser", "device", "untrusted"}:
             if action == "untrusted":
-                print("https://example.invalid@untrusted.invalid/login", flush=True)
+                print("https://example.invalid@untrusted.example/login", flush=True)
                 print("private PTY diagnostic")
                 sys.exit(1)
             print("https://example.invalid/login", flush=True)
@@ -324,7 +324,7 @@ async def test_browser_login_flows(fake_profile, login_setup, monkeypatch, flow,
         if outcome == "startup_error":
             with pytest.raises(cli_login.CliLoginStartupError) as exc:
                 await cli_login.start_cli_login_session("fake", **kwargs)
-            assert "untrusted.invalid" not in str(exc.value)
+            assert "untrusted.example" not in str(exc.value)
             assert "private PTY diagnostic" not in str(exc.value)
             # Startup failure released the exclusive reservation.
             await probe_connection("fake", store=ConnectionStateStore(), **kwargs)

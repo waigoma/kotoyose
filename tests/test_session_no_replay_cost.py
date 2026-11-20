@@ -38,7 +38,7 @@ async def test_no_replay_query_calls_during_session_resume():
         patch("harness.session.lookup_session", new=AsyncMock(return_value="sess_existing")),
         patch("harness.session.ClaudeSDKClient", return_value=fake_client),
     ):
-        client, was_resumed = await get_or_resume_client("airi:default", "cc/claude-sonnet-5")
+        client, was_resumed = await get_or_resume_client("example-client:default", "cc/claude-sonnet-5")
 
     assert was_resumed is True
     fake_client.query.assert_not_awaited()

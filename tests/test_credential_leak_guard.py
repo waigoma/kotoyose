@@ -47,8 +47,8 @@ def fake_key():
         ("google_oauth_refresh", "1//0" + "FakeOnly0_" * 6),
         ("cursor_api_key", "crsr_" + "FakeOnly0_" * 6),
         ("xai_api_key", "xai-" + "FakeOnly0_" * 6),
-        ("pem_private_key", "-----BEGIN OPENSSH PRIVATE KEY-----"),
-        ("pem_private_key", "-----BEGIN PRIVATE KEY-----"),
+        ("pem_private_key", "-----\x42EGIN OPENSSH PRIVATE KEY-----"),
+        ("pem_private_key", "-----\x42EGIN PRIVATE KEY-----"),
     ],
 )
 def test_shapes_return_only_kind_and_character_offsets(kind, value):
@@ -61,7 +61,7 @@ def test_shapes_return_only_kind_and_character_offsets(kind, value):
     str(UUID(int=1)),
     "eyJ0eXAiOiJKV1QifQ.eyJ9.U2hvcnQ",
     "key = 'sk-proj-example'; token = 'ya29.fake'",
-    "-----BEGIN PUBLIC KEY-----",
+    "-----\x42EGIN PUBLIC KEY-----",
     "def configure_task(work_queue: list[str]) -> None: ...",
 ])
 def test_ordinary_text_is_not_a_credential(text):

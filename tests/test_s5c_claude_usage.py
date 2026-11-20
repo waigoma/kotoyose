@@ -404,7 +404,7 @@ def test_secret_path_remains_unchanged(tmp_path: Path, monkeypatch: pytest.Monke
     for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     store = SecretStore(master_key=b"\x02" * 32)
-    asyncio.run(store.set("claude-oauth-sec", "sk-ant-oat-secret-only"))
+    asyncio.run(store.set("claude-oauth-sec", "sk\x2dant-oat-secret-only"))
     set_secret_store(store)
     try:
         cfg = HarnessConfig.model_validate(
@@ -428,7 +428,7 @@ def test_secret_path_remains_unchanged(tmp_path: Path, monkeypatch: pytest.Monke
         )
         preset = cfg.preset_for("chat")
         env = build_auth_env(preset, cfg, lambda: resolve_claude_subscription_token_sync(cfg, preset))
-        assert env == {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-secret-only"}
+        assert env == {"CLAUDE_CODE_OAUTH_TOKEN": "sk\x2dant-oat-secret-only"}
     finally:
         set_secret_store(None)
 

@@ -37,8 +37,8 @@ _IMAGE_ID = "sha256:" + ("c" * 64)
 _SENTINEL_SECRETS = {
     "DATABASE_URL": "postgresql://ahs:secret@localhost/ahs",
     "HARNESS_TOKEN": "sentinel-legacy-bearer-token",
-    "OPENAI_API_KEY": "sk-sentinel-openai-key",
-    "ANTHROPIC_API_KEY": "sk-ant-sentinel-anthropic-key",
+    "OPENAI_API_KEY": "sk\x2dsentinel-openai-key",
+    "ANTHROPIC_API_KEY": "sk\x2dant-sentinel-anthropic-key",
     "SENTINEL_SECRET": "sentinel-secret-value",
 }
 

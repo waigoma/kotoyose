@@ -143,7 +143,7 @@ def test_example_exposes_cursor_model_params():
     root = Path(__file__).resolve().parents[1]
     example = (root / "config.example.yml").read_text()
     assert "model_params: {}" in example
-    assert "prompt_file_refs: [taskhub-coding-gates, taskhub-coding-git]" in example
+    assert "prompt_file_refs: [coding-verification, coding-git]" in example
 
 
 def test_cursor_common_effort_outside_fallback_is_forwarded_with_warning(

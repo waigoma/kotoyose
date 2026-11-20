@@ -109,7 +109,7 @@ for line in sys.stdin:
    notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':'a','text':'answer'}})
    notify('turn/completed',{'threadId':'thread','turn':{'id':'turn','status':'completed'}})
   elif mode in ['tool','foreign','bad-cwd','tool-unconfirmed','namespace','unknown-tool','missing-callid']:
-   emit({'id':'call','method':'item/tool/call','params':{'threadId':'foreign' if mode=='foreign' else 'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['sh','-c','test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /home/user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'],'cwd':'../outside' if mode=='bad-cwd' else '.'}}})
+   emit({'id':'call','method':'item/tool/call','params':{'threadId':'foreign' if mode=='foreign' else 'thread','turnId':'turn','tool':'sandbox_exec','arguments':{'argv':['sh','-c','test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /srv/sample-user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'],'cwd':'../outside' if mode=='bad-cwd' else '.'}}})
   else:
    count=4 if mode=='turns' else 1
    for n in range(count):notify('item/completed',{'threadId':'thread','turnId':'turn','item':{'type':'agentMessage','id':str(n),'phase':'commentary' if mode=='commentary' else 'final_answer','text':'x'*2000 if mode=='overflow' else ('not json' if mode=='invalid-json' else 'answer')}})
@@ -256,7 +256,7 @@ async def test_transcript_completes_with_reported_tokens_and_observed_stop(provi
 async def test_workspace_tool_uses_the_admitted_callback(provider, tmp_path):
     result, callback = await run(provider, tmp_path, "tool", tool_refs=("builtin:sandbox-exec@1",))
     assert result.status == "succeeded"
-    callback.assert_awaited_once_with(("sh", "-c", 'test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /home/user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'), ".")
+    callback.assert_awaited_once_with(("sh", "-c", 'test -z "${OPENAI_API_KEY+x}" && test -z "${GH_TOKEN+x}" && test ! -e /srv/sample-user && test ! -e /etc/codex && ! grep -q eth0 /proc/net/dev && printf ok > marker'), ".")
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="Real provider jail requires bwrap")
@@ -456,7 +456,7 @@ def test_codex_environment_is_exact_and_cannot_inherit_host_state():
 async def test_real_provider_jail_hides_host_config_and_workspace(provider, tmp_path):
     # sentinel を含む host filesystem を追加 bind せず、artifact と tmpfs だけを使う。
     text = provider.launcher_path.read_text().replace("import json,sys,time", """import json,sys,time,os,socket
-assert not os.path.exists('/home/user') and not os.path.exists('/etc/ssl/private')
+assert not os.path.exists('/srv/sample-user') and not os.path.exists('/etc/ssl/private')
 assert not os.path.exists('/usr/local') and not os.path.exists('/workspace')
 assert not os.environ.get('GH_TOKEN') and not os.environ.get('ANTHROPIC_API_KEY')
 assert os.path.isdir('/home/ahs/.codex')

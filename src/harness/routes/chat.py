@@ -285,7 +285,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
         return _invalid_request_error(str(exc), request_id)
 
     # fixed_conversation_key: ヘッダ未指定時のみ preset 由来の固定キーを採用し、
-    # v1 ヘッダパスに合流させる (airi など X-Conversation-Key を送れないクライアント用)
+    # v1 ヘッダパスに合流させる (example-client など X-Conversation-Key を送れないクライアント用)
     if not x_conversation_key and preset.fixed_conversation_key:
         x_conversation_key = preset.fixed_conversation_key
 

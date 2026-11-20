@@ -16,6 +16,10 @@ SCRIPTS = sorted(ROOT.glob("scripts/**/*.sh"))
 
 def test_scripts_are_discovered():
     """glob が空振りしたまま「全部通った」ことにならないように。"""
+    source_workflow = ROOT / ".github/workflows/release-public.yml"
+    export_manifest = ROOT / "release/public-paths.txt"
+    if not SCRIPTS and export_manifest.is_file() and not source_workflow.is_file():
+        pytest.skip("deployment scripts are outside the public export")
     assert SCRIPTS, "scripts/ 配下に *.sh が見つかりません"
 
 

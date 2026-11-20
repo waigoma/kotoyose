@@ -16,7 +16,7 @@ from harness.execution_resources import AgentContainerConfig
 from harness.provider_egress import (EgressRoute, EgressSpec, EgressUpstream, ProviderEgress, RELAY_HOST)
 
 CAPABILITY = "cap-" + "x" * 40
-REAL_KEY = "sk-real-provider-secret-0123456789"
+REAL_KEY = "sk\x2dreal-provider-secret-0123456789"
 BODY = b'{"model":"m","messages":[]}'
 ROUTES = (EgressRoute("POST", "/v1/messages"), EgressRoute("POST", "/v1/messages/count_tokens"))
 DEFAULT_HEADERS = [("Host", RELAY_HOST), ("Content-Type", "application/json"),

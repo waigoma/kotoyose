@@ -32,8 +32,8 @@ def test_model_preset_default_fixed_conversation_key_is_none():
 
 def test_model_preset_accepts_fixed_conversation_key():
     """fixed_conversation_key を文字列で受け取れる。"""
-    p = ModelPreset(fixed_conversation_key="airi:default")
-    assert p.fixed_conversation_key == "airi:default"
+    p = ModelPreset(fixed_conversation_key="example-client:default")
+    assert p.fixed_conversation_key == "example-client:default"
 
 
 # ── chat ルート: キー解決ロジック ─────────────────────────────────────
@@ -62,7 +62,7 @@ async def test_no_header_with_fixed_key_uses_v1_path():
     """ヘッダなし + preset.fixed_conversation_key 設定 → 固定キーで get_or_resume_client が呼ばれる。"""
     with (
         patch("harness.auth.API_KEY", None),
-        _patch_preset(fixed_conversation_key="airi:default"),
+        _patch_preset(fixed_conversation_key="example-client:default"),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch(
             "harness.routes.chat.ask_claude",
@@ -87,7 +87,7 @@ async def test_no_header_with_fixed_key_uses_v1_path():
     # preset 由来の固定キーで get_or_resume_client が呼ばれていること
     mock_resume.assert_awaited_once()
     args, _kwargs = mock_resume.call_args
-    assert args[0] == "airi:default"
+    assert args[0] == "example-client:default"
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_header_overrides_fixed_conversation_key():
     """ヘッダがあれば preset.fixed_conversation_key より優先される (ヘッダ値で get_or_resume_client)。"""
     with (
         patch("harness.auth.API_KEY", None),
-        _patch_preset(fixed_conversation_key="airi:default"),
+        _patch_preset(fixed_conversation_key="example-client:default"),
         patch("harness.routes.chat.get_or_resume_client") as mock_resume,
         patch(
             "harness.routes.chat.ask_claude",
@@ -199,7 +199,7 @@ def test_create_model_with_fixed_conversation_key(clean_admin):
     res = client.post(
         "/admin/models",
         json={
-            "model_id": "airi-test",
+            "model_id": "example-client-test",
             "preset": {
                 "model": "claude-sonnet-5",
                 "bare": True,
@@ -208,13 +208,13 @@ def test_create_model_with_fixed_conversation_key(clean_admin):
                     "mcp_servers": {},
                 "memory_enabled": True,
                 "memory_force": True,
-                "fixed_conversation_key": "airi:default",
+                "fixed_conversation_key": "example-client:default",
             },
         },
     )
     assert res.status_code == 200
 
     cfg = client.get("/admin/config").json()
-    saved = cfg["models"]["airi-test"]
-    assert saved["fixed_conversation_key"] == "airi:default"
+    saved = cfg["models"]["example-client-test"]
+    assert saved["fixed_conversation_key"] == "example-client:default"
     assert saved["memory_force"] is True

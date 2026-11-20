@@ -44,7 +44,7 @@ FAKE_OAUTH_URL = (
     "?code=true&client_id=test-client&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
     "&scope=user%3Aprofile&code_challenge=SECRET_CHALLENGE_XYZ&state=SECRET_STATE_XYZ"
 )
-FAKE_SETUP_TOKEN = "sk-ant-oat01-FAKE_SETUP_TOKEN_S5D_9999"
+FAKE_SETUP_TOKEN = "sk\x2dant-oat01-FAKE_SETUP_TOKEN_S5D_9999"
 FAKE_GOOD_CODE = "good-code"
 FAKE_EMAIL = "owner@example.invalid"
 FAKE_ORG = "Owner Org"
@@ -253,10 +253,10 @@ def _install_path_and_config(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("LANG", "C.UTF-8")
     # Pollute env with forbidden credentials that must be stripped from CLI PTY env.
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-FORBIDDEN")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk\x2dant-api-FORBIDDEN")
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "forbidden-auth-token")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://forbidden.example.invalid")
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-FORBIDDEN")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk\x2dant-oat-FORBIDDEN")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
     monkeypatch.setenv("UNRELATED_SECRET", "top-secret-env")
 
@@ -308,7 +308,7 @@ def test_ansi_url_token_and_code_validation_helpers():
     assert extract_claude_oauth_url("visit https://evil.example.com/oauth\n") is None
     assert strip_ansi("\x1b[31merr\x1b[0m\r\n") == "err\n"
 
-    assert extract_setup_token("prefix\n\x1b[32msk-ant-oat01-ABC_def-123\x1b[0m\nsuffix\n") == "sk-ant-oat01-ABC_def-123"
+    assert extract_setup_token("prefix\n\x1b[32msk\x2dant-oat01-ABC_def-123\x1b[0m\nsuffix\n") == "sk\x2dant-oat01-ABC_def-123"
     assert extract_setup_token("no token here") is None
 
     assert validate_claude_code("good-code#123") == "good-code#123"

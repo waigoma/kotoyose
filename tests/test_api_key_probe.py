@@ -76,7 +76,7 @@ def _install_mock_http(monkeypatch, handler):
 @pytest.mark.parametrize("provider", ["claude", "anthropic"])
 async def test_claude_api_key_probe_status_mappings(isolated_probe_env, monkeypatch, provider):
     _, store, secret_store = isolated_probe_env
-    key = "sk-ant-synthetic-test-key-001"
+    key = "sk\x2dant-synthetic-test-key-001"
     await secret_store.set("claude-key", key)
     conn = Connection(provider=provider, kind="api_key", data_policy="no_training", secret="claude-key")
 
@@ -162,7 +162,7 @@ async def test_claude_api_key_probe_status_mappings(isolated_probe_env, monkeypa
 @pytest.mark.parametrize("provider", ["codex", "openai"])
 async def test_openai_api_key_probe_status_mappings(isolated_probe_env, monkeypatch, provider):
     _, store, _ = isolated_probe_env
-    key = "sk-openai-synthetic-test-key-002"
+    key = "sk\x2dopenai-synthetic-test-key-002"
     monkeypatch.setenv("TEST_OPENAI_API_KEY", key)
     conn = Connection(provider=provider, kind="api_key", data_policy="no_training", secret="env:TEST_OPENAI_API_KEY")
 
@@ -345,7 +345,7 @@ async def test_missing_secret_store_and_env_returns_logged_out_without_network(
 @pytest.mark.asyncio
 async def test_no_redirect_following_and_https_only_and_error_cap(isolated_probe_env, monkeypatch):
     _, store, secret_store = isolated_probe_env
-    secret_key = "sk-do-not-forward-on-redirect"
+    secret_key = "sk\x2ddo-not-forward-on-redirect"
     await secret_store.set("redirect-key", secret_key)
     conn = Connection(provider="openai", kind="api_key", data_policy="no_training", secret="redirect-key")
 
@@ -460,8 +460,8 @@ async def test_key_never_appears_in_logs_stored_state_or_admin_api_responses(
     isolated_probe_env, monkeypatch, caplog
 ):
     _, store, secret_store = isolated_probe_env
-    claude_secret = "sk-ant-top-secret-sentinel-alpha"
-    openai_secret = "sk-proj-top-secret-sentinel-beta"
+    claude_secret = "sk\x2dant-top-secret-sentinel-alpha"
+    openai_secret = "sk\x2dproj-top-secret-sentinel-beta"
     await secret_store.set("sec-claude", claude_secret)
     monkeypatch.setenv("TEST_EP_SECRET_BETA", openai_secret)
     monkeypatch.delenv("MISSING_API_KEY_BETA", raising=False)

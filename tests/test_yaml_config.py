@@ -1655,13 +1655,13 @@ def test_config_example_loads_and_validates():
 
 
 def test_config_recipes_loads_and_validates():
-    """本番 preset の形を残す docs/archive/config.recipes.yml が検証を通り、隔離契約を保つ。"""
+    """設定例を含む tests/fixtures/public-recipes.yml が検証を通り、隔離契約を保つ。"""
     repo_root = Path(__file__).resolve().parents[1]
-    recipes = repo_root / "docs/archive/config.recipes.yml"
+    recipes = repo_root / "tests/fixtures/public-recipes.yml"
     with patch.dict(os.environ, {"HARNESS_CONFIG": str(recipes)}):
         config = _load_yaml_config()
-    assert "taskhub-coding" in config.models
-    coding = config.models["taskhub-coding"]
+    assert "orchestrator-coding" in config.models
+    coding = config.models["orchestrator-coding"]
     assert coding.bare is False
     assert coding.setting_sources == []
     assert coding.require_isolation is True
@@ -1671,8 +1671,8 @@ def test_config_recipes_loads_and_validates():
     assert "WebSearch(*)" not in coding.deny
     assert coding.agents["researcher"].model == "haiku"
     # researcher はリクエスト doc の対象 2 preset 両方に配線されている必要がある
-    assert "taskhub-task-agent" in config.models
-    task_agent = config.models["taskhub-task-agent"]
+    assert "orchestrator-task-agent" in config.models
+    task_agent = config.models["orchestrator-task-agent"]
     assert task_agent.bare is False
     assert task_agent.setting_sources == []
     assert task_agent.require_isolation is True
