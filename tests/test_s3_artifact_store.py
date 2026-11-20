@@ -85,8 +85,9 @@ async def test_real_minio_corrupted_metadata_or_content_is_never_returned(storag
         await storage.read(BLOB)
 
 
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE"), reason="Native conformance requires a Docker test image ID")
 @pytest.mark.asyncio
-async def test_native_command_http_serves_s3_bytes_through_caller_authorization(native, storage):
+async def test_native_command_http_serves_s3_bytes_through_caller_authorization(storage, native):
     client, workspace, service, isolation = native
     service.store.artifact_storage = ArtifactBlobRegistry("minio", {"minio": storage})
     body = await _execution(client, workspace, ["sh", "-c", "printf hello; printf evidence > evidence.bin"],
@@ -126,8 +127,9 @@ async def test_native_command_http_serves_s3_bytes_through_caller_authorization(
     assert (await client.get(f'/v1/artifacts/{evidence["ref"]}/retention')).json()['state'] == 'tombstone'
 
 
+@pytest.mark.skipif(not os.environ.get("KOTOYOSE_DOCKER_TEST_IMAGE"), reason="Native conformance requires a Docker test image ID")
 @pytest.mark.asyncio
-async def test_native_storage_failure_finishes_failed_without_success_evidence(native, storage, monkeypatch):
+async def test_native_storage_failure_finishes_failed_without_success_evidence(storage, native, monkeypatch):
     client, workspace, service, isolation = native
     service.store.artifact_storage = ArtifactBlobRegistry("minio", {"minio": storage})
 

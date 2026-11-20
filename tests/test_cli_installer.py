@@ -73,6 +73,7 @@ print("fixture {version} (build)")
     return prepare
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="brotli decompression runs the system node")
 def test_brotli_publish_version_manifest_and_override(distribution, monkeypatch, tmp_path):
     profile = distribution(compression="brotli")
     assert resolve_print_cli_binary(profile) is None
