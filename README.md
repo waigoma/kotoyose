@@ -1,42 +1,84 @@
 # Agent Harness Server
 
-[日本語](README.ja.md)
+**契約している AI を、ひとつの API にまとめる。トークンは抜かずに。**
 
-Agent Harness Server (AHS) is a self-hosted server that brings Claude Code and the Claude Agent SDK, OpenAI Codex, Cursor, Google Antigravity, and xAI Grok Build to a single service. It exposes an OpenAI-compatible chat API for existing clients, a native execution API for managed agent and command runs, and a browser-based admin console.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
-## Key properties
+[English](README.en.md)
 
-- Subscription login uses official CLIs or SDKs. Managed CLI logins use dedicated homes so the official runtime can authenticate without AHS extracting and replaying login tokens. Connections can also reference explicitly supplied credentials.
-- Supported isolated executions use a jail. Provider egress can be restricted by allow-lists, and credential output guards cover chat responses and execution artifacts when enabled.
-- Each named connection declares a data policy. Routes marked `trains` or `unknown` restrict sensitive capabilities by default and require explicit acknowledgement per alias to enable supported restricted capabilities.
-- Client API keys bind to policies that control allowed aliases, execution places, and capabilities. The console shows usage and provider quota where available and can install pinned, integrity-checked official CLI builds for supported platforms.
+Agent Harness Server (AHS) は、Claude Code、OpenAI Codex、Cursor、Google Antigravity、xAI Grok Build を、手元のサーバーからひとつの OpenAI 互換 API として使えるようにするセルフホストのハーネスです。各社の**公式の CLI と SDK をそのまま動かし**、その入出力を API に変換します。コーディングエージェントは jail に閉じ込めて走らせ、通信先も絞ります。
 
-## Providers and authentication
+## なぜ作ったのか
 
-This table describes implemented paths. Live availability depends on the configured account, runtime, and platform. Quota refers to provider-reported quota.
+AI のサブスクリプションを複数契約していても、それぞれが使えるのは専用のアプリや CLI の中だけです。自分のチャット UI や n8n、Discord の bot、タスク管理から同じ AI を呼びたいと思うと、壁が 2 つあります。
 
-| Provider | Drivers | Authentication | Host chat | Jail coding | Quota |
-| --- | --- | --- | --- | --- | --- |
-| Claude | `claude.agent-sdk` | CLI login, official setup token, API key, custom Anthropic-compatible endpoint | Yes | Yes, with native worker configuration | CLI usage probe |
-| OpenAI Codex | `codex.app-server` | ChatGPT login, API key, custom model provider | Yes | Yes, with ChatGPT login | App-server rate limits |
-| Cursor | `cursor.sdk`, `cli.print` (`cursor`) | SDK API key, CLI login | Yes | CLI only | No quota probe |
-| Google Antigravity | `antigravity.agy`, `antigravity.sdk`, `cli.print` (`agy`) | Google CLI login, SDK API key or Vertex credentials | Yes | Print CLI only | CLI usage probe |
-| xAI Grok Build | `cli.print` (`grok`) | CLI login | Yes | Yes | ACP billing probe |
+- **API は別料金。** サブスクで払っている枠は、API からは使えません。
+- **代わりの道具は危うい。** サブスクを外部から使う道具の多くは、ログイントークンを取り出して非公式に呼び出します。規約に触れやすく、アカウント停止の危険があります。
 
-## Important notice
+AHS は、この 2 つを「公式の CLI / SDK を、公式の使い方のまま動かす」ことで両立します。ログインは各社の公式の手順で行い、トークンは CLI 自身が持ちます。AHS はトークンを読みも転送もしません。
 
-Subscription use through automation is subject to each provider's terms of service. You are responsible for compliance. AHS does not bundle provider binaries. It uses official binaries installed on your machine, including builds delivered through official SDK dependencies or installed from the console where supported. AHS is unaffiliated with these providers. Trademarks belong to their respective owners.
+## できること
 
-## Requirements
+- **ひとつの口で全部の AI。** `POST /v1/chat/completions` は OpenAI 互換です。Open WebUI、n8n、OpenAI SDK、curl から、そのまま使えます。クライアントが指定するのは alias (例: `secretary-chat`) なので、裏の provider や model は設定ひとつで差し替えられます。
+- **トークンを抜かない。** ログインはコンソールから公式の手順で行います (コードの貼り付け、ブラウザ、デバイスコード)。ログイン情報は AHS 専用のディレクトリに置き、個人の設定とは分けます。
+- **エージェントを閉じ込める。** コーディングエージェントは jail (bubblewrap やコンテナ) の中で動きます。通信できるのは許可した宛先だけです。出力に認証情報が混ざっていれば、外に出る前に止めます。
+- **学習に使われる経路は、明示の承諾が要る。** 接続ごとに「入力が学習に使われるか」を宣言します。使われる (または不明な) 経路では、MCP やツールなどの機能は既定で使えません。使うには alias ごとに承諾が要ります。
+- **残量が見える。** 各社の公式の口 (CLI の `/usage` など) から、5 時間枠や週の枠の残りを取り、ダッシュボードに出します。
+- **CLI の導入もコンソールから。** 版を固定し、配布物の整合性を照合してから導入します。配布物に含まれる script は実行しません。
+- **タスク実行 API。** `POST /v1/executions` で、外部のタスク管理がコーディングエージェントを jail で走らせ、差分を受け取れます。上限時間、利用枠の待ち合わせ、中止、再開に対応しています。
 
-- Linux, Python 3.11 or later, and `uv`.
-- PostgreSQL for persistent client API keys and native execution.
-- Official provider runtimes and credentials for the routes you use. Install the `antigravity` extra for the Antigravity SDK.
-- For isolated execution, configure Docker for container-backed workers. Native bubblewrap workers require `bwrap`, Linux namespace support, and, for the systemd worker, a systemd user manager. Isolated Codex also uses a configured root filesystem.
+## しくみ
 
-## Quick start
+```mermaid
+flowchart LR
+    subgraph clients[クライアント]
+        A[Open WebUI / n8n / bot]
+        B[タスク管理]
+    end
+    subgraph ahs[Agent Harness Server]
+        API["/v1/chat/completions<br/>/v1/executions"]
+        ALIAS[alias] --> ROUTE[route] --> CONN[connection]
+        CONSOLE[管理コンソール]
+    end
+    subgraph places[実行場所]
+        HOST[host]
+        JAIL["jail<br/>通信先を許可リストで制限"]
+    end
+    A --> API
+    B --> API
+    API --> ALIAS
+    CONN --> HOST
+    CONN --> JAIL
+    HOST --> CLI["公式 CLI / SDK<br/>claude · codex · cursor agent · agy · grok"]
+    JAIL --> CLI
+    CLI --> P[(各社のサービス)]
+```
 
-In a fresh checkout, replace `<PUBLIC_REPOSITORY_URL>` with the clone URL.
+- **connection** は「どのアカウントを、どう認証するか」と、学習の方針です。
+- **route** は「どの driver で、どの model を、どの connection で」です。
+- **alias** は、クライアントが指定する名前です。route と、使ってよい道具や実行場所を束ねます。
+- **client** と **API キー** は「誰が、どの alias を、どこで使ってよいか」です。
+
+## 対応している AI
+
+| AI | 認証の方法 | chat (host) | coding (jail) | 残量 |
+| --- | --- | :---: | :---: | :---: |
+| Claude (Claude Code / Agent SDK) | CLI ログイン、setup token、API キー、Anthropic 互換 endpoint | ✓ | ✓ | ✓ |
+| OpenAI Codex | ChatGPT ログイン、API キー、独自の model provider | ✓ | ✓ | ✓ |
+| Cursor | CLI ログイン、SDK の API キー | ✓ | ✓ (CLI) | — |
+| Google Antigravity | CLI ログイン、SDK の API キー / Vertex | ✓ | ✓ (CLI) | ✓ |
+| xAI Grok Build | CLI ログイン | ✓ | ✓ | ✓ |
+
+実際に使えるかは、契約しているプラン、OS、導入した CLI の版によります。driver ごとの詳細は [設定例](config.example.yml) を参照してください。
+
+## 大事な注意
+
+サブスクリプションを自動化して使うことは、各社の利用規約の対象です。**規約を守る責任は利用者にあります。** AHS は各社の CLI やバイナリを同梱しません。利用者の環境に、公式のものを導入して使います。AHS は各社と提携していません。各商標はそれぞれの権利者に帰属します。
+
+## はじめる
+
+必要なもの: Linux、Python 3.11 以上、[`uv`](https://docs.astral.sh/uv/)。API キーの保存とタスク実行 API には PostgreSQL、jail には `bwrap` と Linux の名前空間 (またはコンテナ用の Docker) が要ります。
 
 ```sh
 git clone '<PUBLIC_REPOSITORY_URL>' agent-harness-server
@@ -47,54 +89,54 @@ cp config.example.yml config.yml
 mkdir -p ~/harness-workspace
 ```
 
-Set `HARNESS_TOKEN` in `.env`. To persist client API keys across restarts, also set the PostgreSQL settings (`POSTGRES_URL`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`) in `.env` for a database you have provisioned. For the sample `harness-chat` alias, set `ANTHROPIC_API_KEY` in `.env`, change the `claude-token` connection to `kind: api_key` with `secret: "env:ANTHROPIC_API_KEY"`, and remove its `quota_from`. Set its `data_policy` to match your account and set the `claude-sonnet` route's model to one your key can access. Enable the sample `chat-app` client policy under `clients`.
+`.env` に管理用のパスワード `HARNESS_TOKEN` を設定します。API キーを再起動後も残すなら、PostgreSQL の接続設定 (`POSTGRES_URL`、`POSTGRES_PORT`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`) も設定します。
+
+いちばん手早く試すなら、Anthropic の API キーを使います。`.env` に `ANTHROPIC_API_KEY` を設定し、`config.yml` の `claude-token` 接続を `kind: api_key`、`secret: "env:ANTHROPIC_API_KEY"` に変えて `quota_from` を消します。`data_policy` はアカウントの設定に合わせ、`claude-sonnet` route の model は、その key で使えるものにします。最後に、`clients` の `chat-app` を有効にします。
 
 ```sh
 uv run uvicorn harness.app:app --host localhost --port 8000
 ```
 
-Open [the console](http://localhost:8000/admin/ui) and sign in with `HARNESS_BASIC_USER` (defaults to `harness-service`) and `HARNESS_TOKEN`. In **Endpoint**, create a key for `chat-app`, then use it below.
+[コンソール](http://localhost:8000/admin/ui) を開き、`HARNESS_BASIC_USER` (既定は `harness-service`) と `HARNESS_TOKEN` でログインします。**Endpoint** で `chat-app` の API キーを発行して、呼んでみます。
 
 ```sh
 AHS_API_KEY='<CLIENT_API_KEY>'
 curl http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer $AHS_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"harness-chat","messages":[{"role":"user","content":"Say hello."}]}'
+  -d '{"model":"harness-chat","messages":[{"role":"user","content":"こんにちは"}]}'
 ```
 
-## Concepts
+サブスクリプションで使うときは、コンソールの **Providers** で接続を作り、公式の手順でログインします。
 
-- A **connection** defines an account or endpoint, its authentication, and its data policy.
-- A **route** selects a driver, model, and connection.
-- An **alias** exposes a route under a model name clients can request.
-- A **client policy** grants access to aliases, places, and execution capabilities.
-- A **client API key** authenticates requests under one client policy.
-- Execution places are `host` for host-side runs and `isolated` for supported jail-backed runs.
+## API
 
-## API overview
-
-| Endpoint | Purpose |
+| endpoint | 用途 |
 | --- | --- |
-| `POST /v1/chat/completions` | OpenAI-compatible chat, including streaming |
-| `GET /v1/models` | Model aliases available to the client |
-| `GET /v1/conversations/models`, `POST /v1/conversations/executions` | Opt-in Claude Messages API conversations with caller-supplied history |
-| `POST /v1/executions` | Native managed execution when configured |
-| `GET /health`, `GET /ready` | Process liveness and native execution readiness |
-| `GET /admin/ui` | Admin console |
+| `POST /v1/chat/completions` | OpenAI 互換の chat。ストリーミングと画像入力に対応 |
+| `GET /v1/models` | その API キーで使える alias の一覧 |
+| `POST /v1/conversations/executions` | 呼び出し側が履歴を渡す会話 (設定したときだけ) |
+| `POST /v1/executions` | タスク実行 API (設定したときだけ) |
+| `GET /health`、`GET /ready` | 稼働の確認と、タスク実行の受付の可否 |
+| `GET /admin/ui` | 管理コンソール |
 
-Open [`/docs`](http://localhost:8000/docs) on the running server for interactive OpenAPI documentation.
+起動中のサーバーの [`/docs`](http://localhost:8000/docs) で、すべての API を OpenAPI として確かめられます。
 
-## Configuration and documentation
+## 設定
 
-- [Sample configuration](config.example.yml) covers connections, routes, aliases, and client policies. `HARNESS_CONFIG` overrides the default `config.yml` path.
-- [Execution configuration](execution.example.json) is the starting point for the machine execution config, read from `~/.config/agent-harness/execution.json` (or `$XDG_CONFIG_HOME/agent-harness/execution.json`); `HARNESS_EXECUTION_CONFIG` overrides the path.
-- [Conversation configuration](conversation.example.json) is the starting point for the optional JSON file selected by `HARNESS_CONVERSATION_CONFIG`.
-- Architecture decisions cover the [connection model](docs/adr/0004-connections.md) and [provider quota sources](docs/adr/0007-quota-from-official-sources.md).
+- [`config.example.yml`](config.example.yml): connection、route、alias、client の例。置き場所は `HARNESS_CONFIG` で変えられます。
+- [`execution.example.json`](execution.example.json): マシンの実行設定 (jail、driver、実行環境) の例。読み込み先は `~/.config/agent-harness/execution.json` (または `$XDG_CONFIG_HOME/agent-harness/execution.json`) で、`HARNESS_EXECUTION_CONFIG` で変えられます。
+- [`conversation.example.json`](conversation.example.json): 履歴を渡す会話 API の設定の例。
+- 設計の判断: [接続のモデル](docs/adr/0004-connections.md)、[残量を公式の口から取る](docs/adr/0007-quota-from-official-sources.md)。
 
-## Contributing
+## これから
 
-Issues and pull requests are welcome. Run the checks in a development checkout before submitting a change.
+- OpenAI 互換の endpoint を provider として扱い、Gemini の無料枠や OpenRouter などを同じ口で使えるようにする。
+- provider を足しやすくする作り (宣言ひとつで足せる provider) を、実際に足す provider に合わせて整える。
+
+## 開発に参加する
+
+Issue と Pull Request を歓迎します。送る前に、次を流してください。
 
 ```sh
 uv sync --extra dev
@@ -102,10 +144,8 @@ uv run ruff check src tests
 uv run pytest -q
 ```
 
-## Security
+脆弱性は Issue ではなく、GitHub の非公開の報告機能で知らせてください。詳しくは [SECURITY.md](SECURITY.md) にあります。
 
-Use GitHub private vulnerability reporting. See the [security policy](SECURITY.md).
+## ライセンス
 
-## License
-
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE)
