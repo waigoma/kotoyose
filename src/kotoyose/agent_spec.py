@@ -51,7 +51,7 @@ SurfaceName = Literal["none", "read", "exec", "write"]
 PlaceName = Literal["host", "isolated"]
 DriverName = Literal[
     "claude.agent-sdk", "codex.app-server", "cursor.sdk", "antigravity.agy", "antigravity.sdk",
-    "cli.print",
+    "cli.print", "cli.acp",
 ]
 # alias の surface は上限。要求の道具はこの順で下に収まる。
 SURFACE_RANK = {"none": 0, "read": 1, "exec": 2, "write": 3}
@@ -293,6 +293,13 @@ DRIVERS: tuple[DriverManifest, ...] = (
     ),
     DriverManifest(
         driver="cli.print", provider="print_cli", official_interfaces=("print-cli",),
+        places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
+        surfaces=_PRINT_CLI_SURFACES, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
+        unmapped_backend="print_cli", allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
+        driver="cli.acp", provider="cli_acp", official_interfaces=("acp",),
         places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
         surfaces=_PRINT_CLI_SURFACES, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),
         unmapped_backend="print_cli", allows_execution_native=False,
