@@ -8,6 +8,7 @@ from contextlib import ExitStack, suppress
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 
 from anyio import CancelScope
 import structlog
@@ -46,13 +47,15 @@ class AcpRuntimeSession:
     provider = "cli_acp"
 
     def __init__(
-        self, profile: PrintCliProfile, binary: Path, login_home: Path, cwd: Path, model: str,
+        self, profile: PrintCliProfile, binary: Path, login_home: Path, cwd: Path | None, model: str,
         timeout: float, instructions: str, mcp_servers: list[dict], policy: AcpPermissionPolicy,
         session_id: str | None, *, idle_seconds: float = IDLE_SECONDS,
     ) -> None:
         self.profile = profile
         self.binary = binary
         self.home = login_home
+        # None: host chat gets a private temporary cwd per connection, like cli.print chat.
+        self._fixed_cwd = cwd
         self.cwd = cwd
         self.model = model
         self.timeout = timeout
@@ -121,6 +124,8 @@ class AcpRuntimeSession:
         self._leases.callback(sem.release)
         spec = self.profile.acp
         assert spec is not None
+        if self._fixed_cwd is None:
+            self.cwd = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-chat-")))
         env = build_print_cli_env(self.profile, self.home, minimal=True)
         env.update(spec.env)
         self._process = await AcpClient.spawn(
@@ -287,6 +292,7 @@ def build_acp_session(
     )
     return AcpRuntimeSession(
         profile, binary.absolute(), conn.config_dir.expanduser().resolve(),
-        Path(cwd_override or preset.cwd).resolve(), route.model, preset.timeout_seconds or 600.0,
+        # Like cli.print chat: a private temporary cwd, never the alias cwd on the host.
+        Path(cwd_override).resolve() if cwd_override else None, route.model, preset.timeout_seconds or 600.0,
         instructions, acp_mcp_servers(servers), policy, session_id,
     )

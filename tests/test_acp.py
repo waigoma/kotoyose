@@ -200,3 +200,21 @@ def test_agy_http_mcp_uses_documented_worker_flag():
     assert AGY_PROFILE.acp.arguments("model-x", mcp_servers=[{"type": "http"}]) == (
         "acp", "--process-per-session",
     )
+
+
+async def test_host_chat_without_cwd_uses_a_private_temporary_directory(tmp_path):
+    """Like cli.print chat: no alias cwd on the host; a temp cwd per connection, removed on close (2026-11-21)."""
+    profile = replace(AGY_PROFILE, acp=AcpSpec((str(FAKE_ACP), "normal"), ("local-home",)))
+    runtime = AcpRuntimeSession(
+        profile, Path(sys.executable), tmp_path, None, "model-x", 8, "instructions",
+        acp_mcp_servers({}), AcpPermissionPolicy("read", "host", ("Read",)), None,
+    )
+    try:
+        result = await runtime.ask("first")
+        assert isinstance(result, RuntimeResult)
+        used = runtime.cwd
+        assert used is not None and used.is_dir() and used != tmp_path
+        assert used.name.startswith("kotoyose-acp-chat-")
+    finally:
+        await runtime.disconnect()
+    assert not used.exists()
