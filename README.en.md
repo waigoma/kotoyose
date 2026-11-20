@@ -101,7 +101,7 @@ What actually works depends on your plan, your OS and the CLI version you instal
 You need Linux, Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). Persistent API keys and the task execution API need PostgreSQL; the jail needs `bwrap` and Linux namespaces (or Docker for container workers).
 
 ```sh
-git clone '<PUBLIC_REPOSITORY_URL>' kotoyose
+git clone https://github.com/waigoma/kotoyose.git kotoyose
 cd kotoyose
 uv sync
 cp .env.example .env
@@ -139,6 +139,7 @@ To keep API keys across restarts, set the PostgreSQL settings (`POSTGRES_URL` an
 Every API is documented as OpenAPI at [`/docs`](http://localhost:8000/docs) on the running server.
 
 See the [documentation index](docs/README.md) for usage guides and API contracts.
+[Guide to adding a provider (Japanese)](docs/adding-a-provider.md)
 
 ## Contributing
 

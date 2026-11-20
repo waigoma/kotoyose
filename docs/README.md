@@ -6,6 +6,7 @@
 - [ADR](adr/README.md) — 設計判断の記録。
 - [実行の軸](design/execution-axes.md) — モデル、道具、実行場所、権限の設計。
 - [実行の軸のレビュー](design/execution-axes-review.md) — 実行の軸の設計判断を支えるレビュー記録。
+- [provider の追加手順](adding-a-provider.md) は現行の CLI と SDK の組み込み方を説明します。
 - [Provider パッケージ](design/provider-packages.md) — Provider と CLI インストーラーの設計。
 - [プラグイン設計記録](design/plugin-architecture-2026-11.md) — 外部 provider を追加する際の方針と判断。
 - [Native Codex サンドボックス](native-codex-sandbox.md) — コーディング環境の隔離、作業領域、通信制御。

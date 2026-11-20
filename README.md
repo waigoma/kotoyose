@@ -103,7 +103,7 @@ flowchart LR
 必要なもの: Linux、Python 3.11 以上、[`uv`](https://docs.astral.sh/uv/)。API キーの保存とタスク実行 API には PostgreSQL、jail には `bwrap` と Linux の名前空間 (またはコンテナ用の Docker) が要ります。
 
 ```sh
-git clone '<PUBLIC_REPOSITORY_URL>' kotoyose
+git clone https://github.com/waigoma/kotoyose.git kotoyose
 cd kotoyose
 uv sync
 cp .env.example .env
@@ -141,6 +141,7 @@ API キーを再起動後も残すには PostgreSQL の接続設定 (`POSTGRES_U
 起動中のサーバーの [`/docs`](http://localhost:8000/docs) で、すべての API を OpenAPI として確かめられます。
 
 詳しい使い方と API 契約は [文書一覧](docs/README.md) を参照してください。
+[provider の追加手順](docs/adding-a-provider.md)
 
 ## 開発に参加する
 
