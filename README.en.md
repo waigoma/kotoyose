@@ -140,14 +140,6 @@ Every API is documented as OpenAPI at [`/docs`](http://localhost:8000/docs) on t
 
 See the [documentation index](docs/README.md) for usage guides and API contracts.
 
-## What's next
-
-- Add any agent that speaks the [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) with a single launch declaration, with MCP servers and tool permissions applied from the alias in one place.
-- Expose AHS itself as an ACP agent, so T3 Code or Zed can call an alias directly.
-- Treat any OpenAI-compatible endpoint as a provider, so the Gemini free tier, OpenRouter and others work through the same API.
-
-See the [roadmap](docs/ROADMAP.md) for details.
-
 ## Contributing
 
 Issues and pull requests are welcome. Before sending one, run:
