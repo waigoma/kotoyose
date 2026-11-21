@@ -228,7 +228,7 @@ models:
   # bare: true なので Skill ツール自体が生成されず、CLAUDE.md / MCP / skills /
   # agents の自動検出もされない。deny に "Skill" を足さないこと —
   # bare: true では元々不要な上に、deny に Skill を入れると preset 全体で
-  # plugin skill が全滅する既知の罠がある (docs/ROADMAP.md Phase 14 参照)。
+  # plugin skill が全滅する既知の罠がある。
   #
   # memory_enabled: false — 分類は会話ではないので memory hook (旧仕様の
   # round-trip 用キー) 側の記憶に混ぜてはいけない。
@@ -346,7 +346,7 @@ settings:
   anthropic_base_url: null
 
 # ---------------------------------------------------------------------------
-# clients — API キーに結び付ける Client と権限境界 (ADR-0011)
+# clients — API キーに結び付ける Client と権限境界
 # Console の Endpoint 画面 (/admin/clients) からも作成・編集できる。
 # ---------------------------------------------------------------------------
 # clients:
