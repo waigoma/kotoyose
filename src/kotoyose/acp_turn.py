@@ -78,6 +78,29 @@ def acp_mcp_servers(servers: Mapping[str, dict]) -> list[dict]:
 TurnEmitter = Callable[[str | RuntimeEvent], Awaitable[None]]
 
 
+_USAGE_KEYS = (
+    ("inputTokens", "input_tokens"), ("outputTokens", "output_tokens"), ("cachedReadTokens", "cache_read_tokens"),
+)
+
+
+def acp_usage_parser(profile) -> Callable[[dict], dict] | None:
+    """profile の ACP 宣言が名指す使用量の hook を返す。"""
+    from .print_cli_hooks import get_acp_usage_parser
+
+    name = profile.acp.usage_parser if profile.acp is not None else None
+    return get_acp_usage_parser(name) if name else None
+
+
+def acp_usage(usage: object) -> dict[str, int]:
+    """ACP の camelCase の turn 使用量を、Kotoyose の usage のキーへ写す。"""
+    if not isinstance(usage, dict):
+        return {}
+    return {
+        target: value for key, target in _USAGE_KEYS
+        if type(value := usage.get(key)) is int and 0 <= value < 2**64
+    }
+
+
 @dataclass(slots=True)
 class AcpTurn:
     """turn の出力上限、イベント、usage と部分応答を管理する。"""
@@ -89,6 +112,7 @@ class AcpTurn:
     usage: dict = field(default_factory=lambda: {
         "source": "unknown", "input_tokens": None, "output_tokens": None, "cost": None,
     })
+    usage_parser: Callable[[dict], dict] | None = None
     _updates: int = 0
     _tool_calls: dict[str, dict] = field(default_factory=dict)
 
@@ -167,14 +191,13 @@ class AcpTurn:
         result = await client.prompt(
             prompt, timeout=timeout, update=self._update, permission=self._permission,
         )
-        # 一部のエージェントは turn 単位の使用量も返す。
-        usage = result.get("usage")
-        if isinstance(usage, dict):
-            for key, target in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens")):
-                value = usage.get(key)
-                if type(value) is int and 0 <= value < 2**64:
-                    self.usage[target] = value
-                    self.usage["source"] = "provider"
+        # 標準の PromptResponse.usage が無い agent は、profile の hook が拡張から取り出す。
+        found = acp_usage(result.get("usage"))
+        if not found and self.usage_parser is not None:
+            found = self.usage_parser(result)
+        if found:
+            self.usage.update(found)
+            self.usage["source"] = "provider"
         stop = result.get("stopReason")
         if stop != "end_turn":
             reason = {

@@ -12,6 +12,8 @@ class AcpSpec:
     home_auth_methods: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     http_mcp_args: tuple[str, ...] = ()
+    # 標準の PromptResponse.usage を返さず、拡張に置く agent 向けの名前付き hook。
+    usage_parser: str | None = None
 
     def arguments(self, model: str, *, mcp_servers: Sequence[Mapping] = ()) -> tuple[str, ...]:
         """モデル ID を展開し、HTTP MCP に必要な引数を追加する。"""

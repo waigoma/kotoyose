@@ -458,3 +458,24 @@ async def test_grok_quota_probe_cancellation_stops_helper(tmp_path):
     async with asyncio.timeout(2):
         while not _leader_exited(int((tmp_path / "helper.pid").read_text())):
             await asyncio.sleep(0.01)
+
+
+# session/prompt result measured on grok 1.0.89 (ACP); costUsdTicks is 1e-10 USD.
+_ACP_PROMPT_RESULT = {
+    "stopReason": "end_turn",
+    "_meta": {"modelId": "grok-4.7", "usage": {
+        "inputTokens": 16713, "outputTokens": 28, "totalTokens": 16741, "cachedReadTokens": 2176,
+        "cacheCreationTokens": 0, "reasoningTokens": 27, "costUsdTicks": 303300000,
+    }},
+}
+
+
+def test_grok_acp_usage_parser_reads_meta_usage_and_cost():
+    from kotoyose.acp_turn import acp_usage_parser
+
+    parse = acp_usage_parser(PROFILE)
+    assert parse(_ACP_PROMPT_RESULT) == {
+        "input_tokens": 16713, "output_tokens": 28, "cache_read_tokens": 2176, "cost": 0.03033,
+    }
+    assert parse({"stopReason": "end_turn"}) == {}
+    assert parse({"_meta": {"usage": {"inputTokens": True, "costUsdTicks": -1}}}) == {}

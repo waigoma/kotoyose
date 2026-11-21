@@ -12,7 +12,7 @@ from structlog.testing import capture_logs
 
 from kotoyose.acp_client import AcpClient, AcpError
 from kotoyose.acp_spec import AcpSpec
-from kotoyose.acp_turn import AcpPermissionPolicy, acp_mcp_servers
+from kotoyose.acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers
 from kotoyose.print_cli_agent import _leader_exited
 from kotoyose.print_cli_profiles import AGY_PROFILE
 from kotoyose.runtime.acp import AcpPrompt, AcpRuntimeSession
@@ -282,3 +282,28 @@ async def test_host_chat_without_cwd_uses_a_private_temporary_directory(tmp_path
     finally:
         await runtime.disconnect()
     assert not used.exists()
+
+
+class _ResultClient:
+    def __init__(self, result):
+        self.result = result
+
+    async def prompt(self, text, *, timeout, update, permission):
+        return self.result
+
+
+@pytest.mark.parametrize(("result", "expected"), [
+    ({"stopReason": "end_turn", "usage": {"inputTokens": 9, "outputTokens": 2, "cachedReadTokens": 4}},
+     {"source": "provider", "input_tokens": 9, "output_tokens": 2, "cache_read_tokens": 4}),
+    ({"stopReason": "end_turn", "_meta": {"tokens": 7}},
+     {"source": "provider", "input_tokens": 7, "cost": 0.5}),
+    ({"stopReason": "end_turn"}, {"source": "unknown"}),
+])
+async def test_turn_reads_standard_usage_before_profile_hook(result, expected):
+    def hook(prompt_result):
+        tokens = prompt_result.get("_meta", {}).get("tokens")
+        return {"input_tokens": tokens, "cost": 0.5} if tokens else {}
+
+    turn = AcpTurn(AcpPermissionPolicy("read", "host", None), 1024, lambda item: None, usage_parser=hook)
+    await turn.run(_ResultClient(result), "hi", timeout=1)
+    assert {key: value for key, value in turn.usage.items() if value is not None} == expected

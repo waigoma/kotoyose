@@ -22,7 +22,7 @@ def grok_profile() -> PrintCliProfile:
 
     return PrintCliProfile(
         id="grok",
-        acp=AcpSpec(("agent", "--no-leader", "--model", "{model}", "stdio")),
+        acp=AcpSpec(("agent", "--no-leader", "--model", "{model}", "stdio"), usage_parser="grok_acp_meta_v1"),
         provider="grok",
         display_name="Grok Build",
         binary="grok",

@@ -15,7 +15,7 @@ import structlog
 
 from ..activity import emit_runtime_event
 from ..acp_client import AcpClient, AcpError, _finish_cleanup
-from ..acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers
+from ..acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers, acp_usage_parser
 from ..config import HarnessConfig, ModelPreset, get_config
 from ..execution_resources import NativeExecutionConfig
 from ..print_cli_agent import _HOME_SEMAPHORES, compose_print_cli_prompt
@@ -202,7 +202,7 @@ class AcpRuntimeSession:
             if isinstance(item, RuntimeEvent):
                 emit_runtime_event(item)
 
-        return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit))
+        return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile)))
 
     @staticmethod
     def _audit_permission(item: str | RuntimeEvent) -> None:
@@ -219,7 +219,7 @@ class AcpRuntimeSession:
 
         async def run():
             try:
-                return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit))
+                return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile)))
             finally:
                 # 購読中断で queue が満杯なら、呼び出し側が task を取り消して回収する。
                 await queue.put(_END)

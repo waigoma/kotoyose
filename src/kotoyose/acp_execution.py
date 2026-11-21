@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from .acp_client import AcpClient, AcpError
-from .acp_turn import AcpPermissionPolicy, AcpTurn
+from .acp_turn import AcpPermissionPolicy, AcpTurn, acp_usage_parser
 from .native_claude import _extract_json_object
 from .print_cli_agent import PrintCliJob, compose_print_cli_prompt
 from .print_cli_profiles import PrintCliProfile
@@ -27,7 +27,7 @@ class AcpExecution:
 
         self.turn = AcpTurn(
             AcpPermissionPolicy(job.surface, job.execution_environment, job.acp_tools, job.acp_deny),
-            job.output_limit_bytes, emit,
+            job.output_limit_bytes, emit, usage_parser=acp_usage_parser(profile),
         )
 
     async def run(self) -> tuple[str, str, bytes]:
