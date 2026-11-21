@@ -47,7 +47,7 @@ def _candidates(request: Request) -> list[dict]:
     for alias, preset in cfg.models.items():
         if alias not in targets or not agent_profile_allowed(alias, policy, settings, config=cfg):
             continue
-        if not preset.is_direct_host_chat:
+        if not preset.delegable or not preset.is_direct_host_chat:
             continue
         effective = cfg.preset_for(alias)
         if effective.provider == "print_cli":

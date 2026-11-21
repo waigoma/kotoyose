@@ -92,8 +92,9 @@ async def harness(monkeypatch):
                   "delegates": ["a"], "mcp_refs": ["kotoyose"], "timeout_seconds": 1},
             "c": {"provider": "cursor", "model": "out-of-client-scope"},
             "d": {"provider": "cursor", "model": "out-of-parent-scope"},
+            "e": {"provider": "cursor", "model": "persona", "delegable": False},
         },
-        clients={"test": {"models": ["a", "b", "d"]}, "other": {"models": ["b"]}},
+        clients={"test": {"models": ["a", "b", "d", "e"]}, "other": {"models": ["b"]}},
     )
     runtimes = []
     actions = {}
@@ -208,6 +209,7 @@ async def test_api_key_auth_and_recording(harness):
     listed = (await client.call("list_agents"))["structuredContent"]["result"]
     assert [item["alias"] for item in listed] == ["a", "b", "d"]
     assert (await client.ask(alias="c"))["isError"]
+    assert (await client.ask(alias="e"))["isError"]
     assert (await client.ask(alias="a"))["structuredContent"]["text"] == "parent: task"
     assert not harness.runtimes[-1].servers
     assert chat.record_received.await_args.kwargs["metadata"] == {"delegated_by": "client"}
@@ -357,6 +359,7 @@ async def test_concurrency_limit_and_mcp_cancel(harness):
     ({"models": {"a": {"mcp_refs": ["kotoyose"], "execution_environment": "isolated"}}}, "direct host"),
     ({"models": {"a": {"delegates": ["missing"]}}}, "delegates"),
     ({"models": {"a": {"delegates": ["a"]}}}, "delegates"),
+    ({"models": {"a": {"delegates": ["b"]}, "b": {"delegable": False}}}, "not delegable"),
 ])
 def test_config_validation(raw, error):
     with pytest.raises(ValidationError, match=error):

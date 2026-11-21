@@ -327,6 +327,8 @@ models:
     description: コード変更をレビューする
 ```
 
+人格や個人の記憶を持つ alias など、委譲の先にしたくない alias には `delegable: false` を設定します。`list_agents` に出ず、`ask_agent` と `delegates` でも使えません。
+
 組み込み MCP の接続先は既定で `http://127.0.0.1:8000/v1/mcp` です。別のポートやベース URL で起動する場合は、Kotoyose サーバーの `KOTOYOSE_SELF_URL` にベース URL を設定します。
 
 外部の Claude Code では、Client API キーを使って Streamable HTTP サーバーとして登録します。下の `KOTOYOSE_URL` は Kotoyose のベース URL です。

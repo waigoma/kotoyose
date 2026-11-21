@@ -426,6 +426,8 @@ class ModelPreset(BaseModel):
 
     description: str = Field(default="", exclude_if=lambda value: not value)
     delegates: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # False の alias は委譲の先 (list_agents / ask_agent / delegates) にならない。人格や個人の記憶を持つ alias 向け。
+    delegable: bool = Field(default=True, exclude_if=lambda value: value is True)
     execution: Literal["direct", "native"] = "direct"
     # Placement is independent of the chat execution mode. An absent choice preserves
     # existing routing, SDK defaults, and serialized configuration digests.
@@ -1400,6 +1402,8 @@ class HarnessConfig(BaseModel):
             for target in preset.delegates:
                 if target == preset_name or target not in self.models:
                     raise ValueError(f"{preset_name}.delegates: invalid target '{target}' (self or unknown alias)")
+                if not self.models[target].delegable:
+                    raise ValueError(f"{preset_name}.delegates: '{target}' is not delegable (delegable: false)")
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
             if preset.agent is not None and preset.route is None:
