@@ -64,6 +64,16 @@ _IMPLEMENTED = (
 )
 
 
+
+def _raise_site(exc: BaseException) -> str | None:
+    """例外が起きた一番内側の frame を、本文を含めずに module:line で返す。"""
+    tb = exc.__traceback__
+    if tb is None:
+        return None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{tb.tb_frame.f_globals.get('__name__', '?')}:{tb.tb_lineno}"
+
 class ExecutionService:
     """LocalWorker の単一 coordinator。別プロセスの二重起動は DB lease で拒む。"""
 
@@ -763,7 +773,8 @@ class ExecutionService:
         except ExecutionError as exc:
             return ClientToolCallOutcome("failed", {"error": redact_token(str(exc))})
         except Exception as exc:
-            log.warning("execution.delegation_failed", error_type=type(exc).__name__, exc_info=True)
+            # 例外の本文には依頼文などが入り得るので残さない。種類と、起きた場所 (module:line) だけを残す。
+            log.warning("execution.delegation_failed", error_type=type(exc).__name__, at=_raise_site(exc))
             return ClientToolCallOutcome("failed", {"error": "Delegated execution failed"})
 
     async def _run_delegated_child(self, parent, policy, alias, task, deadline, stop):

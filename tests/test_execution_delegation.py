@@ -345,3 +345,13 @@ async def test_child_without_alias_timeout_is_bounded_by_the_parent(delegated, m
     deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
     _, child = await delegated.admission.resolve_shared_child(parent, delegated.policy, "researcher", "Investigate", deadline)
     assert datetime.fromisoformat(child["deadline"]) <= deadline
+
+
+def test_raise_site_reports_module_and_line_without_the_message():
+    from kotoyose.execution_service import _raise_site
+
+    try:
+        raise TypeError("secret task text")
+    except TypeError as exc:
+        site = _raise_site(exc)
+    assert site.startswith(__name__ + ":") and "secret" not in site
