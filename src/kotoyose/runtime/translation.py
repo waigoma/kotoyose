@@ -22,6 +22,8 @@ from ..logging_setup import log
 # skill_refs の本文を system prompt へ前置する (skill fallback)。
 # Antigravity は workspace plugin overlay の .agents/plugins/*/skills へ変換する。
 _SKILL_CAPABLE_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
+# preset.effort を実行設定へ渡す runtime。Antigravity SDK は警告するだけで転送しない。
+EFFORT_PROVIDERS = frozenset({"claude", "codex", "cursor"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,7 @@ def translate_runtime_config(
     request_headers: dict[str, str] | None = None,
     *,
     resolved_secrets: Mapping[str, str] | None = None,
+    effort_override: str | None = None,
 ) -> TranslatedRuntimeConfig:
     """参照・inline・request header を provider 非依存の規則で 1 回だけ解決する。"""
     plugin_paths, skill_filter, mcp_servers = config.resolve_resources(preset)
@@ -99,7 +102,7 @@ def translate_runtime_config(
         ),
         skills=skills,
         agents=config.resolve_agents(preset),
-        effort=preset.effort,
+        effort=effort_override if effort_override is not None else preset.effort,
         timeout_seconds=preset.timeout_seconds,
         unsupported_fields=_unsupported_fields(preset),
     )

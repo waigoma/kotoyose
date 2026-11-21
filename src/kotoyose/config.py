@@ -1889,6 +1889,7 @@ def build_options(
     request_headers: dict[str, str] | None = None,
     resolved_secrets: Mapping[str, str] | None = None,
     *, config: HarnessConfig | None = None,
+    effort_override: str | None = None,
 ) -> ClaudeAgentOptions:
     """モデル名に対応する ClaudeAgentOptions を返す。
 
@@ -1918,6 +1919,7 @@ def build_options(
                             **({"config": active} if config is not None else {})),
         session_store=get_default_store(),
         resolved_secrets=resolved_secrets,
+        effort_override=effort_override,
     )
 
 

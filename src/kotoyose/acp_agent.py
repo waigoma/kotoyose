@@ -37,12 +37,14 @@ class _Session:
     cwd: str
     aliases: list[str]
     model: str
+    efforts: dict[str, list[str]] = field(default_factory=dict)
+    effort: str = "default"
     messages: list[dict] = field(default_factory=list)
     seen_tools: set[str] = field(default_factory=set)
     prompt_task: asyncio.Task | None = None
 
     def config_options(self) -> list[dict]:
-        return [{
+        options = [{
             "id": "model",
             "name": "Model",
             "category": "model",
@@ -50,6 +52,50 @@ class _Session:
             "currentValue": self.model,
             "options": [{"value": alias, "name": alias} for alias in self.aliases],
         }]
+        supported = self.efforts.get(self.model)
+        if supported:
+            current = self.effort if self.effort == "default" or self.effort in supported else "default"
+            options.append({
+                "id": "effort",
+                "name": "Effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": current,
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    *[{"value": value, "name": value} for value in supported],
+                ],
+            })
+        return options
+
+    def keep_effort(self) -> None:
+        """Drop an effort the newly selected alias does not list."""
+        supported = self.efforts.get(self.model)
+        if self.effort != "default" and (not supported or self.effort not in supported):
+            self.effort = "default"
+
+    def conversation_key(self, session_id: str) -> str:
+        key = f"acp:{session_id}:{self.model}"
+        if self.model in self.efforts:
+            return f"{key}:{self.effort}"
+        return key
+
+
+def _effort_catalog(rows: object) -> dict[str, list[str]]:
+    """Keep supported efforts for aliases that published reasoning_efforts."""
+    if not isinstance(rows, list):
+        return {}
+    catalog: dict[str, list[str]] = {}
+    for item in rows:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        info = item.get("reasoning_efforts")
+        if not isinstance(info, dict) or not isinstance(info.get("supported"), list):
+            continue
+        supported = [value for value in info["supported"] if isinstance(value, str) and value]
+        if supported:
+            catalog[item["id"]] = supported
+    return catalog
 
 
 def _content(blocks: object) -> str | list[dict]:
@@ -236,13 +282,34 @@ class AcpAgent:
             return {}
         if method == "session/prompt":
             return await self._prompt(session_id, session, params.get("prompt"))
+        if method == "session/set_config_option" and params.get("configId") == "effort":
+            return self._set_effort(session, params.get("value"))
         if method == "session/set_config_option" and params.get("configId") != "model":
             raise _invalid("Unknown configId")
         alias = params.get("modelId" if method == "session/set_model" else "value")
         if alias not in session.aliases:
             raise _invalid("Unknown model alias")
+        previous = session.model
         session.model = alias
-        return {"configOptions": session.config_options()} if method == "session/set_config_option" else {}
+        session.keep_effort()
+        if method == "session/set_model":
+            # set_model の戻り値は空なので、effort の選択肢が変わるときは update で届ける。
+            if previous in session.efforts or alias in session.efforts:
+                self._update(session_id, {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": session.config_options(),
+                })
+            return {}
+        return {"configOptions": session.config_options()}
+
+    def _set_effort(self, session: _Session, value: object) -> dict:
+        supported = session.efforts.get(session.model)
+        if not supported:
+            raise _invalid("Unknown configId")
+        if not isinstance(value, str) or (value != "default" and value not in supported):
+            raise _invalid("Unknown effort")
+        session.effort = value
+        return {"configOptions": session.config_options()}
 
     @property
     def _auth_headers(self) -> dict:
@@ -272,6 +339,7 @@ class AcpAgent:
         try:
             body = response.json()
             aliases = [item["id"] for item in body["data"]]
+            efforts = _effort_catalog(body["data"])
         except (ValueError, KeyError, TypeError):
             raise RpcError(-32000, "GET /v1/models returned an invalid model list") from None
         if not aliases or any(not isinstance(alias, str) or not alias for alias in aliases):
@@ -280,7 +348,7 @@ class AcpAgent:
         if model not in aliases:
             raise _invalid("The initial model alias is unavailable")
         session_id = str(uuid.uuid4())
-        session = self.sessions[session_id] = _Session(cwd, aliases, model)
+        session = self.sessions[session_id] = _Session(cwd, aliases, model, efforts)
         return {
             "sessionId": session_id,
             "configOptions": session.config_options(),
@@ -303,11 +371,13 @@ class AcpAgent:
         session.messages.append({"role": "user", "content": content})
         model = session.model
         body = {"model": model, "messages": session.messages, "stream": True}
+        if session.effort != "default":
+            body["reasoning_effort"] = session.effort
         if self.forward_cwd:
             body["cwd"] = session.cwd
         headers = {
             **self._auth_headers,
-            "X-Conversation-Key": f"acp:{session_id}:{model}",
+            "X-Conversation-Key": session.conversation_key(session_id),
             "X-Kotoyose-Events": "1",
         }
         session.prompt_task = asyncio.current_task()

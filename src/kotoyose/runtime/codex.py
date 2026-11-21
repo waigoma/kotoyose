@@ -524,6 +524,8 @@ def build_codex_session(
     cwd_override: str | None,
     session_id: str | None,
     request_headers: dict[str, str] | None = None,
+    *,
+    effort_override: str | None = None,
 ) -> CodexRuntimeSession:
     """ModelPreset から CodexRuntimeSession を構築する。
 
@@ -533,7 +535,9 @@ def build_codex_session(
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
-    translated = translate_runtime_config(cfg, preset, request_headers)
+    translated = translate_runtime_config(
+        cfg, preset, request_headers, effort_override=effort_override,
+    )
     if translated.plugin_paths:
         log.warning(
             "codex.plugin_partially_translated",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SDK の新しい runtime session には、それまでの会話を先頭に付けて渡すようにした。
+- チャットの `reasoning_effort` で、対応する alias の effort をその turn だけ上書きできるようにした。`/v1/models` と `kotoyose-acp` にも、その alias が対応する effort を出した。
 - Kotoyose の alias を ACP クライアントから選べる `kotoyose-acp` コマンドを追加した。
 - `X-Kotoyose-Events: 1` を指定したチャット SSE にツールイベントを追加した。
 

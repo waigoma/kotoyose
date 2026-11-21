@@ -459,13 +459,17 @@ def build_cursor_session(
     cwd_override: str | None,
     session_id: str | None,
     request_headers: dict[str, str] | None = None,
+    *,
+    effort_override: str | None = None,
 ) -> CursorRuntimeSession:
     """preset の prompt/MCP resource を Cursor SDK の設定へ変換する。"""
     from ..config import get_config
 
     cwd = os.path.expanduser(cwd_override) if cwd_override is not None else preset.cwd
     cfg = get_config()
-    translated = translate_runtime_config(cfg, preset, request_headers)
+    translated = translate_runtime_config(
+        cfg, preset, request_headers, effort_override=effort_override,
+    )
     cursor_config = apply_common_timeout(dict(preset.cursor or {}), translated.timeout_seconds)
     agent_models = _cursor_agent_models(cursor_config.get("agent_models"))
     cursor_agents = _to_sdk_agents(translated.agents, agent_models)

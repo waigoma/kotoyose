@@ -263,6 +263,84 @@ async def test_chat_http_error_redacts_key_and_limits_message():
         assert KEY not in message and len(message) == 500
 
 
+def models_with_effort(request):
+    assert request.method == "GET"
+    return httpx.Response(200, json={"data": [
+        {"id": "one", "reasoning_efforts": {"supported": ["low", "high"], "default": "low"}},
+        {"id": "two"},
+        {"id": "three", "reasoning_efforts": {"supported": ["low"], "default": None}},
+    ]})
+
+
+def _effort_option(current, supported):
+    return {
+        "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+        "currentValue": current,
+        "options": [{"value": "default", "name": "Default"}, *[{"value": value, "name": value} for value in supported]],
+    }
+
+
+async def test_effort_option_follows_alias_and_request():
+    """Effort is selectable, reset when the next alias cannot use it, and sent on the chat request."""
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "GET":
+            return models_with_effort(request)
+        return httpx.Response(200, content=sse("[DONE]"))
+
+    async with agent(handler) as wire:
+        new = await wire.new_session()
+        sid = new["sessionId"]
+        model_option = {
+            "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "one",
+            "options": [{"value": alias, "name": alias} for alias in ("one", "two", "three")],
+        }
+        assert new["configOptions"] == [model_option, _effort_option("default", ["low", "high"])]
+        configured = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "effort", "value": "high",
+        })
+        assert configured["result"]["configOptions"][1]["currentValue"] == "high"
+        unknown = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "effort", "value": "max",
+        })
+        assert unknown["error"]["code"] == -32602
+        await wire.request("session/prompt", prompt(sid, "think"))
+        wire.send("session/set_model", {"sessionId": sid, "modelId": "three"}, 4)
+        update = await wire.receive()
+        assert update["method"] == "session/update"
+        assert update["params"]["update"] == {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {**model_option, "currentValue": "three"},
+                _effort_option("default", ["low"]),
+            ],
+        }
+        switched = await wire.receive()
+        assert switched["id"] == 4 and switched["result"] == {}
+        kept = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "effort", "value": "low",
+        })
+        assert kept["result"]["configOptions"][1]["currentValue"] == "low"
+        wire.send("session/set_model", {"sessionId": sid, "modelId": "two"}, 5)
+        cleared = await wire.receive()
+        assert cleared["params"]["update"]["configOptions"] == [{**model_option, "currentValue": "two"}]
+        assert (await wire.receive())["result"] == {}
+        missing = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "effort", "value": "low",
+        })
+        assert missing["error"]["code"] == -32602
+        await wire.request("session/prompt", prompt(sid, "plain"))
+
+    chat_calls = [call for call in calls if call.method != "GET"]
+    first, second = chat_calls
+    assert first.headers["X-Conversation-Key"] == f"acp:{sid}:one:high"
+    assert json.loads(first.content)["reasoning_effort"] == "high"
+    assert second.headers["X-Conversation-Key"] == f"acp:{sid}:two"
+    assert "reasoning_effort" not in json.loads(second.content)
+
+
 async def test_failed_prompt_is_not_resent():
     sent = []
 

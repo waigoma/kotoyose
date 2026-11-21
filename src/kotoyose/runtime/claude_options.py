@@ -71,6 +71,7 @@ def build_claude_options(
     env: dict[str, str],
     session_store: SessionStore | None,
     resolved_secrets: Mapping[str, str] | None = None,
+    effort_override: str | None = None,
 ) -> ClaudeAgentOptions:
     """解決済み Kotoyose 設定から ClaudeAgentOptions を構築する。
 
@@ -142,7 +143,7 @@ def build_claude_options(
         skills=skills,
         agents=_agents(config.resolve_agents(preset)),
         thinking=_thinking(preset),
-        effort=preset.effort,
+        effort=effort_override if effort_override is not None else preset.effort,
         session_store=session_store,
         output_format=(
             {"type": "json_schema", "schema": preset.output_schema}

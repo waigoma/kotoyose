@@ -7,6 +7,14 @@ API キーで利用できる Kotoyose の alias が、セッションのモデ�
 道具の呼び出しは ACP の tool call として、本文と同じ順でクライアントに表示されます。
 turn の使用量と費用も、取れる alias では応答に載ります。
 
+## 会話の引き継ぎと effort
+
+alias を途中で変えると、Kotoyose はその alias の新しい runtime session を始めます。
+SDK の alias では、それまでの発言を新しい session の最初の入力の先頭に付けます。
+`/v1/models` が `reasoning_efforts` を返す alias には、Effort という選択が加わります。
+Default 以外を選ぶと、その値が `reasoning_effort` としてチャット API へ渡り、会話キーにも入ります。
+選んだ値が新しい alias の候補に無いときは、Default に戻します。
+
 ## どこで動かすか
 
 ACP クライアントは、エージェントのコマンドを自分と同じ機械で起動します。

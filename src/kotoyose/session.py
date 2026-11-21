@@ -130,6 +130,7 @@ async def get_or_resume_client(
     request_headers: dict[str, str] | None = None,
     *, selection: "PinnedChatSelection | None" = None, config_snapshot: HarnessConfig | None = None,
     execution_settings: NativeExecutionConfig | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """会話キーに対応する runtime session を返す。
 
@@ -205,6 +206,7 @@ async def get_or_resume_client(
             preloaded_secrets={},
             **({"builder_options": {"config": config, "settings": execution_settings}}
                if provider == "print_cli" else {}),
+            effort_override=reasoning_effort,
         )
     preloaded_secrets: dict[str, str] = {}
     secret_versions: dict[str, int] = {}
@@ -225,6 +227,7 @@ async def get_or_resume_client(
         **({"secret_versions": secret_versions} if secret_versions else {}),
         training_binding=binding,
         acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" else None,
+        reasoning_effort=reasoning_effort,
     )
     identity_mismatch = False
 
@@ -279,6 +282,7 @@ async def get_or_resume_client(
             preloaded_secrets=preloaded_secrets,
             **({"builder_options": {"config": config, "settings": execution_settings}}
                if provider == "cli_acp" else {}),
+            effort_override=reasoning_effort,
         )
         if lookup_key:
             session_cache_identities[lookup_key] = requested_identity
@@ -317,6 +321,8 @@ async def get_or_resume_client(
                 kwargs["resolved_secrets"] = preloaded_secrets
             if config_snapshot is not None or preset.route is not None:
                 kwargs["config"] = config
+            if reasoning_effort is not None:
+                kwargs["effort_override"] = reasoning_effort
             with use_resolved_secrets(preloaded_secrets):
                 return build_options(model, **kwargs)
 
@@ -377,6 +383,7 @@ def _cache_identity(
     secret_versions: Mapping[str, int] | None = None,
     training_binding: str | None = None,
     acp_scope: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -392,6 +399,7 @@ def _cache_identity(
                 "codex_sandbox": codex_sandbox} if execution_environment is not None else {}),
             **({"secret_versions": sorted((name, int(ver)) for name, ver in secret_versions.items())}
                if secret_versions else {}),
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)
@@ -415,6 +423,7 @@ async def _build_registered_runtime_session(
     session_identity: str | None,
     preloaded_secrets: Mapping[str, str] | None = None,
     builder_options: dict | None = None,
+    effort_override: str | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """registry に登録済みの subprocess provider session を構築する。"""
     spec = RUNTIME_PROVIDER_REGISTRY[provider]
@@ -439,8 +448,11 @@ async def _build_registered_runtime_session(
             if preloaded_secrets is not None
             else await resolve_preset_secrets_async(get_config(), preset)
         )
+        builder_kwargs = dict(builder_options or {})
+        if effort_override is not None:
+            builder_kwargs["effort_override"] = effort_override
         with use_resolved_secrets(secrets_map):
-            client = spec.builder(preset, cwd_override, existing_session_id, request_headers, **(builder_options or {}))
+            client = spec.builder(preset, cwd_override, existing_session_id, request_headers, **builder_kwargs)
     except SecretStoreError as exc:
         raise SDKConnectionError(str(exc)) from exc
     if preset.output_schema is not None:

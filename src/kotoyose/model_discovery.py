@@ -29,7 +29,7 @@ from openai_codex import AsyncCodex, CodexConfig, JsonRpcError
 from . import process_env
 from .config import Connection, ModelPreset, _build_auth_env, get_config
 from .claude_cli import bundled_claude_cli
-from .connections_probe import codex_home_and_auth_path, resolve_connection_cli_binary
+from .connections_probe import codex_home_and_auth_path, connection_for_model, resolve_connection_cli_binary
 from .print_cli_events import _values_from_payload
 from .print_cli_hooks import get_models_parser
 from .print_cli_home import PrintCliHomeBusyError, use_login_home
@@ -709,6 +709,91 @@ _CONNECTION_DISCOVERY_CACHE: dict[str, _CachedDiscovery] = {}
 def clear_connection_discovery_cache() -> None:
     """Clear in-memory per-connection discovery cache (intended for test isolation)."""
     _CONNECTION_DISCOVERY_CACHE.clear()
+
+
+def reasoning_efforts_from_detail(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Read one cached catalog row's effort list. Empty or absent lists are unknown."""
+    if not isinstance(entry, dict):
+        return None
+    if "supported_reasoning_efforts" in entry:
+        supported = _effort_names(entry.get("supported_reasoning_efforts"), "reasoning_effort")
+        default = entry.get("default_reasoning_effort")
+        if not supported:
+            return None
+        return {
+            "supported": supported,
+            "default": default if isinstance(default, str) and default in supported else None,
+        }
+    if "supportedEffortLevels" in entry:
+        supported = [level for level in entry.get("supportedEffortLevels") or [] if isinstance(level, str) and level]
+        if not supported:
+            return None
+        return {"supported": supported, "default": None}
+    for parameter in entry.get("parameters") or []:
+        if isinstance(parameter, dict) and parameter.get("id") == "effort":
+            supported = _effort_names(parameter.get("values"), "value")
+            if not supported:
+                return None
+            return {"supported": supported, "default": _cursor_default_effort(entry, supported)}
+    return None
+
+
+def _effort_names(raw: object, key: str) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    names: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item:
+            names.append(item)
+        elif isinstance(item, dict):
+            value = item.get(key)
+            if isinstance(value, str) and value:
+                names.append(value)
+    return names
+
+
+def _cursor_default_effort(entry: dict[str, Any], supported: list[str]) -> str | None:
+    for variant in entry.get("variants") or []:
+        if not isinstance(variant, dict) or not variant.get("is_default"):
+            continue
+        for param in variant.get("params") or []:
+            if isinstance(param, dict) and param.get("id") == "effort" and param.get("value") in supported:
+                value = param.get("value")
+                return value if isinstance(value, str) else None
+    return None
+
+
+def cached_reasoning_efforts(config: Any, alias: str) -> dict[str, Any] | None:
+    """Return supported efforts for an alias from the unexpired discovery cache.
+
+    Does not refresh the cache or contact a provider. Unknown, unsupported, and
+    expired results are ``None`` so callers omit the field and pass values through.
+    """
+    from .runtime.translation import EFFORT_PROVIDERS
+
+    models = getattr(config, "models", None)
+    if not isinstance(models, dict) or alias not in models:
+        return None
+    preset = config.preset_for(alias)
+    if preset.provider not in EFFORT_PROVIDERS or not preset.model:
+        return None
+    connection_id = connection_for_model(config, alias)
+    if not connection_id:
+        return None
+    conn = config.connections.get(connection_id)
+    cached = _CONNECTION_DISCOVERY_CACHE.get(connection_id)
+    if conn is None or cached is None or time.monotonic() >= cached.expires_at:
+        return None
+    base = _connection_cache_fingerprint(preset.provider, conn)
+    if cached.fingerprint[:len(base)] != base:
+        return None
+    details = cached.result.get("model_details")
+    if not isinstance(details, list):
+        return None
+    for entry in details:
+        if isinstance(entry, dict) and entry.get("id") == preset.model:
+            return reasoning_efforts_from_detail(entry)
+    return None
 
 
 def _connection_cache_fingerprint(provider: str, conn: Connection) -> tuple[Any, ...]:

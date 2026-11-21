@@ -32,7 +32,12 @@ from ..chat_policy import (
     validate_cwd,
     validate_required_headers,
 )
-from ..chat_request import RequestPreparationPorts, prepare_chat_request
+from ..chat_request import (
+    RequestPreparationPorts,
+    ensure_reasoning_effort,
+    prepare_chat_request,
+    prompt_for_resolved_session,
+)
 from ..data_policy import alias_data_policy, configured_capabilities, request_capabilities, training_binding
 from ..chat_selection import pin_pm_saved_preset
 from ..config import (
@@ -249,6 +254,9 @@ async def _chat_completions(req, request, response, x_conversation_key):
     if native_chat:
         return await native_chat_response(request, req, x_conversation_key)
 
+    if req.reasoning_effort is not None and req.model in cfg.models:
+        ensure_reasoning_effort(cfg, req.model, req.reasoning_effort)
+
     if req.metadata is not None and req.metadata.kotoyose is not None:
         missing = unsupported_capabilities(req.metadata.kotoyose.required_capabilities)
         if missing:
@@ -338,13 +346,19 @@ async def _chat_completions(req, request, response, x_conversation_key):
                 ).model_dump(),
             )
 
-    resolve_identity = _cache_identity
+    identity_kwargs = {}
+    if req.reasoning_effort is not None:
+        identity_kwargs["reasoning_effort"] = req.reasoning_effort
+    resolve_identity = functools.partial(_cache_identity, **identity_kwargs)
     if decision.restricted:
-        resolve_identity = functools.partial(_cache_identity, training_binding=training_binding(cfg, req.model))
+        resolve_identity = functools.partial(
+            _cache_identity, training_binding=training_binding(cfg, req.model), **identity_kwargs,
+        )
     elif provider == "cli_acp":
         resolve_identity = functools.partial(
             _cache_identity, acp_scope=acp_binding(cfg, preset, req.cwd),
             execution_environment=preset.execution_environment,
+            **identity_kwargs,
         )
 
     try:
@@ -363,7 +377,6 @@ async def _chat_completions(req, request, response, x_conversation_key):
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
 
-    latest_prompt = prepared.prompt
     lookup_key = prepared.lookup_key
 
     log.debug(
@@ -400,6 +413,8 @@ async def _chat_completions(req, request, response, x_conversation_key):
             client_kwargs["execution_settings"] = getattr(
                 getattr(request.app.state, "execution_service", None), "config", None,
             )
+        if req.reasoning_effort is not None:
+            client_kwargs["reasoning_effort"] = req.reasoning_effort
         client, was_resumed = await get_or_resume_client(lookup_key, req.model, **client_kwargs)
     except SDKConnectionError as e:
         log.error("sdk.connection_error", error=str(e))
@@ -445,6 +460,14 @@ async def _chat_completions(req, request, response, x_conversation_key):
     # 注入された response の header が効くのは pydantic を返す同期成功パスだけ。
     # Response を直接返す streaming / エラーパスには個別に headers= を渡す。
     response.headers[SESSION_EVENT_HEADER] = session_event
+    # Prompt は session 解決の前に組まれる。新規 SDK session かどうかは
+    # cache hit と was_resumed が決まってからでないと分からない。
+    runtime_prompt = prompt_for_resolved_session(
+        req.messages,
+        provider,
+        prepared.prompt,
+        fresh=not prepared.cache_hit and not was_resumed,
+    )
 
     turn_context = TurnContext(
         client=client,
@@ -472,7 +495,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
             stream_chat_response(
                 StreamContext(
                     turn=turn_context,
-                    prompt=latest_prompt,
+                    prompt=runtime_prompt,
                     inspect_output=guard_enabled(),
                     include_events=request.headers.get("x-kotoyose-events") == "1",
                 ),
@@ -493,7 +516,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
     runtime_session_id: str | None = None
     try:
         with bind_event_queue(event_queue):
-            answer, usage, runtime_session_id = await ask_claude(client, latest_prompt)
+            answer, usage, runtime_session_id = await ask_claude(client, runtime_prompt)
         if guard_enabled():
             check_answer(answer)
     except Exception as e:
