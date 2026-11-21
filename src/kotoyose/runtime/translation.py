@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from ..config import (
-    AgentPreset,
     HarnessConfig,
     ModelPreset,
     _inject_mcp_request_headers,
@@ -43,7 +42,6 @@ class TranslatedRuntimeConfig:
     plugin_paths: tuple[str, ...]
     mcp_servers: dict[str, dict]
     skills: tuple[RuntimeSkill, ...]
-    agents: dict[str, AgentPreset]
     effort: str | None
     timeout_seconds: float | None
     unsupported_fields: tuple[str, ...]
@@ -103,7 +101,6 @@ def translate_runtime_config(
             builtin_delegation=MCP_NAME in preset.mcp_refs,
         ),
         skills=skills,
-        agents=config.resolve_agents(preset),
         effort=effort_override if effort_override is not None else preset.effort,
         timeout_seconds=preset.timeout_seconds,
         unsupported_fields=_unsupported_fields(preset),

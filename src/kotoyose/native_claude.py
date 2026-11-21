@@ -54,6 +54,7 @@ from .provider_usage_limits import normalize_provider_usage_limit
 from .runtime.resume import ResumeSupport
 from .runtime.base import RuntimeEvent
 from .runtime.claude import _summarize, _truncate
+from .runtime.claude_options import claude_disallowed_tools
 from .runtime.claude_observations import OBSERVATION_MESSAGES, claude_observation
 
 
@@ -844,6 +845,7 @@ def _build_options(
         extra_args={},
         hooks=None,
         agents=None,
+        disallowed_tools=claude_disallowed_tools(()),
         setting_sources=[],
         skills=[],
         plugins=[],

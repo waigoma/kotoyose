@@ -232,7 +232,7 @@ async def test_options_enable_builtin_tools_and_deny_web_tools(env):
     options = _options()
     assert options.tools is None
     assert options.allowed_tools == []
-    assert set(options.disallowed_tools) == {"WebFetch", "WebSearch"}
+    assert set(options.disallowed_tools) == {"WebFetch", "WebSearch", "Task", "Agent"}
     assert options.permission_mode == "bypassPermissions"
     assert options.mcp_servers == {} and options.strict_mcp_config is True
     assert options.setting_sources == [] and options.skills == [] and options.plugins == []

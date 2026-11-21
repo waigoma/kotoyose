@@ -381,13 +381,22 @@ class AgentRoute(BaseModel):
         return value
 
 
-class AgentPreset(BaseModel):
-    """Claude SDK の AgentDefinition へ変換する設定上の subagent 定義。"""
+_REMOVED_ALIAS_SUBAGENT_KEYS = ("agent_refs", "agents")
+_REMOVED_ROOT_SUBAGENT_KEYS = ("agent_definitions",)
 
-    description: str
-    prompt: str
-    tools: list[str] | None = None
-    model: Literal["haiku", "sonnet", "opus", "inherit"] = "inherit"
+
+def _reject_removed_subagent_config(value: object, keys: tuple[str, ...]) -> None:
+    """旧 subagent キーは extra=forbid より先に、委譲の置き換え先を示して拒否する。"""
+    if not isinstance(value, Mapping):
+        return
+    present = [key for key in keys if key in value]
+    if not present:
+        return
+    listed = ", ".join(present)
+    verb = "was" if len(present) == 1 else "were"
+    raise ValueError(
+        f"{listed} {verb} removed; delegate with mcp_refs: [kotoyose] and delegates"
+    )
 
 
 AllowCapability = Literal["web", "browser", "desktop"]
@@ -564,14 +573,6 @@ class ModelPreset(BaseModel):
     # plugins で読み込んだ束の中から名前で絞る。
     skills: list[str] | Literal["all"] | None = None
 
-    agent_refs: list[str] = Field(default_factory=list)  # HarnessConfig.agent_definitions の参照名
-
-    # Claude SDK にプログラマティック定義として渡す subagent 群。
-    # bare:true でもファイル自動検出に頼らず明示的に注入できるため、
-    # 信頼境界を保ったまま preset ごとの補助 agent を構成できる。
-    # agent_refs との合成は HarnessConfig.resolve_agents が担い、同名は inline を優先する。
-    agents: dict[str, AgentPreset] = Field(default_factory=dict)
-
     # Opt-in, locally validated final JSON. Unsupported execution paths fail closed.
     output_schema: dict[str, object] | None = None
 
@@ -622,6 +623,7 @@ class ModelPreset(BaseModel):
     @classmethod
     def _reject_runtime_ref(cls, value: object) -> object:
         """runtime_ref は route に置き換えた。黙って捨てると、接続先が消えたように見える。"""
+        _reject_removed_subagent_config(value, _REMOVED_ALIAS_SUBAGENT_KEYS)
         if isinstance(value, dict):
             if "runtime_ref" in value:
                 raise ValueError("runtime_ref comes from route")
@@ -706,7 +708,7 @@ class ModelPreset(BaseModel):
     def expand_cwd(cls, v: str) -> str:
         return os.path.expanduser(v)
 
-    @field_validator("skill_refs", "mcp_refs", "prompt_file_refs", "agent_refs")
+    @field_validator("skill_refs", "mcp_refs", "prompt_file_refs")
     @classmethod
     def _reject_duplicate_profiles(cls, value: list[str]) -> list[str]:
         """同じ参照の二重指定による plugin / skill の重複注入を拒否する。"""
@@ -1159,7 +1161,6 @@ class HarnessConfig(BaseModel):
     # API clients and their authorization / execution boundaries. Empty is omitted on save.
     clients: dict[str, Client] = Field(default_factory=dict, exclude_if=lambda value: not value)
     skill_definitions: dict[str, SkillDefinition] = Field(default_factory=dict)
-    agent_definitions: dict[str, AgentPreset] = Field(default_factory=dict)
     mcps: dict[str, McpDefinition] = Field(default_factory=dict)
     prompt_files: dict[str, PromptFileDefinition] = Field(default_factory=dict)
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
@@ -1195,6 +1196,7 @@ class HarnessConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _reject_replaced_models(cls, value: object) -> object:
+        _reject_removed_subagent_config(value, _REMOVED_ROOT_SUBAGENT_KEYS)
         if isinstance(value, dict) and "runtime_models" in value:
             raise ValueError("runtime_models has been replaced by routes")
         models = value.get("models") if isinstance(value, dict) else None
@@ -1462,9 +1464,6 @@ class HarnessConfig(BaseModel):
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
-            for resource_name in preset.agent_refs:
-                if resource_name not in self.agent_definitions:
-                    raise ValueError(f"{preset_name}.agent_refs: 不明な agent '{resource_name}' です")
             for resource_name in preset.mcp_refs:
                 if resource_name != MCP_NAME and resource_name not in self.mcps:
                     raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
@@ -1587,16 +1586,6 @@ class HarnessConfig(BaseModel):
     def resolve_prompt_files(self, preset: ModelPreset) -> list[str]:
         """個別 prompt file を選択順で解決する。"""
         return [self.prompt_files[name].path for name in preset.prompt_file_refs]
-
-    def resolve_agents(self, preset: ModelPreset) -> dict[str, AgentPreset]:
-        """agent_refs を記載順で合成し、最後に inline agents を適用する。
-
-        参照名がそのまま subagent 名になる (mcp_refs と同じ流儀)。同名の inline 定義が
-        あれば inline を優先し、位置は最初に現れた順を保つ。
-        """
-        agents = {name: self.agent_definitions[name] for name in preset.agent_refs}
-        agents.update(preset.agents)
-        return agents
 
 
 def _find_claude_subscription_connection(

@@ -60,6 +60,7 @@ from .jail_place import (
     create_egress_socket_dir,
     remove_container_confirmed,
 )
+from .runtime.claude_options import claude_disallowed_tools
 from .native_claude import (
     _CREDENTIAL_KEYS,
     _SDK_PROTOCOL_OVERHEAD,
@@ -116,7 +117,7 @@ _IDLE_TIMEOUT_SECONDS = 300.0
 # container 作成から終了までの余白。CLI の停止と container の回収に使う。
 _WALL_MARGIN_SECONDS = WALL_MARGIN_SECONDS
 # built-in の Web 系 tool は coding では使わない。それ以外の built-in は CLI の既定どおり有効にする。
-_DISALLOWED_TOOLS = ("WebFetch", "WebSearch")
+_DISALLOWED_TOOLS = tuple(claude_disallowed_tools(("WebFetch", "WebSearch")))
 # container の CLI が見る環境変数。HOME は AgentContainer が固定し、launcher が同じ値を渡す。
 _BASE_CONTAINER_ENV = {
     "CLAUDE_CONFIG_DIR": _CONTAINER_CONFIG_DIR,

@@ -11,6 +11,10 @@
 - Kotoyose の alias を ACP クライアントから選べる `kotoyose-acp` コマンドを追加した。
 - `X-Kotoyose-Events: 1` を指定したチャット SSE にツールイベントを追加した。
 
+### Removed
+
+- `agent_refs` / `agents` / `agent_definitions` を削除した。別 alias への委譲は `mcp_refs: [kotoyose]` と `delegates` を使う。Claude の Task / Agent ツールは常に無効。
+
 ## 1.1.0 (2026-11-21)
 
 - コンソールから Antigravity CLI 1.5.13、Cursor Agent 2026.11.19-f005e9d、Grok Build 1.0.89 の公式配布物を固定ハッシュで検証して導入できるようにした (Linux x86_64)。

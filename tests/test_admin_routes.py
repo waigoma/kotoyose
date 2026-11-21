@@ -58,8 +58,7 @@ def config_path(tmp_path, monkeypatch):
 def _unrelated(_data=None):
     """保存は設定を全体として書き直す (既定値も書く) ので、意味で比べる。"""
     dumped = get_config().model_dump(mode="json")
-    return {key: dumped[key] for key in ("mcps", "settings", "skill_definitions", "agent_definitions",
-                                         "prompt_files")}
+    return {key: dumped[key] for key in ("mcps", "settings", "skill_definitions", "prompt_files")}
 
 
 # ── routes CRUD ─────────────────────────────────────────────────────────
