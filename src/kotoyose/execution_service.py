@@ -763,7 +763,7 @@ class ExecutionService:
         except ExecutionError as exc:
             return ClientToolCallOutcome("failed", {"error": redact_token(str(exc))})
         except Exception as exc:
-            log.warning("execution.delegation_failed", error_type=type(exc).__name__)
+            log.warning("execution.delegation_failed", error_type=type(exc).__name__, exc_info=True)
             return ClientToolCallOutcome("failed", {"error": "Delegated execution failed"})
 
     async def _run_delegated_child(self, parent, policy, alias, task, deadline, stop):

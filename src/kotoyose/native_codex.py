@@ -28,6 +28,7 @@ from .codex_coding_policy import (
 )
 from .codex_soft_stop import CodexSoftStop
 from .codex_model_policy import model_catalog, validate_reasoning_effort
+from .logging_setup import log
 from .codex_subscription import AUTH_NAME, CAPABILITY_ENV
 from .codex_images import image_data_uris
 from .codex_request_policy import parse_json
@@ -277,6 +278,9 @@ def _exception_outcome(job: NativeAgentJob, exc: Exception, process, launch_atte
     outcome = _Outcome("failed", reason)
     if reason == "provider_error":
         outcome.diagnostic = exc if isinstance(exc, NativeCodexProviderError) else NativeCodexProviderError("unknown")
+        # 例外の本文は残さず、種類と分類だけを残す (原因を追えるように)。
+        log.warning("native_codex.provider_error", error_type=type(exc).__name__,
+                    classification=outcome.diagnostic.classification.code)
         if job.limits_mode:
             outcome.provider_limit = normalize_provider_usage_limit("codex", {"code": outcome.diagnostic.classification.code,
                 "http_status": outcome.diagnostic.classification.http_status_code}, datetime.now(timezone.utc))
@@ -574,6 +578,8 @@ class NativeCodexWorker:
                 if reason == "provider_error":
                     diagnostic = NativeCodexProviderError("broker", http_status=egress.failure_http_status,
                                                           broker_diagnostic=egress.failure_diagnostic)
+                    log.warning("native_codex.broker_failure", http_status=egress.failure_http_status,
+                                classification=diagnostic.classification.code)
             elif status == "succeeded" and job.image_inputs and (egress.image_requests_completed == 0
                     or egress.image_requests_completed != egress.connections):
                 # 接続開始は最初の await 前に記録される。cleanup の取消も未完要求を消せない。

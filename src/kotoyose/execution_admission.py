@@ -183,9 +183,11 @@ class ExecutionAdmission:
         if getattr(profile, "provider", None) == "codex":
             request = request.model_copy(update={"tool_refs": [WORKSPACE_READ]})
         snapshot = await self._resolve(parent["principal"], policy, request, profile, delegated_task=task)
-        until = min(deadline, datetime.fromisoformat(pinned["deadline"]),
-                    datetime.fromisoformat(snapshot["deadline"]),
-                    datetime.now(timezone.utc) + timedelta(seconds=config.preset_for(alias).timeout_seconds))
+        bounds = [deadline, datetime.fromisoformat(pinned["deadline"]), datetime.fromisoformat(snapshot["deadline"])]
+        # 子の alias に時間の上限が無ければ、親の残り時間と実行の期限だけで切る。
+        if (timeout := config.preset_for(alias).timeout_seconds) is not None:
+            bounds.append(datetime.now(timezone.utc) + timedelta(seconds=timeout))
+        until = min(bounds)
         if until <= datetime.now(timezone.utc):
             raise ExecutionError("deadline_exceeded", "Parent execution deadline has passed", 409)
         snapshot.update(parent_attempt_id=parent["id"], delegated_by=pinned["alias"],

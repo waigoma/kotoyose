@@ -336,3 +336,12 @@ async def test_shared_child_authorizes_provider_operations_only_while_parent_hol
     delegated.row["writer_attempt"] = None
     with pytest.raises(ExecutionError, match="no longer admits"):
         await store.authorize_provider_request("child", "client")
+
+
+async def test_child_without_alias_timeout_is_bounded_by_the_parent(delegated, monkeypatch):
+    # An alias without timeout_seconds (the production researcher) must not break the deadline math.
+    monkeypatch.setattr(config.get_config().models["researcher"], "timeout_seconds", None)
+    parent = await parent_attempt(delegated)
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+    _, child = await delegated.admission.resolve_shared_child(parent, delegated.policy, "researcher", "Investigate", deadline)
+    assert datetime.fromisoformat(child["deadline"]) <= deadline
