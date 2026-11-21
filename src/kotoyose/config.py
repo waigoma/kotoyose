@@ -650,11 +650,22 @@ class ModelPreset(BaseModel):
             and (self.agent is None or self.agent.place != "isolated")
         )
 
+    @property
+    def is_jailed(self) -> bool:
+        return (
+            self.place == "jail" or self.execution_environment == "isolated"
+            or (self.agent is not None and self.agent.place == "isolated")
+        )
+
+    @property
+    def is_jailed_read(self) -> bool:
+        return self.agent is not None and self.agent.place == "isolated" and self.agent.surface == "read"
+
     @model_validator(mode="after")
     def _validate_execution_axes(self) -> "ModelPreset":
         """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
-        if MCP_NAME in self.mcp_refs and not self.is_direct_host_chat:
-            raise ValueError("mcp_refs: kotoyose requires a direct host chat alias")
+        if MCP_NAME in self.mcp_refs and not (self.is_direct_host_chat or self.is_jailed):
+            raise ValueError("mcp_refs: kotoyose requires a direct host chat or jail alias")
         if (self.fixed_conversation_key or "").startswith(KEY_PREFIX):
             raise ValueError("fixed_conversation_key: delegate: is reserved")
         if self.place == "host" and self.allow is not None and not self.allow.full:
@@ -1404,6 +1415,8 @@ class HarnessConfig(BaseModel):
                     raise ValueError(f"{preset_name}.delegates: invalid target '{target}' (self or unknown alias)")
                 if not self.models[target].delegable:
                     raise ValueError(f"{preset_name}.delegates: '{target}' is not delegable (delegable: false)")
+                if preset.is_jailed and not self.models[target].is_jailed_read:
+                    raise ValueError(f"{preset_name}.delegates: '{target}' must be a jail read alias")
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
             if preset.agent is not None and preset.route is None:
@@ -1427,7 +1440,7 @@ class HarnessConfig(BaseModel):
                     )
             if (
                 MCP_NAME in preset.mcp_refs and preset.route is not None
-                and manifest.unmapped_backend == "print_cli" and route.driver != "cli.acp"
+                and manifest.unmapped_backend == "print_cli" and (preset.is_jailed or route.driver != "cli.acp")
             ):
                 raise ValueError(f"{preset_name}.mcp_refs: kotoyose requires an MCP-capable chat runtime")
             provider = route_provider if route_provider is not None else preset.provider

@@ -342,6 +342,34 @@ claude mcp add --transport http kotoyose "${KOTOYOSE_URL}/v1/mcp" \
 
 `list_agents` で依頼先を確認し、`ask_agent` に alias と単独で理解できる依頼文を渡します。続けて頼むときは、応答の `conversation_id` を指定します。
 
+### 隔離実行から同じワークスペースを調べる
+
+`/v1/executions` で動く Claude / Codex の alias も委譲できます。以下は設定済みの Claude 用接続 `claude` を使い、`coding` から `researcher` に調査を頼む例です。
+
+```yaml
+routes:
+  claude-coding:
+    driver: claude.agent-sdk
+    connection: claude
+    model: claude-sonnet-4-6
+  claude-research:
+    driver: claude.agent-sdk
+    connection: claude
+    model: claude-haiku-4-5
+models:
+  coding:
+    route: claude-coding
+    agent: {place: isolated, surface: write}
+    mcp_refs: [kotoyose]
+    delegates: [researcher]
+  researcher:
+    route: claude-research
+    description: ワークスペースの実装を調査する
+    agent: {place: isolated, surface: read}
+```
+
+Client の `models` に両方の alias を追加し、親子が同時に動ける実行枠を用意します。`coding` を通常どおり `builtin:host-coding@1` で実行すると、`ask_agent(alias="researcher", task="設定の読み込み順を調べて")` を呼べます。子は親と同じワークスペースを読み取り専用で開きます。依頼ごとに新しい子が起動するため、`conversation_id` は省略します。
+
 ## 8. 会話キーの設計ガイド
 
 会話キーはセッションを一意に識別する文字列です。

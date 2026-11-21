@@ -257,7 +257,7 @@ async def test_read_room_workspace_mount_is_readonly_and_home_stays_writable(doc
     docker.calls.clear()
     await container.create(_spec(dirs, job_id="job-2", workspace_readonly=True))
     mounts = _mounts(_create_argv(docker))
-    assert f"type=bind,src={ws},dst=/workspace,readonly" in mounts
+    assert f"type=bind,src={ws},dst=/workspace,readonly,bind-recursive=readonly" in mounts
     assert f"type=bind,src={home},dst=/home/agent" in mounts
     assert f"type=bind,src={home},dst=/home/agent,readonly" not in mounts
 

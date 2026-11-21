@@ -355,8 +355,8 @@ async def test_concurrency_limit_and_mcp_cancel(harness):
 @pytest.mark.parametrize(("raw", "error"), [
     ({"mcps": {"kotoyose": {"server": {"type": "http", "url": "http://localhost"}}}}, "reserved"),
     ({"mcp_definitions": {"kotoyose": {}}}, "reserved"),
-    ({"models": {"a": {"mcp_refs": ["kotoyose"], "place": "jail"}}}, "direct host"),
-    ({"models": {"a": {"mcp_refs": ["kotoyose"], "execution_environment": "isolated"}}}, "direct host"),
+    ({"models": {"a": {"mcp_refs": ["kotoyose"], "execution": "native"}}}, "direct host"),
+    ({"models": {"a": {"mcp_refs": ["kotoyose"], "execution_environment": "isolated"}}}, "not supported for claude"),
     ({"models": {"a": {"delegates": ["missing"]}}}, "delegates"),
     ({"models": {"a": {"delegates": ["a"]}}}, "delegates"),
     ({"models": {"a": {"delegates": ["b"]}, "b": {"delegable": False}}}, "not delegable"),

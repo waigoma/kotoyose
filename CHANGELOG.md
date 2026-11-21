@@ -5,6 +5,7 @@
 - SDK の新しい runtime session には、それまでの会話を先頭に付けて渡すようにした。
 - チャットの `reasoning_effort` で、対応する alias の effort をその turn だけ上書きできるようにした。`/v1/models` と `kotoyose-acp` にも、その alias が対応する effort を出した。
 - 組み込み MCP の `list_agents` と `ask_agent` で、許可された別の alias にチャットを委譲できるようにした。
+- 隔離された Claude / Codex の実行から、同じワークスペースを読み取り専用で開く alias に委譲できるようにした。
 - alias の `delegable: false` で、その alias を委譲の先から外せるようにした。
 - 委譲の取扱説明書の skill `kotoyose-delegation` を追加した。
 - Kotoyose の alias を ACP クライアントから選べる `kotoyose-acp` コマンドを追加した。

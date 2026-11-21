@@ -299,7 +299,7 @@ def test_config_exposes_driver_and_pool_catalog_from_the_tables(config_path):
     catalog = client.get("/admin/config").json()["catalog"]
     claude = catalog["drivers"]["claude.agent-sdk"]
     assert claude["provider"] == "claude" and list(claude["places"]) == ["isolated"]
-    assert "read" not in claude["places"]["isolated"] and "write" in claude["places"]["isolated"]
+    assert {"read", "write"}.issubset(claude["places"]["isolated"])
     assert set(catalog["drivers"]["codex.app-server"]["places"]) == {"host", "isolated"}
     assert list(catalog["drivers"]["cursor.sdk"]["places"]) == ["host"]
     assert catalog["pool"]["strategies"] == ["balanced", "first_available"]
