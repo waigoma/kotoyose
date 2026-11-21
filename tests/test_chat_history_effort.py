@@ -363,3 +363,44 @@ def test_models_list_exposes_cached_reasoning_efforts(monkeypatch):
     assert rows["demo"]["data_policy"] == "no_training"
     assert "reasoning_efforts" not in rows["plain"]
     assert "reasoning_efforts" not in rows["agy"]
+
+
+def test_efforts_outlive_the_model_list_cache(monkeypatch):
+    from kotoyose import model_discovery
+
+    cfg = _routed_config()
+    conn = cfg.connections["gateway"]
+    model_discovery._remember_efforts("claude", "gateway", conn, {"model_details": [
+        {"id": "claude-opus-test", "supportedEffortLevels": ["low", "high"]},
+        {"id": "no-efforts"},
+    ]})
+    try:
+        # The 10-minute model list cache is empty or expired; the effort cache still answers.
+        assert model_discovery.cached_reasoning_efforts(cfg, "demo") == {"supported": ["low", "high"], "default": None}
+        expires, fingerprint, efforts = model_discovery._EFFORT_CACHE["gateway"]
+        assert set(efforts) == {"claude-opus-test"}
+        model_discovery._EFFORT_CACHE["gateway"] = (time.monotonic() - 1, fingerprint, efforts)
+        assert model_discovery.cached_reasoning_efforts(cfg, "demo") is None
+    finally:
+        clear_connection_discovery_cache()
+
+
+async def test_warm_reasoning_efforts_discovers_each_connection_once(monkeypatch):
+    from kotoyose import model_discovery
+
+    cfg = _routed_config()
+    calls = []
+
+    async def discover_models(provider, *, connection=None, execution_service=None):
+        calls.append((provider, connection))
+        model_discovery._remember_efforts(provider, connection, cfg.connections[connection], {"model_details": [
+            {"id": "claude-opus-test", "supportedEffortLevels": ["high"]},
+        ]})
+        return {}
+
+    monkeypatch.setattr(model_discovery, "discover_models", discover_models)
+    try:
+        assert await model_discovery.warm_reasoning_efforts(cfg) == 1
+        assert calls == [("claude", "gateway")]
+    finally:
+        clear_connection_discovery_cache()

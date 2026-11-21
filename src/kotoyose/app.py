@@ -44,6 +44,26 @@ log = structlog.get_logger()
 _TTL_CHECK_INTERVAL = 60  # seconds
 
 
+_EFFORT_WARM_DELAY = 10.0
+_EFFORT_WARM_INTERVAL = 4 * 3600.0
+
+
+async def _effort_warm_loop(app_state) -> None:
+    """起動の少し後と、その後は一定間隔で、alias の model の使える effort を取得しておく。"""
+    from .model_discovery import warm_reasoning_efforts
+
+    await asyncio.sleep(_EFFORT_WARM_DELAY)
+    while True:
+        try:
+            warmed = await warm_reasoning_efforts(
+                get_config(), execution_service=getattr(app_state, "execution_service", None),
+            )
+            log.info("model_discovery.efforts_warmed", connections=warmed)
+        except Exception as exc:  # noqa: BLE001 - the loop must keep running
+            log.warning("model_discovery.effort_warm_loop_failed", error_type=type(exc).__name__)
+        await asyncio.sleep(_EFFORT_WARM_INTERVAL)
+
+
 async def _ttl_loop() -> None:
     """TTL 超過セッションを定期的に evict する。"""
     while True:
@@ -106,6 +126,7 @@ async def lifespan(app: FastAPI):
     )
     ttl_task = asyncio.create_task(_ttl_loop())
     probe_task = asyncio.create_task(connection_probe_loop(app_state=app.state))
+    effort_task = asyncio.create_task(_effort_warm_loop(app.state))
     log.info("app.started")
     try:
         yield
@@ -113,6 +134,11 @@ async def lifespan(app: FastAPI):
         probe_task.cancel()
         try:
             await probe_task
+        except asyncio.CancelledError:
+            pass
+        effort_task.cancel()
+        try:
+            await effort_task
         except asyncio.CancelledError:
             pass
         await shutdown_login_sessions()

@@ -704,11 +704,31 @@ class _CachedDiscovery:
 
 
 _CONNECTION_DISCOVERY_CACHE: dict[str, _CachedDiscovery] = {}
+# model ごとの使える effort は model の一覧より変わりにくい。一覧の控え (10 分) が切れても
+# /v1/models や kotoyose-acp に出し続けるため、取れた effort だけを長く持つ。
+EFFORT_CACHE_TTL_SECONDS = 6 * 3600.0
+_EFFORT_CACHE: dict[str, tuple[float, tuple[Any, ...], dict[str, dict[str, Any]]]] = {}
 
 
 def clear_connection_discovery_cache() -> None:
     """Clear in-memory per-connection discovery cache (intended for test isolation)."""
     _CONNECTION_DISCOVERY_CACHE.clear()
+    _EFFORT_CACHE.clear()
+
+
+def _remember_efforts(provider: str, connection_id: str, conn: Connection, result: dict[str, Any]) -> None:
+    details = result.get("model_details")
+    if not isinstance(details, list):
+        return
+    efforts = {
+        entry["id"]: found for entry in details
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        and (found := reasoning_efforts_from_detail(entry)) is not None
+    }
+    if efforts:
+        _EFFORT_CACHE[connection_id] = (
+            time.monotonic() + EFFORT_CACHE_TTL_SECONDS, _connection_cache_fingerprint(provider, conn), efforts,
+        )
 
 
 def reasoning_efforts_from_detail(entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -781,19 +801,52 @@ def cached_reasoning_efforts(config: Any, alias: str) -> dict[str, Any] | None:
     if not connection_id:
         return None
     conn = config.connections.get(connection_id)
-    cached = _CONNECTION_DISCOVERY_CACHE.get(connection_id)
-    if conn is None or cached is None or time.monotonic() >= cached.expires_at:
+    if conn is None:
         return None
     base = _connection_cache_fingerprint(preset.provider, conn)
-    if cached.fingerprint[:len(base)] != base:
-        return None
-    details = cached.result.get("model_details")
-    if not isinstance(details, list):
-        return None
-    for entry in details:
-        if isinstance(entry, dict) and entry.get("id") == preset.model:
-            return reasoning_efforts_from_detail(entry)
+    now = time.monotonic()
+    cached = _CONNECTION_DISCOVERY_CACHE.get(connection_id)
+    if cached is not None and now < cached.expires_at and cached.fingerprint[:len(base)] == base:
+        details = cached.result.get("model_details")
+        if isinstance(details, list):
+            for entry in details:
+                if isinstance(entry, dict) and entry.get("id") == preset.model:
+                    return reasoning_efforts_from_detail(entry)
+    remembered = _EFFORT_CACHE.get(connection_id)
+    if remembered is not None and now < remembered[0] and remembered[1] == base:
+        return remembered[2].get(preset.model)
     return None
+
+
+async def warm_reasoning_efforts(config: Any, *, execution_service: Any = None) -> int:
+    """alias が使う接続の model の一覧を取得し、effort の控えを満たす。
+
+    effort を当てられる provider の接続だけを、接続ごとに 1 回取得する。失敗はログに残して続ける。
+    取得できた接続の数を返す。
+    """
+    from .runtime.translation import EFFORT_PROVIDERS
+
+    targets: dict[str, str] = {}
+    for alias in getattr(config, "models", {}):
+        try:
+            preset = config.preset_for(alias)
+        except (KeyError, ValueError):
+            continue
+        if preset.provider not in EFFORT_PROVIDERS:
+            continue
+        connection_id = connection_for_model(config, alias)
+        conn = config.connections.get(connection_id) if connection_id else None
+        if conn is not None and conn.provider.lower() == preset.provider:
+            targets.setdefault(connection_id, preset.provider)
+    warmed = 0
+    for connection_id, provider in targets.items():
+        try:
+            await discover_models(provider, connection=connection_id, execution_service=execution_service)
+        except Exception as exc:  # noqa: BLE001 - one connection must not stop the others
+            log.warning("model_discovery.effort_warm_failed", connection=connection_id, error_type=type(exc).__name__)
+            continue
+        warmed += connection_id in _EFFORT_CACHE
+    return warmed
 
 
 def _connection_cache_fingerprint(provider: str, conn: Connection) -> tuple[Any, ...]:
@@ -1228,6 +1281,7 @@ async def _discover_connection_models(
 
     result = await _discover_connection_models_uncached(provider, conn, profile, binary)
     if _is_cacheable_connection_result(result):
+        _remember_efforts(provider, connection_id, conn, result)
         _CONNECTION_DISCOVERY_CACHE[connection_id] = _CachedDiscovery(
             expires_at=time.monotonic() + CONNECTION_DISCOVERY_CACHE_TTL_SECONDS,
             fingerprint=fingerprint,
