@@ -26,6 +26,7 @@ from .agent_spec import (
     DataPolicy, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
     host_sandbox_default, native_execution_error, output_schema_error,
 )
+from .delegation import KEY_PREFIX, MCP_NAME, inject_delegation_server
 from .data_policy import TrainingCapability, alias_data_policy, configured_capabilities
 from .compatibility_config import CompatibilityConfig, NativeAliasSettings, load_compatibility_config
 from .registry import registry
@@ -423,6 +424,8 @@ class AliasAllow(BaseModel):
 class ModelPreset(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    description: str = Field(default="", exclude_if=lambda value: not value)
+    delegates: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     execution: Literal["direct", "native"] = "direct"
     # Placement is independent of the chat execution mode. An absent choice preserves
     # existing routing, SDK defaults, and serialized configuration digests.
@@ -637,9 +640,21 @@ class ModelPreset(BaseModel):
     def _validate_on(cls, value: str) -> str:
         return _validate_no_whitespace(value, label="on")
 
+    @property
+    def is_direct_host_chat(self) -> bool:
+        return (
+            self.execution == "direct" and self.place != "jail"
+            and self.execution_environment != "isolated"
+            and (self.agent is None or self.agent.place != "isolated")
+        )
+
     @model_validator(mode="after")
     def _validate_execution_axes(self) -> "ModelPreset":
         """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
+        if MCP_NAME in self.mcp_refs and not self.is_direct_host_chat:
+            raise ValueError("mcp_refs: kotoyose requires a direct host chat alias")
+        if (self.fixed_conversation_key or "").startswith(KEY_PREFIX):
+            raise ValueError("fixed_conversation_key: delegate: is reserved")
         if self.place == "host" and self.allow is not None and not self.allow.full:
             if self.allow.workspace != "none":
                 raise ValueError("place='host' cannot set allow.workspace other than 'none' unless allow.full=True")
@@ -702,6 +717,8 @@ class ModelPreset(BaseModel):
         - url がある場合は type が 'http' または 'sse' のいずれかでなければならない
           (`url` だけ書いて `type` を忘れる事故が一番多い)
         """
+        if MCP_NAME in v:
+            raise ValueError("mcp_servers: kotoyose is reserved")
         for name, srv in v.items():
             if not isinstance(srv, dict):
                 raise ValueError(f"mcp_servers['{name}'] は dict でなければなりません")
@@ -1135,6 +1152,16 @@ class HarnessConfig(BaseModel):
     settings: HarnessSettings = Field(default_factory=HarnessSettings)
     _compatibility_config: CompatibilityConfig | None = PrivateAttr(default=None)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reserve_delegation_server(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            for field in ("mcps", "mcp_definitions"):
+                definitions = value.get(field)
+                if isinstance(definitions, Mapping) and MCP_NAME in definitions:
+                    raise ValueError(f"{field}: kotoyose is reserved")
+        return value
+
     @field_validator("clients")
     @classmethod
     def _validate_client_names(cls, value: dict[str, Client]) -> dict[str, Client]:
@@ -1370,6 +1397,9 @@ class HarnessConfig(BaseModel):
                     )
 
         for preset_name, preset in self.models.items():
+            for target in preset.delegates:
+                if target == preset_name or target not in self.models:
+                    raise ValueError(f"{preset_name}.delegates: invalid target '{target}' (self or unknown alias)")
             if preset.route is not None and preset.route not in self.routes:
                 raise ValueError(f"{preset_name}.route: 不明な route '{preset.route}' です")
             if preset.agent is not None and preset.route is None:
@@ -1391,6 +1421,11 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}.agent.place={preset.agent.place!r} は {manifest.driver} では使えません"
                     )
+            if (
+                MCP_NAME in preset.mcp_refs and preset.route is not None
+                and manifest.unmapped_backend == "print_cli" and route.driver != "cli.acp"
+            ):
+                raise ValueError(f"{preset_name}.mcp_refs: kotoyose requires an MCP-capable chat runtime")
             provider = route_provider if route_provider is not None else preset.provider
             if preset.execution == "native" and provider != "claude":
                 raise ValueError("execution='native' is supported only for claude aliases")
@@ -1414,7 +1449,7 @@ class HarnessConfig(BaseModel):
                 if resource_name not in self.agent_definitions:
                     raise ValueError(f"{preset_name}.agent_refs: 不明な agent '{resource_name}' です")
             for resource_name in preset.mcp_refs:
-                if resource_name not in self.mcps:
+                if resource_name != MCP_NAME and resource_name not in self.mcps:
                     raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
             for resource_name in preset.prompt_file_refs:
                 if resource_name not in self.prompt_files:
@@ -1521,7 +1556,8 @@ class HarnessConfig(BaseModel):
             if skills != "all":
                 skills = [*(skills or []), resource.skill]
         for resource_name in preset.mcp_refs:
-            mcp_servers[resource_name] = dict(self.mcps[resource_name].server)
+            if resource_name != MCP_NAME:
+                mcp_servers[resource_name] = dict(self.mcps[resource_name].server)
 
         plugins.extend(preset.plugins)
         if preset.skills == "all" or preset.skills == []:
@@ -2038,7 +2074,7 @@ async def resolve_preset_secrets_async(
 
 
 def _inject_mcp_request_headers(
-    mcp_servers: dict[str, dict], request_headers: dict[str, str],
+    mcp_servers: dict[str, dict], request_headers: dict[str, str], *, builtin_delegation: bool = False,
 ) -> dict[str, dict]:
     """MCP 設定中の request header テンプレートを接続時にだけ解決する。
 
@@ -2066,4 +2102,6 @@ def _inject_mcp_request_headers(
         headers = server.get("headers")
         if isinstance(headers, dict):
             server["headers"] = {key: replace(value) for key, value in headers.items()}
+    if builtin_delegation:
+        inject_delegation_server(resolved)
     return resolved

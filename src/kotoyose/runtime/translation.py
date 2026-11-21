@@ -16,6 +16,7 @@ from ..config import (
     resolve_prompt_texts,
     resolve_skill_fallback_texts,
 )
+from ..delegation import MCP_NAME
 from ..logging_setup import log
 
 # Skill を runtime へ native 注入できる provider。ここに無い provider では
@@ -99,6 +100,7 @@ def translate_runtime_config(
         mcp_servers=_inject_mcp_request_headers(
             resolve_mcp_secrets(mcp_servers, resolved_secrets=resolved_secrets),
             request_headers or {},
+            builtin_delegation=MCP_NAME in preset.mcp_refs,
         ),
         skills=skills,
         agents=config.resolve_agents(preset),

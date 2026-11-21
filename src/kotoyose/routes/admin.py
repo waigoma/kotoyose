@@ -100,6 +100,8 @@ def _config_to_dict() -> dict[str, Any]:
     def preset_dict(preset) -> dict[str, Any]:
         return {
             "execution": preset.execution,
+            "description": preset.description,
+            "delegates": preset.delegates,
             **({"on": preset.on} if preset.on != "local" else {}),
             **({"place": preset.place} if preset.place is not None else {}),
             **({"allow": preset.allow.model_dump(mode="json")} if preset.allow is not None else {}),
@@ -636,6 +638,8 @@ async def rename_model(model_id: str, body: RenameModelRequest, owner: str = Dep
         # pool alias の候補は alias 名で参照している。名前だけ追従させる。
         for pool in new_cfg.pools.values():
             pool.candidates = [body.new_name if item == model_id else item for item in pool.candidates]
+        for preset in new_cfg.models.values():
+            preset.delegates = [body.new_name if alias == model_id else alias for alias in preset.delegates]
     _set_model(new_cfg, body.new_name, body.preset, owner)
     _save_config_or_422(new_cfg)
     return {"status": "ok", "model_id": body.new_name}
@@ -649,6 +653,9 @@ async def delete_model(model_id: str):
     if pools := [name for name, pool in cfg.pools.items() if model_id in pool.candidates]:
         raise HTTPException(
             status_code=409, detail=f"Model '{model_id}' is referenced by pool: {', '.join(pools)}")
+    if parents := [name for name, preset in cfg.models.items() if model_id in preset.delegates]:
+        raise HTTPException(
+            status_code=409, detail=f"Model '{model_id}' is referenced by delegates: {', '.join(parents)}")
     new_cfg = cfg.model_copy(deep=True)
     del new_cfg.models[model_id]
     new_cfg.training_acks = [ack for ack in new_cfg.training_acks if ack.alias != model_id]

@@ -201,6 +201,10 @@ models:
   # --- claude: 最小構成 -----------------------------------------------------
   kotoyose-chat:
     route: claude-sonnet
+    description: 作業の取りまとめを担当する
+    # Client の models でも依頼先を許可してください。
+    # delegates: [codex-coding]
+    # mcp_refs: [kotoyose]
     cwd: ~/kotoyose-workspace
     bare: true
     permission_mode: bypassPermissions

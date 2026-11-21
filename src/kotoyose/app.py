@@ -26,6 +26,7 @@ from .connection_state_store import ConnectionStateStore, set_connection_state_s
 from .connections_probe import connection_probe_loop
 from .conversation.compose import create_conversations
 from .db import close_db, init_db
+from .delegation_mcp import DelegationMCP, delegation_route
 from .execution_bootstrap import start_execution_service
 from .execution_resources import ExecutionError
 from .logging_setup import configure_logging
@@ -148,6 +149,13 @@ async def lifespan(app: FastAPI):
         log.info("app.stopped")
 
 
+@asynccontextmanager
+async def app_lifespan(app: FastAPI):
+    app.state.delegation_mcp = DelegationMCP()
+    async with app.state.delegation_mcp.manager.run(), lifespan(app):
+        yield
+
+
 app = FastAPI(
     title="Kotoyose",
     description=(
@@ -163,11 +171,12 @@ app = FastAPI(
         '`"stream": true` で SSE (Server-Sent Events) ストリーミング応答が利用可能です。'
     ),
     version="0.2.0",
-    lifespan=lifespan,
+    lifespan=app_lifespan,
 )
 app.state.api_key_store = ApiKeyStore()
 app.state.secret_store = None
 app.add_middleware(RequestIDMiddleware)
+app.router.routes.append(delegation_route())
 app.include_router(health.router)
 app.include_router(models_api.router)
 app.include_router(chat.router)

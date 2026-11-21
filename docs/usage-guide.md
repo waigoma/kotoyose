@@ -312,6 +312,32 @@ models:
 
 ---
 
+### 別の alias に頼む (MCP)
+
+親 alias の `mcp_refs` に `kotoyose` を追加し、`delegates` に依頼先を列挙します。親を呼ぶ Client の `models` にも依頼先が必要です。
+
+```yaml
+models:
+  kotoyose-chat:
+    description: 作業の取りまとめを担当する
+    delegates: [codex-coding]
+    mcp_refs: [kotoyose]
+  codex-coding:
+    provider: codex
+    description: コード変更をレビューする
+```
+
+組み込み MCP の接続先は既定で `http://127.0.0.1:8000/v1/mcp` です。別のポートやベース URL で起動する場合は、Kotoyose サーバーの `KOTOYOSE_SELF_URL` にベース URL を設定します。
+
+外部の Claude Code では、Client API キーを使って Streamable HTTP サーバーとして登録します。下の `KOTOYOSE_URL` は Kotoyose のベース URL です。
+
+```bash
+claude mcp add --transport http kotoyose "${KOTOYOSE_URL}/v1/mcp" \
+  --header "Authorization: Bearer ${KOTOYOSE_CLIENT_API_KEY}"
+```
+
+`list_agents` で依頼先を確認し、`ask_agent` に alias と単独で理解できる依頼文を渡します。続けて頼むときは、応答の `conversation_id` を指定します。
+
 ## 8. 会話キーの設計ガイド
 
 会話キーはセッションを一意に識別する文字列です。
