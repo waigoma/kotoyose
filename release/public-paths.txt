@@ -28,6 +28,7 @@ docs/standards/
 skills/README.md
 skills/example-bundle/
 skills/kotoyose-config-bundle/
+skills/kotoyose-delegation-bundle/
 scripts/build-codex-rootfs
 scripts/native-claude
 scripts/native-codex

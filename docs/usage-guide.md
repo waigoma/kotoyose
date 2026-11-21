@@ -338,6 +338,8 @@ claude mcp add --transport http kotoyose "${KOTOYOSE_URL}/v1/mcp" \
   --header "Authorization: Bearer ${KOTOYOSE_CLIENT_API_KEY}"
 ```
 
+頼む側の agent には、取扱説明書の skill `kotoyose-delegation` (`skills/kotoyose-delegation-bundle`) を持たせます。alias なら `skill_definitions` に登録して `skill_refs` で参照し、外の Claude Code などには skill として入れます。alias の選び方、依頼文の書き方、続きの頼み方、頼まない方がよい場合が書いてあります。
+
 `list_agents` で依頼先を確認し、`ask_agent` に alias と単独で理解できる依頼文を渡します。続けて頼むときは、応答の `conversation_id` を指定します。
 
 ## 8. 会話キーの設計ガイド

@@ -23,6 +23,10 @@
 # skill_refs で参照する。plugin は束ディレクトリ、skill は束の中の skill 名。
 # 束の作り方は skills/README.md を参照。
 skill_definitions:
+  kotoyose-delegation:
+    description: 別の alias に作業を頼むときの作法 (list_agents / ask_agent)
+    plugin: ./skills/kotoyose-delegation-bundle
+    skill: kotoyose-delegation
   hello-kotoyose:
     description: skills 配線の動作確認用サンプル
     plugin: ./skills/example-bundle
