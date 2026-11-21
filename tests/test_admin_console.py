@@ -1516,7 +1516,7 @@ const config = {{
   catalog: {{
     drivers: {{
       'claude.agent-sdk': {{ provider: 'claude', places: {{ isolated: ['read', 'write'] }} }},
-      'antigravity.agy': {{ provider: 'antigravity', places: {{ host: ['read', 'write'] }} }},
+      'antigravity.sdk': {{ provider: 'antigravity', places: {{ host: [] }} }},
     }},
   }},
   connections: {{}},
@@ -2953,7 +2953,7 @@ const config = {{
 const routes = [
   {{ connection: 'org', driver: 'sdk.default' }},
   {{ connection: 'missing', driver: 'sdk.default' }},
-  {{ driver: 'antigravity.agy' }},
+  {{ driver: 'antigravity.sdk' }},
   {{ connection: 'custom', driver: 'sdk.default' }},
   {{ driver: 'unknown.driver' }},
 ];

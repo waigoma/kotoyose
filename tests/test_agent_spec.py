@@ -14,7 +14,7 @@ from kotoyose.codex_coding_policy import CODEX_SANDBOXES, HOST_MODE, HOST_TOOL_R
 
 def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert [row.driver for row in DRIVERS] == [
-        "claude.agent-sdk", "codex.app-server", "cursor.sdk", "antigravity.agy", "antigravity.sdk",
+        "claude.agent-sdk", "codex.app-server", "cursor.sdk", "antigravity.sdk",
         "cli.print", "cli.acp",
     ]
     admitted = {
@@ -24,7 +24,6 @@ def test_table_declares_todays_drivers_and_does_not_admit_unread_surfaces():
     assert admitted["claude.agent-sdk"] == ("none", "write")
     assert admitted["codex.app-server"] == ("read", "exec", "write")
     assert admitted["cursor.sdk"] == ()
-    assert admitted["antigravity.agy"] == ()
     assert admitted["antigravity.sdk"] == ()
     assert admitted["cli.print"] == admitted["cli.acp"] == ("write",)
     cli_print = next(row for row in DRIVERS if row.driver == "cli.print")

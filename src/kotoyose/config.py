@@ -580,7 +580,7 @@ class ModelPreset(BaseModel):
             validate_output_schema(self.output_schema)
         return self
 
-    # provider 固有設定。codex / cursor / antigravity の CLI adapter が参照する。
+    # provider 固有設定。Codex / Cursor / Antigravity の runtime が参照する。
     codex: dict[str, object] = Field(default_factory=dict)
     cursor: dict[str, object] = Field(default_factory=dict)
     antigravity: dict[str, object] = Field(default_factory=dict)

@@ -8,6 +8,10 @@
 - ACP のホストチャットで会話セッションの再利用と再開、MCP の受け渡し、tool call と許可判定のイベント、取消に対応した。
 - ACP の turn の使用量を記録する。Grok Build は拡張の欄から token 数と費用も読む (Cursor の ACP は使用量を返さない)。
 
+### Removed
+
+- `antigravity.agy` ドライバーを削除した。agy は `cli.acp` で実行する。
+
 ## 1.0.1
 
 - Grok Build を公式配布の実行ファイルから直接導入するようにした (sha256 を固定して照合、node 不要)。

@@ -37,7 +37,7 @@ from .connections_probe import connection_for_model
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
 from .secret_store import SecretStoreError, use_resolved_secrets
-from .runtime.antigravity import build_antigravity_session
+from .runtime.antigravity_sdk import build_antigravity_sdk_session
 from .registry import registry
 from .runtime.acp import acp_binding, build_acp_session
 from .runtime.print_cli import build_print_cli_session
@@ -76,7 +76,7 @@ RUNTIME_PROVIDER_REGISTRY: dict[str, RuntimeProviderSpec] = registry.runtime_pro
 for _name, _builder in (
     ("cli_acp", build_acp_session),
     ("codex", build_codex_session), ("cursor", build_cursor_session),
-    ("antigravity", build_antigravity_session),
+    ("antigravity", build_antigravity_sdk_session),
 ):
     registry.register_builtin_runtime(_name, RuntimeProviderSpec(_builder, _name))
 del _name, _builder
