@@ -171,7 +171,7 @@ async def test_streaming_runtime_events_opt_in(event_header):
 
     async def stream_runtime(client, prompt):
         yield "before"
-        yield RuntimeEvent("tool_call", "read", "pending", {"tool_call_id": "call", "private": True})
+        yield RuntimeEvent("tool_call", "read", "pending", {"tool_call_id": "call", "title": "cat a.py", "private": True})
         yield RuntimeEvent("tool_use", "Bash", "x" * 300, {"tool_use_id": "use"})
         yield RuntimeEvent("thinking", summary="hidden")
         yield "after"
@@ -208,7 +208,7 @@ async def test_streaming_runtime_events_opt_in(event_header):
     assert chunks[1]["choices"][0]["delta"]["content"] == "before"
     assert chunks[2] == {
         "object": "kotoyose.event", "kind": "tool_call", "tool_call_id": "call",
-        "title": "read", "tool_kind": "read", "status": "pending",
+        "title": "cat a.py", "tool_kind": "read", "status": "pending",
     }
     assert chunks[3] == {
         "object": "kotoyose.event", "kind": "tool_call", "tool_call_id": "use",

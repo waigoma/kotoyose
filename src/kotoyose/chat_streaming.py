@@ -104,7 +104,7 @@ def _activity_chunk(event: RuntimeEvent, inspect_output: bool) -> str | None:
         tool_id = payload.get("tool_call_id")
         status = event.summary if event.summary in _ACP_TOOL_STATUS else None
         tool_kind = event.tool_name if event.tool_name in _ACP_TOOL_KINDS else "other"
-        title = event.tool_name or "tool"
+        title = payload.get("title") if isinstance(payload.get("title"), str) else event.tool_name or "tool"
         kind = event.kind
     else:
         # Claude / Codex / Cursor SDK: tool_use が開始、tool_result が終了。summary は引数か結果の要約。
