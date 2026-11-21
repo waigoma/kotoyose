@@ -474,6 +474,7 @@ async def _chat_completions(req, request, response, x_conversation_key):
                     turn=turn_context,
                     prompt=latest_prompt,
                     inspect_output=guard_enabled(),
+                    include_events=request.headers.get("x-kotoyose-events") == "1",
                 ),
                 StreamingPorts(
                     stream_runtime=stream_claude,

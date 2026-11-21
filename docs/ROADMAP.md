@@ -13,7 +13,7 @@
 
 ## v1.0 のあと
 
-1. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。alias の prompt・skill・MCP・jail・学習の方針が効いたまま、既存の UI とスマホからの承認を使える。独自のチャット UI はこれで足りるかを見極めてから判断する。
+1. **Kotoyose を ACP のエージェントとして公開する。** T3 Code や Zed のような ACP クライアントから、alias を 1 つのエージェントとして呼べるようにする。第 1 段 (alias の選択、本文と道具の進捗の中継、取消、使用量) は実装済み ([ACP エージェント](acp-agent.md))。残りは、道具の実行許可をクライアントの承認 (スマホからの承認) に回すことと、会話の再開 (`session/load`)。独自のチャット UI はこれで足りるかを見極めてから判断する。
 2. **OpenAI 互換 endpoint を provider として扱う。** Gemini の無料枠や OpenRouter に接続する。あわせて、Claude Code から Anthropic 互換 endpoint へ、Codex から OpenAI 互換 model provider へ接続できるか確かめる。
 3. 2 の実際の追加を通じて、provider とプラグインの構成を固める。[プラグイン設計記録](design/plugin-architecture-2026-11.md) と [ACP driver の設計](design/acp-driver.md) を参照。
 4. その後、ブラウザ操作やコンピューター操作を担う子ホスト (例として Windows) と、Kotoyose の MCP サーバー化を検討する。
