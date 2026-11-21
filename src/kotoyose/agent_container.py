@@ -200,7 +200,8 @@ def _check_target(target: object, what: str, prefixes: tuple[str, ...], *, singl
 def _bind_mount(source: str, target: str, *, readonly: bool, recursive_readonly: bool = False) -> list[str]:
     option = f"type=bind,src={source},dst={target}" + (",readonly" if readonly else "")
     if recursive_readonly:
-        option += ",bind-recursive=readonly"
+        # Docker は bind-recursive=readonly に bind-propagation=rprivate の明示を求める。無いと container を作れない。
+        option += ",bind-propagation=rprivate,bind-recursive=readonly"
     return ["--mount", option]
 
 
