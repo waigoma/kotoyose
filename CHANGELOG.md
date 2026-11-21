@@ -1,6 +1,6 @@
 # Kotoyose の変更履歴
 
-## 1.1.0
+## 1.1.0 (2026-11-21)
 
 - コンソールから Antigravity CLI 1.5.13、Cursor Agent 2026.11.19-f005e9d、Grok Build 1.0.89 の公式配布物を固定ハッシュで検証して導入できるようにした (Linux x86_64)。
 - Claude Code は Claude Agent SDK の同梱 CLI を既定で使い、ログインと接続プローブでも同じ実行ファイルを使用する。
@@ -12,7 +12,7 @@
 
 - `antigravity.agy` ドライバーを削除した。agy は `cli.acp` で実行する。
 
-## 1.0.1
+## 1.0.1 (2026-11-21)
 
 - Grok Build を公式配布の実行ファイルから直接導入するようにした (sha256 を固定して照合、node 不要)。
 - 導入時に node を PATH から探すよう修正。
