@@ -9,7 +9,8 @@ import logging
 import os
 import sys
 import uuid
-from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import version
 
@@ -453,14 +454,38 @@ async def _run(url: str, key: str, args: argparse.Namespace) -> None:
         pipe.close()
 
 
+def _api_key(env: Mapping[str, str]) -> str:
+    """API キーを環境変数か、持ち主だけが読めるファイルから取る。
+
+    クライアントの設定画面にキーの値を書かずに済むよう、KOTOYOSE_API_KEY_FILE を受け付ける。
+    """
+    if key := env.get("KOTOYOSE_API_KEY"):
+        return key
+    path = env.get("KOTOYOSE_API_KEY_FILE")
+    if not path:
+        raise ValueError("KOTOYOSE_API_KEY or KOTOYOSE_API_KEY_FILE is required")
+    file = Path(path).expanduser()
+    try:
+        mode = file.stat().st_mode
+        if mode & 0o077:
+            raise ValueError("KOTOYOSE_API_KEY_FILE must not be readable by group or others (chmod 600)")
+        key = file.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise ValueError("KOTOYOSE_API_KEY_FILE cannot be read") from None
+    if not key:
+        raise ValueError("KOTOYOSE_API_KEY_FILE is empty")
+    return key
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Expose Kotoyose aliases as an ACP agent")
     parser.add_argument("--model", help="Initial Kotoyose model alias")
     parser.add_argument("--forward-cwd", action="store_true", help="Send the ACP session cwd to Kotoyose")
     args = parser.parse_args()
-    key = os.environ.get("KOTOYOSE_API_KEY")
-    if not key:
-        parser.error("KOTOYOSE_API_KEY is required")
+    try:
+        key = _api_key(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(_run(os.environ.get("KOTOYOSE_URL", "http://127.0.0.1:8000"), key, args))

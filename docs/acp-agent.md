@@ -26,7 +26,8 @@ T3 Code なら、その機械で `t3 serve` を動かし、画面は別の端末
 | 設定 | 内容 |
 | --- | --- |
 | `KOTOYOSE_URL` | Kotoyose サーバーのベース URL です。既定値は `http://127.0.0.1:8000` です。 |
-| `KOTOYOSE_API_KEY` | 必須です。サーバーへの Bearer 認証に使用します。 |
+| `KOTOYOSE_API_KEY` | サーバーへの Bearer 認証に使用します。これか `KOTOYOSE_API_KEY_FILE` のどちらかが必須です。 |
+| `KOTOYOSE_API_KEY_FILE` | API キーを書いたファイルのパスです。持ち主だけが読める (`chmod 600`) ファイルにします。クライアントの設定にキーの値を書かずに済みます。 |
 | `--model <alias>` | セッションの初期 alias を指定します。省略すると `/v1/models` の先頭の alias を選びます。 |
 | `--forward-cwd` | クライアントが指定した作業ディレクトリをチャット API に渡します。既定では無効です。 |
 
@@ -34,7 +35,7 @@ T3 Code なら、その機械で `t3 serve` を動かし、画面は別の端末
 
 1. **Settings → Providers → Add provider → Show more → Local ACP command** を開きます。
 2. 実行ファイルに Kotoyose の仮想環境内の `kotoyose-acp` の絶対パスを指定します。
-3. 環境変数の上書き欄に `KOTOYOSE_URL` と `KOTOYOSE_API_KEY` を設定します。
+3. 環境変数の上書き欄に `KOTOYOSE_URL` と、`KOTOYOSE_API_KEY_FILE` (または `KOTOYOSE_API_KEY`) を設定します。
 
 ## Zed
 

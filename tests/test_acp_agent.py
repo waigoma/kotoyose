@@ -3,6 +3,7 @@ import json
 from contextlib import asynccontextmanager
 
 import httpx
+import pytest
 
 from kotoyose.acp_agent import AcpAgent
 
@@ -358,3 +359,20 @@ async def test_failed_prompt_is_not_resent():
         assert "HTTP 503: busy" in failed["error"]["message"]
         assert (await wire.request("session/prompt", prompt(sid, "again"), 3))["result"]["stopReason"] == "end_turn"
     assert sent[1] == [{"role": "user", "content": "again"}]
+
+
+def test_api_key_from_env_or_private_file(tmp_path):
+    from kotoyose.acp_agent import _api_key
+
+    assert _api_key({"KOTOYOSE_API_KEY": "kys_env"}) == "kys_env"
+    key = tmp_path / "key"
+    key.write_text("kys_file\n")
+    key.chmod(0o600)
+    assert _api_key({"KOTOYOSE_API_KEY_FILE": str(key)}) == "kys_file"
+    key.chmod(0o644)
+    with pytest.raises(ValueError, match="chmod 600"):
+        _api_key({"KOTOYOSE_API_KEY_FILE": str(key)})
+    with pytest.raises(ValueError, match="cannot be read"):
+        _api_key({"KOTOYOSE_API_KEY_FILE": str(tmp_path / "missing")})
+    with pytest.raises(ValueError, match="required"):
+        _api_key({})
