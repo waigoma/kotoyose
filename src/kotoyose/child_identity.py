@@ -25,7 +25,7 @@ from .remote_worker_identity import certificate_file_fingerprint, certificate_fi
 
 CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
 HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
-_POLICY_KEYS = frozenset({"workspace_roots", "adapters", "mcp"})
+_POLICY_KEYS = frozenset({"workspace_roots", "adapters", "mcp", "logins"})
 
 
 def default_child_home(environ: Mapping[str, str] | None = None) -> Path:
@@ -197,11 +197,12 @@ class ChildPolicy:
     workspace_roots: tuple[str, ...]
     adapters: tuple[str, ...]
     mcp: dict
+    logins: tuple[str, ...]
 
 
 def default_policy_text() -> str:
     return json.dumps(
-        {"adapters": [], "mcp": {}, "workspace_roots": []},
+        {"adapters": [], "logins": [], "mcp": {}, "workspace_roots": []},
         indent=2,
         sort_keys=True,
     ) + "\n"
@@ -221,11 +222,12 @@ def load_policy(path: Path) -> ChildPolicy:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("policy.json is not readable json") from exc
-    if not isinstance(data, dict) or set(data) != _POLICY_KEYS:
-        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp")
+    if not isinstance(data, dict) or set(data) | {"logins"} != _POLICY_KEYS:
+        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp (logins is optional)")
     roots = data["workspace_roots"]
     adapters = data["adapters"]
     mcp = data["mcp"]
+    logins = data.get("logins", [])
     if not isinstance(roots, list) or not all(isinstance(item, str) and Path(item).is_absolute() for item in roots):
         raise ValueError("policy.json workspace_roots must be absolute paths")
     if not isinstance(adapters, list) or not all(isinstance(item, str) and item for item in adapters):
@@ -249,7 +251,14 @@ def load_policy(path: Path) -> ChildPolicy:
             not isinstance(env, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in env.items())
         ):
             raise ValueError("policy.json mcp env must be strings")
-    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp))
+    if (
+        not isinstance(logins, list)
+        or not all(isinstance(item, str) and 0 < len(item) <= 64 and not any(char.isspace() or char == "\x00" for char in item) for item in logins)
+    ):
+        raise ValueError("policy.json logins must be provider names")
+    if len({item.casefold() for item in logins}) != len(logins):
+        raise ValueError("policy.json logins must be unique")
+    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp), tuple(logins))
 
 
 @dataclass(frozen=True, slots=True)

@@ -63,7 +63,9 @@ _OPENAI_API_KEY_PROVIDERS = frozenset({"codex", "openai"})
 
 _CLI_VERSION_TIMEOUT_SECONDS = 1.5
 _CLI_PROBE_REAP_TIMEOUT_SECONDS = 1.0
-_SAFE_SUBPROCESS_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER")
+_SAFE_SUBPROCESS_ENV_KEYS = (
+    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
+)
 _CLAUDE_USAGE_ENV_KEYS = ("PATH", "HOME", "LANG")
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
 _CLAUDE_USAGE_LINE_RE = re.compile(
@@ -373,24 +375,26 @@ def _extract_codex_quota(rate_limits_resp: Any) -> tuple[list[dict[str, Any]], s
     return entries, plan
 
 
-def _build_codex_probe_config(cli_binary: Path, codex_home: str | None) -> Any:
+def _build_codex_probe_config(
+    cli_binary: Path, codex_home: str | None, *, fixed_env: Mapping[str, str] | None = None,
+) -> Any:
     from openai_codex import CodexConfig
 
-    minimal_env = _minimal_probe_env(codex_home)
+    from .child_pinned import CODEX_QUOTA
+
+    minimal_env = _minimal_probe_env(codex_home) if fixed_env is None else dict(fixed_env)
     work_dir = codex_home if (codex_home and Path(codex_home).is_dir()) else tempfile.gettempdir()
     resolved_bin = str(cli_binary.resolve()) if cli_binary.exists() else str(cli_binary)
-    launch_args: list[str] | None = None
+    launch_args: tuple[str, ...] | None = None
     env_bin = shutil.which("env")
     if env_bin and os.name == "posix":
-        launch_args = [
+        launch_args = (
             env_bin,
             "-i",
             *(f"{k}={v}" for k, v in minimal_env.items()),
             resolved_bin,
-            "app-server",
-            "--listen",
-            "stdio://",
-        ]
+            *CODEX_QUOTA,
+        )
     return CodexConfig(
         codex_bin=resolved_bin,
         launch_args_override=launch_args,
@@ -409,13 +413,24 @@ async def probe_codex_connection(
     timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS,
     force_refresh: bool = False,
     now: datetime | None = None,
+    inspect_expiry: bool = True,
+    fixed_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run a serialized, bounded, read-only Codex `app-server` probe and store the result."""
+    """Run a serialized, bounded, read-only Codex `app-server` probe and store the result.
+
+    When provided, fixed_env must be a safe CLI environment and supplies CODEX_HOME.
+    """
     target_store = store or get_connection_state_store()
     ref_now = now or datetime.now(timezone.utc)
-    codex_home, auth_path = codex_home_and_auth_path(conn)
+    if fixed_env is None:
+        codex_home, auth_path = codex_home_and_auth_path(conn)
+    else:
+        codex_home = fixed_env.get("CODEX_HOME")
+        auth_path = (Path(codex_home) if codex_home else Path.home() / ".codex") / "auth.json"
+    if not inspect_expiry:
+        auth_path = None
     expires_at = read_subscription_expiry(auth_path) if auth_path is not None else None
-    version_info = await probe_cli_version(cli_binary)
+    version_info = await probe_cli_version(cli_binary, fixed_env=fixed_env)
     cli_version = version_info.get("version")
 
     if cli_binary is None:
@@ -431,8 +446,8 @@ async def probe_codex_connection(
     from openai_codex import AsyncCodex
     from openai_codex.generated.v2_all import GetAccountRateLimitsResponse
 
-    config = _build_codex_probe_config(cli_binary, codex_home)
-    refresh_token = should_refresh_codex_token(
+    config = _build_codex_probe_config(cli_binary, codex_home, fixed_env=fixed_env)
+    refresh_token = inspect_expiry and should_refresh_codex_token(
         conn_id,
         expires_at,
         now=ref_now,
@@ -1013,9 +1028,10 @@ async def _exchange_quota_rpc(
         return {**failure, "last_error": "Quota RPC communication failed"}
     finally:
         stdin.close()
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        kill_session(process.pid)
+        if os.name == "posix":
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            kill_session(process.pid)
         stdout_task = asyncio.create_task(_drain_probe_output(stdout, bytearray(), 0))
         try:
             await _stop_probe_process(process)
@@ -1572,6 +1588,26 @@ async def probe_connection(
     if conn is None:
         raise KeyError(conn_id)
     target_store = store or get_connection_state_store()
+
+    from .child_registry import child_on_name
+
+    if (child := child_on_name(conn.on)) is not None:
+        from .child_relay import ChildStreamError, fetch_child_quota
+
+        if conn.kind != "subscription":
+            result: dict[str, Any] = {
+                "auth": "unknown", "quota": [], "quota_source": None, "plan": None, "expires_at": None,
+            }
+        else:
+            try:
+                result = await fetch_child_quota(
+                    child, conn.provider, conn.profile, 30 if timeout_seconds is None else timeout_seconds,
+                )
+            except (ChildStreamError, TimeoutError) as exc:
+                result = {"last_error": str(exc) or "child quota timed out"}
+        if result.get("last_error"):
+            result = {"last_error": result["last_error"]}
+        return await target_store.upsert(conn_id, checked_at=datetime.now(timezone.utc), **result)
 
     if conn.kind == "api_key":
         return await probe_api_key_connection(

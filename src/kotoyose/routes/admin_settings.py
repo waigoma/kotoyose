@@ -33,6 +33,8 @@ from ..claude_login import (
     submit_claude_login_code,
     validate_claude_code,
 )
+from ..child_registry import child_on_name
+from ..child_server import active_child_hub
 from ..cli_installer import CliInstallConflict, CliInstallError, install_tool, tool_status
 from ..cli_login import (
     CliLoginConflictError,
@@ -123,6 +125,14 @@ def _connection_routes(cfg, conn_id: str) -> list[str]:
     return sorted(route_name for route_name, route in cfg.routes.items() if route.connection == conn_id)
 
 
+def _child_offline(conn: Connection) -> bool:
+    child = child_on_name(conn.on)
+    if child is None:
+        return False
+    hub = active_child_hub()
+    return hub is None or hub.live_for(child) is None
+
+
 def _connection_view(
     cfg,
     conn_id: str,
@@ -136,8 +146,13 @@ def _connection_view(
         data.setdefault("home", conn.home or "default")
     data.setdefault("show_quota", conn.show_quota)
     effective_state = dict(state if state is not None else default_connection_state(conn_id))
+    offline = _child_offline(conn)
+    if offline:
+        effective_state.update(auth="unknown", quota=[], quota_source=None, expires_at=None, plan=None)
     if conn.quota_from:
-        source_state = (states or {}).get(conn.quota_from) or default_connection_state(conn.quota_from)
+        source_state = default_connection_state(conn.quota_from)
+        if not offline and not _child_offline(cfg.connections[conn.quota_from]):
+            source_state = (states or {}).get(conn.quota_from) or source_state
         effective_state["quota"] = list(source_state.get("quota") or [])
         effective_state["quota_source"] = source_state.get("quota_source")
         effective_state["quota_via"] = conn.quota_from
@@ -214,11 +229,8 @@ async def _run_connection_probe(conn_id: str, request: Request, *, force_refresh
     states = {conn.quota_from: await store.get(conn.quota_from)} if conn.quota_from else None
     clean_states = {k: v for k, v in (states or {}).items() if v is not None}
     log.info("admin.connection.probed", connection=conn_id, auth=state.get("auth"), force_refresh=force_refresh)
-    return {
-        "status": "ok",
-        "connection": _connection_view(cfg, conn_id, conn, state, states=clean_states),
-        "state": state,
-    }
+    view = _connection_view(cfg, conn_id, conn, state, states=clean_states)
+    return {"status": "ok", "connection": view, "state": state}
 
 
 @router.post("/connections/{conn_id}/probe", summary="connection の状態を今すぐ確認する")

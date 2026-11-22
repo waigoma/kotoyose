@@ -593,15 +593,16 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 ## 12. child を登録する
 
-別の機械で alias を動かす前に、その機械の child を host へ登録します。ログインの中継と CLI の導入はまだありません。turn は、alias と connection の `on` をその child の名前にすると、その機械で動きます。
+別の機械で alias を動かす前に、その機械の child を host へ登録します。alias と connection の `on` に同じ child を指定すると、その機械で turn が動きます。
 
 child の状態は、Linux では `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`、Windows では `%LOCALAPPDATA%\kotoyose-child` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
 
-`policy.json` は次の 3 項目です。
+`policy.json` には次の項目があります。
 
 - `workspace_roots`: 作業場として許す絶対パスの配列
 - `adapters`: 許す adapter 名の配列 (例: `claude.agent-sdk`)
-- `mcp`: 名前から stdio の起動定義への対応。`command` と `args` が必要で、`description` と `env` は任意です
+- `mcp`: 名前から stdio の起動定義への対応。`command` と `args` が必要で、`description` と `env` は任意です。
+- `logins`: console からのログインと残量確認を許す provider 名の配列 (例: `["claude"]`)。省略または空配列の場合は両方を拒否します。`claude` と `anthropic` は同じ provider として扱います。
 
 host では、child からの待ち受けを公開 API とは別の port で開きます。未設定のときは待ち受けません。
 
@@ -631,6 +632,10 @@ kotoyose-child run
 登録済みの child は `GET /admin/children` とコンソールの Children で見ます。名前、online / offline、最後の heartbeat、版、adapter、MCP の名前が出ます。revoke はコンソールの Revoke、または `POST /admin/children/<名前>/revoke` です。generation が進み、張ってあった接続は切れ、同じ証明書では再接続できません。
 
 child の台帳は Postgres ではなく、host の data ディレクトリにある `children.json` です。待ち受けの証明書と同じ場所に置き、DB が無い起動でも登録を残すためです。
+
+Linux child でログインするには、child 側で公式 CLI を用意し、`policy.json` の `logins` に connection の provider 名を追加します。管理コンソールの **Providers** で connection を開き、**Log in** から公式のサインイン画面へ進みます。コードが表示された場合は公式画面へ入力し、console に入力欄が出た場合は公式画面の認証コードを貼り付けます。資格情報は child に保存されます。ログインは **Cancel**、切断、または 10 分の経過で終了します。
+
+残量の取得に対応し、`logins` に含まれる provider は、child が online のときに定期確認または **Check now** で残量を取得します。offline の間は残量が不明と表示されます。Windows child は、child の端末で公式 CLI にログインし、`logins` に provider 名を追加すると残量を確認できます。
 
 child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは、child の機械で `kotoyose-child run` を動かしている OS user の、その CLI の普段の login です。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
 

@@ -9,13 +9,30 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
+import re
+from datetime import datetime
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 
-PROTOCOL_VERSION = 1
+from .connection_state_store import VALID_AUTH_STATES, VALID_QUOTA_SOURCES
+
+PROTOCOL_VERSION = 2
 CONTROL_STREAM = 0
 # data stream の frame の上限。溢れたら黙って捨てず、その stream を失敗にする (本文が欠けるため)。
 STREAM_QUEUE_LIMIT = 4096
+# ログインの PTY 出力と、残量の解析結果。token のファイルは載せない。
+LOGIN_CAP_SECONDS = 600
+LOGIN_OUTPUT_LIMIT = 4096
+LOGIN_INPUT_LIMIT = 512
+LOGIN_MESSAGE_LIMIT = 200
+QUOTA_WINDOW_LIMIT = 64
+QUOTA_RESULT_LIMIT = 8192
+ARGV_MAX = 16
+ARG_LIMIT = 128
+_LOGIN_FLOWS = frozenset({"paste_code", "browser_wait", "device_code"})
+_QUOTA_KEYS = frozenset({"auth", "quota", "quota_source", "plan", "expires_at", "last_error"})
+_QUOTA_ITEM_KEYS = frozenset({"window", "label", "used_percent", "resets_at", "resets_text", "source"})
 
 
 class ChildRejected(Exception):
@@ -72,7 +89,7 @@ def decode_frame(raw: str | bytes) -> Frame:
         raw = raw.decode("utf-8")
     try:
         body = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("frame is not json") from exc
     if not isinstance(body, dict):
         raise ValueError("frame is not an object")
@@ -85,7 +102,153 @@ def decode_frame(raw: str | bytes) -> Frame:
         raise ValueError("frame kind is invalid")
     if not isinstance(payload, dict):
         raise ValueError("frame payload is invalid")
+    if kind in _SPECIAL and (stream == CONTROL_STREAM or stream > 1_000_000_000):
+        raise ValueError("invalid operation stream")
+    _validate_special(kind, payload)
     return Frame(stream=stream, kind=kind, payload=payload)
+
+
+def _validate_special(kind: str, payload: dict) -> None:
+    """ログインと残量の frame だけ、形と大きさで拒む。turn の本文はここでは見ない。"""
+    checker = _SPECIAL.get(kind)
+    if checker is not None:
+        checker(payload)
+
+
+def _exact(payload: dict, allowed: frozenset[str]) -> None:
+    if set(payload) - allowed:
+        raise ValueError("frame payload is invalid")
+
+
+def _name(value: object, label: str) -> None:
+    if not isinstance(value, str) or not value or len(value) > 64:
+        raise ValueError(f"frame {label} is invalid")
+    if any(char.isspace() or char == "\x00" for char in value):
+        raise ValueError(f"frame {label} is invalid")
+
+
+def _text(value: object, limit: int) -> None:
+    if not isinstance(value, str) or "\x00" in value or len(value) > limit:
+        raise ValueError("frame text is invalid")
+
+
+def _argv(value: object) -> None:
+    if not isinstance(value, list) or not value or len(value) > ARGV_MAX:
+        raise ValueError("frame command is invalid")
+    for item in value:
+        if not isinstance(item, str) or not item or len(item) > ARG_LIMIT or "\x00" in item:
+            raise ValueError("frame command is invalid")
+
+
+def _profile(payload: dict) -> None:
+    if "profile" not in payload or payload["profile"] is None:
+        return
+    _name(payload["profile"], "profile")
+
+
+def _validate_login(payload: dict) -> None:
+    _exact(payload, frozenset({"provider", "profile", "flow", "command"}))
+    _name(payload.get("provider"), "provider")
+    _profile(payload)
+    flow = payload.get("flow")
+    if not isinstance(flow, str) or flow not in _LOGIN_FLOWS:
+        raise ValueError("frame login is invalid")
+    _argv(payload.get("command"))
+
+
+def _validate_login_input(payload: dict) -> None:
+    _exact(payload, frozenset({"code"}))
+    code = payload.get("code")
+    _text(code, LOGIN_INPUT_LIMIT)
+    if not code or any(ch.isspace() or not ch.isprintable() for ch in code):
+        raise ValueError("frame login code is invalid")
+
+
+def _validate_login_output(payload: dict) -> None:
+    _exact(payload, frozenset({"url", "user_code"}))
+    _text(payload.get("url"), LOGIN_OUTPUT_LIMIT)
+    code = payload.get("user_code")
+    if code is not None and (not isinstance(code, str) or re.fullmatch(r"[A-Za-z0-9-]{1,32}", code) is None):
+        raise ValueError("frame device code is invalid")
+
+
+def _validate_login_exit(payload: dict) -> None:
+    _exact(payload, frozenset({"returncode", "success"}))
+    if not isinstance(payload.get("success"), bool):
+        raise ValueError("frame login result is invalid")
+    code = payload.get("returncode")
+    if isinstance(code, bool) or not isinstance(code, int) or not -1_000_000 < code < 1_000_000:
+        raise ValueError("frame returncode is invalid")
+
+
+def _validate_login_cancel(payload: dict) -> None:
+    _exact(payload, frozenset())
+
+
+def _validate_message(payload: dict) -> None:
+    _exact(payload, frozenset({"message"}))
+    _text(payload.get("message"), LOGIN_MESSAGE_LIMIT)
+    if not payload.get("message"):
+        raise ValueError("frame message is invalid")
+
+
+def _validate_quota(payload: dict) -> None:
+    _exact(payload, frozenset({"provider", "profile", "command"}))
+    _name(payload.get("provider"), "provider")
+    _profile(payload)
+    _argv(payload.get("command"))
+
+
+def _validate_quota_result(payload: dict) -> None:
+    _exact(payload, _QUOTA_KEYS)
+    auth = payload.get("auth")
+    if not isinstance(auth, str) or auth not in VALID_AUTH_STATES:
+        raise ValueError("frame quota is invalid")
+    source = payload.get("quota_source")
+    if source is not None and (not isinstance(source, str) or source not in VALID_QUOTA_SOURCES):
+        raise ValueError("frame quota source is invalid")
+    for key in ("plan", "last_error"):
+        if payload.get(key) is not None:
+            _text(payload[key], LOGIN_MESSAGE_LIMIT)
+    _date(payload.get("expires_at"))
+    quota = payload.get("quota")
+    if not isinstance(quota, list) or len(quota) > 32:
+        raise ValueError("frame quota is invalid")
+    for item in quota:
+        if not isinstance(item, dict) or set(item) - _QUOTA_ITEM_KEYS:
+            raise ValueError("frame quota is invalid")
+        window = item.get("window")
+        if not isinstance(window, str) or not window or len(window) > QUOTA_WINDOW_LIMIT:
+            raise ValueError("frame quota is invalid")
+        used = item.get("used_percent")
+        if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100 or not math.isfinite(used):
+            raise ValueError("frame quota is invalid")
+        for key in ("label", "resets_text", "source"):
+            if item.get(key) is not None:
+                _text(item[key], LOGIN_MESSAGE_LIMIT)
+        _date(item.get("resets_at"))
+    if len(json.dumps(payload)) > QUOTA_RESULT_LIMIT:
+        raise ValueError("frame quota is too large")
+
+
+def _date(value: object) -> None:
+    if value is not None:
+        _text(value, 64)
+        datetime.fromisoformat(value)
+
+
+_SPECIAL = {
+    "login": _validate_login,
+    "login_input": _validate_login_input,
+    "login_output": _validate_login_output,
+    "login_exit": _validate_login_exit,
+    "login_cancel": _validate_login_cancel,
+    "login_error": _validate_message,
+    "quota": _validate_quota,
+    "quota_cancel": _validate_login_cancel,
+    "quota_result": _validate_quota_result,
+    "quota_error": _validate_message,
+}
 
 
 class StreamMux:
@@ -104,9 +267,15 @@ class StreamMux:
             self._streams[stream] = existing
         return existing
 
+    def discard(self, stream: int) -> None:
+        self._streams.pop(stream, None)
+        self._overflowed.discard(stream)
+
     def dispatch(self, frame: Frame) -> None:
         if frame.stream == CONTROL_STREAM:
             self.control.put_nowait(frame)
+            return
+        if frame.kind in _SPECIAL and frame.stream not in self._streams:
             return
         if frame.stream in self._overflowed:
             return

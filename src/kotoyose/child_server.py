@@ -314,7 +314,7 @@ class ChildHub:
                 try:
                     frame = decode_frame(raw)
                 except ValueError:
-                    break
+                    continue
                 mux.dispatch(frame)
         except ConnectionClosed:
             pass

@@ -21,7 +21,7 @@ from kotoyose.child_client import (
     run_child,
 )
 from kotoyose.child_identity import default_child_home
-from kotoyose.child_protocol import StreamMux, decode_frame, encode_frame
+from kotoyose.child_protocol import PROTOCOL_VERSION, StreamMux, decode_frame, encode_frame
 from kotoyose.child_server import ChildHub, child_listen_config
 from kotoyose.routes.admin_children import router as children_router
 
@@ -111,7 +111,7 @@ async def test_enrollment_happy_path_pins_identity_and_lists_the_child(hub: Chil
     assert row["enrolled_at"]
     assert row["last_heartbeat"]
     assert row["version"] == _HOST_VERSION
-    assert row["protocol"] == 1
+    assert row["protocol"] == PROTOCOL_VERSION
     assert "not-installed-adapter" not in row["adapters"]
     assert row["mcp"] == ["files"]
     assert session.generation == 1
@@ -337,7 +337,7 @@ def test_child_home_and_listener_follow_the_environment(monkeypatch: pytest.Monk
 
 
 def test_child_modules_do_not_import_pty_login():
-    """The child import graph never reaches cli_login or the PTY modules it pulls in."""
+    """The child import graph loads PTY login only when the login operation runs."""
     root = Path(__file__).resolve().parents[1] / "src" / "kotoyose"
     forbidden = {"cli_login", "pty", "termios", "fcntl"}
     seen: set[str] = set()
@@ -350,7 +350,7 @@ def test_child_modules_do_not_import_pty_login():
         if not path.is_file():
             return
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        for node in tree.body:
             targets: list[str] = []
             if isinstance(node, ast.Import):
                 targets = [alias.name.split(".")[0] for alias in node.names]

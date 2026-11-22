@@ -28,6 +28,7 @@ from .child_identity import (
     pem_fingerprint,
     write_host_pin,
 )
+from .child_ops import ChildOps
 from .child_protocol import (
     PROTOCOL_VERSION,
     ChildRejected,
@@ -193,6 +194,7 @@ class ChildSession:
         self.generation = 0
         self.received_turns: list[dict] = []
         self.turns: ChildTurns | None = None
+        self.ops: ChildOps | None = None
         self._write_lock = asyncio.Lock()
         self._done = asyncio.Event()
         self._error: ChildRejected | None = None
@@ -232,6 +234,7 @@ class ChildSession:
         self._mux = StreamMux()
         self.turns = ChildTurns(home, self.send_frame, self.received_turns)
         self.turns.start()
+        self.ops = ChildOps(home, self.send_frame)
         self._reader = asyncio.create_task(self._read())
         try:
             version = package_version or current_package_version()
@@ -270,6 +273,8 @@ class ChildSession:
         self._send = False
         if self.turns is not None:
             self.turns.begin_shutdown()
+        if self.ops is not None:
+            self.ops.begin_shutdown()
         tasks = [task for task in (self._sender, self._watch, self._reader) if task is not None]
         for task in tasks:
             task.cancel()
@@ -278,18 +283,23 @@ class ChildSession:
         for task in tasks:
             with suppress(asyncio.CancelledError, Exception):
                 await task
+        if self.ops is not None:
+            await self.ops.finish()
         if self.turns is not None:
             await self.turns.finish()
         self._done.set()
 
     async def _read(self) -> None:
         assert self._ws is not None and self._mux is not None
+        accepted = False
         try:
             async for raw in self._ws:
                 try:
                     frame = decode_frame(raw)
                 except ValueError:
-                    break
+                    continue
+                if frame.stream == 0 and frame.kind == "hello_ok":
+                    accepted = True
                 if frame.stream == 0 and frame.kind == "reject":
                     self._error = rejection(str(frame.payload.get("reason") or "rejected"))
                     if self.ready.is_set():
@@ -297,12 +307,19 @@ class ChildSession:
                 if frame.stream != 0 and frame.kind in {"turn", "cancel", "release"} and self.turns is not None:
                     self.turns.handle(frame)
                     continue
+                if self.ops is not None and frame.stream and accepted and frame.kind in {
+                    "login", "login_input", "login_cancel", "quota", "quota_cancel",
+                }:
+                    await self.ops.handle(frame)
+                    continue
                 self._mux.dispatch(frame)
         except ConnectionClosed:
             pass
         finally:
             if self.turns is not None:
                 self.turns.begin_shutdown()
+            if self.ops is not None:
+                self.ops.begin_shutdown()
             self._mux.close()
 
     async def _watch_control(self) -> None:

@@ -400,7 +400,8 @@ export function connectionAuthBadge(conn, setSecretNames) {
     }
     return { tone: authTone(auth), label: authLabel(state) };
   }
-  const isClaudeSecret = isClaudeSubscription(conn.provider, conn.kind) && !conn.config_dir;
+  const isClaudeSecret = !String(conn.on || "").startsWith("child:")
+    && isClaudeSubscription(conn.provider, conn.kind) && !conn.config_dir;
   if (isClaudeSecret && auth === "unknown") {
     const isEnv = Boolean(conn.secret && conn.secret.startsWith("env:"));
     const configured = isEnv || Boolean(conn.secret && setSecretNames && setSecretNames.has(conn.secret));
@@ -784,6 +785,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
   filterState = {},
 } = {}) {
   const start = isNew ? { provider: defaultProvider || "claude", kind: "subscription", home: "default" } : conn;
+  const childPlacement = String(start.on || "").startsWith("child:") ? start.on : null;
   const status = el("p", { class: "error", role: "alert" });
   let claudeAuthMode = (!isNew && start.secret && !start.config_dir) ? "secret" : "config_dir";
 
@@ -938,13 +940,13 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     const printCliSub = isPrintCliLogin(p, k);
     const otherSub = k === "subscription" && !claudeSub && !codexSub && !printCliSub;
 
-    authModeField.hidden = !claudeSub;
-    configDirField.hidden = !((claudeSub && claudeAuthMode === "config_dir") || printCliSub);
-    homeField.hidden = !(codexSub || otherSub);
+    authModeField.hidden = Boolean(childPlacement) || !claudeSub;
+    configDirField.hidden = Boolean(childPlacement) || !((claudeSub && claudeAuthMode === "config_dir") || printCliSub);
+    homeField.hidden = Boolean(childPlacement) || !(codexSub || otherSub);
     homeHint.textContent = codexSub ? "Codex home directory (default: default)" : "Account profile label (default: default)";
-    authFileField.hidden = !codexSub;
+    authFileField.hidden = Boolean(childPlacement) || !codexSub;
     endpointField.hidden = k !== "endpoint";
-    secretField.hidden = !(k === "api_key" || k === "endpoint" || (claudeSub && claudeAuthMode === "secret"));
+    secretField.hidden = !(k === "api_key" || k === "endpoint" || (!childPlacement && claudeSub && claudeAuthMode === "secret"));
 
     const loginHome = PRINT_CLI_CONNECTIONS.get(p)?.loginHome;
     if (isNew && !configDirUserEdited && configDirInput.value === autoConfigDir) {
@@ -955,7 +957,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       ? loginHome
       : "/srv/operator/.local/share/kotoyose/claude-host";
 
-    configDirInput.required = Boolean(printCliSub || (claudeSub && claudeAuthMode === "config_dir"));
+    configDirInput.required = !configDirField.hidden;
     endpointInput.required = !endpointField.hidden;
     secretInput.required = !secretField.hidden;
 
@@ -1033,6 +1035,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       dataPolicy: dataPolicySelect.value,
       showQuota: showQuotaInput.checked,
     });
+    if (childPlacement) body.on = childPlacement;
     setBusy(true);
     try {
       if (isNew) {
@@ -1698,24 +1701,26 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     const badge = connectionAuthBadge(conn, setSecretNames);
     headerBadge = badge;
     const checkStatus = el("p", { class: "error small", role: "alert" });
+    const isChild = String(conn.on || "").startsWith("child:");
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
-    const usesConfigDir = Boolean(isClaudeSub && conn.config_dir);
-    const usesPrintCliLogin = Boolean(isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
-    const usesSecretStore = Boolean(isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
-    const codexLogin = isCodexSub ? codexLoginSection(conn, refresh, checkStatus) : null;
-    const claudeFlow = usesConfigDir
-      ? claudeAuthFlow(conn, "login", refresh, checkStatus)
-      : (usesSecretStore
-          ? claudeAuthFlow(conn, "setup_token", refresh, checkStatus)
-          : (usesPrintCliLogin ? claudeAuthFlow(conn, "cli_login", refresh, checkStatus) : null));
+    const usesConfigDir = Boolean(!isChild && isClaudeSub && conn.config_dir);
+    const usesPrintCliLogin = Boolean(!isChild && isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
+    const usesSecretStore = Boolean(!isChild && isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
+    const codexLogin = isCodexSub && !isChild ? codexLoginSection(conn, refresh, checkStatus) : null;
+    const childLogin = isChild && (isClaudeSub || isCodexSub || isPrintCliLogin(conn.provider, conn.kind));
+    let loginMode = null;
+    if (childLogin || usesPrintCliLogin) loginMode = "cli_login";
+    else if (usesConfigDir) loginMode = "login";
+    else if (usesSecretStore) loginMode = "setup_token";
+    const claudeFlow = loginMode ? claudeAuthFlow(conn, loginMode, refresh, checkStatus) : null;
 
     const headControls = el("div", { class: "chips" },
       probeConnectionControl(conn.id, refresh, checkStatus),
-      isCodexSub ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
+      isCodexSub && !isChild ? refreshConnectionControl(conn.id, refresh, checkStatus) : null,
       codexLogin ? codexLogin.loginButton : null,
       claudeFlow ? claudeFlow.button : null);
-    const claudeSecretStatus = isClaudeSub && !usesConfigDir
+    const claudeSecretStatus = !isChild && isClaudeSub && !usesConfigDir
       ? [
         el("dt", {}, "Secret configured"),
         el("dd", { class: "mono" },
@@ -1760,12 +1765,13 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
         state.last_error
           ? [el("dt", {}, "Last error"), el("dd", { class: "error small" }, state.last_error)]
           : null),
-      renderQuotaRows(state.quota, { via: quotaVia })));
+      renderQuotaRows(state.quota, { via: quotaVia })
+        || (isChild ? el("p", { class: "small muted" }, "Quota unknown") : null)));
     if (usesConfigDir) {
       sections.push(cliConfigDirSection(conn, state, { isPrintCli: false }));
     } else if (usesPrintCliLogin) {
       sections.push(cliConfigDirSection(conn, state, { isPrintCli: true }));
-    } else if (isClaudeSub) {
+    } else if (!isChild && isClaudeSub) {
       sections.push(claudeTokenSection(conn, setSecretNames, refresh, tokenTracker));
     }
     sections.push(el("div", { class: "sub-section" },

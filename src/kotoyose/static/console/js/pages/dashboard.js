@@ -152,7 +152,8 @@ function renderQuotaList(connections, config, setSecretNames) {
           el("a", { class: "row-title", href: connectionHash(conn.id) }, conn.id),
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         rowMeta(state.plan, cliVersionLabel(state.cli_version))),
-      bars || el("span", { class: "small muted" }, "No quota telemetry yet"))];
+      bars || el("span", { class: "small muted" },
+        String(conn.on || "").startsWith("child:") ? "Quota unknown" : "No quota telemetry yet"))];
   }));
   return el("div", { class: "families-list quota-list" }, hiddenNote,
     providerPanels(subs, (conn) => providerOf(conn, config), config, ["connection", "connections"], (conn) => rows.get(conn)));
