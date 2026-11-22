@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import sys
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -28,11 +29,22 @@ _POLICY_KEYS = frozenset({"workspace_roots", "adapters", "mcp"})
 
 
 def default_child_home(environ: Mapping[str, str] | None = None) -> Path:
-    """`${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`。"""
+    """Linux は `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`。
+
+    Windows は `%LOCALAPPDATA%\\kotoyose-child`。LOCALAPPDATA が空なら
+    `%USERPROFILE%\\AppData\\Local\\kotoyose-child`。
+    """
     env = os.environ if environ is None else environ
     explicit = (env.get(CHILD_HOME_ENV) or "").strip()
     if explicit:
         return Path(explicit).expanduser()
+    if sys.platform == "win32":
+        local = (env.get("LOCALAPPDATA") or "").strip()
+        if local:
+            return Path(local) / "kotoyose-child"
+        profile = (env.get("USERPROFILE") or "").strip()
+        base = Path(profile) if profile else Path.home()
+        return base / "AppData" / "Local" / "kotoyose-child"
     home = (env.get("HOME") or "").strip()
     base = Path(home).expanduser() if home else Path.home()
     return base / ".local" / "share" / "kotoyose-child"
@@ -66,16 +78,23 @@ def parse_host_address(address: str) -> tuple[str, int]:
     return host, port
 
 
+def _chmod_private(path: Path, mode: int) -> None:
+    """Unix の mode。Windows では st_mode が ACL を表さないので、user profile を境界にして失敗させない。"""
+    if sys.platform == "win32":
+        return
+    path.chmod(mode)
+
+
 def _ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    path.chmod(0o700)
+    _chmod_private(path, 0o700)
 
 
 def _write_private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
-    path.chmod(0o600)
+    _chmod_private(path, 0o600)
 
 
 def _generate_certificate(common_name: str) -> tuple[bytes, bytes]:
@@ -117,7 +136,7 @@ def _material(directory: Path, common_name: str, key_name: str, cert_name: str) 
         key_pem, cert_pem = _generate_certificate(common_name)
         _write_private(key_file, key_pem)
         cert_file.write_bytes(cert_pem)
-        cert_file.chmod(0o644)
+        _chmod_private(cert_file, 0o644)
     cert_pem_text = cert_file.read_text(encoding="ascii")
     fingerprint = certificate_file_fingerprint(cert_file)
     return key_file, cert_file, fingerprint, cert_pem_text

@@ -3,26 +3,28 @@
 child は config.yml を持たない。host から来た alias と route と connection で
 メモリ上の HarnessConfig を組み、`use_config` の間だけ builder に見せる。
 login は `kotoyose-child run` を動かしている OS user の CLI login で、
-connection の `config_dir` は child では置かない。
+connection の `config_dir` はその user の普段の Claude の場所に置く。
 """
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import importlib
 import json
 import os
-import signal
-import subprocess
+import sys
 import tempfile
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .child_identity import load_policy
+from .child_process_tree import TURN_PIDS as _TURN_PIDS
+from .child_process_tree import install_turn_popen, kill_pids, new_turn_pids, uninstall_turn_popen
+from .child_windows import normalize_windows_path, resolve_windows_shim, windows_path_key
 from .config import SESSION_TTL_SECONDS, HarnessConfig, use_config
 from .registry import registry
 from .runtime.base import (
@@ -33,70 +35,6 @@ from .runtime.base import (
     RuntimeTextInput,
     RuntimeTurnError,
 )
-
-_TURN_PIDS: ContextVar[set[int] | None] = ContextVar("kotoyose_child_turn_pids", default=None)
-_ORIGINAL_POPEN = subprocess.Popen
-_POPEN_DEPTH = 0
-
-
-class _TrackingPopen(_ORIGINAL_POPEN):
-    """この turn task が起動したプロセスだけを覚える。テストプロセス自体は追わない。"""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        pids = _TURN_PIDS.get()
-        if pids is not None and self.pid:
-            pids.add(self.pid)
-
-
-def install_turn_popen() -> None:
-    """turn の間だけ subprocess.Popen を追跡する。入れ子の start は数える。"""
-    global _POPEN_DEPTH
-    _POPEN_DEPTH += 1
-    subprocess.Popen = _TrackingPopen
-
-
-def uninstall_turn_popen() -> None:
-    """追跡を外す。まだ turn が残っているときは外さない。"""
-    global _POPEN_DEPTH
-    _POPEN_DEPTH = max(0, _POPEN_DEPTH - 1)
-    if _POPEN_DEPTH == 0 and subprocess.Popen is _TrackingPopen:
-        subprocess.Popen = _ORIGINAL_POPEN
-
-
-def kill_pid(pid: int) -> None:
-    """プロセスグループを SIGKILL する。自分のグループとテストのグループは辿って個別に止める。"""
-    try:
-        pgid = os.getpgid(pid)
-    except ProcessLookupError:
-        return
-    if pgid == pid and pgid != os.getpgrp():
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-        return
-    _kill_tree(pid)
-
-
-def _kill_tree(pid: int) -> None:
-    children: list[int] = []
-    try:
-        text = Path(f"/proc/{pid}/task/{pid}/children").read_text(encoding="utf-8")
-        children = [int(item) for item in text.split()]
-    except (OSError, ValueError):
-        children = []
-    for child in children:
-        _kill_tree(child)
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-
-
-def kill_pids(pids: set[int]) -> None:
-    for pid in list(pids):
-        kill_pid(pid)
 
 
 class ChildTurnError(Exception):
@@ -190,10 +128,26 @@ class ChildTurns:
             return
         stream = int(frame.stream)
         payload = frame.payload if isinstance(frame.payload, dict) else {}
-        pids: set[int] = set()
+        task = asyncio.create_task(self._handle_turn(stream, payload))
+        # どの集合を止めるかは、runtime を温存するかが分かってから決める。それまでは空。
+        self._turns[stream] = _LiveTurn(stream, task, set(), _conversation_key(payload))
+
+    def _bind_pids(self, stream: int, pids: set[int]) -> None:
+        live = self._turns.get(stream)
+        if live is not None:
+            live.pids = pids
+
+    def _open_pids(self, stream: int) -> set[int]:
+        """新しい runtime の集合。温存した session の 2 回目以降では作らない。"""
+        pids = new_turn_pids()
         self._pid_sets.append(pids)
-        task = asyncio.create_task(self._handle_turn(stream, payload, pids))
-        self._turns[stream] = _LiveTurn(stream, task, pids, _conversation_key(payload))
+        self._bind_pids(stream, pids)
+        return pids
+
+    def _release_pids(self, pids: set[int]) -> None:
+        """集合を止めて表から外す。中身が同じ別の集合は、同一性で残す。"""
+        kill_pids(pids)
+        self._pid_sets = [item for item in self._pid_sets if item is not pids]
 
     def _cancel(self, stream: int) -> None:
         live = self._turns.get(stream)
@@ -214,8 +168,8 @@ class ChildTurns:
             for key in stale:
                 await self._drop(key)
 
-    async def _handle_turn(self, stream: int, payload: dict, pids: set[int]) -> None:
-        token = _TURN_PIDS.set(pids)
+    async def _handle_turn(self, stream: int, payload: dict) -> None:
+        token = None
         key = _conversation_key(payload)
         try:
             self._received.append(json.loads(json.dumps(payload)))
@@ -226,18 +180,33 @@ class ChildTurns:
                 await self._emit_error(stream, str(exc), RuntimeResult(text=""))
                 return
             warm = self._warm.get(key) if key else None
-            if warm is None or warm.fingerprint != prepared["fingerprint"]:
+            reused = warm is not None and warm.fingerprint == prepared["fingerprint"]
+            if reused:
+                prepared["cleanup"]()
+                assert warm is not None
+                warm.touched = time.monotonic()
+                pids = warm.pids
+                self._bind_pids(stream, pids)
+            else:
                 if key and warm is not None:
                     await self._drop(key)
+                pids = self._open_pids(stream)
+            token = _TURN_PIDS.set(pids)
+            if not reused:
                 try:
                     runtime = await _build_runtime(prepared)
+                except asyncio.CancelledError:
+                    self._release_pids(pids)
+                    raise
                 except ChildTurnError as exc:
                     prepared["cleanup"]()
                     await self._emit_error(stream, str(exc), RuntimeResult(text=""))
+                    self._release_pids(pids)
                     return
                 except Exception as exc:
                     prepared["cleanup"]()
                     await self._emit_error(stream, str(exc), RuntimeResult(text=""))
+                    self._release_pids(pids)
                     return
                 warm = _Warm(
                     key=key or "",
@@ -250,10 +219,6 @@ class ChildTurns:
                 )
                 if key:
                     self._warm[key] = warm
-            else:
-                prepared["cleanup"]()
-                warm.touched = time.monotonic()
-                warm.pids = pids
             try:
                 async for item in warm.runtime.stream(prompt):
                     if self._down:
@@ -285,7 +250,8 @@ class ChildTurns:
                     asyncio.create_task(self._discard(warm))
                 raise
         finally:
-            _TURN_PIDS.reset(token)
+            if token is not None:
+                _TURN_PIDS.reset(token)
             self._turns.pop(stream, None)
 
     async def _emit_error(
@@ -320,6 +286,8 @@ class ChildTurns:
                 await disconnect()
             except Exception:
                 pass
+        # disconnect のあとで、runtime が残した木を止める。Windows では Job を閉じるのと同じ。
+        self._release_pids(warm.pids)
         for temp in warm.temps:
             temp.cleanup()
         for path in warm.dirs:
@@ -490,8 +458,64 @@ def _inside_any(resolved_key: str, roots) -> bool:
     return False
 
 
+def _long_path(path: str) -> str:
+    """8.3 短縮名を GetLongPathNameW で伸ばす。Windows 以外のテストはこれを差し替える。"""
+    if sys.platform != "win32":
+        return path
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetLongPathNameW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    kernel.GetLongPathNameW.restype = ctypes.c_uint32
+    size = 32768
+    buffer = ctypes.create_unicode_buffer(size)
+    written = kernel.GetLongPathNameW(str(path), buffer, size)
+    if written == 0:
+        raise OSError(ctypes.get_last_error(), "GetLongPathNameW failed")
+    if written > size:
+        buffer = ctypes.create_unicode_buffer(written)
+        written = kernel.GetLongPathNameW(str(path), buffer, written)
+        if written == 0:
+            raise OSError(ctypes.get_last_error(), "GetLongPathNameW failed")
+    return buffer.value
+
+
+def _realpath(path: str) -> str:
+    """junction を含む実体の path。存在しなければ OSError。"""
+    return str(Path(path).resolve(strict=True))
+
+
+def _normalize_windows_cwd(path: str) -> str:
+    return normalize_windows_path(path, long_path=_long_path, realpath=_realpath)
+
+
+def _inside_windows(key: str, roots) -> bool:
+    for root in roots:
+        try:
+            root_key = windows_path_key(_normalize_windows_cwd(str(root)))
+        except OSError:
+            continue
+        if key == root_key or key.startswith(root_key + "\\"):
+            return True
+    return False
+
+
+def _resolve_cwd_windows(requested: str, policy, *, alias_roots=()) -> Path:
+    """Windows の cwd。8.3、junction、`\\\\?\\`、UNC を解決してから方針の root と比べる。"""
+    try:
+        resolved = _normalize_windows_cwd(requested)
+    except OSError as exc:
+        raise ChildTurnError(f"cwd does not exist: {requested}") from exc
+    key = windows_path_key(resolved)
+    if not _inside_windows(key, policy.workspace_roots):
+        raise ChildTurnError(f"cwd is outside workspace_roots: {requested}")
+    if not _inside_windows(key, alias_roots):
+        raise ChildTurnError(f"cwd is outside the alias cwd_allowed_roots: {requested}")
+    return Path(resolved)
+
+
 def _resolve_cwd(requested: str, policy, *, alias_roots=()) -> Path:
     """cwd を child の filesystem で解決し、方針ファイルの root と alias の許可 root の両方の中に限る。"""
+    if sys.platform == "win32":
+        return _resolve_cwd_windows(requested, policy, alias_roots=alias_roots)
     path = Path(requested)
     try:
         resolved = path.resolve(strict=True)
@@ -511,14 +535,28 @@ def _mapping(value: object) -> dict:
     return {}
 
 
+def _local_claude_config_dir() -> str:
+    """この process の Claude のログイン場所。Windows では USERPROFILE を使い、HOME は見ない。
+
+    HOME も USERPROFILE もここでは書き換えない。差し替えると、turn から起動する道具が別の profile を見る。
+    """
+    explicit = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if explicit:
+        return explicit
+    if sys.platform == "win32":
+        profile = (os.environ.get("USERPROFILE") or "").strip() or str(Path.home())
+        return profile.rstrip("\\/") + "\\.claude"
+    return str(Path.home() / ".claude")
+
+
 def _use_local_cli_login(connection: dict) -> dict:
     """child の Claude のサブスクは、この OS user の普段の Claude のログインの場所を使う。
 
     host は secret もログインの場所も送らないので、そのままでは token を探して失敗する。
-    場所は child の process の CLAUDE_CONFIG_DIR、無ければ ~/.claude。host から届く値は使わない。
+    場所は child の process の CLAUDE_CONFIG_DIR、無ければ普段の ~/.claude。host から届く値は使わない。
     """
     if connection.get("provider") == "claude" and connection.get("kind") == "subscription":
-        connection["config_dir"] = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+        connection["config_dir"] = _local_claude_config_dir()
     return connection
 
 
@@ -538,7 +576,11 @@ def _reject_launch_definitions(preset: dict) -> None:
 
 
 def _policy_mcp(spec: dict) -> dict:
-    server: dict[str, object] = {"command": spec["command"], "args": list(spec.get("args") or [])}
+    try:
+        command, args = resolve_windows_shim(str(spec["command"]), [str(item) for item in spec.get("args") or []])
+    except ValueError as exc:
+        raise ChildTurnError(str(exc)) from exc
+    server: dict[str, object] = {"command": command, "args": args}
     env = spec.get("env")
     if isinstance(env, dict) and env:
         server["env"] = dict(env)

@@ -522,6 +522,9 @@ def _api_key(env: Mapping[str, str]) -> str:
     """API キーを環境変数か、持ち主だけが読めるファイルから取る。
 
     クライアントの設定画面にキーの値を書かずに済むよう、KOTOYOSE_API_KEY_FILE を受け付ける。
+    Unix では group と others に読めないことを st_mode で確かめる。Windows の st_mode は
+    ACL を表さず、自分だけのファイルでも 0o666 に見えることがある。そこでは検査せず、
+    ファイルが user profile の ACL の下にあることに頼る。
     """
     if key := env.get("KOTOYOSE_API_KEY"):
         return key
@@ -531,7 +534,7 @@ def _api_key(env: Mapping[str, str]) -> str:
     file = Path(path).expanduser()
     try:
         mode = file.stat().st_mode
-        if mode & 0o077:
+        if sys.platform != "win32" and mode & 0o077:
             raise ValueError("KOTOYOSE_API_KEY_FILE must not be readable by group or others (chmod 600)")
         key = file.read_text(encoding="utf-8").strip()
     except OSError:

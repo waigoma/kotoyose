@@ -595,7 +595,7 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 別の機械で alias を動かす前に、その機械の child を host へ登録します。ログインの中継と CLI の導入はまだありません。turn は、alias と connection の `on` をその child の名前にすると、その機械で動きます。
 
-child の状態は `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
+child の状態は、Linux では `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`、Windows では `%LOCALAPPDATA%\kotoyose-child` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
 
 `policy.json` は次の 3 項目です。
 
@@ -665,4 +665,56 @@ child の機械では、host のチャット API に向けた `kotoyose-acp --fo
 kotoyose-child run
 kotoyose-acp --model dev --forward-cwd
 ```
+
+### Windows の child
+
+Windows 11 では、WSL ではなくその機械の Python 3.13 で child を動かします。この版で Windows から使える adapter は Claude の Agent SDK だけです。ログインは、そのユーザーが普段どおり Claude に入ったものを使います。token をファイルから抜き出して Kotoyose に渡す手順はありません。
+
+Python 3.13 と uv を入れたあと、Kotoyose をツールとして入れます。配布物の URL は、host と同じ版の wheel か git の URL に読み替えてください。
+
+```powershell
+uv tool install <wheel or git URL>
+```
+
+Claude には、公式の手順でログインします。npm の `claude.cmd` は使いません。Claude Agent SDK の wheel に同梱された `claude.exe` を、Kotoyose が `cli_path` に渡します。
+
+登録コードは host のコンソールで発行します。child では次のように登録し、方針ファイルを書きます。`workspace_roots` は、その機械の作業場の絶対パスです。
+
+```powershell
+kotoyose-child enroll '<コード>' --name win
+notepad $env:LOCALAPPDATA\kotoyose-child\policy.json
+```
+
+`policy.json` の例です。`adapters` には `claude.agent-sdk` を入れます。
+
+```json
+{
+  "adapters": ["claude.agent-sdk"],
+  "mcp": {},
+  "workspace_roots": ["C:\\work"]
+}
+```
+
+接続は、ログオンしている間だけ張れば足ります。サービスにはしません。セッション 0 では、あとから desktop や browser を使えないためです。前面で動かすか、ログオン時のタスクにします。タスクは、そのユーザー (`USERDOMAIN\USERNAME`) の対話セッションで、昇格せずに動きます。実行時間の上限は無く、バッテリーでも動きます。`install-task` は Task Scheduler の XML を child の home に書き、登録したあと、そのファイルを消します。
+
+```powershell
+# 前面で動かすとき
+kotoyose-child run
+
+# ログオンのたびに対話セッションで動かすとき。外すときは uninstall-task
+kotoyose-child install-task
+```
+
+`install-task` と `uninstall-task` は Windows 以外ではメッセージを出して終了コード 2 になります。
+
+鍵と方針ファイルの Unix の mode (`chmod 600` など) は、Windows では意味を持ちません。Kotoyose はそこで chmod を呼ばず、失敗にもしません。ファイルは `%LOCALAPPDATA%\kotoyose-child` にあり、境界はそのユーザーの profile の ACL です。`kotoyose-acp` が API キーファイルの mode を見る検査も、Windows ではしません。Windows の `st_mode` は ACL を表さないためです。キーは環境変数 `KOTOYOSE_API_KEY` か、そのユーザーだけが読める `KOTOYOSE_API_KEY_FILE` に置きます。
+
+同じ機械のエディタから host の alias を使うときは、`KOTOYOSE_URL` を host のチャット API に向け、作業ディレクトリを渡します。
+
+```powershell
+$env:KOTOYOSE_URL = "https://host.example:8000"
+kotoyose-acp --model dev --forward-cwd
+```
+
+host の alias は `on: child:win` とし、`cwd_allowed_roots` には `C:\work` のように、child の `workspace_roots` の中に入る path を書きます。大文字と小文字の違いは無視されます。
 

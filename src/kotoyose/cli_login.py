@@ -9,17 +9,14 @@ import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import errno
-import fcntl
 import json
 import os
 from pathlib import Path
-import pty
 import re
 import shutil
 import signal
 import struct
 import tempfile
-import termios
 from typing import Any, Literal
 from urllib.parse import urlsplit
 import uuid
@@ -340,6 +337,11 @@ async def spawn_pty_process(
     cwd: Path,
 ) -> tuple[asyncio.subprocess.Process, int]:
     """Start a CLI command inside a fresh PTY (never a shell)."""
+    # PTY はログインのときだけ読む。child や kotoyose-acp の import では読まない。
+    import fcntl
+    import pty
+    import termios
+
     master_fd, slave_fd = pty.openpty()
     try:
         with contextlib.suppress(OSError):

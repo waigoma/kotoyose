@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import fcntl
 import gzip
 import hashlib
 import hmac
@@ -220,6 +219,7 @@ def install_tool(profile: PrintCliProfile) -> ToolStatus:
         profile_dir.mkdir(parents=True, exist_ok=True)
         with (profile_dir / ".install.lock").open("a") as lock:
             try:
+                import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise CliInstallConflict("CLI installation already in progress") from exc
