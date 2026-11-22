@@ -1,6 +1,6 @@
 # Kotoyose の変更履歴
 
-## Unreleased
+## 1.2.0 (2026-11-22)
 
 - SDK の新しい runtime session には、それまでの会話を先頭に付けて渡すようにした。
 - チャットの `reasoning_effort` で、対応する alias の effort をその turn だけ上書きできるようにした。`/v1/models` と `kotoyose-acp` にも、その alias が対応する effort を出した。
@@ -10,6 +10,8 @@
 - 委譲の取扱説明書の skill `kotoyose-delegation` を追加した。
 - Kotoyose の alias を ACP クライアントから選べる `kotoyose-acp` コマンドを追加した。
 - `X-Kotoyose-Events: 1` を指定したチャット SSE にツールイベントを追加した。
+- `kotoyose-acp` は API キーを持ち主だけが読めるファイル (`KOTOYOSE_API_KEY_FILE`) から読める。
+- 使える effort を起動時と以後 4 時間ごとに取得し、再起動のあとも `/v1/models` と `kotoyose-acp` に出す。
 
 ### Removed
 
