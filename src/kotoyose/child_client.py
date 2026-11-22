@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager, suppress
 import importlib.metadata
 import logging
@@ -373,12 +374,22 @@ async def run_child(
 ) -> None:
     """切れたら間隔を広げて繋ぎ直す。版の不一致と revoke では戻る。"""
     delay = backoff
+    last_status = ""
+
+    def status(text: str) -> None:
+        # 同じ状態を繰り返し出さない。秘密は含めない (例外の型と短い本文だけ)。
+        nonlocal last_status
+        if text != last_status:
+            print(text, file=sys.stderr, flush=True)
+            last_status = text
+
     while not stop.is_set():
         try:
             async with child_session(
                 home, heartbeat_interval=heartbeat_interval, package_version=package_version,
             ) as session:
                 delay = backoff
+                status("connected to host")
                 closed = asyncio.create_task(session.until_closed())
                 stopped = asyncio.create_task(stop.wait())
                 done, pending = await asyncio.wait({closed, stopped}, return_when=asyncio.FIRST_COMPLETED)
@@ -389,13 +400,15 @@ async def run_child(
                         await task
                 if closed in done:
                     closed.result()
+            status("disconnected from host; reconnecting")
         except ChildRejected as exc:
             if not exc.retryable:
                 raise
+            status(f"host refused the connection: {exc}; retrying")
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            status(f"cannot reach host: {type(exc).__name__}: {str(exc)[:200]}; retrying")
         if stop.is_set():
             return
         try:

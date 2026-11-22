@@ -379,3 +379,30 @@ def test_app_exposes_child_admin_routes():
     assert "/admin/children" in paths
     assert "/admin/children/enrollment-codes" in paths
     assert "/admin/children/{name}/revoke" in paths
+
+
+async def test_run_child_reports_unreachable_host_once(tmp_path, monkeypatch, capsys):
+    import asyncio as _asyncio
+    import kotoyose.child_client as client
+
+    calls = {"n": 0}
+
+    class _Boom:
+        async def __aenter__(self):
+            calls["n"] += 1
+            raise ConnectionRefusedError(111, "Connect call failed")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(client, "child_session", lambda *a, **k: _Boom())
+    stop = _asyncio.Event()
+
+    async def stopper():
+        while calls["n"] < 3:
+            await _asyncio.sleep(0.01)
+        stop.set()
+
+    await _asyncio.gather(client.run_child(tmp_path, stop=stop, backoff=0.01), stopper())
+    err = capsys.readouterr().err
+    assert err.count("cannot reach host: ConnectionRefusedError") == 1
