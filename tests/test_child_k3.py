@@ -505,3 +505,37 @@ def test_child_requires_both_policy_and_alias_roots(tmp_path):
         _resolve_cwd(str(other), policy, alias_roots=[str(tmp_path / "ws")])
     with pytest.raises(ChildTurnError, match="alias cwd_allowed_roots"):
         _resolve_cwd(str(inside), policy, alias_roots=[])
+
+
+def test_child_claude_subscription_uses_the_local_cli_login(monkeypatch, tmp_path):
+    from kotoyose.child_turn import _strip_connection, _use_local_cli_login
+
+    sent = {"provider": "claude", "kind": "subscription", "data_policy": "no_training",
+            "config_dir": "/host/only", "secret": "env:HOST_SECRET"}
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    local = _use_local_cli_login(_strip_connection(dict(sent)))
+    assert local["config_dir"] == str(tmp_path / ".claude") and "secret" not in local
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom"))
+    assert _use_local_cli_login(_strip_connection(dict(sent)))["config_dir"] == str(tmp_path / "custom")
+    api = {"provider": "claude", "kind": "api_key"}
+    assert "config_dir" not in _use_local_cli_login(dict(api))
+
+
+def test_default_claude_login_dir_does_not_set_claude_config_dir(monkeypatch, tmp_path):
+    # With CLAUDE_CONFIG_DIR=~/.claude the CLI looks for ~/.claude/.claude.json instead of ~/.claude.json.
+    from kotoyose.config import HarnessConfig
+    from kotoyose.runtime.claude_auth import build_auth_env
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    def config_for(path):
+        return HarnessConfig.model_validate({
+            "connections": {"c": {"provider": "claude", "kind": "subscription", "data_policy": "no_training",
+                                  "config_dir": str(path)}},
+            "routes": {"r": {"driver": "claude.agent-sdk", "connection": "c", "model": "claude-haiku-5-5"}},
+            "models": {"a": {"route": "r"}},
+        })
+    default = config_for(tmp_path / ".claude")
+    assert "CLAUDE_CONFIG_DIR" not in build_auth_env(default.preset_for("a"), default, lambda: None)
+    custom = config_for(tmp_path / "login-home")
+    assert build_auth_env(custom.preset_for("a"), custom, lambda: None)["CLAUDE_CONFIG_DIR"] == str(tmp_path / "login-home")

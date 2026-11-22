@@ -368,7 +368,7 @@ def _prepare(home: Path, payload: dict) -> dict:
     policy = load_policy(home / "policy.json")
     preset = _mapping(payload.get("preset"))
     route = _mapping(payload.get("route"))
-    connection = _strip_connection(_mapping(payload.get("connection")))
+    connection = _use_local_cli_login(_strip_connection(_mapping(payload.get("connection"))))
     _reject_launch_definitions(preset)
     driver = str(route.get("driver") or "")
     if driver not in policy.adapters:
@@ -509,6 +509,17 @@ def _mapping(value: object) -> dict:
     if isinstance(value, dict):
         return dict(value)
     return {}
+
+
+def _use_local_cli_login(connection: dict) -> dict:
+    """child の Claude のサブスクは、この OS user の普段の Claude のログインの場所を使う。
+
+    host は secret もログインの場所も送らないので、そのままでは token を探して失敗する。
+    場所は child の process の CLAUDE_CONFIG_DIR、無ければ ~/.claude。host から届く値は使わない。
+    """
+    if connection.get("provider") == "claude" and connection.get("kind") == "subscription":
+        connection["config_dir"] = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    return connection
 
 
 def _strip_connection(connection: dict) -> dict:

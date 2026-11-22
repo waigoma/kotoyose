@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
@@ -55,7 +56,10 @@ def build_auth_env(
     ):
         # Owner's rule: config_dir subscription runs use Claude CLI's own login inside
         # CLAUDE_CONFIG_DIR and must never inject or inherit token/API-key env vars.
-        env["CLAUDE_CONFIG_DIR"] = str(sub_pair[1].config_dir)
+        # 普段の場所 (~/.claude) なら CLAUDE_CONFIG_DIR を設定しない。設定すると CLI は設定を
+        # ~/.claude/.claude.json に探し、普段の ~/.claude.json を使わなくなる (child は普段のログインを使う)。
+        if Path(sub_pair[1].config_dir).expanduser() != Path.home() / ".claude":
+            env["CLAUDE_CONFIG_DIR"] = str(sub_pair[1].config_dir)
         for token_key in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
             if process_env.get(token_key) is not None:
                 env[token_key] = ""
