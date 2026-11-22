@@ -1,0 +1,504 @@
+"""Rust link app against the unmodified Python host and the actual IPC runner."""
+
+import asyncio
+from contextlib import asynccontextmanager
+import ctypes
+import json
+import os
+from pathlib import Path
+import shlex
+from signal import SIGHUP, SIGKILL, SIGSTOP, SIGTERM
+import shutil
+import subprocess
+import sys
+from textwrap import dedent
+
+import pytest
+
+from kotoyose.child_client import enroll_child
+from kotoyose.child_lock import child_lock
+from kotoyose.child_protocol import current_package_version, decode_frame, encode_frame
+from kotoyose.child_relay import ChildStream, ChildStreamError, fetch_child_quota
+from kotoyose.child_server import ChildHub, _server_context
+from kotoyose.config import HarnessConfig
+from kotoyose.runtime.base import RuntimeEvent, RuntimeResult, RuntimeTurnError
+from kotoyose.runtime.child import ChildRuntimeSession
+from kotoyose.session import SDKConnectionError
+from tests.test_child_k1 import _retarget_fingerprint
+from tests.test_child_k3 import _host_config, _policy
+
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux PTY, subreaper and /proc conformance")
+
+
+@pytest.fixture(scope="module")
+def binary():
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        candidate = Path.home() / ".cargo" / "bin" / "cargo"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            cargo = str(candidate)
+    if cargo is None:
+        pytest.skip("cargo is not installed")
+    target = ROOT / "child-app" / "target"
+    result = subprocess.run(
+        [cargo, "build", "--locked", "--release", "--target-dir", str(target)],
+        cwd=ROOT / "child-app", capture_output=True, text=True, timeout=240,
+    )
+    assert result.returncode == 0, result.stderr
+    return target / "release" / "kotoyose-child-app"
+
+
+@pytest.fixture
+async def host(tmp_path):
+    hub = ChildHub(tmp_path / "host", heartbeat_interval=0.15)
+    await hub.start("127.0.0.1", 0)
+    try:
+        yield hub
+    finally:
+        await hub.stop()
+
+
+@pytest.fixture
+def child_env(tmp_path, monkeypatch):
+    os_home = tmp_path / "os-home"
+    os_home.mkdir()
+    monkeypatch.setenv("HOME", str(os_home))
+    home = tmp_path / "child"
+    python = tmp_path / "venv" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    stub = ROOT / "tests" / "fixtures" / "child_runner_stub.py"
+    command = shlex.join([sys.executable, "-I", str(stub)])
+    python.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+    python.chmod(0o700)
+    (python.parent.parent / "lib" / "python3" / "site-packages" / "claude_agent_sdk-1.dist-info").mkdir(parents=True)
+    return home, {**os.environ, "KOTOYOSE_CHILD_HOME": str(home), "KOTOYOSE_CHILD_PYTHON": str(python)}
+
+
+async def eventually(predicate, *, timeout=20):
+    async with asyncio.timeout(timeout):
+        while not (value := predicate()):
+            await asyncio.sleep(0.02)
+        return value
+
+
+async def invoke(binary, env, *args):
+    proc = await asyncio.create_subprocess_exec(
+        binary, *args, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), 12)
+        return proc.returncode, stdout.decode(), stderr.decode()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+@asynccontextmanager
+async def running(binary, env, *args):
+    proc = await asyncio.create_subprocess_exec(binary, *(args or ("run",)), env=env, stderr=asyncio.subprocess.PIPE)
+    lines = []
+
+    async def drain():
+        async for line in proc.stderr:
+            lines.append(line.decode().strip())
+
+    reader = asyncio.create_task(drain())
+    try:
+        yield proc, lines
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 8)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            await reader
+
+
+def issue(host):
+    return host.issue_enrollment_code(f"127.0.0.1:{host.port}")
+
+
+def pids(path):
+    return [int(value) for value in path.read_text().split()]
+
+
+def reaped(*process_ids):
+    return all(not Path(f"/proc/{pid}").exists() for pid in process_ids)
+
+
+def child_turn(config, cwd, conversation):
+    return ChildRuntimeSession(
+        name="dev", provider="claude", alias="dev", config=config, preset=config.models["dev"],
+        cwd=str(cwd), conversation_key=conversation,
+    )
+
+
+async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_env, tmp_path, monkeypatch):
+    home, env = child_env
+    _policy(home, tmp_path)
+    policy = home / "policy.json"
+    policy.write_text(json.dumps({**json.loads(policy.read_text()), "logins": ["claude"]}))
+    (home / "app.json").write_text('{"runner_idle_seconds": 1}')
+    fake_cli = home / "fake-cli"
+    fake_cli.write_text(f"#!{sys.executable}\n" + dedent("""
+        import json
+        import sys
+
+        if sys.argv[1:] == ["auth", "login", "--claudeai"]:
+            assert sys.stdin.isatty()
+            print("https://claude.ai/authorize?state=fake", flush=True)
+            assert input() == "fake-code"
+        elif sys.argv[1:] == ["auth", "status", "--json"]:
+            print(json.dumps({"loggedIn": True}))
+        elif sys.argv[1:] == ["-p", "/usage", "--output-format", "json"]:
+            print(json.dumps({"result": "Current session: 24% used · resets 11:05pm (UTC)"}))
+        else:
+            raise SystemExit(2)
+    """))
+    fake_cli.chmod(0o700)
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    code = issue(host)
+    wrong_pin = _retarget_fingerprint(code, "0" * 64)
+    async with running(binary, env, "enroll", wrong_pin, "--name", "dev") as (proc, lines):
+        await eventually(lambda: any("fingerprint mismatch" in line and "retrying in 5.0s" in line for line in lines))
+        assert proc.returncode is None
+        assert host.enrollment_messages == 0
+        assert not (home / "enrollment.pending.json").exists()
+    status, stdout, stderr = await invoke(binary, env, "enroll", code, "--name", "dev")
+    assert status == 0, stderr
+    assert "enrolled dev" in stdout
+    assert host.enrollment_messages == 1
+    assert not (home / "enrollment.pending.json").exists()
+
+    async with running(binary, env) as (proc, lines):
+        live = await eventually(lambda: host.live_for("dev"))
+        stamp = live.last_mono
+        await eventually(lambda: live.last_mono > stamp + 0.3)
+        assert host.hello_payloads[-1] == {
+            "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
+            "mcp": [{"name": "files", "description": "workspace files"}],
+        }
+        status, stdout, _ = await invoke(binary, env, "status")
+        assert status == 0 and "instance lock: held" in stdout
+        with pytest.raises(ValueError, match="child is already running"), child_lock(home):
+            pytest.fail("the Python CLI lock must exclude the Rust app")
+        assert not (home / "starts").exists()
+        rss = next(line for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines() if line.startswith("VmRSS:"))
+        print(f"release child-app idle, connected without runner: {rss.split(':', 1)[1].strip()}")
+        assert "connected to host" in "\n".join(lines)
+        assert Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text() == ""
+
+        async with asyncio.timeout(30):
+            warm = child_turn(config, tmp_path, "warm")
+            shown = [item async for item in warm.stream("first")]
+            assert shown[:2] == ["こん", "にちは"]
+            assert isinstance(shown[2], RuntimeEvent) and shown[2].tool_name == "fixture"
+            assert isinstance(shown[3], RuntimeResult) and shown[3].text == "こんにちは"
+            first_runner, = pids(home / "starts")
+
+            blocked = child_turn(config, tmp_path, "cancel")
+            stream = blocked.stream("cancel")
+            assert await anext(stream) == "partial"
+            await eventually(lambda: (home / "cancel.grandchild").is_file())
+            await stream.aclose()
+            await eventually(lambda: (home / "cancelled").exists())
+            await eventually(lambda: reaped(*pids(home / "cancel.pid"), *pids(home / "cancel.grandchild")))
+            assert (await warm.ask("second")).text == "こんにちは"
+            assert pids(home / "starts") == [first_runner]
+            # The successful turns reused one runtime while cancellation used its own.
+            assert pids(home / "builds") == [first_runner, first_runner]
+            release_id = host.allocate_stream()
+            (home / "released").unlink()
+            await host.send_frame("dev", release_id, "release", {"conversation_key": "warm"})
+            await eventually(lambda: (home / "released").exists())
+
+            login = ChildStream("dev")
+            try:
+                await login.send("login", {
+                    "provider": "claude", "flow": "paste_code", "command": ["auth", "login", "--claudeai"],
+                })
+                assert (await login.receive("login_output")).payload["url"] == "https://claude.ai/authorize?state=fake"
+                await login.send("login_input", {"code": "fake-code"})
+                assert (await login.receive("login_exit")).payload["success"] is True
+            finally:
+                await login.close("login_cancel")
+
+            malformed = ChildStream("dev")
+            try:
+                await malformed.send("quota", {"provider": "claude", "command": ["a" * 129]})
+                with pytest.raises(ChildStreamError, match="invalid runner operation"):
+                    await malformed.receive("quota_result")
+            finally:
+                await malformed.close("quota_cancel")
+            assert (await fetch_child_quota("dev", "claude", None, 3))["quota"][0]["used_percent"] == 24
+
+        await eventually(lambda: reaped(first_runner) and not list(home.glob(".runner-*")))
+        assert host.live_for("dev") is live
+        assert (home / "released").exists()
+        assert any("runner stopped" in line for line in lines)
+
+        tree = child_turn(config, tmp_path, "tree").stream("tree")
+        async with asyncio.timeout(30):
+            assert await anext(tree) == "partial"
+            await eventually(lambda: (home / "tree.grandchild").is_file())
+            runner = pids(home / "starts")[-1]
+            child, = pids(home / "tree.pid")
+            grandchild, = pids(home / "tree.grandchild")
+            assert runner != first_runner
+            assert not reaped(runner, child, grandchild)
+            await host.disconnect("dev")
+            with pytest.raises(SDKConnectionError, match="offline"):
+                await anext(tree)
+            await eventually(lambda: reaped(runner, child, grandchild))
+            await eventually(lambda: host.hello_count == 2 and host.live_for("dev") is not None)
+            assert len(pids(home / "starts")) == 2
+
+        monkeypatch.setattr("kotoyose.child_server.current_package_version", lambda: "0.0.0-host")
+        await host.disconnect("dev")
+        assert await asyncio.wait_for(proc.wait(), 6) == 1
+        await eventually(lambda: any("package version mismatch" in line for line in lines))
+        assert current_package_version() in lines[-1] and "0.0.0-host" in lines[-1]
+        assert host.hello_count == 2
+
+
+async def test_python_enrollment_runner_failure_and_zero_idle(binary, host, child_env, tmp_path):
+    home, env = child_env
+    _policy(home, tmp_path)
+    (home / "app.json").write_text('{"runner_idle_seconds": 0}')
+    await enroll_child(issue(host), home, name="dev")
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    async with running(binary, env) as (proc, lines):
+        live = await eventually(lambda: host.live_for("dev"))
+        with pytest.raises(RuntimeTurnError, match="child runner failed") as caught:
+            async with asyncio.timeout(30):
+                await child_turn(config, tmp_path, None).ask("crash")
+        assert caught.value.partial_result.text == "partial"
+        assert caught.value.retryable is False
+        runner, = pids(home / "starts")
+        await eventually(lambda: (home / "crash.grandchild").is_file())
+        await eventually(lambda: reaped(runner, *pids(home / "crash.pid"), *pids(home / "crash.grandchild")))
+        assert host.live_for("dev") is live
+
+        async with asyncio.timeout(30):
+            assert (await child_turn(config, tmp_path, "normal").ask("new")).text == "こんにちは"
+            next_runner = pids(home / "starts")[-1]
+            assert next_runner != runner
+            await eventually(lambda: reaped(next_runner))
+        assert sum("runner stopped" in line for line in lines) == 2
+        assert host.hello_count == 1
+        await host.revoke("dev")
+        assert await asyncio.wait_for(proc.wait(), 5) == 1
+        await eventually(lambda: any("child revoked" in line for line in lines))
+
+
+async def test_enrollment_recovery_uses_the_staged_identity(binary, host, child_env, monkeypatch):
+    home, env = child_env
+    real_on_enroll = host._on_enroll
+
+    async def lose_confirmation(ws, payload):
+        send = ws.send
+
+        async def without_confirmation(message):
+            if decode_frame(message).kind == "enroll_ok":
+                await ws.close()
+            else:
+                await send(message)
+
+        monkeypatch.setattr(ws, "send", without_confirmation)
+        await real_on_enroll(ws, payload)
+
+    monkeypatch.setattr(host, "_on_enroll", lose_confirmation)
+    pending = home / "enrollment.pending.json"
+    async with running(binary, env, "enroll", issue(host), "--name", "dev") as (_proc, lines):
+        await eventually(lambda: any("enrollment not confirmed" in line for line in lines))
+        staged = pending.read_bytes()
+        assert not (home / "key.pem").exists()
+        assert host.enrollment_messages == 1
+
+    port = host.port
+    await host.stop()
+    # Keep the same pinned host and registry while the TLS context is missing the registered leaf.
+    host._ssl = _server_context(host.identity.certificate_file, host.identity.key_file)
+    await host.start("127.0.0.1", port)
+    async with running(binary, env) as (proc, lines):
+        await eventually(lambda: any("pending enrollment could not be confirmed" in line for line in lines))
+        assert pending.read_bytes() == staged and proc.returncode is None
+        assert host.hello_count == 0
+        host._ssl.load_verify_locations(cadata=json.loads(staged)["cert"])
+
+        await eventually(lambda: not pending.exists() and host.live_for("dev"))
+        assert host.enrollment_messages == 1
+        assert (home / "key.pem").read_text() == json.loads(staged)["key"]
+        assert not (home / "starts").exists()
+
+
+@pytest.mark.parametrize(("reason", "keep_pending"), [
+    ("unknown child", False),
+    ("child revoked", False),
+    ("package version mismatch: child 1 != host 2", True),
+])
+async def test_only_authenticated_identity_rejection_can_stop_recovery(
+    binary, host, child_env, monkeypatch, reason, keep_pending,
+):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    pending = home / "enrollment.pending.json"
+    key = (home / "key.pem").read_text()
+    pending.write_text(json.dumps({
+        "host": json.loads((home / "host.json").read_text()),
+        "cert": (home / "cert.pem").read_text(),
+        "key": key,
+        "accepted": False,
+    }))
+    staged = pending.read_bytes()
+
+    async def reject(ws, _mux, _payload):
+        assert host._peer_fingerprint(ws) == host.registry.get("dev")["fingerprint"]
+        await ws.send(encode_frame(0, "reject", {"reason": reason}))
+        await ws.close()
+
+    monkeypatch.setattr(host, "_on_hello", reject)
+    status, _, stderr = await invoke(binary, env, "run")
+    assert status == 1 and "connection stopped" in stderr and reason in stderr
+    if keep_pending:
+        assert pending.read_bytes() == staged
+    else:
+        assert not pending.exists()
+    assert (home / "key.pem").read_text() == key
+
+
+@pytest.mark.parametrize(("filename", "corrupt"), [
+    ("policy.json", b"{"),
+    ("host.json", b"{"),
+    ("key.pem", None),
+    ("enrollment.pending.json", b"{"),
+])
+async def test_retries_unreadable_state_until_it_is_repaired(binary, host, child_env, filename, corrupt):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    path = home / filename
+    original = path.read_bytes() if path.exists() else None
+    if corrupt is None:
+        path.unlink()
+    else:
+        path.write_bytes(corrupt)
+
+    async with running(binary, env) as (proc, lines):
+        await eventually(lambda: any(
+            ("pending enrollment" if filename == "enrollment.pending.json" else filename) in line
+            and "retrying in 5.0s" in line for line in lines
+        ))
+        assert proc.returncode is None and host.hello_count == 0
+        if corrupt is not None:
+            assert path.read_bytes() == corrupt
+        if original is None:
+            path.unlink()
+        else:
+            path.write_bytes(original)
+        await eventually(lambda: host.live_for("dev"))
+
+
+async def test_invalid_host_text_is_counted_and_reconnects(binary, host, child_env):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    async with running(binary, {**env, "RUST_LOG": "debug"}) as (proc, lines):
+        live = await eventually(lambda: host.live_for("dev"))
+        for count, raw in enumerate(("{", '{"stream":-1,"kind":"turn"}'), start=1):
+            await live.ws.send(raw)
+            await eventually(lambda: any(f"invalid host text frame count={count}" in line for line in lines))
+            await eventually(lambda: any(f"invalid host frame envelope (total: {count})" in line for line in lines))
+            previous = live
+            live = await eventually(lambda: (current := host.live_for("dev")) and current is not previous and current)
+        assert proc.returncode is None and host.hello_count == 3
+
+
+@pytest.mark.parametrize("stop_signal", [SIGHUP, SIGTERM])
+async def test_stop_signal_reaps_runner_tree(binary, host, child_env, tmp_path, stop_signal):
+    home, env = child_env
+    _policy(home, tmp_path)
+    await enroll_child(issue(host), home, name="dev")
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    async with running(binary, env) as (proc, _lines):
+        await eventually(lambda: host.live_for("dev"))
+        stream = child_turn(config, tmp_path, "signal").stream("tree")
+        try:
+            assert await asyncio.wait_for(anext(stream), 8) == "partial"
+            await eventually(lambda: (home / "tree.grandchild").is_file())
+            tree = pids(home / "starts") + pids(home / "tree.pid") + pids(home / "tree.grandchild")
+            proc.send_signal(stop_signal)
+            assert await asyncio.wait_for(proc.wait(), 7) == 0
+            assert reaped(*tree)
+        finally:
+            await stream.aclose()
+
+
+async def test_runner_receives_linux_parent_death_signal(binary, host, child_env, tmp_path):
+    home, env = child_env
+    _policy(home, tmp_path)
+    await enroll_child(issue(host), home, name="dev")
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    async with running(binary, env) as (proc, _lines):
+        await eventually(lambda: host.live_for("dev"))
+        assert (await child_turn(config, tmp_path, "normal").ask("done")).text == "こんにちは"
+        runner, = pids(home / "starts")
+
+        def runner_state():
+            return Path(f"/proc/{runner}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+
+        # Adopt the runner when the link exits so this test can reap it.
+        libc = ctypes.CDLL(None)
+        previous = ctypes.c_int()
+        pr_set_child_subreaper, pr_get_child_subreaper = 36, 37
+        assert libc.prctl(pr_get_child_subreaper, ctypes.byref(previous), 0, 0, 0) == 0
+        assert libc.prctl(pr_set_child_subreaper, 1, 0, 0, 0) == 0
+        try:
+            # A stopped runner cannot exit in response to stdin EOF.
+            os.kill(runner, SIGSTOP)
+            try:
+                await eventually(lambda: runner_state() == "T")
+            finally:
+                proc.kill()
+                await proc.wait()
+            try:
+                await eventually(lambda: runner_state() == "Z", timeout=3)
+            finally:
+                if runner_state() != "Z":
+                    os.kill(runner, SIGKILL)
+                os.waitpid(runner, 0)
+        finally:
+            assert libc.prctl(pr_set_child_subreaper, previous.value, 0, 0, 0) == 0
+
+
+async def test_cancel_timeout_kills_runner_and_ends_other_work(binary, host, child_env, tmp_path):
+    home, env = child_env
+    _policy(home, tmp_path)
+    await enroll_child(issue(host), home, name="dev")
+    config = HarnessConfig.model_validate(_host_config(tmp_path))
+
+    async with running(binary, env) as (_proc, lines):
+        live = await eventually(lambda: host.live_for("dev"))
+        # 5 秒の取消期限と Runner の起動 2 回 (CI では import が遅い) を含むので、全体の上限は広く取る。
+        async with asyncio.timeout(60):
+            stuck = child_turn(config, tmp_path, "stuck").stream("stuck")
+            assert await anext(stuck) == "partial"
+            await stuck.aclose()
+            await eventually(lambda: (home / "cancelled").exists())
+            other = child_turn(config, tmp_path, "other").stream("tree")
+            assert await anext(other) == "partial"
+            first, = pids(home / "starts")
+            await eventually(lambda: (home / "tree.grandchild").is_file())
+            with pytest.raises(RuntimeTurnError, match="child runner failed"):
+                await anext(other)
+            await eventually(lambda: reaped(first, *pids(home / "tree.pid"), *pids(home / "tree.grandchild")))
+            assert any("runner cancellation timed out" in line for line in lines)
+            assert host.live_for("dev") is live
+            assert (await child_turn(config, tmp_path, "after").ask("new")).text == "こんにちは"

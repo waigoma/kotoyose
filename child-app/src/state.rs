@@ -1,0 +1,435 @@
+use std::{
+    env, fs,
+    fs::{File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+#[cfg(windows)]
+#[path = "state_windows.rs"]
+mod windows;
+
+pub fn home() -> Result<PathBuf> {
+    let nonempty = |key| env::var(key).ok().filter(|value| !value.trim().is_empty());
+    let profile = nonempty(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|value| PathBuf::from(value.trim()))
+        .or_else(std::env::home_dir)
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| anyhow!("user home is unavailable"));
+    let path = if let Some(path) = nonempty("KOTOYOSE_CHILD_HOME") {
+        let path = path.trim();
+        if path == "~" {
+            profile?
+        } else if let Some(rest) = path.strip_prefix("~/").or_else(|| {
+            if cfg!(windows) {
+                path.strip_prefix("~\\")
+            } else {
+                None
+            }
+        }) {
+            profile?.join(rest)
+        } else {
+            PathBuf::from(path)
+        }
+    } else if cfg!(windows) {
+        match nonempty("LOCALAPPDATA") {
+            Some(path) => PathBuf::from(path.trim()),
+            None => profile?.join("AppData").join("Local"),
+        }
+        .join("kotoyose-child")
+    } else {
+        profile?.join(".local").join("share").join("kotoyose-child")
+    };
+    Ok(std::path::absolute(path)?)
+}
+
+pub fn private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        builder.mode(0o700).create(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(windows)]
+    builder.create(path)
+}
+
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+    write_atomic(path, contents, |_| {})
+}
+
+pub fn write_secret(path: &Path, contents: &[u8]) -> Result<()> {
+    write_atomic(path, contents, |temp| {
+        #[cfg(windows)]
+        if let Err(error) = windows::restrict_to_user(temp) {
+            tracing::warn!("could not restrict child secret file ACL: {error}");
+        }
+        #[cfg(unix)]
+        let _ = temp;
+    })
+}
+
+fn write_atomic(path: &Path, contents: &[u8], protect: impl FnOnce(&Path)) -> Result<()> {
+    let parent = path.parent().expect("state file has directory");
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    protect(tmp.path());
+    tmp.write_all(contents)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+pub fn lock(home: &Path) -> Result<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(home.join("instance.lock"))?;
+    if try_lock(&file)? {
+        Ok(Some(file))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(unix)]
+fn try_lock(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // The open file description owns the lock until the descriptor closes.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+#[cfg(windows)]
+fn try_lock(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::ERROR_LOCK_VIOLATION,
+        Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx},
+        System::IO::OVERLAPPED,
+    };
+    // The default offset is zero, matching msvcrt.locking in the Python CLI.
+    let mut offset: OVERLAPPED = unsafe { std::mem::zeroed() };
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut offset,
+        )
+    } != 0
+    {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Host {
+    pub address: String,
+    pub fingerprint: String,
+    pub name: String,
+    pub host_cert_pem: String,
+}
+
+impl Host {
+    pub fn load(home: &Path) -> Result<Self> {
+        read_json(&home.join("host.json")).context("child is not enrolled or host.json is invalid")
+    }
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let text = fs::read(path)?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    #[serde(default = "default_idle")]
+    runner_idle_seconds: u32,
+}
+
+fn default_idle() -> u32 {
+    600
+}
+
+pub fn idle(home: &Path) -> Result<Duration> {
+    let path = home.join("app.json");
+    let settings: Settings = match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).context("invalid app.json")?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Duration::from_secs(600));
+        }
+        Err(error) => return Err(error).context("cannot read app.json"),
+    };
+    Ok(Duration::from_secs(settings.runner_idle_seconds.into()))
+}
+
+pub fn ensure_policy(home: &Path) -> Result<()> {
+    let path = home.join("policy.json");
+    if !path.try_exists()? {
+        write_private(
+            &path,
+            b"{\"adapters\":[],\"logins\":[],\"mcp\":{},\"workspace_roots\":[]}\n",
+        )?;
+    }
+    Ok(())
+}
+
+pub fn parse_policy_text(text: &str) -> serde_json::Result<Value> {
+    let literal = || {
+        let mut output = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' && chars.peek() != Some(&'"') {
+                output.push('\\');
+            }
+            output.push(ch);
+        }
+        serde_json::from_str(&output)
+    };
+    fn controls(value: &Value) -> bool {
+        let invalid = |s: &str| s.chars().any(|c| c < ' ');
+        match value {
+            Value::String(s) => invalid(s),
+            Value::Array(values) => values.iter().any(controls),
+            Value::Object(values) => values.iter().any(|(key, v)| invalid(key) || controls(v)),
+            _ => false,
+        }
+    }
+    match serde_json::from_str(text) {
+        Ok(value) if controls(&value) => literal().or(Ok(value)),
+        Ok(value) => Ok(value),
+        Err(_) => literal(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    workspace_roots: Vec<PathBuf>,
+    adapters: Vec<String>,
+    mcp: Map<String, Value>,
+    #[serde(default)]
+    logins: Vec<String>,
+}
+
+pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
+    let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
+    let policy: Policy =
+        serde_json::from_value(parse_policy_text(&source).context("invalid policy.json")?)
+            .context("invalid policy.json fields")?;
+    ensure!(
+        policy.workspace_roots.iter().all(|p| p.is_absolute()),
+        "policy workspace roots must be absolute"
+    );
+    ensure!(
+        policy.adapters.iter().all(|s| !s.is_empty()),
+        "policy adapters must be names"
+    );
+    let mut logins = std::collections::HashSet::new();
+    ensure!(
+        policy.logins.iter().all(|s| {
+            (1..=64).contains(&s.chars().count())
+                && !s.contains(|c: char| c.is_whitespace() || c == '\0')
+                && logins.insert(s.to_lowercase())
+        }),
+        "invalid policy login names"
+    );
+    let mut mcp = Vec::new();
+    for (name, spec) in policy.mcp {
+        ensure!(
+            !name.is_empty()
+                && spec["command"].as_str().is_some_and(|s| !s.is_empty())
+                && spec["args"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().all(Value::is_string))
+                && (spec["description"].is_null() || spec["description"].is_string())
+                && (spec["env"].is_null()
+                    || spec["env"]
+                        .as_object()
+                        .is_some_and(|env| env.values().all(Value::is_string))),
+            "invalid policy MCP entry"
+        );
+        let mut item = json!({"name":name});
+        if let Some(description) = spec["description"].as_str() {
+            item["description"] = json!(description);
+        }
+        mcp.push(item);
+    }
+    let sites = python.map_or_else(Vec::new, site_packages);
+    Ok((
+        policy
+            .adapters
+            .into_iter()
+            .filter(|name| installed(name, &sites))
+            .collect(),
+        mcp,
+    ))
+}
+
+fn site_packages(python: &Path) -> Vec<PathBuf> {
+    let Some(bin) = python.parent() else {
+        return Vec::new();
+    };
+    let root = if bin
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Scripts") || name == "bin")
+    {
+        bin.parent().unwrap_or(bin)
+    } else {
+        bin
+    };
+    if cfg!(windows) {
+        return vec![root.join("Lib").join("site-packages")];
+    }
+    ["lib", "lib64"]
+        .into_iter()
+        .flat_map(|lib| fs::read_dir(root.join(lib)).into_iter().flatten().flatten())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
+        .flat_map(|entry| ["site-packages", "dist-packages"].map(|name| entry.path().join(name)))
+        .collect()
+}
+
+fn installed(name: &str, sites: &[PathBuf]) -> bool {
+    let (distribution, binary) = match name {
+        "claude.agent-sdk" => ("claude_agent_sdk", None),
+        "codex.app-server" if cfg!(unix) => ("openai_codex", Some("codex")),
+        "cursor.sdk" if cfg!(unix) => ("cursor_sdk", Some("cursor-agent")),
+        "antigravity.sdk" if cfg!(unix) => ("google_antigravity", Some("agy")),
+        "cli.acp" if cfg!(unix) => ("", Some("agy")),
+        "cli.print" if cfg!(unix) => ("kotoyose", None),
+        _ => return false,
+    };
+    let metadata = |site: &Path| {
+        fs::read_dir(site)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let file = entry.file_name();
+                let file = file.to_string_lossy();
+                (file.ends_with(".dist-info") || file.ends_with(".egg-info"))
+                    && (file
+                        .strip_prefix(distribution)
+                        .is_some_and(|s| s.starts_with('-'))
+                        || file == format!("{distribution}.egg-info"))
+            })
+    };
+    binary.is_some_and(|name| path_executable(name).is_some())
+        || (!distribution.is_empty()
+            && sites.iter().any(|site| {
+                metadata(site)
+                    && (!cfg!(windows)
+                        || site
+                            .join("claude_agent_sdk")
+                            .join("_bundled")
+                            .join("claude.exe")
+                            .is_file())
+            }))
+}
+
+pub fn path_executable(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.join(name))
+        .find(|path| executable(path))
+        .and_then(|path| std::path::absolute(path).ok())
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    metadata.is_file()
+}
+
+pub fn python() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("KOTOYOSE_CHILD_PYTHON") {
+        let path = PathBuf::from(path);
+        ensure!(
+            path.is_absolute() && executable(&path),
+            "KOTOYOSE_CHILD_PYTHON must name an absolute Python executable"
+        );
+        return Ok(path);
+    }
+    let (bin, executable_name) = if cfg!(windows) {
+        ("Scripts", "python.exe")
+    } else {
+        ("bin", "python3")
+    };
+    if let Some(path) = env::var_os("VIRTUAL_ENV") {
+        let path = PathBuf::from(path).join(bin).join(executable_name);
+        if executable(&path) {
+            return Ok(std::path::absolute(path)?);
+        }
+    }
+    path_executable(executable_name).ok_or_else(|| anyhow!("runner Python is unavailable"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_defaults_to_ten_minutes_and_accepts_zero() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(600));
+        let app = home.path().join("app.json");
+        fs::write(&app, "{}").unwrap();
+        assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(600));
+        fs::write(&app, r#"{"runner_idle_seconds":0}"#).unwrap();
+        assert!(idle(home.path()).unwrap().is_zero());
+        fs::write(&app, r#"{"runner_idle_seconds":-1}"#).unwrap();
+        assert!(idle(home.path()).is_err());
+    }
+
+    #[test]
+    fn policy_matches_python_fixtures() {
+        let fixtures: Vec<(String, Option<String>)> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/child_frames/policy.json"
+        ))
+        .unwrap();
+        for (raw, expected) in fixtures {
+            match expected {
+                Some(path) => assert_eq!(
+                    parse_policy_text(&raw).unwrap()["workspace_roots"],
+                    json!([path])
+                ),
+                None => assert!(parse_policy_text(&raw).is_err()),
+            }
+        }
+    }
+}

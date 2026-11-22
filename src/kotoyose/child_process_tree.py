@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 # この turn task が起動した pid。テストプロセス自体は追わない。
 TURN_PIDS: ContextVar[set[int] | None] = ContextVar("kotoyose_child_turn_pids", default=None)
+STRICT_WINDOWS_JOBS: ContextVar[bool] = ContextVar("kotoyose_child_strict_jobs", default=False)
 
 
 class _TrackedPids(set[int]):
@@ -110,7 +111,8 @@ class Kernel32Adapter:
         return bool(self.dll.AssignProcessToJobObject(int(job), int(process)))
 
     def resume(self, thread: int) -> None:
-        self.dll.ResumeThread(int(thread))
+        if self.dll.ResumeThread(int(thread)) == 0xFFFFFFFF:
+            raise OSError("ResumeThread failed")
 
     def terminate(self, job: int, code: int) -> None:
         if not self.dll.TerminateJobObject(int(job), int(code)):
@@ -140,7 +142,11 @@ class TurnJob:
     def __init__(self, kernel: Any):
         self.kernel = kernel
         self.handle = kernel.create_job()
-        kernel.set_kill_on_close(self.handle)
+        try:
+            kernel.set_kill_on_close(self.handle)
+        except OSError:
+            kernel.close(self.handle)
+            raise
         self.pids: set[int] = set()
         self.failed_pids: set[int] = set()
         self._closed = False
@@ -161,6 +167,8 @@ class TurnJob:
         except OSError:
             assigned = False
         if not assigned:
+            if STRICT_WINDOWS_JOBS.get():
+                raise OSError("AssignProcessToJobObject failed")
             self.failed_pids.add(pid)
         if resume:
             self.kernel.resume(thread)
@@ -267,7 +275,23 @@ def _install_create_process_hook() -> None:
         pids = TURN_PIDS.get()
         if kwargs or pids is None:
             return original(*args, **kwargs)
-        return suspend_and_assign(original, _job_for(pids), args)
+        def create(*values: Any) -> tuple:
+            nonlocal created
+            created = original(*values)
+            return created
+
+        created = None
+        try:
+            return suspend_and_assign(create, _job_for(pids), args)
+        except OSError:
+            if created is not None:
+                process, thread, _, _ = created
+                try:
+                    _winapi.TerminateProcess(process, 1)
+                finally:
+                    _winapi.CloseHandle(thread)
+                    _winapi.CloseHandle(process)
+            raise
 
     _winapi.CreateProcess = hooked
 
@@ -309,29 +333,39 @@ def kill_pid(pid: int) -> None:
     except ProcessLookupError:
         return
     if pgid == pid and pgid != os.getpgrp():
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
+        kill_process_group(pgid)
         return
     _kill_tree(pid)
 
 
-def _kill_tree(pid: int) -> None:
-    from pathlib import Path
-
-    children: list[int] = []
+def kill_process_group(pid: int) -> None:
+    """Stop a process started in its own group and its descendants in other groups."""
+    _kill_children(pid)
     try:
-        text = Path(f"/proc/{pid}/task/{pid}/children").read_text(encoding="utf-8")
-        children = [int(item) for item in text.split()]
-    except (OSError, ValueError):
-        children = []
-    for child in children:
-        _kill_tree(child)
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _kill_tree(pid: int) -> None:
+    _kill_children(pid)
     try:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
+
+
+def _kill_children(pid: int) -> None:
+    from pathlib import Path
+
+    children: set[int] = set()
+    for path in Path(f"/proc/{pid}/task").glob("*/children"):
+        try:
+            children.update(int(item) for item in path.read_text(encoding="utf-8").split())
+        except (OSError, ValueError):
+            pass
+    for child in children:
+        _kill_tree(child)
 
 
 def kill_pids(pids: set[int]) -> None:

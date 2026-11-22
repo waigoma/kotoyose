@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .child_client import ChildRejected, HostFingerprintMismatch, enroll_child, run_child
 from .child_identity import default_child_home
+from .child_lock import child_lock
 from .child_windows import (
     child_run_argv,
     logon_task_create_argv,
@@ -129,14 +130,15 @@ def main(argv: list[str] | None = None) -> int:
         return _windows_task(args.command)
     home = _home(args.home)
     try:
-        if args.command == "enroll":
-            name = args.name or _default_name()
-            asyncio.run(enroll_child(args.code, home, name=name))
-            print(f"enrolled {name}")
+        with child_lock(home):
+            if args.command == "enroll":
+                name = args.name or _default_name()
+                asyncio.run(enroll_child(args.code, home, name=name))
+                print(f"enrolled {name}")
+                return 0
+            asyncio.run(_run(home))
             return 0
-        asyncio.run(_run(home))
-        return 0
-    except (ChildRejected, HostFingerprintMismatch) as exc:
+    except (ChildRejected, HostFingerprintMismatch, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 

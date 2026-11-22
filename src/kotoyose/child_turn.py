@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from .child_identity import load_policy
 from .child_process_tree import TURN_PIDS as _TURN_PIDS
@@ -92,12 +93,18 @@ class _LiveTurn:
 class ChildTurns:
     """1 本の mux の上の turn。リンクが切れたら実行中を止め、温めていた session も捨てる。"""
 
-    def __init__(self, home: Path, send, received: list[dict]) -> None:
+    def __init__(
+        self, home: Path, send, received: list[dict] | None, *, session_ttl: float = SESSION_TTL_SECONDS,
+    ) -> None:
         self._home = Path(home)
         self._send = send
         self._received = received
+        self._session_ttl = session_ttl
         self._warm: dict[str, _Warm] = {}
         self._turns: dict[int, _LiveTurn] = {}
+        self._conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._warm_changed = asyncio.Event()
+        self._releases: set[asyncio.Task] = set()
         self._pid_sets: list[set[int]] = []
         self._down = False
         self._started = False
@@ -121,14 +128,15 @@ class ChildTurns:
         for warm in self._warm.values():
             kill_pids(warm.pids)
         for live in self._turns.values():
-            live.task.cancel()
+            if not live.task.cancelling():
+                live.task.cancel()
         if self._sweeper is not None:
             self._sweeper.cancel()
 
     async def finish(self) -> None:
         """turn の終了を待ち、温めていた runtime と一時ディレクトリを捨てる。"""
         self.begin_shutdown()
-        tasks = [live.task for live in self._turns.values()]
+        tasks = [live.task for live in self._turns.values()] + list(self._releases)
         if self._sweeper is not None:
             tasks.append(self._sweeper)
         for task in tasks:
@@ -142,24 +150,54 @@ class ChildTurns:
             uninstall_turn_popen()
             self._started = False
 
-    def handle(self, frame) -> None:
+    def handle(self, frame) -> asyncio.Task | None:
         """turn / cancel / release を待たずに受ける。"""
         if frame.kind == "cancel":
             self._cancel(int(frame.stream))
-            return
+            return None
         if frame.kind == "release":
             self._cancel(int(frame.stream))
             key = frame.payload.get("conversation_key") if isinstance(frame.payload, dict) else None
             if isinstance(key, str):
-                asyncio.create_task(self._drop(key))
-            return
+                task = asyncio.create_task(self._release(key))
+                self._releases.add(task)
+                task.add_done_callback(self._releases.discard)
+                return task
+            return None
         if frame.kind != "turn" or self._down:
-            return
+            return None
         stream = int(frame.stream)
         payload = frame.payload if isinstance(frame.payload, dict) else {}
-        task = asyncio.create_task(self._handle_turn(stream, payload))
+        key = _conversation_key(payload)
+        task = asyncio.create_task(self._run_turn(stream, payload, key))
         # どの集合を止めるかは、runtime を温存するかが分かってから決める。それまでは空。
-        self._turns[stream] = _LiveTurn(stream, task, set(), _conversation_key(payload))
+        live = self._turns[stream] = _LiveTurn(stream, task, set(), key)
+
+        def forget(_task: asyncio.Task) -> None:
+            if self._turns.get(stream) is live:
+                self._turns.pop(stream)
+                self._warm_changed.set()
+
+        task.add_done_callback(forget)
+        return task
+
+    def _conversation_lock(self, key: str) -> asyncio.Lock:
+        lock = self._conversation_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conversation_locks[key] = lock
+        return lock
+
+    async def _run_turn(self, stream: int, payload: dict, key: str | None) -> None:
+        if key is None:
+            await self._handle_turn(stream, payload)
+        else:
+            async with self._conversation_lock(key):
+                await self._handle_turn(stream, payload)
+
+    async def _release(self, key: str) -> None:
+        async with self._conversation_lock(key):
+            await self._drop(key)
 
     def _bind_pids(self, stream: int, pids: set[int]) -> None:
         live = self._turns.get(stream)
@@ -180,30 +218,41 @@ class ChildTurns:
 
     def _cancel(self, stream: int) -> None:
         live = self._turns.get(stream)
-        if live is None:
+        if live is None or live.task.cancelling():
             return
         kill_pids(live.pids)
         live.task.cancel()
 
     async def _sweep(self) -> None:
-        interval = min(60.0, float(SESSION_TTL_SECONDS))
         while not self._down:
-            await asyncio.sleep(interval)
-            if self._down:
-                return
-            cutoff = time.monotonic() - SESSION_TTL_SECONDS
+            self._warm_changed.clear()
+            now = time.monotonic()
             busy = {live.key for live in self._turns.values()}
-            stale = [key for key, warm in self._warm.items() if warm.touched < cutoff and key not in busy]
-            for key in stale:
-                await self._drop(key)
+            deadlines = {key: warm.touched + self._session_ttl for key, warm in self._warm.items() if key not in busy}
+            if not deadlines:
+                await self._warm_changed.wait()
+                continue
+            deadline = min(deadlines.values())
+            if deadline > now:
+                try:
+                    await asyncio.wait_for(self._warm_changed.wait(), deadline - now)
+                except TimeoutError:
+                    pass
+                continue
+            for key, expires in deadlines.items():
+                # Dropping a preceding session can suspend and allow a new turn to arrive.
+                if expires <= now and not any(live.key == key for live in self._turns.values()):
+                    await self._release(key)
 
     async def _handle_turn(self, stream: int, payload: dict) -> None:
         token = None
         key = _conversation_key(payload)
         timing = _TurnTiming()
         try:
-            self._received.append(json.loads(json.dumps(payload)))
+            if self._received is not None:
+                self._received.append(json.loads(json.dumps(payload)))
             prompt = _prompt_from_payload(payload.get("prompt"))
+            keep_warm = False
             try:
                 prepared = _prepare(self._home, payload)
             except ChildTurnError as exc:
@@ -221,7 +270,11 @@ class ChildTurns:
                 self._bind_pids(stream, pids)
             else:
                 if key and warm is not None:
-                    await self._drop(key)
+                    try:
+                        await self._drop(key)
+                    except (asyncio.CancelledError, Exception):
+                        prepared["cleanup"]()
+                        raise
                 pids = self._open_pids(stream)
             token = _TURN_PIDS.set(pids)
             timing.cold = not reused
@@ -231,16 +284,12 @@ class ChildTurns:
                     timing.mark("start")
                 except asyncio.CancelledError:
                     self._release_pids(pids)
+                    prepared["cleanup"]()
                     raise
-                except ChildTurnError as exc:
-                    prepared["cleanup"]()
-                    await self._emit_error(stream, str(exc), RuntimeResult(text=""))
-                    self._release_pids(pids)
-                    return
                 except Exception as exc:
+                    self._release_pids(pids)
                     prepared["cleanup"]()
                     await self._emit_error(stream, str(exc), RuntimeResult(text=""))
-                    self._release_pids(pids)
                     return
                 warm = _Warm(
                     key=key or "",
@@ -270,28 +319,26 @@ class ChildTurns:
                     elif isinstance(item, RuntimeResult):
                         timing.outcome = "ok"
                         await self._send(stream, "result", _result_payload(item))
-                        if not key:
-                            await self._discard(warm)
+                        if key:
+                            warm.touched = time.monotonic()
+                            keep_warm = True
                         return
             except RuntimeTurnError as exc:
                 timing.outcome = "error"
                 await self._emit_error(stream, str(exc), exc.partial_result, exc.diagnostics, exc.retryable)
-                if key:
-                    await self._drop(key)
-                else:
-                    await self._discard(warm)
             except asyncio.CancelledError:
                 timing.outcome = "cancelled"
-                if key:
-                    asyncio.create_task(self._drop(key))
-                else:
-                    asyncio.create_task(self._discard(warm))
                 raise
+            finally:
+                if not keep_warm:
+                    if key:
+                        await self._drop(key)
+                    else:
+                        await self._discard(warm)
         finally:
             timing.report(stream)
             if token is not None:
                 _TURN_PIDS.reset(token)
-            self._turns.pop(stream, None)
 
     async def _emit_error(
         self,
@@ -320,17 +367,15 @@ class ChildTurns:
 
     async def _discard(self, warm: _Warm) -> None:
         disconnect = getattr(warm.runtime, "disconnect", None)
-        if disconnect is not None:
-            try:
+        try:
+            if disconnect is not None:
                 await disconnect()
-            except Exception:
-                pass
-        # disconnect のあとで、runtime が残した木を止める。Windows では Job を閉じるのと同じ。
-        self._release_pids(warm.pids)
-        for temp in warm.temps:
-            temp.cleanup()
-        for path in warm.dirs:
-            _remove_tree(path)
+        except Exception:
+            pass
+        finally:
+            # disconnect のあとで、runtime が残した木を止める。Windows では Job を閉じるのと同じ。
+            self._release_pids(warm.pids)
+            _cleanup(warm.temps, warm.dirs)
 
 
 def _conversation_key(payload: dict) -> str | None:
@@ -466,12 +511,16 @@ def _remove_tree(path: Path) -> None:
 
 
 async def _build_runtime(prepared: dict):
-    """登録済み builder を使う。claude だけ、登録が無いとき既存の host builder を遅延 import する。"""
+    """最初の turn で既存の runtime builder を遅延登録する。"""
     config: HarnessConfig = prepared["config"]
     alias = prepared["alias"]
     with use_config(config):
         effective = config.preset_for(alias)
         spec = registry.runtime_providers.get(effective.provider)
+        session_mod = None
+        if spec is None:
+            session_mod = importlib.import_module("kotoyose.session")
+            spec = registry.runtime_providers.get(effective.provider)
         if spec is not None:
             built = spec.builder(effective, prepared["cwd"], None, None)
             if asyncio.iscoroutine(built):
@@ -479,7 +528,7 @@ async def _build_runtime(prepared: dict):
             return built
         if effective.provider != "claude":
             raise ChildTurnError(f"adapter provider '{effective.provider}' is not available")
-        session_mod = importlib.import_module("kotoyose.session")
+        assert session_mod is not None
         return await session_mod._build_claude_runtime_session(
             alias, effective, None, config, config, prepared["cwd"], None, {}, None, alias, None,
         )

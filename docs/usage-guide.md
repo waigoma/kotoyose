@@ -650,7 +650,7 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 別の機械で alias を動かす前に、その機械の child を host へ登録します。alias と connection の `on` に同じ child を指定すると、その機械で turn が動きます。
 
-child の状態は、Linux では `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`、Windows では `%LOCALAPPDATA%\kotoyose-child` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
+child の状態は、Linux では `~/.local/share/kotoyose-child`、Windows では `%LOCALAPPDATA%\kotoyose-child` に置きます。両 OS で `KOTOYOSE_CHILD_HOME` を指定できます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械で編集します。
 
 `policy.json` には次の項目があります。
 
@@ -688,11 +688,43 @@ kotoyose-child run
 
 child の台帳は Postgres ではなく、host の data ディレクトリにある `children.json` です。待ち受けの証明書と同じ場所に置き、DB が無い起動でも登録を残すためです。
 
+### Rust 版 Link app を使う
+
+`kotoyose-child-app` は端末で登録と接続を行い、turn・ログイン・残量確認を受けたときに同じ版の Python Runner を起動します。Python 版の `kotoyose-child` から移る場合は、旧プロセスを終了し、Windows で旧ログオンタスクを使っていた場合は `kotoyose-child uninstall-task` で解除します。同じ状態ディレクトリなら既存の登録と `policy.json` を使って `run` から始められます。
+
+host と同じ版のソースを取得し、リポジトリのルートで Rust stable と Python 3.13 の開発環境を使います。`uv sync` で Runner と依存を環境に入れます。
+
+Linux
+
+```bash
+uv sync
+cargo build --locked --release --manifest-path child-app/Cargo.toml
+export KOTOYOSE_CHILD_PYTHON="$PWD/.venv/bin/python"
+child-app/target/release/kotoyose-child-app enroll '<コード>' --name laptop
+child-app/target/release/kotoyose-child-app status
+child-app/target/release/kotoyose-child-app run
+```
+
+Windows 11 の PowerShell。Windows 用 Rust stable と C/C++ ビルドツールを入れた端末で実行します。
+
+```powershell
+uv sync
+cargo build --locked --release --manifest-path child-app/Cargo.toml
+$env:KOTOYOSE_CHILD_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
+.\child-app\target\release\kotoyose-child-app.exe enroll '<コード>' --name win
+.\child-app\target\release\kotoyose-child-app.exe status
+.\child-app\target\release\kotoyose-child-app.exe run
+```
+
+`status` で登録先と起動中のインスタンスを確認できます。接続結果は `run` の端末と host の **Children** で見ます。端末で Ctrl+C を押すと Link app と Runner を停止します。Runner の待機時間を変えるには、状態ディレクトリに `app.json` を置き、たとえば `{"runner_idle_seconds": 60}` と書いて `run` を起動し直します。既定は 600 秒です。0 秒にすると、実行中の仕事の後始末が済み次第、温存 session を解放して Runner が終了します。
+
+### child のログイン・残量確認と alias
+
 Linux child でログインするには、child 側で公式 CLI を用意し、`policy.json` の `logins` に connection の provider 名を追加します。管理コンソールの **Providers** で connection を開き、**Log in** から公式のサインイン画面へ進みます。コードが表示された場合は公式画面へ入力し、console に入力欄が出た場合は公式画面の認証コードを貼り付けます。資格情報は child に保存されます。ログインは **Cancel**、切断、または 10 分の経過で終了します。
 
 残量の取得に対応し、`logins` に含まれる provider は、child が online のときに定期確認または **Check now** で残量を取得します。offline の間は残量が不明と表示されます。Windows child は、child の端末で公式 CLI にログインし、`logins` に provider 名を追加すると残量を確認できます。
 
-child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは、child の機械で `kotoyose-child run` を動かしている OS user の、その CLI の普段の login です。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
+child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは child を起動した OS ユーザーの、公式 CLI の普段のログインを使います。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
 
 ```yaml
 connections:
@@ -726,7 +758,7 @@ kotoyose-child run
 kotoyose-acp --model dev --forward-cwd
 ```
 
-### Windows の child
+### Windows で Python 版の child を使う
 
 Windows 11 では、WSL ではなくその機械の Python 3.13 で child を動かします。この版で Windows から使える adapter は Claude の Agent SDK だけです。ログインは、そのユーザーが普段どおり Claude に入ったものを使います。token をファイルから抜き出して Kotoyose に渡す手順はありません。
 

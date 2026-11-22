@@ -1,0 +1,137 @@
+"""Shared IPC fixtures and Python runner bootstrap checks."""
+
+import asyncio
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from kotoyose.child_identity import parse_policy_text
+from kotoyose.child_protocol import current_package_version, decode_frame, encode_frame
+from kotoyose.child_runner import MAX_RECORD, pack_record, read_record
+
+FIXTURES = Path(__file__).parent / "fixtures" / "child_frames"
+
+
+def _cases(name):
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _cases("frames"), ids=lambda case: case["name"])
+def test_shared_frame(case):
+    body = case["raw"].replace("~repeat~", "x" * case["repeat"]).encode("utf-8")
+    if not case["python"]:
+        with pytest.raises(ValueError):
+            decode_frame(body)
+        return
+    frame = decode_frame(body)
+    value = json.loads(body)
+    assert (frame.stream, frame.kind, frame.payload) == (value["stream"], value["kind"], value.get("payload", {}))
+
+
+class Fragmented(io.BytesIO):
+    def read(self, size=-1):
+        return super().read(min(size, 137 if len(self.getbuffer()) > 100 else 1))
+
+
+@pytest.mark.parametrize("case", _cases("records"), ids=lambda case: case["name"])
+def test_shared_stdio_record(case):
+    raw = base64.b64decode(case["bytes"]) + b" " * case["spaces"]
+    pipe = Fragmented(raw)
+    outcome = case["outcome"]
+    if outcome == "error":
+        with pytest.raises(ValueError):
+            read_record(pipe)
+        return
+    body = read_record(pipe)
+    if outcome == "eof":
+        assert body is None
+    elif outcome == "invalid_json":
+        with pytest.raises(ValueError):
+            decode_frame(body)
+    else:
+        assert decode_frame(body).payload == {"text": "応答"}
+        assert pack_record(body) == raw
+        assert read_record(pipe) is None
+
+
+@pytest.mark.parametrize(("raw", "expected"), _cases("policy"))
+def test_shared_policy(raw, expected):
+    if expected is None:
+        with pytest.raises(json.JSONDecodeError):
+            parse_policy_text(raw)
+    else:
+        assert parse_policy_text(raw)["workspace_roots"] == [expected]
+
+
+def test_runner_size_cap_matches_websockets():
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+    from inspect import signature
+
+    assert signature(connect).parameters["max_size"].default == MAX_RECORD
+    assert signature(serve).parameters["max_size"].default == MAX_RECORD
+    with pytest.raises(ValueError):
+        pack_record(b"x" * (MAX_RECORD + 1))
+
+
+@pytest.mark.parametrize("mode", ["shutdown", "eof", "bad_version", "invalid_start"])
+async def test_runner_entry_lifecycle(tmp_path, mode):
+    version = current_package_version()
+    init = {
+        "ipc": 1, "version": "not-current" if mode == "bad_version" else version, "runner_idle_seconds": 0,
+    }
+    packet = pack_record(encode_frame(0, "runner_init", init).encode())
+    if mode == "shutdown":
+        packet += pack_record(encode_frame(0, "runner_shutdown").encode())
+    if mode == "invalid_start":
+        packet += pack_record(encode_frame(1, "quota", {"command": ["x" * 129]}).encode())
+    host_config = tmp_path / "host-settings"
+    host_config.write_text("invalid: [")
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-m", "kotoyose.child_runner", "--home", str(tmp_path),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, "KOTOYOSE_CONFIG": str(host_config)},
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(packet), 8)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    records = io.BytesIO(stdout)
+    frames = [decode_frame(raw) for raw in iter(lambda: read_record(records), None)]
+    if mode == "bad_version":
+        assert proc.returncode == 1 and not frames
+        assert b"runner stopped" in stderr
+        return
+    assert proc.returncode == 0, stderr.decode()
+    assert (frames[0].stream, frames[0].kind, frames[0].payload) == (
+        0, "runner_ready", {"ipc": 1, "version": version},
+    )
+    expected = {
+        "eof": [], "shutdown": ["runner_stopped"], "invalid_start": ["quota_error", "runner_stream_done"],
+    }
+    assert [frame.kind for frame in frames[1:]] == expected[mode]
+
+
+async def test_first_turn_can_bootstrap_a_non_claude_runtime(monkeypatch):
+    from kotoyose import child_turn
+    from kotoyose.runtime.base import RuntimeProviderSpec
+
+    providers = child_turn.registry.runtime_providers
+    monkeypatch.delitem(providers, "cli_acp", raising=False)
+    expected = object()
+
+    def bootstrap(name):
+        assert name == "kotoyose.session"
+        monkeypatch.setitem(providers, "cli_acp", RuntimeProviderSpec(lambda *_: expected, "cli_acp"))
+
+    monkeypatch.setattr(child_turn, "importlib", SimpleNamespace(import_module=bootstrap))
+    config = SimpleNamespace(preset_for=lambda _: SimpleNamespace(provider="cli_acp"))
+    assert await child_turn._build_runtime({"alias": "acp", "config": config, "cwd": "."}) is expected

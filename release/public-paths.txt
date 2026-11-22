@@ -1,5 +1,6 @@
 # Root-relative paths. A trailing slash includes descendants.
 src/
+child-app/
 tests/
 README.md
 README.en.md

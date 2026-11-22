@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
-import signal
 import sys
 import tempfile
 from typing import TYPE_CHECKING
@@ -24,7 +23,7 @@ from .child_pinned import (
     pinned_profile,
     quota_command,
 )
-from .child_process_tree import TURN_PIDS, kill_pids, new_turn_pids
+from .child_process_tree import TURN_PIDS, kill_pids, kill_process_group, new_turn_pids
 from .child_protocol import Frame, LOGIN_CAP_SECONDS, LOGIN_MESSAGE_LIMIT, QUOTA_WINDOW_LIMIT, decode_frame, encode_frame
 from .host_place import kill_session
 from .print_cli_hooks import LoginFlowKind
@@ -109,7 +108,7 @@ class ChildOps:
         self.begin_shutdown()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
 
-    async def handle(self, frame: Frame) -> None:
+    async def handle(self, frame: Frame) -> asyncio.Task | None:
         """Handle a validated operation frame and reply immediately when at capacity."""
         if self._down:
             return
@@ -129,8 +128,10 @@ class ChildOps:
         if len(self._tasks) >= _REQUEST_LIMIT:
             await self._send(stream, f"{frame.kind}_error", {"message": "child busy"})
             return
-        self._tasks[stream] = asyncio.create_task(self._run(frame))
-        self._tasks[stream].add_done_callback(lambda _: self._tasks.pop(stream, None))
+        task = asyncio.create_task(self._run(frame))
+        self._tasks[stream] = task
+        task.add_done_callback(lambda _: self._tasks.pop(stream, None))
+        return task
 
     async def _send(self, stream: int, kind: str, payload: dict) -> bool:
         try:
@@ -289,8 +290,7 @@ class ChildOps:
     def _kill_process_session(process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
             return
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        kill_process_group(process.pid)
         kill_session(process.pid)
 
     async def _quota(self, stream: int, payload: dict) -> None:

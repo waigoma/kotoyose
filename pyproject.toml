@@ -43,6 +43,7 @@ kotoyose-native-claude = "kotoyose.provider_jail:main"
 kotoyose-native-codex = "kotoyose.codex_provider_jail:main"
 kotoyose-remote-worker = "kotoyose.remote_worker_cli:main"
 kotoyose-child = "kotoyose.child_cli:main"
+kotoyose-child-runner = "kotoyose.child_runner:main"
 
 [build-system]
 requires = ["hatchling"]
