@@ -1649,6 +1649,28 @@ def _find_claude_subscription_connection(
     return None
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    """config.yml を YAML 1.2 の真偽値の規則で読む。
+
+    PyYAML の既定 (YAML 1.1) は on / off / yes / no を真偽値にするため、`on: child:dev` のキーが True になる。
+    真偽値は true / false だけにする。bool の欄に書かれた yes などは pydantic が受け付ける。
+    """
+
+
+_ConfigLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ConfigLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"),
+)
+
+
+def load_config_yaml(stream) -> dict:
+    """config.yml の YAML を dict にする。Kotoyose の読み込みはすべてこれを通す。"""
+    return yaml.load(stream, Loader=_ConfigLoader) or {}
+
+
 def _load_yaml_config() -> HarnessConfig:
     """KOTOYOSE_CONFIG 環境変数 (デフォルト: ./config.yml または XDG config) からロード。"""
     from .config_paths import resolve_config_file_path
@@ -1656,7 +1678,7 @@ def _load_yaml_config() -> HarnessConfig:
     path = resolve_config_file_path()
     if os.path.exists(path):
         with open(path) as f:
-            data = yaml.safe_load(f) or {}
+            data = load_config_yaml(f)
         cfg = HarnessConfig.model_validate(data)
     else:
         cfg = HarnessConfig()
