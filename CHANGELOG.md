@@ -1,8 +1,12 @@
 # Kotoyose の変更履歴
 
-## 1.2.0 (2026-11-22)
+## Unreleased
 
 - チャットの `service_tier: priority` で、対応する alias の Fast をその turn だけ選べるようにした。`/v1/models` と `kotoyose-acp` にも出した。
+- child を `kotoyose-child enroll` / `run` で host に相互 pin で登録し、hello と heartbeat と revoke をコンソールから見られるようにした。
+
+## 1.2.0 (2026-11-22)
+
 - SDK の新しい runtime session には、それまでの会話を先頭に付けて渡すようにした。
 - チャットの `reasoning_effort` で、対応する alias の effort をその turn だけ上書きできるようにした。`/v1/models` と `kotoyose-acp` にも、その alias が対応する effort を出した。
 - 組み込み MCP の `list_agents` と `ask_agent` で、許可された別の alias にチャットを委譲できるようにした。

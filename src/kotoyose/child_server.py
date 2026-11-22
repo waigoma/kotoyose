@@ -1,0 +1,406 @@
+"""host 側の child 待ち受け。公開 API とは別の TLS WebSocket。
+
+1 本の port で登録と、登録後の接続を受ける。登録はクライアント証明書を出さないので
+verify_mode は CERT_OPTIONAL。登録後は、保存した自己署名証明書を trust anchor にして
+照合し、fingerprint が台帳と違えば拒否する。CA は作らない。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+import logging
+import os
+import ssl
+import time
+
+import structlog
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+
+from .child_identity import (
+    default_host_child_home,
+    ensure_host_identity,
+    parse_host_address,
+    pem_fingerprint,
+)
+from .child_protocol import (
+    PROTOCOL_VERSION,
+    StreamMux,
+    current_package_version,
+    decode_frame,
+    encode_frame,
+)
+from .child_registry import ENROLLMENT_ATTEMPTS, ENROLLMENT_TTL_SECONDS, valid_child_name, ChildRegistry
+from .remote_worker_identity import certificate_fingerprint
+
+log = structlog.get_logger()
+
+_HEARTBEAT_INTERVAL = 20.0
+_MISSED_HEARTBEATS = 3
+
+
+def child_listen_config(environ: Mapping[str, str] | None = None) -> tuple[str, int] | None:
+    """`KOTOYOSE_CHILD_PORT` が空なら待ち受けない。bind は `KOTOYOSE_CHILD_BIND`。"""
+    env = os.environ if environ is None else environ
+    raw = (env.get("KOTOYOSE_CHILD_PORT") or "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ValueError("KOTOYOSE_CHILD_PORT is invalid") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("KOTOYOSE_CHILD_PORT is invalid")
+    bind = (env.get("KOTOYOSE_CHILD_BIND") or "0.0.0.0").strip() or "0.0.0.0"
+    return bind, port
+
+
+def _server_context(certificate_file, key_file) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_OPTIONAL
+    context.load_cert_chain(certfile=str(certificate_file), keyfile=str(key_file))
+    return context
+
+
+def _quiet_logger() -> logging.Logger:
+    logger = logging.getLogger("kotoyose.child.websocket")
+    logger.setLevel(logging.CRITICAL)
+    logger.propagate = False
+    return logger
+
+
+@dataclass
+class _Live:
+    ws: object
+    lock: asyncio.Lock
+    connected: bool = True
+    last_mono: float = 0.0
+
+
+def _clean_mcp(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    cleaned = []
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        kept = {"name": item["name"]}
+        description = item.get("description")
+        if isinstance(description, str):
+            kept["description"] = description
+        cleaned.append(kept)
+    return cleaned
+
+
+def _clean_adapters(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+class ChildHub:
+    """台帳と TLS 待ち受け。port を渡して start するまで接続は受けない。"""
+
+    def __init__(self, home, heartbeat_interval: float = _HEARTBEAT_INTERVAL, missed_heartbeats: int = _MISSED_HEARTBEATS):
+        self.home = home
+        self.heartbeat_interval = heartbeat_interval
+        self.missed_heartbeats = missed_heartbeats
+        self.identity = ensure_host_identity(home)
+        self.registry = ChildRegistry(home / "children.json", self.identity.secret)
+        self.port: int | None = None
+        self.enrollment_messages = 0
+        self.hello_count = 0
+        self.hello_payloads: list[dict] = []
+        self._ssl = _server_context(self.identity.certificate_file, self.identity.key_file)
+        for pem in self.registry.certificate_pems():
+            self._ssl.load_verify_locations(cadata=pem)
+        self._live: dict[str, _Live] = {}
+        self._server = None
+        self._listening = False
+
+    @property
+    def host_fingerprint(self) -> str:
+        return self.identity.fingerprint
+
+    @property
+    def listening(self) -> bool:
+        return self._listening
+
+    async def start(self, host: str, port: int) -> None:
+        if self._server is not None:
+            raise RuntimeError("child listener is already running")
+        self._server = await serve(
+            self._handle,
+            host,
+            port,
+            ssl=self._ssl,
+            compression=None,
+            ping_interval=None,
+            open_timeout=5,
+            logger=_quiet_logger(),
+        )
+        sockets = self._server.sockets
+        if not sockets:
+            raise RuntimeError("child listener did not bind")
+        self.port = int(sockets[0].getsockname()[1])
+        self._listening = True
+        log.info("child.listener.started", port=self.port)
+
+    async def stop(self) -> None:
+        server = self._server
+        self._server = None
+        self._listening = False
+        if server is None:
+            return
+        server.close()
+        await server.wait_closed()
+
+    def issue_enrollment(self, address: str, ttl_seconds: int = ENROLLMENT_TTL_SECONDS) -> dict:
+        parse_host_address(address)
+        code, expires_at = self.registry.issue(
+            address=address,
+            fingerprint=self.host_fingerprint,
+            ttl_seconds=ttl_seconds,
+            attempts=ENROLLMENT_ATTEMPTS,
+        )
+        return {
+            "address": address,
+            "code": code,
+            "expires_at": expires_at,
+            "fingerprint": self.host_fingerprint,
+        }
+
+    def issue_enrollment_code(self, address: str, ttl_seconds: int = ENROLLMENT_TTL_SECONDS) -> str:
+        return self.issue_enrollment(address, ttl_seconds=ttl_seconds)["code"]
+
+    def list_children(self) -> list[dict]:
+        now = time.monotonic()
+        limit = self.heartbeat_interval * self.missed_heartbeats
+        rows = []
+        for record in self.registry.children():
+            live = self._live.get(record.get("fingerprint") or "")
+            online = False
+            if live is not None and live.connected and not record.get("revoked"):
+                online = (now - live.last_mono) < limit
+            catalog = record.get("mcp") or []
+            names = [
+                item["name"] for item in catalog
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            ] if isinstance(catalog, list) else []
+            rows.append({
+                "adapters": list(record.get("adapters") or []),
+                "enrolled_at": record.get("enrolled_at"),
+                "fingerprint": record.get("fingerprint"),
+                "generation": record.get("generation"),
+                "last_heartbeat": record.get("last_heartbeat"),
+                "mcp": names,
+                "name": record.get("name"),
+                "online": online,
+                "protocol": record.get("protocol"),
+                "revoked": bool(record.get("revoked")),
+                "version": record.get("version"),
+            })
+        return rows
+
+    async def revoke(self, name: str) -> dict:
+        record = self.registry.revoke(name)
+        live = self._live.get(record["fingerprint"])
+        if live is not None:
+            await self._reject(live, "child revoked")
+        log.info("child.revoked", name=name, generation=record["generation"])
+        return {"name": record["name"], "generation": record["generation"], "revoked": True}
+
+    async def disconnect(self, name: str) -> None:
+        record = self.registry.get(name)
+        if record is None:
+            raise KeyError(name)
+        live = self._live.get(record["fingerprint"])
+        if live is not None:
+            await live.ws.close()
+
+    async def _handle(self, ws) -> None:
+        mux = StreamMux()
+        reader = asyncio.create_task(self._read(ws, mux))
+        try:
+            try:
+                first = await asyncio.wait_for(mux.control.get(), timeout=10)
+            except TimeoutError:
+                await ws.close()
+                return
+            if first is None:
+                return
+            if first.stream == 0 and first.kind == "enroll":
+                await self._on_enroll(ws, first.payload)
+                return
+            if first.stream == 0 and first.kind == "hello":
+                await self._on_hello(ws, mux, first.payload)
+                return
+            await ws.send(encode_frame(0, "reject", {"reason": "expected enroll or hello"}))
+            await ws.close()
+        finally:
+            reader.cancel()
+            with suppress(asyncio.CancelledError):
+                await reader
+
+    async def _read(self, ws, mux: StreamMux) -> None:
+        try:
+            async for raw in ws:
+                try:
+                    frame = decode_frame(raw)
+                except ValueError:
+                    break
+                mux.dispatch(frame)
+        except ConnectionClosed:
+            pass
+        finally:
+            mux.close()
+
+    async def _on_enroll(self, ws, payload: dict) -> None:
+        self.enrollment_messages += 1
+        try:
+            name = payload.get("name")
+            fingerprint = payload.get("fingerprint")
+            cert_pem = payload.get("cert_pem")
+            code = payload.get("code")
+            if not isinstance(name, str) or not valid_child_name(name):
+                raise ValueError("child name is invalid")
+            if not isinstance(fingerprint, str) or not isinstance(cert_pem, str) or not isinstance(code, str):
+                raise ValueError("enrollment is incomplete")
+            if pem_fingerprint(cert_pem) != fingerprint:
+                raise ValueError("child certificate fingerprint mismatch")
+            existing = self.registry.get(name)
+            if existing is not None and not existing.get("revoked"):
+                raise ValueError("child name already enrolled")
+            claims = self.registry.consume(code)
+            if claims.get("fp") != self.host_fingerprint:
+                raise ValueError("enrollment code fingerprint mismatch")
+            record = self.registry.enroll(name=name, fingerprint=fingerprint, cert_pem=cert_pem)
+            self._ssl.load_verify_locations(cadata=cert_pem)
+        except Exception as exc:
+            reason = str(exc) or "enrollment code rejected"
+            try:
+                await ws.send(encode_frame(0, "reject", {"reason": reason}))
+            except ConnectionClosed:
+                return
+            await ws.close()
+            return
+        log.info("child.enrolled", name=record["name"], generation=record["generation"])
+        try:
+            await ws.send(encode_frame(0, "enroll_ok", {"generation": record["generation"], "name": record["name"]}))
+        except ConnectionClosed:
+            return
+        await ws.close()
+
+    async def _on_hello(self, ws, mux: StreamMux, payload: dict) -> None:
+        fingerprint = self._peer_fingerprint(ws)
+        if fingerprint is None:
+            await ws.send(encode_frame(0, "reject", {"reason": "client certificate required"}))
+            await ws.close()
+            return
+        record = self.registry.by_fingerprint(fingerprint)
+        if record is None:
+            await ws.send(encode_frame(0, "reject", {"reason": "unknown child"}))
+            await ws.close()
+            return
+        if record.get("revoked"):
+            await ws.send(encode_frame(0, "reject", {"reason": "child revoked"}))
+            await ws.close()
+            return
+        protocol = payload.get("protocol")
+        if protocol != PROTOCOL_VERSION:
+            reason = f"protocol mismatch: child {protocol} != host {PROTOCOL_VERSION}"
+            await ws.send(encode_frame(0, "reject", {"reason": reason}))
+            await ws.close()
+            return
+        theirs = payload.get("version")
+        ours = current_package_version()
+        if theirs != ours:
+            reason = f"package version mismatch: child {theirs} != host {ours}"
+            await ws.send(encode_frame(0, "reject", {"reason": reason}))
+            await ws.close()
+            return
+        self.hello_payloads.append({
+            "adapters": payload.get("adapters"),
+            "mcp": payload.get("mcp"),
+            "protocol": protocol,
+            "version": theirs,
+        })
+        self.hello_count += 1
+        adapters = _clean_adapters(payload.get("adapters"))
+        catalog = _clean_mcp(payload.get("mcp"))
+        self.registry.record_hello(
+            record["name"],
+            protocol=PROTOCOL_VERSION,
+            package_version=str(theirs),
+            adapters=adapters,
+            mcp=catalog,
+        )
+        live = _Live(ws=ws, lock=asyncio.Lock(), last_mono=time.monotonic())
+        previous = self._live.get(fingerprint)
+        self._live[fingerprint] = live
+        if previous is not None and previous is not live:
+            previous.connected = False
+            await previous.ws.close()
+        try:
+            async with live.lock:
+                await ws.send(encode_frame(0, "hello_ok", {
+                    "generation": record["generation"],
+                    "heartbeat_interval": self.heartbeat_interval,
+                }))
+            sender = asyncio.create_task(self._beat(live))
+            try:
+                while True:
+                    frame = await mux.control.get()
+                    if frame is None:
+                        break
+                    if frame.kind == "heartbeat":
+                        live.last_mono = time.monotonic()
+                        self.registry.touch(record["name"])
+            finally:
+                sender.cancel()
+                with suppress(asyncio.CancelledError):
+                    await sender
+        finally:
+            current = self._live.get(fingerprint)
+            if current is live:
+                current.connected = False
+                self._live.pop(fingerprint, None)
+
+    async def _beat(self, live: _Live) -> None:
+        while True:
+            await asyncio.sleep(self.heartbeat_interval)
+            try:
+                async with live.lock:
+                    await live.ws.send(encode_frame(0, "heartbeat", {}))
+            except ConnectionClosed:
+                return
+
+    async def _reject(self, live: _Live, reason: str) -> None:
+        try:
+            async with live.lock:
+                await live.ws.send(encode_frame(0, "reject", {"reason": reason}))
+        except ConnectionClosed:
+            pass
+        try:
+            await live.ws.close()
+        except ConnectionClosed:
+            pass
+
+    @staticmethod
+    def _peer_fingerprint(ws) -> str | None:
+        ssl_object = ws.transport.get_extra_info("ssl_object")
+        if ssl_object is None:
+            return None
+        der = ssl_object.getpeercert(binary_form=True)
+        if not der:
+            return None
+        return certificate_fingerprint(der)
+
+
+def open_host_hub(environ: Mapping[str, str] | None = None, **kwargs) -> ChildHub:
+    return ChildHub(default_host_child_home(environ), **kwargs)

@@ -118,7 +118,7 @@ def test_console_js_does_not_assign_innerhtml():
                  "pages/routes.js", "pages/combos.js", "pages/aliases.js",
                  "pages/prompts.js", "pages/skills.js", "pages/mcps.js",
                  "pages/usage.js", "pages/executions.js",
-                 "pages/machine.js", "pages/secrets.js", "path-picker.js"):
+                 "pages/machine.js", "pages/secrets.js", "pages/children.js", "path-picker.js"):
         body = client.get(f"/admin/ui/console/{version}/js/{name}", auth=AUTH).text
         assert not re.search(r"\.innerHTML\s*=", body), name
 

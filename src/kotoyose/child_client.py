@@ -1,0 +1,367 @@
+"""child から host へ張る登録と、pin したままの run。
+
+`cli_login` や PTY は読まない。入っている adapter は配布物の有無と実行ファイルの有無だけを見る。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import importlib.metadata
+import logging
+import shutil
+import ssl
+
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from .child_identity import (
+    ChildPolicy,
+    ChildRejectedNotEnrolled,
+    HostPin,
+    ensure_child_identity,
+    der_to_pem,
+    ensure_default_policy,
+    load_host_pin,
+    load_policy,
+    parse_host_address,
+    pem_fingerprint,
+    write_host_pin,
+)
+from .child_protocol import (
+    PROTOCOL_VERSION,
+    ChildRejected,
+    HostFingerprintMismatch,
+    StreamMux,
+    current_package_version,
+    decode_frame,
+    encode_frame,
+    enrollment_parts,
+    rejection,
+)
+from .remote_worker_identity import certificate_fingerprint
+
+_ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
+    "claude.agent-sdk": ("claude-agent-sdk", ()),
+    "codex.app-server": ("openai-codex", ("codex",)),
+    "cursor.sdk": ("cursor-sdk", ("cursor-agent",)),
+    "antigravity.sdk": ("google-antigravity", ("agy",)),
+    "cli.acp": (None, ("agy",)),
+    "cli.print": ("kotoyose", ()),
+}
+
+
+def _quiet_logger() -> logging.Logger:
+    logger = logging.getLogger("kotoyose.child.websocket")
+    logger.setLevel(logging.CRITICAL)
+    logger.propagate = False
+    return logger
+
+
+def adapter_installed(name: str) -> bool:
+    """SDK を import せず、配布物か実行ファイルがあるかだけを見る。"""
+    spec = _ADAPTER_PROBES.get(name)
+    if spec is None:
+        return False
+    distribution, binaries = spec
+    if distribution is not None:
+        try:
+            importlib.metadata.distribution(distribution)
+            return True
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    return any(shutil.which(binary) for binary in binaries)
+
+
+def available_adapters(names: tuple[str, ...] | list[str]) -> list[str]:
+    return [name for name in names if adapter_installed(name)]
+
+
+def mcp_catalog(policy: ChildPolicy) -> list[dict]:
+    """hello に載せるのは名前と説明だけ。起動定義と env は送らない。"""
+    items = []
+    for name, spec in policy.mcp.items():
+        item = {"name": name}
+        description = spec.get("description") if isinstance(spec, dict) else None
+        if isinstance(description, str):
+            item["description"] = description
+        items.append(item)
+    return items
+
+
+def _client_context(*, cert_file=None, key_file=None, host_pem: str | None = None) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    if host_pem:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=host_pem)
+    else:
+        context.verify_mode = ssl.CERT_NONE
+    if cert_file is not None and key_file is not None:
+        context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    return context
+
+
+class _Pinned(connect):
+    """TLS のあと、WebSocket の要求を書く前に host fingerprint を見る。"""
+
+    def __init__(self, uri: str, *, expected_fingerprint: str, peer_box: list[str], **kwargs):
+        super().__init__(uri, **kwargs)
+        self._expected_fingerprint = expected_fingerprint
+        self._peer_box = peer_box
+
+    async def create_connection(self):
+        connection = await super().create_connection()
+        ssl_object = connection.transport.get_extra_info("ssl_object")
+        der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
+        try:
+            actual = certificate_fingerprint(der) if der else ""
+        except ValueError:
+            actual = ""
+        if actual != self._expected_fingerprint:
+            connection.transport.abort()
+            raise HostFingerprintMismatch("host certificate fingerprint mismatch")
+        self._peer_box.append(der_to_pem(der))
+        return connection
+
+
+async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContext):
+    host, port = parse_host_address(address)
+    peer: list[str] = []
+    link = _Pinned(
+        f"wss://{host}:{port}/",
+        expected_fingerprint=fingerprint,
+        peer_box=peer,
+        ssl=context,
+        server_hostname=host,
+        proxy=None,
+        compression=None,
+        ping_interval=None,
+        open_timeout=5,
+        logger=_quiet_logger(),
+    )
+    websocket = await link
+    pem = peer[0] if peer else ""
+    if not pem or pem_fingerprint(pem) != fingerprint:
+        await websocket.close()
+        raise HostFingerprintMismatch("host certificate fingerprint mismatch")
+    return websocket, pem
+
+
+async def _close_quietly(websocket) -> None:
+    try:
+        await websocket.close()
+    except ConnectionClosed:
+        pass
+
+
+async def enroll_child(code: str, home, *, name: str) -> None:
+    """host fingerprint を確かめてから、コードと自分の証明書を送る。"""
+    claims, _, _ = enrollment_parts(code)
+    identity = ensure_child_identity(home)
+    ensure_default_policy(home)
+    context = _client_context()
+    websocket, peer_pem = await _connect_pinned(claims["host"], claims["fp"], context)
+    try:
+        await websocket.send(encode_frame(0, "enroll", {
+            "cert_pem": identity.cert_pem,
+            "code": code,
+            "fingerprint": identity.fingerprint,
+            "name": name,
+        }))
+        raw = await asyncio.wait_for(websocket.recv(), timeout=10)
+        frame = decode_frame(raw)
+        if frame.kind == "reject":
+            raise rejection(str(frame.payload.get("reason") or "rejected"))
+        if frame.kind != "enroll_ok":
+            raise ChildRejected("unexpected enrollment response")
+        write_host_pin(home, HostPin(
+            address=claims["host"],
+            fingerprint=claims["fp"],
+            name=name,
+            host_cert_pem=peer_pem,
+        ))
+    finally:
+        await _close_quietly(websocket)
+
+
+class ChildSession:
+    def __init__(self):
+        self.ready = asyncio.Event()
+        self.generation = 0
+        self._done = asyncio.Event()
+        self._error: ChildRejected | None = None
+        self._send = True
+        self._closed = False
+        self._interval = 20.0
+        self._ws = None
+        self._mux: StreamMux | None = None
+        self._reader: asyncio.Task | None = None
+        self._sender: asyncio.Task | None = None
+        self._watch: asyncio.Task | None = None
+
+    def pause_heartbeats(self) -> None:
+        self._send = False
+
+    async def until_closed(self) -> None:
+        await self._done.wait()
+        if self._error is not None:
+            raise self._error
+
+    async def open(self, home, *, heartbeat_interval: float, package_version: str | None) -> None:
+        try:
+            pin = load_host_pin(home)
+        except ChildRejectedNotEnrolled as exc:
+            raise ChildRejected(str(exc)) from exc
+        try:
+            policy = load_policy(home / "policy.json")
+        except ValueError as exc:
+            raise ChildRejected(str(exc)) from exc
+        identity = ensure_child_identity(home)
+        context = _client_context(
+            cert_file=identity.certificate_file,
+            key_file=identity.key_file,
+            host_pem=pin.host_cert_pem,
+        )
+        self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context)
+        self._mux = StreamMux()
+        self._reader = asyncio.create_task(self._read())
+        try:
+            version = package_version or current_package_version()
+            await self._ws.send(encode_frame(0, "hello", {
+                "adapters": available_adapters(policy.adapters),
+                "mcp": mcp_catalog(policy),
+                "protocol": PROTOCOL_VERSION,
+                "version": version,
+            }))
+            assert self._mux is not None
+            while True:
+                frame = await asyncio.wait_for(self._mux.control.get(), timeout=10)
+                if frame is None:
+                    raise ChildRejected("connection closed before hello")
+                if frame.kind == "heartbeat":
+                    continue
+                if frame.kind == "reject":
+                    raise rejection(str(frame.payload.get("reason") or "rejected"))
+                if frame.kind == "hello_ok":
+                    self.generation = int(frame.payload.get("generation") or 0)
+                    advertised = float(frame.payload.get("heartbeat_interval") or heartbeat_interval)
+                    self._interval = min(heartbeat_interval, advertised)
+                    break
+                raise ChildRejected("unexpected frame")
+            self._sender = asyncio.create_task(self._send_heartbeats())
+            self._watch = asyncio.create_task(self._watch_control())
+            self.ready.set()
+        except BaseException:
+            await self.close()
+            raise
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._send = False
+        tasks = [task for task in (self._sender, self._watch, self._reader) if task is not None]
+        for task in tasks:
+            task.cancel()
+        if self._ws is not None:
+            await _close_quietly(self._ws)
+        for task in tasks:
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        self._done.set()
+
+    async def _read(self) -> None:
+        assert self._ws is not None and self._mux is not None
+        try:
+            async for raw in self._ws:
+                try:
+                    frame = decode_frame(raw)
+                except ValueError:
+                    break
+                if frame.stream == 0 and frame.kind == "reject":
+                    self._error = rejection(str(frame.payload.get("reason") or "rejected"))
+                    if self.ready.is_set():
+                        self._done.set()
+                self._mux.dispatch(frame)
+        except ConnectionClosed:
+            pass
+        finally:
+            self._mux.close()
+
+    async def _watch_control(self) -> None:
+        assert self._mux is not None
+        try:
+            while True:
+                frame = await self._mux.control.get()
+                if frame is None:
+                    return
+                if frame.kind == "reject":
+                    self._error = rejection(str(frame.payload.get("reason") or "rejected"))
+                    return
+        finally:
+            self._done.set()
+
+    async def _send_heartbeats(self) -> None:
+        assert self._ws is not None
+        while True:
+            if self._send:
+                try:
+                    await self._ws.send(encode_frame(0, "heartbeat", {}))
+                except ConnectionClosed:
+                    return
+            await asyncio.sleep(self._interval)
+
+
+@asynccontextmanager
+async def child_session(home, *, heartbeat_interval: float = 20.0, package_version: str | None = None):
+    session = ChildSession()
+    try:
+        await session.open(home, heartbeat_interval=heartbeat_interval, package_version=package_version)
+        yield session
+    finally:
+        await session.close()
+
+
+async def run_child(
+    home,
+    *,
+    stop: asyncio.Event,
+    heartbeat_interval: float = 20.0,
+    backoff: float = 0.5,
+    package_version: str | None = None,
+) -> None:
+    """切れたら間隔を広げて繋ぎ直す。版の不一致と revoke では戻る。"""
+    delay = backoff
+    while not stop.is_set():
+        try:
+            async with child_session(
+                home, heartbeat_interval=heartbeat_interval, package_version=package_version,
+            ) as session:
+                delay = backoff
+                closed = asyncio.create_task(session.until_closed())
+                stopped = asyncio.create_task(stop.wait())
+                done, pending = await asyncio.wait({closed, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                for task in pending:
+                    task.cancel()
+                for task in pending:
+                    with suppress(asyncio.CancelledError):
+                        await task
+                if closed in done:
+                    closed.result()
+        except ChildRejected as exc:
+            if not exc.retryable:
+                raise
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        if stop.is_set():
+            return
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=delay)
+            return
+        except TimeoutError:
+            pass
+        delay = min(delay * 2, 30.0)

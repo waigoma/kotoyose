@@ -1,0 +1,276 @@
+"""child と host の鍵、自己署名証明書、方針ファイル。
+
+方針ファイルは child のディレクトリにだけ作る。host の台帳はこのモジュールでは書かない。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import ipaddress
+import json
+import os
+from pathlib import Path
+import ssl
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from .config_paths import default_data_dir
+from .remote_worker_identity import certificate_file_fingerprint, certificate_fingerprint
+
+CHILD_HOME_ENV = "KOTOYOSE_CHILD_HOME"
+HOST_HOME_ENV = "KOTOYOSE_CHILD_HOST_HOME"
+_POLICY_KEYS = frozenset({"workspace_roots", "adapters", "mcp"})
+
+
+def default_child_home(environ: Mapping[str, str] | None = None) -> Path:
+    """`${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}`。"""
+    env = os.environ if environ is None else environ
+    explicit = (env.get(CHILD_HOME_ENV) or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    home = (env.get("HOME") or "").strip()
+    base = Path(home).expanduser() if home else Path.home()
+    return base / ".local" / "share" / "kotoyose-child"
+
+
+def default_host_child_home(environ: Mapping[str, str] | None = None) -> Path:
+    """host の証明書と child 台帳。`KOTOYOSE_CHILD_HOST_HOME` が無ければ data dir の `child`。"""
+    env = os.environ if environ is None else environ
+    explicit = (env.get(HOST_HOME_ENV) or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    return default_data_dir(env) / "child"
+
+
+def parse_host_address(address: str) -> tuple[str, int]:
+    """`host:port` または `[ipv6]:port`。"""
+    text = address.strip()
+    if text.startswith("["):
+        host, separator, port_text = text[1:].partition("]:")
+        if separator != "]:" or not host:
+            raise ValueError("address must be host:port")
+    else:
+        host, separator, port_text = text.rpartition(":")
+        if separator != ":" or not host:
+            raise ValueError("address must be host:port")
+    if not port_text.isdigit():
+        raise ValueError("address must be host:port")
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        raise ValueError("address must be host:port")
+    return host, port
+
+
+def _ensure_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(0o700)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    path.chmod(0o600)
+
+
+def _generate_certificate(common_name: str) -> tuple[bytes, bytes]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=825))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.DNSName("localhost"),
+                x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+            ]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    cert_pem = certificate.public_bytes(serialization.Encoding.PEM)
+    return key_pem, cert_pem
+
+
+def _material(directory: Path, common_name: str, key_name: str, cert_name: str) -> tuple[Path, Path, str, str]:
+    _ensure_dir(directory)
+    key_file = directory / key_name
+    cert_file = directory / cert_name
+    if not key_file.is_file() or not cert_file.is_file():
+        key_pem, cert_pem = _generate_certificate(common_name)
+        _write_private(key_file, key_pem)
+        cert_file.write_bytes(cert_pem)
+        cert_file.chmod(0o644)
+    cert_pem_text = cert_file.read_text(encoding="ascii")
+    fingerprint = certificate_file_fingerprint(cert_file)
+    return key_file, cert_file, fingerprint, cert_pem_text
+
+
+@dataclass(frozen=True, slots=True)
+class ChildIdentity:
+    home: Path
+    key_file: Path
+    certificate_file: Path
+    fingerprint: str
+    cert_pem: str
+
+
+@dataclass(frozen=True, slots=True)
+class HostIdentity:
+    home: Path
+    key_file: Path
+    certificate_file: Path
+    secret: bytes
+    fingerprint: str
+    cert_pem: str
+
+
+def ensure_child_identity(home: Path) -> ChildIdentity:
+    key_file, cert_file, fingerprint, cert_pem = _material(home, "kotoyose-child", "key.pem", "cert.pem")
+    return ChildIdentity(home, key_file, cert_file, fingerprint, cert_pem)
+
+
+def ensure_host_identity(home: Path) -> HostIdentity:
+    key_file, cert_file, fingerprint, cert_pem = _material(home, "kotoyose-host", "host-key.pem", "host-cert.pem")
+    secret_file = home / "host.secret"
+    if secret_file.is_file():
+        secret = secret_file.read_bytes()
+        if len(secret) != 32:
+            raise ValueError("host secret has an unexpected length")
+    else:
+        secret = os.urandom(32)
+        _write_private(secret_file, secret)
+    return HostIdentity(home, key_file, cert_file, secret, fingerprint, cert_pem)
+
+
+def pem_fingerprint(pem: str) -> str:
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    return certificate_fingerprint(der)
+
+
+def der_to_pem(der: bytes) -> str:
+    return ssl.DER_cert_to_PEM_cert(der)
+
+
+@dataclass(frozen=True, slots=True)
+class ChildPolicy:
+    workspace_roots: tuple[str, ...]
+    adapters: tuple[str, ...]
+    mcp: dict
+
+
+def default_policy_text() -> str:
+    return json.dumps(
+        {"adapters": [], "mcp": {}, "workspace_roots": []},
+        indent=2,
+        sort_keys=True,
+    ) + "\n"
+
+
+def ensure_default_policy(home: Path) -> None:
+    """未作成のときだけ空の方針ファイルを置く。既存のバイトは変えない。"""
+    path = home / "policy.json"
+    if path.exists():
+        return
+    _ensure_dir(home)
+    path.write_text(default_policy_text(), encoding="utf-8")
+
+
+def load_policy(path: Path) -> ChildPolicy:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("policy.json is not readable json") from exc
+    if not isinstance(data, dict) or set(data) != _POLICY_KEYS:
+        raise ValueError("policy.json must contain workspace_roots, adapters, and mcp")
+    roots = data["workspace_roots"]
+    adapters = data["adapters"]
+    mcp = data["mcp"]
+    if not isinstance(roots, list) or not all(isinstance(item, str) and Path(item).is_absolute() for item in roots):
+        raise ValueError("policy.json workspace_roots must be absolute paths")
+    if not isinstance(adapters, list) or not all(isinstance(item, str) and item for item in adapters):
+        raise ValueError("policy.json adapters must be names")
+    if not isinstance(mcp, dict):
+        raise ValueError("policy.json mcp must be an object")
+    for name, spec in mcp.items():
+        if not isinstance(name, str) or not name or not isinstance(spec, dict):
+            raise ValueError("policy.json mcp entries must be objects")
+        command = spec.get("command")
+        args = spec.get("args")
+        if not isinstance(command, str) or not command:
+            raise ValueError("policy.json mcp command must be a string")
+        if not isinstance(args, list) or not all(isinstance(item, str) for item in args):
+            raise ValueError("policy.json mcp args must be strings")
+        description = spec.get("description")
+        if description is not None and not isinstance(description, str):
+            raise ValueError("policy.json mcp description must be a string")
+        env = spec.get("env")
+        if env is not None and (
+            not isinstance(env, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in env.items())
+        ):
+            raise ValueError("policy.json mcp env must be strings")
+    return ChildPolicy(tuple(roots), tuple(adapters), dict(mcp))
+
+
+@dataclass(frozen=True, slots=True)
+class HostPin:
+    address: str
+    fingerprint: str
+    name: str
+    host_cert_pem: str
+
+
+def write_host_pin(home: Path, pin: HostPin) -> None:
+    _ensure_dir(home)
+    _write_private(
+        home / "host.json",
+        json.dumps(
+            {
+                "address": pin.address,
+                "fingerprint": pin.fingerprint,
+                "host_cert_pem": pin.host_cert_pem,
+                "name": pin.name,
+            },
+            indent=2,
+            sort_keys=True,
+        ).encode(),
+    )
+
+
+def load_host_pin(home: Path) -> HostPin:
+    path = home / "host.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ChildRejectedNotEnrolled() from exc
+    if not isinstance(data, dict):
+        raise ChildRejectedNotEnrolled()
+    address = data.get("address")
+    fingerprint = data.get("fingerprint")
+    name = data.get("name")
+    pem = data.get("host_cert_pem")
+    if not all(isinstance(item, str) and item for item in (address, fingerprint, name, pem)):
+        raise ChildRejectedNotEnrolled()
+    return HostPin(address, fingerprint, name, pem)
+
+
+class ChildRejectedNotEnrolled(ValueError):
+    def __init__(self):
+        super().__init__("child is not enrolled")

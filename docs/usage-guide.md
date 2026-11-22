@@ -587,3 +587,44 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
   - `settings.cursor_api_key`: `secret:NAME`
 - **削除の保護**: route・MCP・alias・settings から参照されている secret は `DELETE /admin/secrets/{name}` で `409` となり、参照を外すまで削除できない。
 
+## 12. child を登録する
+
+別の機械で alias を動かす前に、その機械の child を host へ登録します。ここにあるのは接続、一覧、revoke までです。turn の実行、ログインの中継、CLI の導入はまだありません。
+
+child の状態は `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
+
+`policy.json` は次の 3 項目です。
+
+- `workspace_roots`: 作業場として許す絶対パスの配列
+- `adapters`: 許す adapter 名の配列 (例: `claude.agent-sdk`)
+- `mcp`: 名前から stdio の起動定義への対応。`command` と `args` が必要で、`description` と `env` は任意です
+
+host では、child からの待ち受けを公開 API とは別の port で開きます。未設定のときは待ち受けません。
+
+```bash
+# host の環境。公開 API の 8000 とは別の port です。
+KOTOYOSE_CHILD_PORT=9443
+```
+
+証明書は、その port で最初に起動したとき `${XDG_DATA_HOME:-~/.local/share}/kotoyose/child/` に作ります。CA は使いません。登録後の child は自分の自己署名証明書をクライアント証明書として出し、host はその fingerprint を照合します。
+
+管理コンソールの **Children**、または管理 API で、10 分・失敗 3 回までの登録コードを発行します。コードには、child がダイヤルするアドレスと host 証明書の fingerprint が入ります。待ち受けが止まっているときは発行できず、409 になります。
+
+```bash
+# host。アドレスは child から届く host:port です。
+curl -sS -u "$KOTOYOSE_BASIC_USER:$KOTOYOSE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"address":"host.example:9443"}' \
+  http://127.0.0.1:8000/admin/children/enrollment-codes
+
+# child
+kotoyose-child enroll '<コード>' --name laptop
+kotoyose-child run
+```
+
+`enroll` は、TLS の相手の証明書 fingerprint がコードと一致することを確かめてからコードを送ります。一致しなければコードは送りません。`run` は同じ鍵で接続します。package の版が host と完全に一致しなければ、その理由を表示して終了します。heartbeat は約 20 秒ごとで、3 回届かなければ host は offline にします。接続が切れたあとは、間隔を広げながら繋ぎ直します。
+
+登録済みの child は `GET /admin/children` とコンソールの Children で見ます。名前、online / offline、最後の heartbeat、版、adapter、MCP の名前が出ます。revoke はコンソールの Revoke、または `POST /admin/children/<名前>/revoke` です。generation が進み、張ってあった接続は切れ、同じ証明書では再接続できません。
+
+child の台帳は Postgres ではなく、host の data ディレクトリにある `children.json` です。待ち受けの証明書と同じ場所に置き、DB が無い起動でも登録を残すためです。
+
