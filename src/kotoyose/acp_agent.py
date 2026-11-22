@@ -9,12 +9,15 @@ import logging
 import os
 import sys
 import uuid
-from pathlib import Path
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from importlib.metadata import version
+from pathlib import Path
 
 import httpx
+
+from kotoyose.acp_sessions import InvalidCursor, InvalidSessionId, SessionDataError, SessionStore, StoredSession, acp_state_dir, same_cwd
 
 
 log = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ class _Session:
     messages: list[dict] = field(default_factory=list)
     seen_tools: set[str] = field(default_factory=set)
     prompt_task: asyncio.Task | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def config_options(self) -> list[dict]:
         options = [{
@@ -93,8 +97,17 @@ class _Session:
 
     def keep_fast(self) -> None:
         """Fast を出さない alias へ移ったときは Off に戻す。"""
-        if self.fast_mode != "off" and self.model not in self.fast:
+        if self.fast_mode != "on" or self.model not in self.fast:
             self.fast_mode = "off"
+
+    def selection(self) -> dict:
+        return {
+            "configOptions": self.config_options(),
+            "models": {
+                "availableModels": [{"modelId": alias, "name": alias} for alias in self.aliases],
+                "currentModelId": self.model,
+            },
+        }
 
     def conversation_key(self, session_id: str) -> str:
         key = f"acp:{session_id}:{self.model}"
@@ -165,6 +178,18 @@ def _content(blocks: object) -> str | list[dict]:
     if all(part["type"] == "text" for part in parts):
         return "\n".join(part["text"] for part in parts)
     return parts
+
+
+def _replay_content(content: str | list[dict]) -> Iterator[dict]:
+    if isinstance(content, str):
+        yield {"type": "text", "text": content}
+        return
+    for part in content:
+        if part["type"] == "text":
+            yield {"type": "text", "text": part["text"]}
+        else:
+            mime, data = part["image_url"]["url"].removeprefix("data:").split(";base64,", 1)
+            yield {"type": "image", "mimeType": mime, "data": data}
 
 
 async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:
@@ -248,6 +273,7 @@ class AcpAgent:
         self.model = model
         self.forward_cwd = forward_cwd
         self.sessions: dict[str, _Session] = {}
+        self.session_store = SessionStore(acp_state_dir())
 
     async def serve(self, reader: asyncio.StreamReader) -> None:
         tasks: set[asyncio.Task] = set()
@@ -310,7 +336,8 @@ class AcpAgent:
             return {
                 "protocolVersion": 1,
                 "agentCapabilities": {
-                    "loadSession": False,
+                    "loadSession": True,
+                    "sessionCapabilities": {"list": {}},
                     "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
                     "mcpCapabilities": {"http": False, "sse": False},
                 },
@@ -319,6 +346,10 @@ class AcpAgent:
             }
         if method == "session/new":
             return await self._new_session(params)
+        if method == "session/load":
+            return await self._load_session(params)
+        if method == "session/list":
+            return self._list_sessions(params)
         if method not in _SESSION_METHODS:
             raise RpcError(-32601, "Method not found")
 
@@ -394,6 +425,15 @@ class AcpAgent:
         cwd = params.get("cwd")
         if not isinstance(cwd, str):
             raise _invalid("cwd must be a string")
+        aliases, efforts, fast = await self._model_catalog(params)
+        model = self.model if self.model is not None else aliases[0]
+        if model not in aliases:
+            raise _invalid("The initial model alias is unavailable")
+        session_id = str(uuid.uuid4())
+        session = self.sessions[session_id] = _Session(cwd, aliases, model, efforts, fast=fast)
+        return {"sessionId": session_id, **session.selection()}
+
+    async def _model_catalog(self, params: dict) -> tuple[list[str], dict[str, list[str]], dict[str, dict]]:
         if params.get("mcpServers"):
             log.info("Ignoring client MCP servers; Kotoyose aliases configure MCP on the server")
         response = await self.http.get("/v1/models", headers=self._auth_headers)
@@ -407,19 +447,81 @@ class AcpAgent:
             raise RpcError(-32000, "GET /v1/models returned an invalid model list") from None
         if not aliases or any(not isinstance(alias, str) or not alias for alias in aliases):
             raise RpcError(-32000, "GET /v1/models returned no usable model aliases")
-        model = self.model if self.model is not None else aliases[0]
-        if model not in aliases:
-            raise _invalid("The initial model alias is unavailable")
-        session_id = str(uuid.uuid4())
-        session = self.sessions[session_id] = _Session(cwd, aliases, model, efforts, fast=fast)
-        return {
-            "sessionId": session_id,
-            "configOptions": session.config_options(),
-            "models": {
-                "availableModels": [{"modelId": alias, "name": alias} for alias in aliases],
-                "currentModelId": model,
-            },
-        }
+        return aliases, efforts, fast
+
+    def _saved_session(self, session_id: object, cwd: str) -> StoredSession:
+        try:
+            saved = self.session_store.load(session_id)
+        except InvalidSessionId as exc:
+            raise _invalid(str(exc)) from None
+        except SessionDataError as exc:
+            raise RpcError(-32000, str(exc)) from None
+        if saved is None:
+            raise _invalid("Unknown or expired sessionId")
+        if not same_cwd(saved.cwd, cwd):
+            raise _invalid("Saved session cwd differs from the requested cwd")
+        return saved
+
+    async def _load_session(self, params: dict) -> dict:
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str):
+            raise _invalid("cwd must be a string")
+        saved = self._saved_session(params.get("sessionId"), cwd)
+        aliases, efforts, fast = await self._model_catalog(params)
+        session_id = saved.session_id
+        if (active := self.sessions.get(session_id)) is not None:
+            if active.prompt_task is not None:
+                raise RpcError(-32000, "A prompt is already in progress for this session")
+            # A prompt may have finished while the catalog request was in flight.
+            saved = self._saved_session(session_id, cwd)
+        default_model = self.model if self.model in aliases else aliases[0]
+        model_available = saved.model in aliases
+        session = _Session(
+            cwd=saved.cwd, aliases=aliases, model=saved.model if model_available else default_model,
+            efforts=efforts, effort=saved.effort if model_available else "default",
+            fast=fast, fast_mode=saved.fast if model_available else "off", messages=saved.messages,
+            created_at=datetime.fromisoformat(saved.created_at),
+        )
+        session.keep_effort()
+        session.keep_fast()
+        self.sessions[session_id] = session
+        for message in session.messages:
+            kind = "user_message_chunk" if message["role"] == "user" else "agent_message_chunk"
+            for content in _replay_content(message["content"]):
+                self._update(session_id, {"sessionUpdate": kind, "content": content})
+
+        changes = [
+            f"{name} → {current}" for name, previous, current in (
+                ("Model", saved.model, session.model), ("Effort", saved.effort, session.effort),
+                ("Fast", saved.fast, session.fast_mode),
+            ) if previous != current
+        ]
+        if changes:
+            self._update(session_id, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"Saved options are unavailable. Using defaults ({', '.join(changes)})."},
+            })
+        return session.selection()
+
+    def _list_sessions(self, params: dict) -> dict:
+        cwd, cursor = params.get("cwd"), params.get("cursor")
+        if cwd is not None and not isinstance(cwd, str):
+            raise _invalid("cwd must be a string")
+        if cursor is not None and not isinstance(cursor, str):
+            raise _invalid("cursor must be a string")
+        try:
+            sessions, next_cursor = self.session_store.list_sessions(cwd=cwd, cursor=cursor)
+        except InvalidCursor as exc:
+            raise _invalid(str(exc)) from None
+        except OSError:
+            raise RpcError(-32000, "Saved sessions could not be listed") from None
+        result = {"sessions": [
+            {"sessionId": item.session_id, "cwd": item.cwd, "title": item.title, "updatedAt": item.updated_at}
+            for item in sessions
+        ]}
+        if next_cursor is not None:
+            result["nextCursor"] = next_cursor
+        return result
 
     def _update(self, session_id: str, update: dict) -> None:
         self.send({
@@ -447,16 +549,24 @@ class AcpAgent:
         }
         session.prompt_task = asyncio.current_task()
         try:
-            return await self._stream_prompt(session_id, session, body, headers)
+            result = await self._stream_prompt(session_id, session, body, headers)
         except asyncio.CancelledError:
             # 取消した発言は server 側の会話にも届いているので、記録に残す (途中の応答は残さない)。
-            return {"stopReason": "cancelled"}
+            result = {"stopReason": "cancelled"}
         except Exception:
             # 失敗した turn の発言は記録から外し、次の prompt に未回答の発言を重ねて送らない。
             session.messages.pop()
             raise
         finally:
             session.prompt_task = None
+        try:
+            self.session_store.save(
+                session_id=session_id, cwd=session.cwd, model=session.model, effort=session.effort,
+                fast=session.fast_mode, messages=session.messages, created_at=session.created_at,
+            )
+        except (OSError, SessionDataError):
+            log.error("Could not save ACP session history")
+        return result
 
     async def _stream_prompt(self, session_id: str, session: _Session, body: dict, headers: dict) -> dict:
         path = "/v1/chat/completions"

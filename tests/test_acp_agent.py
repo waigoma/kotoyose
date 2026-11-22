@@ -6,9 +6,17 @@ import httpx
 import pytest
 
 from kotoyose.acp_agent import AcpAgent
+from kotoyose.acp_sessions import SessionStore
 
 
 KEY = "fake-kotoyose-secret"
+
+
+@pytest.fixture(autouse=True)
+def state_dir(tmp_path, monkeypatch):
+    root = tmp_path / "acp-state"
+    monkeypatch.setenv("KOTOYOSE_ACP_STATE_DIR", str(root))
+    return root
 
 
 class Wire:
@@ -96,7 +104,8 @@ async def test_session_model_and_streamed_prompt():
         init = (await wire.request("initialize"))["result"]
         assert init["protocolVersion"] == 1
         assert init["agentCapabilities"] == {
-            "loadSession": False,
+            "loadSession": True,
+            "sessionCapabilities": {"list": {}},
             "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
             "mcpCapabilities": {"http": False, "sse": False},
         }
@@ -233,7 +242,7 @@ async def test_delegation_progress_renders_as_acp_tool_content():
         ]
 
 
-async def test_cancel_closes_stream_and_preserves_only_user_turn():
+async def test_cancel_closes_stream_and_preserves_only_user_turn(state_dir):
     stream = HangingStream()
 
     def handler(request):
@@ -255,6 +264,8 @@ async def test_cancel_closes_stream_and_preserves_only_user_turn():
         reply = await wire.receive()
         assert reply == {"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "cancelled"}}
         assert stream.closed
+        saved = SessionStore(state_dir).load(sid)
+        assert saved.messages == [{"role": "user", "content": "first"}]
         assert (await wire.request("session/prompt", prompt(sid, "next")))["result"]["stopReason"] == "end_turn"
 
 
@@ -267,6 +278,110 @@ async def test_eof_closes_active_stream():
         wire.send("session/prompt", prompt(sid, "first"), 2)
         assert (await wire.receive())["method"] == "session/update"
     assert stream.closed
+
+
+async def test_load_replays_history_and_continues_with_the_same_key(state_dir):
+    requests = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{
+                "id": "chosen", "reasoning_efforts": {"supported": ["high"]}, "fast": {"service_tier": "priority"},
+            }]})
+        requests.append(request)
+        return httpx.Response(200, content=sse(text_chunk("answer")) + sse("[DONE]"))
+
+    image = {"type": "image", "mimeType": "image/png", "data": "YQ=="}
+    text = {"type": "text", "text": "  first\nnext line"}
+    async with agent(handler) as wire:
+        sid = (await wire.new_session())["sessionId"]
+        for config_id, value in (("effort", "high"), ("fast", "on")):
+            await wire.request("session/set_config_option", {"sessionId": sid, "configId": config_id, "value": value})
+        wire.send("session/prompt", {"sessionId": sid, "prompt": [text, image]}, 2)
+        assert (await wire.receive())["method"] == "session/update"
+        assert (await wire.receive())["result"]["stopReason"] == "end_turn"
+
+    raw = (state_dir / "sessions" / f"{sid}.json").read_text(encoding="utf-8")
+    assert all(secret not in raw for secret in (KEY, "Authorization", "X-Conversation-Key"))
+
+    async with agent(handler, model="unavailable") as wire:
+        listed = (await wire.request("session/list", {"cwd": "/workspace"}))["result"]
+        assert set(listed) == {"sessions"}
+        entry, = listed["sessions"]
+        assert entry == {"sessionId": sid, "cwd": "/workspace", "title": "first", "updatedAt": entry["updatedAt"]}
+        assert entry["updatedAt"].endswith("Z")
+        assert (await wire.request("session/list", {"cwd": "/elsewhere"}))["result"] == {"sessions": []}
+
+        wire.send("session/load", {"sessionId": sid, "cwd": "/workspace", "mcpServers": []}, 3)
+        for kind, content in (
+            ("user_message_chunk", text), ("user_message_chunk", image),
+            ("agent_message_chunk", {"type": "text", "text": "answer"}),
+        ):
+            assert await wire.receive() == {
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": sid, "update": {"sessionUpdate": kind, "content": content}},
+            }
+        loaded = await wire.receive()
+        assert loaded["id"] == 3
+        assert {option["id"]: option["currentValue"] for option in loaded["result"]["configOptions"]} == {
+            "model": "chosen", "effort": "high", "fast": "on",
+        }
+        wire.send("session/prompt", prompt(sid, "follow-up"), 4)
+        assert (await wire.receive())["method"] == "session/update"
+        assert (await wire.receive())["result"]["stopReason"] == "end_turn"
+
+    first, second = requests
+    assert first.headers["X-Conversation-Key"] == second.headers["X-Conversation-Key"] == f"acp:{sid}:chosen:high:on"
+    first_body = json.loads(first.content)
+    assert json.loads(second.content) == {
+        **first_body,
+        "messages": [*first_body["messages"], {"role": "assistant", "content": "answer"}, {"role": "user", "content": "follow-up"}],
+    }
+
+
+async def test_load_rejects_invalid_id_and_mismatched_cwd_before_http(state_dir):
+    SessionStore(state_dir).save(
+        session_id="saved", cwd="/workspace", model="one", effort="default", fast="off", messages=[],
+    )
+
+    def handler(_request):
+        pytest.fail("invalid loads must be rejected without an HTTP request")
+
+    async with agent(handler) as wire:
+        for sid, cwd, explanation in (
+            ("../saved", "/workspace", "Invalid sessionId"),
+            ("saved", "/elsewhere", "cwd differs"),
+            ("missing", "/workspace", "Unknown or expired"),
+        ):
+            response = await wire.request("session/load", {"sessionId": sid, "cwd": cwd})
+            assert response["error"]["code"] == -32602
+            assert explanation in response["error"]["message"]
+        invalid_cursor = await wire.request("session/list", {"cursor": "invalid"})
+        assert invalid_cursor["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize(
+    ("saved_model", "initial_model", "expected_model", "fallbacks"),
+    [("removed", "two", "two", "Model → two, Effort → default, Fast → off"),
+     ("removed", "also-removed", "one", "Model → one, Effort → default, Fast → off"),
+     ("one", "two", "one", "Effort → default, Fast → off")],
+)
+async def test_load_announces_removed_options_once(state_dir, saved_model, initial_model, expected_model, fallbacks):
+    SessionStore(state_dir).save(
+        session_id="saved", cwd="/workspace", model=saved_model, effort="high", fast="on",
+        messages=[{"role": "user", "content": "history"}],
+    )
+    async with agent(models, model=initial_model) as wire:
+        wire.send("session/load", {"sessionId": "saved", "cwd": "/workspace"}, 2)
+        assert (await wire.receive())["params"]["update"]["content"]["text"] == "history"
+        notice = (await wire.receive())["params"]["update"]
+        assert notice == {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": f"Saved options are unavailable. Using defaults ({fallbacks})."},
+        }
+        loaded = await wire.receive()
+        assert loaded["id"] == 2
+        assert loaded["result"]["models"]["currentModelId"] == expected_model
 
 
 async def test_rpc_errors_and_parse_recovery():
