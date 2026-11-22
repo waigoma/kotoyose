@@ -37,6 +37,35 @@ from .runtime.base import (
 )
 
 
+class _TurnTiming:
+    """turn の段ごとの所要時間を、`kotoyose-child run` の窓 (stderr) に 1 行で出す。本文は出さない。"""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.last = self.started
+        self.phases: list[tuple[str, float]] = []
+        self.cold = False
+        self.outcome = "failed"
+        self._first = False
+
+    def mark(self, name: str) -> None:
+        now = time.monotonic()
+        self.phases.append((name, now - self.last))
+        self.last = now
+
+    def first_output(self) -> None:
+        if not self._first:
+            self._first = True
+            self.mark("first output")
+
+    def report(self, stream: int) -> None:
+        total = time.monotonic() - self.started
+        parts = ", ".join(f"{name} {seconds:.1f}s" for name, seconds in self.phases)
+        kind = "cold" if self.cold else "warm"
+        print(f"turn {stream} {self.outcome} ({kind}): {parts}{', ' if parts else ''}total {total:.1f}s",
+              file=sys.stderr, flush=True)
+
+
 class ChildTurnError(Exception):
     """方針で turn を始める前に止めた。runtime は作らない。"""
 
@@ -171,14 +200,17 @@ class ChildTurns:
     async def _handle_turn(self, stream: int, payload: dict) -> None:
         token = None
         key = _conversation_key(payload)
+        timing = _TurnTiming()
         try:
             self._received.append(json.loads(json.dumps(payload)))
             prompt = _prompt_from_payload(payload.get("prompt"))
             try:
                 prepared = _prepare(self._home, payload)
             except ChildTurnError as exc:
+                timing.outcome = "refused"
                 await self._emit_error(stream, str(exc), RuntimeResult(text=""))
                 return
+            timing.mark("prepare")
             warm = self._warm.get(key) if key else None
             reused = warm is not None and warm.fingerprint == prepared["fingerprint"]
             if reused:
@@ -192,9 +224,11 @@ class ChildTurns:
                     await self._drop(key)
                 pids = self._open_pids(stream)
             token = _TURN_PIDS.set(pids)
+            timing.cold = not reused
             if not reused:
                 try:
                     runtime = await _build_runtime(prepared)
+                    timing.mark("start")
                 except asyncio.CancelledError:
                     self._release_pids(pids)
                     raise
@@ -221,6 +255,7 @@ class ChildTurns:
                     self._warm[key] = warm
             try:
                 async for item in warm.runtime.stream(prompt):
+                    timing.first_output()
                     if self._down:
                         return
                     if isinstance(item, str):
@@ -233,23 +268,27 @@ class ChildTurns:
                             "payload": item.payload if isinstance(item.payload, dict) else {},
                         })
                     elif isinstance(item, RuntimeResult):
+                        timing.outcome = "ok"
                         await self._send(stream, "result", _result_payload(item))
                         if not key:
                             await self._discard(warm)
                         return
             except RuntimeTurnError as exc:
+                timing.outcome = "error"
                 await self._emit_error(stream, str(exc), exc.partial_result, exc.diagnostics, exc.retryable)
                 if key:
                     await self._drop(key)
                 else:
                     await self._discard(warm)
             except asyncio.CancelledError:
+                timing.outcome = "cancelled"
                 if key:
                     asyncio.create_task(self._drop(key))
                 else:
                     asyncio.create_task(self._discard(warm))
                 raise
         finally:
+            timing.report(stream)
             if token is not None:
                 _TURN_PIDS.reset(token)
             self._turns.pop(stream, None)

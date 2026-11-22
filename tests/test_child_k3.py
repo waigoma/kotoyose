@@ -539,3 +539,18 @@ def test_default_claude_login_dir_does_not_set_claude_config_dir(monkeypatch, tm
     assert "CLAUDE_CONFIG_DIR" not in build_auth_env(default.preset_for("a"), default, lambda: None)
     custom = config_for(tmp_path / "login-home")
     assert build_auth_env(custom.preset_for("a"), custom, lambda: None)["CLAUDE_CONFIG_DIR"] == str(tmp_path / "login-home")
+
+
+def test_turn_timing_reports_phases_without_text(capsys):
+    from kotoyose.child_turn import _TurnTiming
+
+    timing = _TurnTiming()
+    timing.mark("prepare")
+    timing.cold = True
+    timing.mark("start")
+    timing.first_output()
+    timing.first_output()
+    timing.outcome = "ok"
+    timing.report(7)
+    line = capsys.readouterr().err.strip()
+    assert line.startswith("turn 7 ok (cold): prepare ") and line.count("first output") == 1 and "total" in line
