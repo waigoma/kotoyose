@@ -362,6 +362,10 @@ claude mcp add --transport http kotoyose "${KOTOYOSE_URL}/v1/mcp" \
 
 `list_agents` で依頼先を確認し、`ask_agent` に alias と単独で理解できる依頼文を渡します。続けて頼むときは、応答の `conversation_id` を指定します。
 
+返事を待たずに並べるときは `start_agent` を使います。すぐに `task_id` と `conversation_id` が返り、子は背景で動きます。結果は `agent_status(task_id)` で見ます。状態は `running`、`completed`、`failed`、`cancelled` です。終わっていれば `text` または `error` と、取得できた `usage` が付きます。要らなくなった依頼は `cancel_agent(task_id)` で止めます。`agent_status` は短い間隔で繰り返さず、区切りのときに呼びます。この 3 つはホスト上のチャットと Client API キーで使え、隔離実行の中では使えません。`start_agent` も `ask_agent` と同じ同時実行と 1 時間の上限を使います。
+
+親のチャットが `X-Kotoyose-Events: 1` でストリーミングしているとき、`ask_agent` の進捗は親の SSE に道具呼び出しとして出ます。子の返答本文はそこには入りません。
+
 ### 隔離実行から同じワークスペースを調べる
 
 `/v1/executions` で動く Claude / Codex の alias も委譲できます。以下は設定済みの Claude 用接続 `claude` を使い、`coding` から `researcher` に調査を頼む例です。

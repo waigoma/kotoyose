@@ -199,6 +199,13 @@ def _tool_update(event: dict, seen: set[str]) -> dict | None:
     status = event.get("status")
     if isinstance(status, str) and status in _TOOL_STATUS:
         update["status"] = status
+    summary = event.get("summary")
+    if isinstance(summary, str) and summary:
+        # T3 は tool call の content を進捗行として描く。summary だけでは行が出ない。
+        update["content"] = [{
+            "type": "content",
+            "content": {"type": "text", "text": summary[:500]},
+        }]
     if tool_id in seen:
         return {"sessionUpdate": "tool_call_update", **update}
     seen.add(tool_id)

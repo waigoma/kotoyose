@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from . import delegation
 from .chat_completion import CompletionPorts, TurnContext, finalize_chat_turn, record_turn_failure
 from .chat_usage import build_response_usage
 from .config import get_config
@@ -94,6 +96,54 @@ _TOOL_KIND_BY_NAME = {
 _ACP_TOOL_KINDS = {"read", "edit", "delete", "move", "search", "execute", "think", "fetch"}
 _ACP_TOOL_STATUS = {"pending", "in_progress", "completed", "failed"}
 ACTIVITY_KINDS = frozenset({"tool_call", "tool_call_update", "tool_use", "tool_result"})
+
+
+def _event_sse(data: dict) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+async def _iter_parent_progress(runtime_iterator, context: StreamContext):
+    """親 runtime を 1 件ずつ取り、待ちのあいだに届いた子の進捗を先に返す。
+
+    先読みしない。資格情報を検知したあとに runtime を引き続けると、閉じる前に
+    次の本文まで読んでしまう。iterator を閉じるのはここだけにする。
+    """
+    queue: asyncio.Queue = asyncio.Queue()
+    key = delegation.parent_stream_key(context.turn.client) if context.include_events else None
+    delegation.register_parent_stream(key, queue)
+    runtime = runtime_iterator.__aiter__()
+    pending: asyncio.Task | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(anext(runtime))
+            progress_task = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait(
+                {pending, progress_task}, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if progress_task in done and pending not in done:
+                yield progress_task.result()
+                continue
+            if progress_task not in done:
+                progress_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await progress_task
+            else:
+                queue.put_nowait(progress_task.result())
+            item_task, pending = pending, None
+            try:
+                yield item_task.result()
+            except StopAsyncIteration:
+                break
+    finally:
+        delegation.unregister_parent_stream(key, queue)
+        if pending is not None:
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pending
+        close = getattr(runtime_iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _activity_chunk(event: RuntimeEvent, inspect_output: bool) -> str | None:
@@ -211,7 +261,16 @@ def stream_chat_response(
         runtime_error_emitted = False
         runtime_iterator = ports.stream_runtime(context.turn.client, context.prompt)
         try:
-            async for item in runtime_iterator:
+            async for item in _iter_parent_progress(runtime_iterator, context):
+                if isinstance(item, BaseException):
+                    raise item
+                if isinstance(item, delegation.ParentStreamEvent):
+                    event = _event_sse(item.data)
+                    if context.inspect_output and pending:
+                        held_events.append((released_chars + len(pending), event))
+                    else:
+                        yield event
+                    continue
                 if isinstance(item, tuple):
                     final_text, usage, runtime_session_id = item
                     continue
@@ -275,12 +334,7 @@ def stream_chat_response(
                     yield piece
             return
         finally:
-            try:
-                close = getattr(runtime_iterator, "aclose", None)
-                if close is not None:
-                    await close()
-            finally:
-                event_queue.put_nowait(None)
+            event_queue.put_nowait(None)
 
         final = ChatCompletionChunk(
             id=chunk_id,

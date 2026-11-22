@@ -198,6 +198,41 @@ class HangingStream(httpx.AsyncByteStream):
         self.closed = True
 
 
+async def test_delegation_progress_renders_as_acp_tool_content():
+    tool_id = "delegate:child-conversation"
+
+    def handler(request):
+        if request.method == "GET":
+            return models(request)
+        return httpx.Response(200, content=b"".join(map(sse, [
+            {"object": "kotoyose.event", "kind": "tool_call", "tool_call_id": tool_id,
+             "title": "b: review the patch", "tool_kind": "other", "status": "in_progress"},
+            {"object": "kotoyose.event", "kind": "tool_call_update", "tool_call_id": tool_id,
+             "summary": "Read: README.md (in_progress)", "status": "in_progress"},
+            {"object": "kotoyose.event", "kind": "tool_call_update", "tool_call_id": tool_id,
+             "summary": "completed", "status": "completed"},
+            text_chunk("done"),
+            "[DONE]",
+        ])))
+
+    async with agent(handler) as wire:
+        session_id = (await wire.new_session())["sessionId"]
+        wire.send("session/prompt", prompt(session_id, "go"), 2)
+        updates = []
+        for _ in range(4):
+            message = await wire.receive()
+            updates.append(message["params"]["update"])
+        assert updates == [
+            {"sessionUpdate": "tool_call", "status": "in_progress", "toolCallId": tool_id,
+             "title": "b: review the patch", "kind": "other"},
+            {"sessionUpdate": "tool_call_update", "toolCallId": tool_id, "status": "in_progress",
+             "content": [{"type": "content", "content": {"type": "text", "text": "Read: README.md (in_progress)"}}]},
+            {"sessionUpdate": "tool_call_update", "toolCallId": tool_id, "status": "completed",
+             "content": [{"type": "content", "content": {"type": "text", "text": "completed"}}]},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}},
+        ]
+
+
 async def test_cancel_closes_stream_and_preserves_only_user_turn():
     stream = HangingStream()
 

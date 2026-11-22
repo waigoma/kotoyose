@@ -88,6 +88,8 @@ class _ProgressWriter:
                             error="authentication_failed",
                         )
                     await self.store.append_event(self.attempt_id, "provider_progress", asdict(event))
+                    from .execution_delegation import note_child_tool
+                    await note_child_tool(self.attempt_id, event)
             except Exception as exc:
                 self.failed = True
                 log.warning("native.progress_event_failed", error_type=type(exc).__name__)
