@@ -13,6 +13,7 @@ from structlog.testing import capture_logs
 from kotoyose.acp_client import AcpClient, AcpError
 from kotoyose.acp_spec import AcpSpec
 from kotoyose.acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers
+from kotoyose.chat_approvals import ChatApprovals, TurnApprovals, bind_turn_approvals
 from kotoyose.print_cli_agent import _leader_exited
 from kotoyose.print_cli_profiles import AGY_PROFILE
 from kotoyose.runtime.acp import AcpPrompt, AcpRuntimeSession
@@ -230,6 +231,64 @@ def test_policy_does_not_select_persistent_option():
     })
     assert result == {"outcome": {"outcome": "cancelled"}}
     assert event.summary == "denied"
+
+
+@pytest.mark.parametrize("tool_id", [None, 1, [], {}])
+async def test_permission_rejects_malformed_tool_call_ids(tool_id):
+    registry = ChatApprovals()
+    approvals = TurnApprovals(registry, "client")
+    approvals.queue = asyncio.Queue()
+    turn = AcpTurn(AcpPermissionPolicy("read", "host"), 1024, asyncio.Queue().put, approvals=approvals)
+    result = await turn._permission({
+        "toolCall": {"toolCallId": tool_id, "kind": "read", "title": "Read"},
+        "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}],
+    })
+    assert result["outcome"] == {"outcome": "selected", "optionId": "no"}
+    assert approvals.queue.empty()
+    assert not registry.pending
+
+
+@pytest.mark.parametrize("answer", ["allow_once", "expire"])
+async def test_permission_wait_preserves_updates_and_turn_budget(tmp_path, answer):
+    runtime = make_runtime(tmp_path, "approval_updates", timeout=2)
+    registry = ChatApprovals()
+    approvals = TurnApprovals(registry, "client")
+    approvals.queue = asyncio.Queue()
+    try:
+        with bind_turn_approvals(approvals):
+            async with asyncio.timeout(4), aclosing(runtime.stream("approve")) as stream:
+                async for item in stream:
+                    if item == "waiting ":
+                        event = approvals.queue.get_nowait()
+                        assert event.tool_call_id == "1"
+                        assert event.request_id in registry.pending["client"]
+                        if answer == "allow_once":
+                            assert registry.decide("client", event.request_id, "allow_once")
+                    elif isinstance(item, RuntimeResult):
+                        assert item.text == "hello waiting world"
+        replies = [item for item in seen(tmp_path) if item.get("id") == "Read"]
+        assert len(replies) == 1
+        assert replies[0]["result"]["outcome"]["optionId"] == ("yes" if answer == "allow_once" else "no")
+        assert not registry.pending
+    finally:
+        await runtime.disconnect()
+
+
+async def test_cancelling_prompt_retires_pending_permission(tmp_path):
+    runtime = make_runtime(tmp_path, "approval_updates")
+    registry = ChatApprovals()
+    approvals = TurnApprovals(registry, "client")
+    approvals.queue = asyncio.Queue()
+    with bind_turn_approvals(approvals):
+        async with asyncio.timeout(3), aclosing(runtime.stream("approve")) as stream:
+            async for item in stream:
+                if item == "waiting ":
+                    event = approvals.queue.get_nowait()
+                    assert event.request_id in registry.pending["client"]
+                    break
+    assert seen(tmp_path)[-1]["method"] == "session/cancel"
+    assert not registry.pending
+    assert runtime._process is None
 
 
 async def test_live_process_cap_evicts_idle_session(tmp_path, monkeypatch):

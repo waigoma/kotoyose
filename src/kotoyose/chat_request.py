@@ -39,6 +39,14 @@ class PreparedChatRequest:
     cache_hit: bool
 
 
+def client_approvals_opted_in(request: ChatCompletionRequest, headers: Mapping[str, str]) -> bool:
+    return (
+        request.stream
+        and headers.get("x-kotoyose-events") == "1"
+        and headers.get("x-kotoyose-approvals") == "1"
+    )
+
+
 def prepare_chat_request(
     request: ChatCompletionRequest,
     headers: Mapping[str, str],

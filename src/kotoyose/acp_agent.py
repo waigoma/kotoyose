@@ -7,9 +7,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import uuid
+from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -24,6 +27,7 @@ log = logging.getLogger(__name__)
 _TOOL_KINDS = {"read", "edit", "delete", "move", "search", "execute", "think", "fetch"}
 _TOOL_STATUS = {"pending", "in_progress", "completed", "failed"}
 _SESSION_METHODS = {"session/set_model", "session/set_config_option", "session/prompt", "session/cancel"}
+_PERMISSION_NAMES = {"allow_once": "Allow once", "reject_once": "Reject once", "allow_always": "Allow always"}
 
 
 class RpcError(Exception):
@@ -274,6 +278,7 @@ class AcpAgent:
         self.forward_cwd = forward_cwd
         self.sessions: dict[str, _Session] = {}
         self.session_store = SessionStore(acp_state_dir())
+        self._permission_replies: dict[str, asyncio.Future] = {}
 
     async def serve(self, reader: asyncio.StreamReader) -> None:
         tasks: set[asyncio.Task] = set()
@@ -302,6 +307,13 @@ class AcpAgent:
         except ValueError:
             self._error(None, -32700, "Parse error")
             return
+        if isinstance(request, dict) and request.get("jsonrpc") == "2.0" and "method" not in request:
+            reply_id = request.get("id")
+            if isinstance(reply_id, str) and reply_id.startswith("permission:"):
+                reply = self._permission_replies.get(reply_id)
+                if reply is not None and not reply.done():
+                    reply.set_result(request.get("result") if "error" not in request else None)
+                return
         if (
             not isinstance(request, dict)
             or request.get("jsonrpc") != "2.0"
@@ -546,6 +558,7 @@ class AcpAgent:
             **self._auth_headers,
             "X-Conversation-Key": session.conversation_key(session_id),
             "X-Kotoyose-Events": "1",
+            "X-Kotoyose-Approvals": "1",
         }
         session.prompt_task = asyncio.current_task()
         try:
@@ -568,12 +581,68 @@ class AcpAgent:
             log.error("Could not save ACP session history")
         return result
 
+    async def _request_permission(self, session_id: str, session: _Session, event: dict) -> None:
+        request_id = event.get("request_id")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", request_id):
+            return
+        offered = event.get("options")
+        if not isinstance(offered, list):
+            return
+        options = [
+            {"optionId": option, "kind": option, "name": name}
+            for option, name in _PERMISSION_NAMES.items() if option in offered
+        ]
+        tool_call = _tool_update({**event, "status": "pending"}, set())
+        decision = "reject_once"
+        if tool_call is not None and options:
+            if tool_call["toolCallId"] not in session.seen_tools:
+                session.seen_tools.add(tool_call["toolCallId"])
+                self._update(session_id, tool_call)
+            rpc_id = f"permission:{uuid.uuid4().hex}"
+            reply = asyncio.get_running_loop().create_future()
+            self._permission_replies[rpc_id] = reply
+            try:
+                self.send({
+                    "jsonrpc": "2.0", "id": rpc_id, "method": "session/request_permission",
+                    "params": {"sessionId": session_id, "options": options, "toolCall": {
+                        key: value for key, value in tool_call.items() if key != "sessionUpdate"
+                    }},
+                })
+                async with asyncio.timeout(300):
+                    result = await reply
+                outcome = result.get("outcome") if isinstance(result, dict) else None
+                if isinstance(outcome, dict) and outcome.get("outcome") == "selected":
+                    option_id = outcome.get("optionId")
+                    if any(option["optionId"] == option_id for option in options):
+                        decision = option_id
+            except TimeoutError:
+                pass
+            finally:
+                self._permission_replies.pop(rpc_id, None)
+        path = f"/v1/chat/approvals/{request_id}"
+        response = await self.http.post(path, json={"decision": decision}, headers=self._auth_headers)
+        if response.status_code != 404:
+            await self._check_response(response, path)
+
     async def _stream_prompt(self, session_id: str, session: _Session, body: dict, headers: dict) -> dict:
         path = "/v1/chat/completions"
         text = []
         usage = None
         cost = None
-        async with self.http.stream("POST", path, json=body, headers=headers) as response:
+        approvals: set[asyncio.Task] = set()
+        def approval_finished(task: asyncio.Task) -> None:
+            approvals.discard(task)
+            if not task.cancelled() and task.exception() is not None:
+                log.warning("Could not deliver ACP tool permission decision")
+
+        async def cancel_approvals() -> None:
+            pending = list(approvals)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        async with self.http.stream("POST", path, json=body, headers=headers) as response, AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(cancel_approvals)
             await self._check_response(response, path)
             async for data in _sse_data(response):
                 if data == "[DONE]":
@@ -587,7 +656,11 @@ class AcpAgent:
                 if chunk.get("error") is not None:
                     raise RpcError(-32000, _server_message(chunk, "Kotoyose reported a stream error"))
                 if chunk.get("object") == "kotoyose.event":
-                    if chunk.get("kind") in ("tool_call", "tool_call_update"):
+                    if chunk.get("kind") == "permission_request":
+                        task = asyncio.create_task(self._request_permission(session_id, session, chunk))
+                        approvals.add(task)
+                        task.add_done_callback(approval_finished)
+                    elif chunk.get("kind") in ("tool_call", "tool_call_update"):
                         update = _tool_update(chunk, session.seen_tools)
                         if update is not None:
                             self._update(session_id, update)

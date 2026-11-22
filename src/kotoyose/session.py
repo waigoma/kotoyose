@@ -50,8 +50,9 @@ from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
 )
 from .runtime.child import ChildRuntimeSession
-from .runtime.claude import ClaudeRuntimeSession
+from .runtime.claude import ClaudeRuntimeSession, ClaudeToolApprovals
 from .runtime.claude_auth import validate_auth_options
+from .runtime.claude_options import claude_approval_scope
 from .runtime.codex import build_codex_session
 from .runtime.cursor import build_cursor_session
 
@@ -250,6 +251,7 @@ async def get_or_resume_client(
         acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" and child_name is None else None,
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
+        **({"claude_approval_scope": claude_approval_scope(preset)} if provider == "claude" and not delegated else {}),
         **({"on": preset.on, "child_generation": child_generation(child_name)} if child_name is not None else {}),
     )
     if delegation_parent:
@@ -347,6 +349,7 @@ async def get_or_resume_client(
         runtime_client = await _build_claude_runtime_session(
             model, preset, selection, config, config_snapshot, cwd_override, request_headers,
             preloaded_secrets, existing_session_id, lookup_key, token, reasoning_effort,
+            **({"client_approval": True} if preset.approval == "client" and not delegated else {}),
         )
         runtime_client = _bind_delegation_runtime(runtime_client, grant)
     if lookup_key:
@@ -396,6 +399,7 @@ async def _build_claude_runtime_session(
     cwd_override: str | None, request_headers: dict[str, str] | None,
     preloaded_secrets: dict[str, str], existing_session_id: str | None,
     lookup_key: str | None, token: str | None, reasoning_effort: str | None = None,
+    *, client_approval: bool = False,
 ) -> RuntimeSession:
     # build_options は _build_auth_env 経由で secret store 解決等を行うため、
     # run_in_executor で worker thread に退避してイベントループのブロックを避ける。
@@ -446,6 +450,11 @@ async def _build_claude_runtime_session(
     else:
         log.info("session.created", conversation_key=lookup_key or "first")
 
+    tool_approvals = (
+        ClaudeToolApprovals(options) if client_approval and options.permission_mode != "bypassPermissions" else None
+    )
+    if tool_approvals is not None:
+        options = dataclasses.replace(options, can_use_tool=tool_approvals.decide)
     client = ClaudeSDKClient(options=options)
     try:
         await client.connect()
@@ -459,6 +468,7 @@ async def _build_claude_runtime_session(
         timeout_seconds=preset.timeout_seconds,
         connection_id=(selection.connection_id if selection is not None
                        else connection_for_model(config, model)),
+        **({"tool_approvals": tool_approvals} if tool_approvals is not None else {}),
     )
     if preset.output_schema is not None:
         from .structured_output import StructuredOutputSession
@@ -483,6 +493,7 @@ def _cache_identity(
     service_tier: str | None = None,
     on: str | None = None,
     child_generation: int | None = None,
+    claude_approval_scope: tuple | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -492,6 +503,7 @@ def _cache_identity(
             "preset_key": preset_key,
             "runtime_model": runtime_model or "",
             **({"acp_scope": acp_scope} if acp_scope else {}),
+            **({"claude_approval_scope": claude_approval_scope} if claude_approval_scope is not None else {}),
             **({"training_binding": training_binding} if training_binding else {}),
             **({"output_schema": output_schema} if output_schema is not None else {}),
             **({"execution_environment": execution_environment,

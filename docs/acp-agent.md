@@ -7,6 +7,27 @@ API キーで利用できる Kotoyose の alias が、セッションのモデ�
 道具の呼び出しは ACP の tool call として、本文と同じ順でクライアントに表示されます。
 turn の使用量と費用も、取れる alias では応答に載ります。
 
+## ツールの実行承認
+
+alias に `approval: client` を設定すると、サーバーのツールポリシーで許可され、ランタイムが承認を求めた呼び出しを ACP クライアントで確認できます。
+T3 Code ではスマホから接続した画面でも、表示された呼び出しを 1 回だけ許可するか拒否するかを選べます。
+既定の `approval: server` では、従来どおりサーバー側のポリシーで処理します。
+
+対象は Kotoyose サーバー上で動く direct チャットの Claude Agent SDK と `cli.acp` です。
+Claude の `permission_mode` は維持されます。`bypassPermissions` の alias では、クライアントに確認を求めません。
+Codex / Cursor SDK と `ask_agent` / `start_agent` で委譲されたターンはサーバー側のポリシーを使います。
+
+`kotoyose-acp` はチャットの SSE に `X-Kotoyose-Events: 1` と `X-Kotoyose-Approvals: 1` を付けます。
+どちらかが欠ける場合や非ストリーミングのチャットでは、クライアント承認を必要とする呼び出しを拒否し、ツールの応答に理由を添えます。
+クライアントが承認を取り消した場合、300 秒以内に回答しなかった場合、ターンを取り消した場合、ストリームが閉じた場合も拒否します。
+ターンの残り時間が短い場合は、プロバイダーに拒否を返せるよう承認期限を繰り上げます。
+
+独自のクライアントは SSE の `permission_request` イベントに含まれる `request_id` を使い、`POST /v1/chat/approvals/{request_id}` に `{"decision":"allow_once"}` または `{"decision":"reject_once"}` を送れます。
+同じ Client ID で認証した回答を 1 回だけ受け付け、成功時は HTTP 204 を返します。
+不明・期限切れ・使用済み・別の Client の ID には HTTP 404 を返します。
+承認待ちは Client ごとに最大 64 件で、サーバープロセスごとにメモリに保持します。
+複数ワーカー構成で回答が別のワーカーに届くと HTTP 404 になり、有効な回答が期限内に届かなければツール呼び出しを拒否します。
+
 ## 会話の引き継ぎと effort
 
 alias を途中で変えると、Kotoyose はその alias の新しい runtime session を始めます。
@@ -85,7 +106,6 @@ Zed の設定で `agent_servers` にカスタムエージェントを追加し�
 
 ## 現在の制限
 
-- ツールの実行許可は、サーバー側の alias ポリシーが決めます。クライアントへの承認要求は送信しません。
 - クライアントが指定した MCP サーバーは無視します。MCP はサーバー側の alias で設定します。
 - 作業ディレクトリの上書きには `--forward-cwd` と、上書きを許可する alias が必要です。
 - 画像を利用できるかは、選んだ alias の対応範囲で決まります。

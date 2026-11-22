@@ -131,35 +131,72 @@ class AcpClient:
         return message
 
     async def _request(
-        self, method: str, params: dict, *, timeout: float = CONTROL_TIMEOUT,
+        self, method: str, params: dict, *, timeout: float | None = CONTROL_TIMEOUT,
         update: UpdateHandler | None = None, permission: PermissionHandler | None = None,
     ) -> dict:
         async with asyncio.timeout(timeout), self._request_lock:
             self._next_id += 1
             request_id = self._next_id
             await self._send(id=request_id, method=method, params=params)
+            message = await self._receive_response(update, permission)
+            return self._response(message, request_id)
+
+    @staticmethod
+    def _response(message: dict, request_id: int) -> dict:
+        if type(message.get("id")) is not int or message["id"] != request_id:
+            raise AcpError("invalid_acp_message")
+        if "error" in message and "result" not in message:
+            error = message["error"]
+            code = error.get("code") if isinstance(error, dict) else None
+            if type(code) is not int:
+                raise AcpError("invalid_acp_message")
+            reason = "authentication_failed" if code == -32000 else "provider_error"
+            detail = error.get("message")
+            raise AcpError(reason, code, agent_message=detail if isinstance(detail, str) else None)
+        result = message.get("result")
+        if not isinstance(result, dict) or "error" in message:
+            raise AcpError("invalid_acp_message")
+        return result
+
+    async def _receive_response(
+        self, update: UpdateHandler | None, permission: PermissionHandler | None,
+    ) -> dict:
+        permissions: set[asyncio.Task[None]] = set()
+        try:
             while True:
-                message = await self._receive()
-                if "method" in message:
-                    await self._dispatch(message, update, permission)
-                    continue
-                if type(message.get("id")) is not int or message["id"] != request_id:
-                    raise AcpError("invalid_acp_message")
-                if "error" in message and "result" not in message:
-                    error = message["error"]
-                    code = error.get("code") if isinstance(error, dict) else None
-                    if type(code) is not int:
-                        raise AcpError("invalid_acp_message")
-                    reason = "authentication_failed" if code == -32000 else "provider_error"
-                    detail = error.get("message")
-                    raise AcpError(reason, code, agent_message=detail if isinstance(detail, str) else None)
-                result = message.get("result")
-                if not isinstance(result, dict) or "error" in message:
-                    raise AcpError("invalid_acp_message")
-                return result
+                message = await self._receive_with_permissions(permissions) if permissions else await self._receive()
+                if "method" not in message:
+                    return message
+                await self._dispatch(message, update, permission, permissions)
+        finally:
+            for task in permissions:
+                task.cancel()
+            if permissions:
+                await asyncio.gather(*permissions, return_exceptions=True)
+
+    async def _receive_with_permissions(self, permissions: set[asyncio.Task[None]]) -> dict:
+        receive = asyncio.create_task(self._receive())
+        try:
+            while permissions:
+                await asyncio.wait({receive, *permissions}, return_when=asyncio.FIRST_COMPLETED)
+                for task in tuple(permissions):
+                    if task.done():
+                        permissions.remove(task)
+                        task.result()
+                if receive.done():
+                    break
+            return await receive
+        finally:
+            if not receive.done():
+                receive.cancel()
+            await asyncio.gather(receive, return_exceptions=True)
+
+    async def _reply_permission(self, request_id: str | int, params: dict, permission: PermissionHandler) -> None:
+        await self._send(id=request_id, result=await permission(params))
 
     async def _dispatch(
         self, message: dict, update: UpdateHandler | None, permission: PermissionHandler | None,
+        permissions: set[asyncio.Task[None]],
     ) -> None:
         method = message["method"]
         if not isinstance(method, str):
@@ -173,11 +210,10 @@ class AcpClient:
             if type(request_id) not in (str, int):
                 raise AcpError("invalid_acp_message")
             if method == "session/request_permission":
-                result = (
-                    await permission(params) if matches_session and permission is not None
-                    else {"outcome": {"outcome": "cancelled"}}
-                )
-                await self._send(id=request_id, result=result)
+                if matches_session and permission is not None:
+                    permissions.add(asyncio.create_task(self._reply_permission(request_id, params, permission)))
+                else:
+                    await self._send(id=request_id, result={"outcome": {"outcome": "cancelled"}})
             else:
                 await self._send(id=request_id, error={"code": -32601, "message": "Method not found"})
         elif method == "session/update" and matches_session and update is not None:
@@ -320,9 +356,9 @@ class AcpClient:
         return confirmed
 
     async def prompt(
-        self, text: str, *, timeout: float, update: UpdateHandler, permission: PermissionHandler,
+        self, text: str, *, timeout: float | None, update: UpdateHandler, permission: PermissionHandler,
     ) -> dict:
-        """最後の stopReason を返すまで、更新と permission request を順に処理する。"""
+        """最後の stopReason を返すまで、承認への回答を待ちながら更新を処理する。"""
         if self.session_id is None:
             raise AcpError("missing_acp_session")
         return await self._request(

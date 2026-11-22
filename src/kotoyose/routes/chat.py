@@ -13,8 +13,10 @@ import time
 import uuid
 
 import structlog
-from fastapi import APIRouter, Depends, Header, Request, Response
+from anyio import CancelScope
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from .. import delegation
 from ..activity import bind_event_queue, start_event_writer, stream_activity
@@ -29,6 +31,7 @@ from ..chat_completion import (
     TurnContext,
     finalize_chat_turn,
 )
+from ..chat_approvals import ChatApprovals, Decision, TurnApprovals, bind_turn_approvals
 from ..chat_policy import (
     ChatPolicyViolation,
     validate_cwd,
@@ -36,6 +39,7 @@ from ..chat_policy import (
 )
 from ..chat_request import (
     RequestPreparationPorts,
+    client_approvals_opted_in,
     ensure_reasoning_effort,
     ensure_service_tier,
     prepare_chat_request,
@@ -83,6 +87,7 @@ from ..child_registry import child_on_name
 from ..child_server import child_generation
 from ..runtime.acp import AcpPrompt, acp_binding
 from ..runtime.base import RuntimeTurnError
+from ..runtime.claude_options import claude_approval_scope
 from ..session import (
     SDKConnectionError,
     _cache_identity,
@@ -103,6 +108,28 @@ log = structlog.get_logger()
 SESSION_EVENT_HEADER = "X-Session-Event"
 # pool alias を名指した chat に、選ばれた候補 alias を返す header。
 RESOLVED_MODEL_HEADER = "X-Resolved-Model"
+
+
+class ApprovalDecision(BaseModel):
+    decision: Decision
+
+
+class _ChatStreamingResponse(StreamingResponse):
+    async def stream_response(self, send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
+@router.post("/v1/chat/approvals/{request_id}", status_code=204)
+async def decide_chat_approval(request_id: str, body: ApprovalDecision, request: Request) -> Response:
+    registry = getattr(request.app.state, "chat_approvals", None)
+    if registry is None or not registry.decide(request.state.execution_principal, request_id, body.decision):
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    return Response(status_code=204)
+
 
 def _invalid_request_error(message: str, request_id: str) -> JSONResponse:
     """Policy 違反を OpenAI 互換の 400 response へ変換する。"""
@@ -309,6 +336,14 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     except ChatPolicyViolation as exc:
         return _invalid_request_error(str(exc), request_id)
     provider = preset.provider
+    turn_approvals = None
+    if delegation_metadata is None and preset.approval == "client" and provider in {"claude", "cli_acp"}:
+        if child_on_name(preset.on) is not None:
+            raise ExecutionError("unsupported_capability", "Client approval requires a local chat runtime", 501)
+        registry = getattr(request.app.state, "chat_approvals", None)
+        if registry is None:
+            registry = request.app.state.chat_approvals = ChatApprovals()
+        turn_approvals = TurnApprovals(registry, request.state.execution_principal)
     delegation_client = None
     if delegation_metadata is None and delegation.MCP_NAME in preset.mcp_refs:
         delegation_client = getattr(request.state, "api_key_caller", None)
@@ -375,6 +410,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             )
 
     identity_kwargs = {}
+    if turn_approvals is not None and provider == "claude":
+        identity_kwargs["claude_approval_scope"] = claude_approval_scope(preset)
     if child_on_name(preset.on) is not None:
         identity_kwargs["on"] = preset.on
         identity_kwargs["child_generation"] = child_generation(child_on_name(preset.on))
@@ -449,7 +486,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
         client_kwargs: dict[str, object] = {"cwd_override": req.cwd}
         if selection is not None:
             client_kwargs["selection"] = selection
-        elif decision.restricted or preset.route is not None or cfg is not get_config():
+        elif turn_approvals is not None or decision.restricted or preset.route is not None or cfg is not get_config():
             client_kwargs["config_snapshot"] = cfg
         # 既存 preset の session 生成 API は変えず、MCP request header を宣言した
         # preset だけに接続設定の解決値を渡す。
@@ -553,13 +590,15 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
 
     # ── ストリーミング ───────────────────────────────────────────
     if req.stream:
-        return StreamingResponse(
+        return _ChatStreamingResponse(
             stream_chat_response(
                 StreamContext(
                     turn=turn_context,
                     prompt=runtime_prompt,
                     inspect_output=guard_enabled() or delegation_client is not None,
                     include_events=request.headers.get("x-kotoyose-events") == "1",
+                    approvals=turn_approvals,
+                    deliver_approvals=client_approvals_opted_in(req, request.headers),
                 ),
                 StreamingPorts(
                     stream_runtime=stream_claude,
@@ -577,7 +616,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     event_queue = start_event_writer(interaction_id)
     runtime_session_id: str | None = None
     try:
-        with bind_event_queue(event_queue):
+        with bind_event_queue(event_queue), bind_turn_approvals(turn_approvals):
             answer, usage, runtime_session_id = await ask_claude(client, runtime_prompt)
         if guard_enabled() or delegation_client is not None:
             check_answer(answer)
@@ -623,6 +662,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             headers={SESSION_EVENT_HEADER: session_event},
         )
     finally:
+        if turn_approvals is not None:
+            turn_approvals.close()
         event_queue.put_nowait(None)
 
     completion = await finalize_chat_turn(

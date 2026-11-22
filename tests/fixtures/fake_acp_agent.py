@@ -72,7 +72,12 @@ def prompt(msg):
             "options": [{"kind": "allow_once", "optionId": "yes", "name": "Allow"},
                         {"kind": "reject_once", "optionId": "no", "name": "Reject"}],
         })
+        if SCENARIO == "approval_updates" and name == "Read":
+            chunk("waiting ")
         decision = receive()
+        if decision.get("method") == "session/cancel":
+            reply(msg, stopReason="cancelled")
+            return
         assert decision["id"] == name
         assert decision["result"]["outcome"]["outcome"] == "selected"
     update(sessionUpdate="tool_call_update", toolCallId="1", status="completed")

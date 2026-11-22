@@ -450,6 +450,7 @@ class ModelPreset(BaseModel):
     # False の alias は委譲の先 (list_agents / ask_agent / delegates) にならない。人格や個人の記憶を持つ alias 向け。
     delegable: bool = Field(default=True, exclude_if=lambda value: value is True)
     execution: Literal["direct", "native"] = "direct"
+    approval: Literal["server", "client"] = Field(default="server", exclude_if=lambda value: value == "server")
     # Placement is independent of the chat execution mode. An absent choice preserves
     # existing routing, SDK defaults, and serialized configuration digests.
     execution_environment: Literal["isolated", "host"] | None = Field(

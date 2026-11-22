@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 
 from .acp_client import AcpClient, AcpError
+from .chat_approvals import TurnApprovals
 from .runtime.base import RuntimeEvent
 
 _READ_KINDS = frozenset({"read", "search", "think"})
@@ -25,7 +27,7 @@ class AcpPermissionPolicy:
     tools: tuple[str, ...] | None = None
     deny: tuple[str, ...] = ()
 
-    def decide(self, params: dict) -> tuple[dict, RuntimeEvent]:
+    def decide(self, params: dict, *, client_denied: bool = False) -> tuple[dict, RuntimeEvent]:
         """1 回限りの選択を返す。判断材料が不足した場合は拒否する。"""
         call = params.get("toolCall")
         call = call if isinstance(call, dict) else {}
@@ -35,7 +37,7 @@ class AcpPermissionPolicy:
         allowed_kinds = _READ_KINDS if self.surface in {"read", "write"} else frozenset()
         if self.surface == "write" and self.place == "isolated":
             allowed_kinds = allowed_kinds | _WRITE_KINDS | {"execute"}
-        allow = explicit and isinstance(kind, str) and kind in allowed_kinds and kind not in self.deny
+        allow = not client_denied and explicit and isinstance(kind, str) and kind in allowed_kinds and kind not in self.deny
         option_kind = "allow_once" if allow else "reject_once"
         options = params.get("options")
         options = options if isinstance(options, list) else []
@@ -123,6 +125,7 @@ class AcpTurn:
         "source": "unknown", "input_tokens": None, "output_tokens": None, "cost": None,
     })
     usage_parser: Callable[[dict], dict] | None = None
+    approvals: TurnApprovals | None = None
     _updates: int = 0
     _tool_calls: dict[str, dict] = field(default_factory=dict)
 
@@ -187,19 +190,35 @@ class AcpTurn:
         if self._updates > 10_000:
             raise AcpError("output_limit_exceeded")
 
-    async def _permission(self, params: dict) -> dict:
+    async def _permission(self, params: dict, *, deadline: float | None = None) -> dict:
         self._count_update()
         update = params.get("toolCall")
+        tool_id = update.get("toolCallId") if isinstance(update, dict) else None
         if isinstance(update, dict):
             params = {**params, "toolCall": self._merge_tool_call(update)}
-        outcome, event = self.policy.decide(params)
-        await self.emit(event)
+        outcome, event = self.policy.decide(params, client_denied=not isinstance(tool_id, str))
+        if self.approvals is None or event.summary != "allowed":
+            await self.emit(event)
+            return outcome
+
+        call = params["toolCall"]
+        message = await self.approvals.request(
+            tool_id, call.get("title") or event.tool_name, event.tool_name, turn_deadline=deadline,
+        )
+        if message is not None:
+            outcome, _ = self.policy.decide(params, client_denied=True)
+            outcome["_meta"] = {"kotoyose": {"permission_denial": message}}
+            await self.emit(RuntimeEvent(
+                kind="tool_call_update", tool_name=event.tool_name, summary="failed",
+                payload={"tool_call_id": tool_id, "permission_denial": message},
+            ))
         return outcome
 
-    async def run(self, client: AcpClient, prompt: str, *, timeout: float) -> None:
+    async def run(self, client: AcpClient, prompt: str, *, timeout: float | None, turn_deadline: float | None = None) -> None:
         """ACP の正常終了を確認する。失敗時もバッファ済みの出力と usage を残す。"""
         result = await client.prompt(
-            prompt, timeout=timeout, update=self._update, permission=self._permission,
+            prompt, timeout=timeout, update=self._update,
+            permission=partial(self._permission, deadline=turn_deadline),
         )
         # 標準の PromptResponse.usage が無い agent は、profile の hook が拡張から取り出す。
         found = acp_usage(result.get("usage"))

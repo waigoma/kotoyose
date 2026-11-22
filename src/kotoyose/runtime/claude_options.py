@@ -24,6 +24,12 @@ if TYPE_CHECKING:
 CLAUDE_SUBAGENT_TOOLS = ("Task", "Agent")
 
 
+def claude_approval_scope(preset: ModelPreset) -> tuple | None:
+    if preset.approval == "client":
+        return preset.permission_mode, preset.tools, preset.deny
+    return None
+
+
 def claude_disallowed_tools(deny: list[str] | tuple[str, ...]) -> list[str]:
     """preset の deny を保ったまま、Task と Agent を常に拒否する。"""
     blocked = list(deny)

@@ -16,6 +16,7 @@ import structlog
 from ..activity import emit_runtime_event
 from ..acp_client import AcpClient, AcpError, _finish_cleanup
 from ..acp_turn import AcpPermissionPolicy, AcpTurn, acp_mcp_servers, acp_usage_parser
+from ..chat_approvals import current_turn_approvals
 from ..config import HarnessConfig, ModelPreset, get_config
 from ..execution_resources import NativeExecutionConfig
 from ..print_cli_agent import _HOME_SEMAPHORES, compose_print_cli_prompt
@@ -149,13 +150,15 @@ class AcpRuntimeSession:
                 raise AcpError("session_closed")
             if prompt_has_images(prompt):
                 raise AcpError("unsupported_input")
-            async with asyncio.timeout(self.timeout):
+            deadline = asyncio.get_running_loop().time() + self.timeout
+            async with asyncio.timeout_at(deadline):
                 client, resumed = await self._connect()
                 user_text = prompt.history if isinstance(prompt, AcpPrompt) and not resumed else prompt_text(prompt)
                 text = compose_print_cli_prompt(self.instructions, user_text)
                 if len(text.encode()) > self.profile.max_prompt_bytes:
                     raise AcpError("unsupported_input")
-                prompt_task = asyncio.create_task(turn.run(client, text, timeout=self.timeout))
+                # Keep the prompt reader alive for session/cancel during cleanup.
+                prompt_task = asyncio.create_task(turn.run(client, text, timeout=None, turn_deadline=deadline))
                 await asyncio.shield(prompt_task)
             self._idle = asyncio.get_running_loop().call_later(
                 self.idle_seconds, lambda: asyncio.create_task(self._reap_idle()),
@@ -202,7 +205,10 @@ class AcpRuntimeSession:
             if isinstance(item, RuntimeEvent):
                 emit_runtime_event(item)
 
-        return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile)))
+        return await self._run_turn(prompt, AcpTurn(
+            self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile),
+            approvals=current_turn_approvals.get(),
+        ))
 
     @staticmethod
     def _audit_permission(item: str | RuntimeEvent) -> None:
@@ -219,7 +225,10 @@ class AcpRuntimeSession:
 
         async def run():
             try:
-                return await self._run_turn(prompt, AcpTurn(self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile)))
+                return await self._run_turn(prompt, AcpTurn(
+                    self.policy, 1024 * 1024, emit, usage_parser=acp_usage_parser(self.profile),
+                    approvals=current_turn_approvals.get(),
+                ))
             finally:
                 # 購読中断で queue が満杯なら、呼び出し側が task を取り消して回収する。
                 await queue.put(_END)

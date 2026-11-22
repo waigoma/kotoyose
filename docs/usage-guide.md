@@ -10,6 +10,7 @@ Open WebUI / n8n / curl など、OpenAI 互換クライアントからそのま�
 | メソッド | パス | 説明 |
 |----------|------|------|
 | POST | `/v1/chat/completions` | チャット補完 (メイン) |
+| POST | `/v1/chat/approvals/{request_id}` | チャット中のツール承認に回答 |
 | GET | `/v1/models` | モデル一覧 |
 | GET | `/health` | ヘルスチェック |
 | GET | `/docs` | Swagger UI (対話的 API ドキュメント) |
@@ -470,6 +471,23 @@ Agent Attempt として動かす alias は、さらに `agent`（`place` と `su
 Client は `models`、`places`、`max_surface` で許可する。
 `runtime_profiles`、`agent_sandbox_profiles`、`agent_cli_binary`、`agent_credential_*`、`callers`（`execution.json`）は読み込めない。
 Codex の `write` cell を `isolated` で解く alias は、容器を境界にして `execution_environment=isolated` を残す。`codex.sandbox` はそのとき働かない SDK 別名として pin し、`full-access` だけ `danger-full-access` に読み替える。jail（`exec`）は `execution_environment` も `codex_sandbox` も持たない。
+
+`models.<alias>.approval` は、サーバー上で動く direct チャットの Claude Agent SDK と `cli.acp` の許可要求を制御します。
+
+| 値 | 動作 |
+|----|------|
+| `server` (既定) | サーバー側のツールポリシーで処理します。 |
+| `client` | サーバー側のポリシーが許可し、ランタイムが承認を求めた呼び出しについて、クライアントの回答を待ちます。 |
+
+`client` でも `tools`、`deny`、読み取り専用の surface などの制限は適用されます。
+承認には SSE と `X-Kotoyose-Events: 1`、`X-Kotoyose-Approvals: 1` が必要です。
+ヘッダーが片方でも欠ける場合や非ストリーミングのチャットでは、クライアント承認を必要とする呼び出しを拒否します。
+Claude の `permission_mode: bypassPermissions` を使う alias では、クライアントに確認を求めません。
+Claude の `deny` に `Bash(rm:*)` のような入力パターン付きのルールがある場合、そのツールの許可を SDK が求めてもクライアントに提示せず拒否します。
+承認待ちはサーバープロセスごとに保持します。回答が別のワーカーに届くと HTTP 404 になり、有効な回答が期限内に届かなければツール呼び出しを拒否します。
+Codex / Cursor SDK、Native 実行、委譲されたターンではサーバー側のポリシーが適用されます。
+別のマシン上で動く `on: child:<名前>` の Claude / `cli.acp` チャットで `client` を指定すると、直接のチャットリクエストは HTTP 501 になります。
+ACP クライアントでの設定と回答 API は [ACP エージェント](acp-agent.md#ツールの実行承認) を参照してください。
 
 ### 10.1 公式の口と risk_acks (段階 1: 判定と印のみ)
 

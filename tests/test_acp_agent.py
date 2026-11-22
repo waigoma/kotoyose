@@ -613,3 +613,55 @@ def test_api_key_from_env_or_private_file(tmp_path):
         _api_key({"KOTOYOSE_API_KEY_FILE": str(tmp_path / "missing")})
     with pytest.raises(ValueError, match="required"):
         _api_key({})
+
+
+@pytest.mark.parametrize("outcome,expected", [
+    ({"outcome": "selected", "optionId": "allow_once"}, "allow_once"),
+    ({"outcome": "selected", "optionId": "reject_once"}, "reject_once"),
+    ({"outcome": "cancelled"}, "reject_once"),
+    ({"outcome": "selected", "optionId": "not-offered"}, "reject_once"),
+])
+async def test_tool_permission_round_trip(outcome, expected):
+    decision = asyncio.get_running_loop().create_future()
+
+    class PermissionStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield sse({
+                "object": "kotoyose.event", "kind": "permission_request", "request_id": "approval-test",
+                "tool_call_id": "tool-27", "title": "Read README.md", "tool_kind": "read",
+                "options": ["allow_once", "reject_once"],
+            })
+            assert await decision == expected
+            yield sse("[DONE]")
+
+    def handler(request):
+        if request.method == "GET":
+            return models(request)
+        assert request.headers["Authorization"] == f"Bearer {KEY}"
+        if request.url.path == "/v1/chat/completions":
+            assert request.headers["X-Kotoyose-Events"] == request.headers["X-Kotoyose-Approvals"] == "1"
+            return httpx.Response(200, stream=PermissionStream())
+        assert request.method == "POST"
+        assert request.url.path == "/v1/chat/approvals/approval-test"
+        decision.set_result(json.loads(request.content)["decision"])
+        return httpx.Response(204)
+
+    async with agent(handler) as wire:
+        sid = (await wire.new_session())["sessionId"]
+        wire.send("session/prompt", prompt(sid, "read"), 2)
+        update = await wire.receive()
+        assert update["params"]["update"]["toolCallId"] == "tool-27"
+        request = await wire.receive()
+        assert request["method"] == "session/request_permission"
+        assert request["params"] == {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "tool-27", "title": "Read README.md", "kind": "read", "status": "pending"},
+            "options": [
+                {"optionId": "allow_once", "kind": "allow_once", "name": "Allow once"},
+                {"optionId": "reject_once", "kind": "reject_once", "name": "Reject once"},
+            ],
+        }
+        wire.reader.feed_data(json.dumps({
+            "jsonrpc": "2.0", "id": request["id"], "result": {"outcome": outcome},
+        }).encode() + b"\n")
+        assert (await wire.receive())["result"] == {"stopReason": "end_turn"}
