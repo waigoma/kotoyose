@@ -294,6 +294,13 @@ DRIVERS: tuple[DriverManifest, ...] = (
         allows_direct_output_schema=False, surface_selector="none",
     ),
     DriverManifest(
+        driver="openai.chat", provider="openai_compat", official_interfaces=("chat-completions",),
+        places=frozenset({"host"}), explicit_environments=frozenset({"host"}),
+        surfaces=_CLOSED, host=None, credential_modes=frozenset({"environment", "secret"}),
+        unmapped_backend=None, allows_execution_native=False,
+        allows_direct_output_schema=False, surface_selector="none",
+    ),
+    DriverManifest(
         driver="cli.print", provider="print_cli", official_interfaces=("print-cli",),
         places=frozenset({"host", "isolated"}), explicit_environments=frozenset({"host", "isolated"}),
         surfaces=_PRINT_CLI_SURFACES, host=_HOST_PRINT_CLI, credential_modes=frozenset({"cli_login_home"}),

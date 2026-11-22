@@ -12,12 +12,14 @@ from typing import Any
 from ..child_server import active_child_hub
 from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
 from .base import (
+    RuntimeChatHistory,
     RuntimeEvent,
     RuntimeImageInput,
     RuntimePrompt,
     RuntimeResult,
     RuntimeTextInput,
     RuntimeTurnError,
+    prompt_text,
 )
 
 _DROP_KEYS = frozenset({
@@ -161,8 +163,8 @@ def build_turn_payload(
 
 
 def _prompt_payload(prompt: RuntimePrompt) -> dict:
-    if isinstance(prompt, str):
-        return {"text": prompt}
+    if isinstance(prompt, (str, RuntimeChatHistory)):
+        return {"text": prompt_text(prompt)}
     parts: list[dict[str, Any]] = []
     for part in prompt:
         if isinstance(part, RuntimeImageInput):

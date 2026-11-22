@@ -32,6 +32,7 @@ from .claude_observations import OBSERVATION_MESSAGES, TASK_MESSAGES, claude_obs
 
 from ..output_guard import guard_enabled, redact_event
 from .base import (
+    RuntimeChatHistory,
     RuntimeEvent,
     RuntimeImageInput,
     RuntimePrompt,
@@ -39,6 +40,7 @@ from .base import (
     RuntimeTextInput,
     RuntimeTurnError,
     image_data_url_parts,
+    prompt_text,
 )
 
 _SUMMARY_LIMIT = 500
@@ -475,8 +477,8 @@ async def _bounded_disconnect(session: ClaudeRuntimeSession) -> None:
 
 def _claude_query_input(prompt: RuntimePrompt):
     """runtime 共通入力を Claude streaming input protocol へ変換する。"""
-    if isinstance(prompt, str):
-        return prompt
+    if isinstance(prompt, (str, RuntimeChatHistory)):
+        return prompt_text(prompt)
 
     async def _messages():
         content: list[dict[str, object]] = []

@@ -653,3 +653,38 @@ async def test_async_results_expire_after_one_hour(harness, monkeypatch):
     client = await _connect(harness, API_KEY)
     expired = await client.call("agent_status", task_id=started["task_id"])
     assert expired["isError"] and "not found" in expired["content"][0]["text"]
+
+
+async def test_ask_agent_can_delegate_to_openai_chat(harness, monkeypatch):
+    values = harness.cfg.model_dump()
+    values["connections"] = {"external": {
+        "provider": "openai_compat", "kind": "endpoint", "endpoint": "https://gateway.invalid/v1",
+        "secret": "env:TEST_DELEGATED_CHAT_KEY",
+    }}
+    values["routes"] = {"external": {
+        "driver": "openai.chat", "connection": "external", "model": "vendor/model",
+    }}
+    values["models"]["b"] = {"route": "external"}
+    monkeypatch.setattr(config, "_config", config.HarnessConfig.model_validate(values))
+    monkeypatch.setenv("TEST_DELEGATED_CHAT_KEY", "delegated-test-secret")
+    monkeypatch.setenv("KOTOYOSE_SELF_URL", "http://localhost:1234/")
+    original_client = httpx.AsyncClient
+
+    def upstream(request):
+        assert request.headers["Authorization"] == "Bearer delegated-test-secret"
+        assert json.loads(request.content)["messages"] == [{"role": "user", "content": "delegated text"}]
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "child reply"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        })
+
+    token, _ = await _parent(harness)
+    client = await _connect(harness, token)
+    monkeypatch.setattr(
+        "kotoyose.runtime.openai_chat.httpx.AsyncClient",
+        lambda *args, **kwargs: original_client(*args, **kwargs, transport=httpx.MockTransport(upstream)),
+    )
+    result = await client.ask(task="delegated text")
+    assert not result["isError"], result
+    assert result["structuredContent"]["text"] == "child reply"
+    assert result["structuredContent"]["usage"]["prompt_tokens"] == 5

@@ -1288,6 +1288,16 @@ assert.equal(byClass(sections().find((section) => section.getAttribute('data-pro
 assert.equal(byClass(sections().at(-1), 'family-toggle')[0].getAttribute('aria-expanded'), 'true');
 const [providerSelect] = findAll(doc.body, (n) => n.tagName === 'SELECT' && n.getAttribute('aria-label') === 'Provider');
 assert.equal(providerSelect.value, 'plugin-provider');
+assert.ok(providerSelect.children.some((n) => n.textContent === 'openai_compat'));
+assert.equal(familyForProvider('openai_compat'), 'other');
+providerSelect.value = 'openai_compat';
+providerSelect.dispatch('change');
+const [kindSelect] = findAll(doc.body, (n) => n.tagName === 'SELECT' && n.getAttribute('aria-label') === 'Kind');
+const [dataPolicySelect] = findAll(doc.body, (n) => n.tagName === 'SELECT' && n.getAttribute('name') === 'data_policy');
+assert.equal(kindSelect.value, 'endpoint');
+assert.equal(kindSelect.disabled, true);
+assert.equal(dataPolicySelect.value, 'unknown');
+
 
 mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: [], query: new URLSearchParams('attention=1'), refresh: async () => {{}} }});

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import stat
@@ -199,7 +200,8 @@ def missing_data_policy_message(connection_id: str) -> str:
 class Connection(BaseModel):
     """1 つのアカウント login または接続先 endpoint。秘密の値そのものは持たない。"""
 
-    model_config = ConfigDict(extra="forbid")
+    # 不正な endpoint 入力には URL の認証情報が含まれ得る。
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     provider: str = Field(min_length=1)
     kind: Literal["subscription", "api_key", "endpoint"]
     data_policy: DataPolicy
@@ -269,8 +271,32 @@ class Connection(BaseModel):
             raise ValueError("quota_from は空白を含まない接続 ID を指定してください")
         return cleaned
 
+    @model_validator(mode="before")
+    @classmethod
+    def _default_openai_compat_policy(cls, value: object) -> object:
+        if isinstance(value, Mapping) and value.get("provider") == "openai_compat" and "data_policy" not in value:
+            return {**value, "data_policy": "unknown"}
+        return value
+
     @model_validator(mode="after")
     def _validate_kind_fields(self) -> "Connection":
+        if self.provider == "openai_compat":
+            if self.kind != "endpoint":
+                raise ValueError("openai_compat requires kind: endpoint")
+            if child_on_name(self.on):
+                raise ValueError("openai_compat connections require on: local")
+            endpoint = urlsplit(self.endpoint or "")
+            if endpoint.query or endpoint.fragment:
+                raise ValueError("openai_compat endpoint cannot specify a query or fragment")
+            if endpoint.scheme == "http" and endpoint.hostname != "localhost":
+                try:
+                    address = ipaddress.ip_address(endpoint.hostname or "")
+                except ValueError:
+                    address = None
+                if address != ipaddress.IPv6Address("::1") and not (
+                    isinstance(address, ipaddress.IPv4Address) and address.is_loopback
+                ):
+                    raise ValueError("openai_compat endpoint requires HTTPS except on loopback hosts")
         if self.profile is not None:
             try:
                 profile = get_print_cli_profile(self.profile)
@@ -1163,7 +1189,7 @@ class Client(BaseModel):
 class HarnessConfig(BaseModel):
     """Model preset と再利用可能な個別リソースを保持する。"""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     credential_leak_guard: bool = Field(default=True, exclude_if=lambda value: value)
     models: dict[str, ModelPreset] = {}
@@ -1207,7 +1233,11 @@ class HarnessConfig(BaseModel):
     def _require_connection_data_policies(cls, connections: object) -> object:
         if isinstance(connections, Mapping):
             for conn_id, connection in connections.items():
-                if isinstance(connection, Mapping) and "data_policy" not in connection:
+                if (
+                    isinstance(connection, Mapping)
+                    and connection.get("provider") != "openai_compat"
+                    and "data_policy" not in connection
+                ):
                     raise ValueError(missing_data_policy_message(conn_id))
         return connections
 
@@ -1361,6 +1391,20 @@ class HarnessConfig(BaseModel):
             return get_print_cli_profile(route_profiles.pop())
         return None
 
+    @staticmethod
+    def _validate_openai_chat_alias(name: str, preset: ModelPreset) -> None:
+        disallowed = {
+            "tools": preset.tools is not None,
+            "mcp_refs": bool(preset.mcp_refs),
+            "mcp_servers": bool(preset.mcp_servers),
+            "agent": preset.agent is not None,
+            "place: jail": preset.place == "jail",
+            "execution: native": preset.execution == "native",
+            "execution_environment: isolated": preset.execution_environment == "isolated",
+        }
+        if fields := [field for field, present in disallowed.items() if present]:
+            raise ValueError(f"{name}: openai.chat does not support {', '.join(fields)}")
+
     @model_validator(mode="after")
     def _validate_profile_references(self) -> "HarnessConfig":
         """全 preset の参照と request header template 契約を起動時に検証する。"""
@@ -1456,6 +1500,8 @@ class HarnessConfig(BaseModel):
                     raise ValueError(
                         f"{preset_name}: api_key and endpoint connections cannot be used when on is {preset.on}"
                     )
+                if manifest.driver == "openai.chat":
+                    self._validate_openai_chat_alias(preset_name, preset)
                 if manifest.unmapped_backend == "print_cli":
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")

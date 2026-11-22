@@ -155,6 +155,43 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   }'
 ```
 
+### 3.6 OpenAI 互換の接続先
+
+`openai.chat` で、Bearer 認証が必要な Chat Completions の上流へテキストチャットを送れます。
+`endpoint` には API の base URL を、`secret` には Secrets Store の名前または `env:変数名` を指定します。
+
+```yaml
+connections:
+  gemini-free:
+    provider: openai_compat
+    kind: endpoint
+    endpoint: https://example.invalid/v1
+    secret: gemini-api-key
+    data_policy: unknown
+
+routes:
+  gemini-flash:
+    driver: openai.chat
+    model: gemini-2.0-flash
+    connection: gemini-free
+
+models:
+  gemini-flash:
+    description: テキストだけのチャット
+    route: gemini-flash
+```
+
+`/v1/chat/completions` の `model` に `gemini-flash` を指定します。
+同期と SSE の両方で毎回 `messages` の履歴を送ってください。
+道具や画像を指定したリクエストには HTTP 400 を返します。`tools` が空配列または `null` なら受け付けます。
+上流には HTTPS が必要です。ローカル検証では `127.0.0.0/8`、`::1`、`localhost` に限り HTTP も使えます。
+alias の `timeout_seconds` は SSE では受信が途切れてからの上限 (既定 60 秒)、同期チャットでは HTTP 応答全体の上限 (既定 300 秒) です。
+モデル一覧の取得に失敗した場合は、上流の Model ID を手入力してください。
+
+`data_policy` の既定は `unknown` です。
+同じ鍵を使うモデルでも学習方針が異なる場合は connection を分けてください。
+`trains` または `unknown` の接続で `skill_refs` の本文を送るには、その alias の `training_acks` が必要です。
+
 ---
 
 ## 4. n8n からの呼び出し

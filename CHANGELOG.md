@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `openai.chat` で、Bearer 認証の OpenAI 互換 endpoint に同期・SSE のテキストチャットを送れるようにした。
 - `kotoyose-acp` が会話履歴をローカルに保存し、ACP の `session/load` と `session/list` で再開・一覧表示できるようにした。
 - Linux child の公式 CLI に console からログインでき、接続中の child から subscription の残量を取得できるようにしました。
 - `approval: client` を設定した Claude Agent SDK と `cli.acp` のチャットで、ツールの許可要求に ACP クライアントから回答できるようにしました。

@@ -86,7 +86,7 @@ BUNDLED_CATALOGS = {
         "gpt-5.4-mini",
     ],
 }
-SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS) | {"cursor"}
+SUPPORTED_PROVIDERS = set(CLI_COMMANDS) | set(BUNDLED_CATALOGS) | {"cursor", "openai_compat"}
 
 log = structlog.get_logger()
 
@@ -252,7 +252,12 @@ def _bundled_fallback(provider: str, reason: str) -> dict[str, Any]:
     )
 
 
-async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+async def _fetch_url(url: str, headers: dict[str, str], *, follow_redirects: bool = True) -> bytes:
     """HTTP GET を worker thread で実行し、応答本文を上限付きで返す。
 
     urllib は同期 API のため asyncio.to_thread でイベントループ外に逃がす。
@@ -263,6 +268,7 @@ async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
     Args:
         url: 照会先 URL。
         headers: リクエストヘッダ。
+        follow_redirects: False のとき転送先に認証ヘッダを送らない。
 
     Returns:
         最大 CAPTURE_LIMIT_BYTES までの応答本文。
@@ -273,7 +279,10 @@ async def _fetch_url(url: str, headers: dict[str, str]) -> bytes:
     """
     def _request() -> bytes:
         req = urllib.request.Request(url, headers=headers)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        handlers = [urllib.request.ProxyHandler({})]
+        if not follow_redirects:
+            handlers.append(_NoRedirect())
+        opener = urllib.request.build_opener(*handlers)
         with opener.open(req, timeout=DISCOVERY_TIMEOUT_SECONDS) as resp:
             return resp.read(CAPTURE_LIMIT_BYTES)
 
@@ -330,13 +339,18 @@ async def _discover_endpoint_models(
     """
     urls = _models_url_candidates(base_url)
     headers = {"anthropic-version": ANTHROPIC_API_VERSION} if provider == "claude" else {}
+    bearer_only = provider == "openai_compat"
     if token:
-        # Router 実装差を吸収するため、OpenAI / Anthropic 両互換の認証 header を送る。
-        headers.update({"Authorization": f"Bearer {token}", "x-api-key": token})
+        headers["Authorization"] = f"Bearer {token}"
+        if not bearer_only:
+            # 既存の Router は OpenAI / Anthropic の認証ヘッダを受け付ける。
+            headers["x-api-key"] = token
+    if bearer_only and token and token in base_url:
+        return _bundled_fallback(provider, "接続先 URL に認証情報が含まれているため")
 
     for url in urls:
         try:
-            body = await _fetch_url(url, headers)
+            body = await _fetch_url(url, headers, **({"follow_redirects": False} if bearer_only else {}))
         except Exception:
             # Exceptions may repeat Authorization headers or credential-bearing
             # URLs. No endpoint/error text belongs in logs or discovery responses.
@@ -353,6 +367,8 @@ async def _discover_endpoint_models(
             return _bundled_fallback(provider, "取得結果を解析できなかったため")
 
         models = _model_ids_from_values(_values_from_payload(payload))
+        if bearer_only and token:
+            models = [model for model in models if token not in model]
         if not models:
             return _bundled_fallback(provider, "取得結果が空だったため")
         return _response(provider, models, _safe_endpoint_source(url))
@@ -1490,9 +1506,10 @@ async def discover_models(
     if preset is not None and preset.route is not None:
         cfg = get_config()
         route = cfg.routes.get(preset.route)
-        if route is not None and route.profile is not None:
+        if route is not None and (route.profile is not None or route.driver == "openai.chat"):
             if connection is not None or endpoint_base_url is not None or endpoint_api_key_env is not None:
-                raise ValueError("print CLI preset cannot be combined with endpoint overrides or connection")
+                kind = "print CLI" if route.profile is not None else "openai.chat"
+                raise ValueError(f"{kind} preset cannot be combined with endpoint overrides or connection")
             connection = route.connection
             preset = None
 
@@ -1531,5 +1548,7 @@ async def discover_models(
         return await _discover_codex_models()
     if provider == "cursor":
         return await _discover_cursor_models()
+    if provider == "openai_compat":
+        return _bundled_fallback(provider, "接続先が指定されていないため")
 
     return await _discover_provider_default_models(provider)

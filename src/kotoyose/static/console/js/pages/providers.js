@@ -36,6 +36,7 @@ function saveDriversOpen(open) {
 }
 const CONNECTION_KIND_LABELS = { subscription: "subscription", api_key: "api key", endpoint: "endpoint" };
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
+const ENDPOINT_ONLY_PROVIDERS = new Set(["openai_compat"]);
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
 const PRINT_CLI_CONNECTIONS = new Map([
   ["antigravity", { profile: "agy", binary: "agy", loginHome: "~/.local/share/kotoyose/agy-home" }],
@@ -925,6 +926,12 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
 
   const syncVisibility = () => {
     const p = providerSelect.value.trim().toLowerCase();
+    const endpointOnly = ENDPOINT_ONLY_PROVIDERS.has(p);
+    kindSelect.disabled = endpointOnly;
+    if (endpointOnly) {
+      kindSelect.value = "endpoint";
+      if (!dataPolicySelect.value) dataPolicySelect.value = "unknown";
+    }
     const k = kindSelect.value;
     if (isNew) {
       const suggested = suggestConnectionId(p, k, claudeAuthMode, connections);
@@ -1904,7 +1911,9 @@ function groupByProvider(connections, drivers, tools, config, setSecretNames) {
     if (!entries.has(id)) entries.set(id, { id, connections: [], drivers: new Map(), tools: [] });
     return entries.get(id);
   }
-  for (const id of KNOWN_PROVIDERS) entryFor(id);
+  for (const id of KNOWN_PROVIDERS) {
+    if (!ENDPOINT_ONLY_PROVIDERS.has(id)) entryFor(id);
+  }
   for (const conn of connections) {
     const badge = connectionAuthBadge(conn, setSecretNames);
     if (isExpiredByTimestamp(conn.state)) {

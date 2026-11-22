@@ -3,6 +3,7 @@ import { dot, el } from "./dom.js";
 export const PROVIDER_NAMES = new Map([
   ["claude", ["Anthropic", "Claude"]],
   ["codex", ["OpenAI", "Codex"]],
+  ["openai_compat", ["OpenAI-compatible", ""]],
   ["antigravity", ["Google", "Antigravity"]],
   ["cursor", ["Cursor", "Cursor"]],
   ["grok", ["xAI", "Grok Build"]],

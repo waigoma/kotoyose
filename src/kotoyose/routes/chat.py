@@ -287,10 +287,17 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     cfg = get_config()
     pm_requirements = req.metadata.kotoyose.pm_saved_preset if req.metadata and req.metadata.kotoyose else None
     native_chat = pm_requirements is None and uses_native_execution(request, req.model)
+    capabilities = request_capabilities(req)
+    route = cfg.routes.get(cfg.models[req.model].route) if req.model in cfg.models else None
+    if route is not None and route.driver == "openai.chat":
+        if req.tool_choice == "none":
+            capabilities = request_capabilities(req.model_copy(update={"tool_choice": None}))
+        if req.functions or req.function_call is not None or capabilities.intersection({"tools", "attachments", "workspace"}):
+            return _invalid_request_error("openai.chat supports text only (no tools, images, attachments, or cwd)", request_id)
     decision = alias_data_policy(cfg, req.model)
     if decision.restricted:
         declared = cfg.models[req.model]
-        if message := decision.refusal(request_capabilities(req) | configured_capabilities(declared)):
+        if message := decision.refusal(capabilities | configured_capabilities(declared)):
             raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
     if any(isinstance(item.content, list) and any(isinstance(part, FileContentPart) for part in item.content)
            for item in req.messages):
@@ -348,7 +355,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     if delegation_metadata is None and delegation.MCP_NAME in preset.mcp_refs:
         delegation_client = getattr(request.state, "api_key_caller", None)
 
-    if provider in {"print_cli", "cli_acp"} and "attachments" in request_capabilities(req):
+    if provider in {"print_cli", "cli_acp"} and "attachments" in capabilities:
         driver = "cli.acp" if provider == "cli_acp" else "cli.print"
         return _invalid_request_error(f"{driver} does not support images or attachments", request_id)
 
@@ -380,7 +387,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     )
 
     secret_versions: dict[str, int] = {}
-    if selection is None and provider != "print_cli" and child_on_name(preset.on) is None:
+    if selection is None and provider not in {"print_cli", "openai_compat"} and child_on_name(preset.on) is None:
         try:
             _, secret_versions = await resolve_preset_secrets_with_versions_async(cfg, preset)
         except ClaudeSubscriptionAuthError as exc:
@@ -534,7 +541,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             status_code=503,
             content=ErrorResponse(
                 error=ErrorDetail(
-                    message=f"Claude SDK connection failed: {e}",
+                    message=str(e) if provider == "openai_compat" else f"Claude SDK connection failed: {e}",
                     type="service_unavailable",
                     request_id=request_id,
                 )
@@ -639,13 +646,14 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
         await record_turn_failure(record_failed, interaction_id, e)
         if lookup_key is None:
             await _safe_disconnect_client(client)
-        if provider in {"print_cli", "cli_acp"} and isinstance(e, RuntimeTurnError):
+        if provider in {"print_cli", "cli_acp", "openai_compat"} and isinstance(e, RuntimeTurnError):
             code = str(e.terminal_reason or "provider_error")
             status = {
                 "authentication_failed": 401,
                 "provider_usage_limit": 429,
                 "unsupported_input": 400,
                 "timeout": 504,
+                "service_unavailable": 503,
                 "capacity_exhausted": 409,
                 "login_in_progress": 409,
             }.get(code, 502)

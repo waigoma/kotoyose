@@ -11,7 +11,7 @@ from .conversation_key import derive_lookup_key
 from .execution_resources import ExecutionError
 from .models import ChatCompletionRequest, ChatMessage
 from .runtime.acp import AcpPrompt
-from .runtime.base import RuntimePrompt, RuntimeTextInput, prompt_audit_text, prompt_image_urls, prompt_text
+from .runtime.base import RuntimeChatHistory, RuntimePrompt, RuntimeTextInput, prompt_audit_text, prompt_image_urls, prompt_text
 from .runtime.translation import EFFORT_PROVIDERS, FAST_PROVIDERS
 
 
@@ -84,7 +84,20 @@ def prepare_chat_request(
         for url in prompt_image_urls(message.runtime_prompt())
     ]
     validate_image_input(preset.provider, image_urls)
-    if preset.provider in {"print_cli", "cli_acp"}:
+    if preset.provider == "openai_compat":
+        if not prompt_text(latest_prompt).strip():
+            raise ChatPolicyViolation("openai.chat requires a non-empty final user message")
+        history = []
+        for message in request.messages:
+            role = "system" if message.role == "developer" else message.role
+            if role not in {"system", "user", "assistant"}:
+                raise ChatPolicyViolation("openai.chat supports only system, developer, user, and assistant roles")
+            content = message.text_content()
+            if role == "assistant" and not content.strip():
+                continue
+            history.append((role, content))
+        prompt = RuntimeChatHistory(tuple(history))
+    elif preset.provider in {"print_cli", "cli_acp"}:
         history = "\n\n".join(
             f"{message.role}: {message.text_content()}" for message in request.messages
         )
@@ -213,7 +226,7 @@ def prompt_for_resolved_session(
     Returns:
         runtime へ渡すプロンプト。監査用の本文は最新メッセージのままにする。
     """
-    if not fresh or provider not in _SDK_PROVIDERS:
+    if not fresh or provider not in _SDK_PROVIDERS or isinstance(latest_prompt, RuntimeChatHistory):
         return latest_prompt
     last_user = max((index for index, message in enumerate(messages) if message.role == "user"), default=-1)
     earlier = [

@@ -41,10 +41,11 @@ from .config import (
 from .connections_probe import connection_for_model
 from .db import lookup_runtime_session, lookup_session
 from .logging_setup import log
-from .secret_store import SecretStoreError, use_resolved_secrets
+from .secret_store import SecretStoreError, resolve_secret_async, use_resolved_secrets
 from .runtime.antigravity_sdk import build_antigravity_sdk_session
 from .registry import registry
 from .runtime.acp import acp_binding, build_acp_session
+from .runtime.openai_chat import build_openai_chat_session
 from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
@@ -89,6 +90,9 @@ for _name, _builder in (
 del _name, _builder
 registry.register_builtin_runtime(
     "print_cli", RuntimeProviderSpec(build_print_cli_session, "print_cli", stateless=True),
+)
+registry.register_builtin_runtime(
+    "openai_compat", RuntimeProviderSpec(build_openai_chat_session, "openai_compat", stateless=True),
 )
 
 
@@ -195,7 +199,7 @@ async def get_or_resume_client(
             declared = config.models[model]
             if message := decision.refusal(configured_capabilities(declared)):
                 raise ExecutionError("permission_denied", message, 403, reason_code="data_policy_restricted")
-            if preset.provider != "claude":
+            if preset.provider not in {"claude", "openai_compat"}:
                 raise ExecutionError(
                     "permission_denied", f"Alias '{model}' requires a chat runtime with enforceable data policy", 403,
                     reason_code="data_policy_restricted",
@@ -213,6 +217,19 @@ async def get_or_resume_client(
     provider = preset.provider
     spec = RUNTIME_PROVIDER_REGISTRY.get(provider)
     if child_name is None and spec is not None and spec.stateless:
+        builder_options = {}
+        secrets = {}
+        if provider == "print_cli":
+            builder_options = {"config": config, "settings": execution_settings}
+        elif provider == "openai_compat":
+            assert config is not None and preset.route is not None
+            connection = config.connections[config.routes[preset.route].connection]
+            builder_options = {"config": config}
+            if connection.secret_name is not None:
+                try:
+                    secrets[connection.secret_name] = await resolve_secret_async(connection.secret_name)
+                except SecretStoreError:
+                    raise SDKConnectionError("Chat endpoint credential is unavailable") from None
         return await _build_registered_runtime_session(
             provider=provider,
             lookup_key=None,
@@ -222,9 +239,8 @@ async def get_or_resume_client(
             request_headers=request_headers,
             allow_persisted_resume=False,
             session_identity=None,
-            preloaded_secrets={},
-            **({"builder_options": {"config": config, "settings": execution_settings}}
-               if provider == "print_cli" else {}),
+            preloaded_secrets=secrets,
+            builder_options=builder_options,
             effort_override=reasoning_effort,
             service_tier=service_tier,
         )

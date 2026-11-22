@@ -140,6 +140,8 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     tools: SkipJsonSchema[object] = Field(default=None, exclude=True)
     tool_choice: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    functions: SkipJsonSchema[object] = Field(default=None, exclude=True)
+    function_call: SkipJsonSchema[object] = Field(default=None, exclude=True)
     attachments: SkipJsonSchema[object] = Field(default=None, exclude=True)
     files: SkipJsonSchema[object] = Field(default=None, exclude=True)
     images: SkipJsonSchema[object] = Field(default=None, exclude=True)
