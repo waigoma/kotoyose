@@ -39,6 +39,7 @@ from .child_protocol import (
     enrollment_parts,
     rejection,
 )
+from .child_turn import ChildTurns
 from .remote_worker_identity import certificate_fingerprint
 
 _ADAPTER_PROBES: dict[str, tuple[str | None, tuple[str, ...]]] = {
@@ -190,6 +191,9 @@ class ChildSession:
     def __init__(self):
         self.ready = asyncio.Event()
         self.generation = 0
+        self.received_turns: list[dict] = []
+        self.turns: ChildTurns | None = None
+        self._write_lock = asyncio.Lock()
         self._done = asyncio.Event()
         self._error: ChildRejected | None = None
         self._send = True
@@ -226,6 +230,8 @@ class ChildSession:
         )
         self._ws, _peer = await _connect_pinned(pin.address, pin.fingerprint, context)
         self._mux = StreamMux()
+        self.turns = ChildTurns(home, self.send_frame, self.received_turns)
+        self.turns.start()
         self._reader = asyncio.create_task(self._read())
         try:
             version = package_version or current_package_version()
@@ -262,6 +268,8 @@ class ChildSession:
             return
         self._closed = True
         self._send = False
+        if self.turns is not None:
+            self.turns.begin_shutdown()
         tasks = [task for task in (self._sender, self._watch, self._reader) if task is not None]
         for task in tasks:
             task.cancel()
@@ -270,6 +278,8 @@ class ChildSession:
         for task in tasks:
             with suppress(asyncio.CancelledError, Exception):
                 await task
+        if self.turns is not None:
+            await self.turns.finish()
         self._done.set()
 
     async def _read(self) -> None:
@@ -284,10 +294,15 @@ class ChildSession:
                     self._error = rejection(str(frame.payload.get("reason") or "rejected"))
                     if self.ready.is_set():
                         self._done.set()
+                if frame.stream != 0 and frame.kind in {"turn", "cancel", "release"} and self.turns is not None:
+                    self.turns.handle(frame)
+                    continue
                 self._mux.dispatch(frame)
         except ConnectionClosed:
             pass
         finally:
+            if self.turns is not None:
+                self.turns.begin_shutdown()
             self._mux.close()
 
     async def _watch_control(self) -> None:
@@ -303,14 +318,21 @@ class ChildSession:
         finally:
             self._done.set()
 
+    async def send_frame(self, stream: int, kind: str, payload: dict) -> None:
+        """heartbeat と turn が同じ socket を交互に書いても frame が混ざらないようにする。"""
+        if self._ws is None or self._closed:
+            return
+        try:
+            async with self._write_lock:
+                await self._ws.send(encode_frame(stream, kind, payload))
+        except ConnectionClosed:
+            return
+
     async def _send_heartbeats(self) -> None:
         assert self._ws is not None
         while True:
             if self._send:
-                try:
-                    await self._ws.send(encode_frame(0, "heartbeat", {}))
-                except ConnectionClosed:
-                    return
+                await self.send_frame(0, "heartbeat", {})
             await asyncio.sleep(self._interval)
 
 

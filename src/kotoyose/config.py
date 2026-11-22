@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime
 from collections.abc import Callable, Iterable, Mapping
@@ -22,6 +23,7 @@ import structlog
 import yaml
 
 from . import process_env
+from .child_registry import child_on_name
 from .agent_spec import (
     DataPolicy, PlaceName, SurfaceName, driver_manifest, execution_environment_error, explicit_sandbox_error,
     host_sandbox_default, native_execution_error, output_schema_error,
@@ -175,6 +177,14 @@ def _validate_connection_secret_ref(value: str | None) -> str | None:
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
 
 
+def _validate_on_axis(value: str) -> str:
+    """行き先は host の `local` か、登録名を付けた `child:<名前>` だけ。"""
+    cleaned = _validate_no_whitespace(value, label="on")
+    if cleaned == "local" or child_on_name(cleaned):
+        return cleaned
+    raise ValueError("on must be 'local' or 'child:<name>'")
+
+
 def _validate_no_whitespace(value: str, *, label: str) -> str:
     """Reject empty or whitespace-containing identifier strings cleanly."""
     if not value.strip() or any(ch.isspace() for ch in value):
@@ -223,7 +233,7 @@ class Connection(BaseModel):
     @field_validator("on")
     @classmethod
     def _validate_on(cls, value: str) -> str:
-        return _validate_no_whitespace(value, label="on")
+        return _validate_on_axis(value)
 
     @field_validator("endpoint")
     @classmethod
@@ -278,7 +288,9 @@ class Connection(BaseModel):
                     raise ValueError("claude subscription connection cannot specify auth_file")
                 if self.secret and self.config_dir is not None:
                     raise ValueError("claude subscription connection cannot specify both secret and config_dir")
-                if not self.secret and self.config_dir is None:
+                # child の subscription は、その OS user の CLI login を使う。
+                # host 側に secret も config_dir も要らない。
+                if not self.secret and self.config_dir is None and child_on_name(self.on) is None:
                     raise ValueError("claude subscription connection requires secret or config_dir")
             elif self.provider.lower() in {p.provider.lower() for p in list_print_cli_profiles()}:
                 if self.auth_file is not None:
@@ -642,7 +654,7 @@ class ModelPreset(BaseModel):
     @field_validator("on")
     @classmethod
     def _validate_on(cls, value: str) -> str:
-        return _validate_no_whitespace(value, label="on")
+        return _validate_on_axis(value)
 
     @property
     def is_direct_host_chat(self) -> bool:
@@ -666,6 +678,11 @@ class ModelPreset(BaseModel):
     @model_validator(mode="after")
     def _validate_execution_axes(self) -> "ModelPreset":
         """place='host' では allow.full=True 以外で作業場アクセスや egress を許さない。"""
+        if child_on_name(self.on):
+            if MCP_NAME in self.mcp_refs:
+                raise ValueError("mcp_refs: kotoyose is not available on a child alias")
+            if self.mcp_servers:
+                raise ValueError("child aliases cannot set mcp_servers; name the child catalog with mcp_refs")
         if MCP_NAME in self.mcp_refs and not (self.is_direct_host_chat or self.is_jailed):
             raise ValueError("mcp_refs: kotoyose requires a direct host chat or jail alias")
         if (self.fixed_conversation_key or "").startswith(KEY_PREFIX):
@@ -1429,6 +1446,15 @@ class HarnessConfig(BaseModel):
                 route_provider = manifest.provider
                 route = self.routes[preset.route]
                 conn = self.connections[route.connection]
+                if conn.kind == "subscription" and conn.on != preset.on:
+                    raise ValueError(
+                        f"{preset_name}: subscription connection '{route.connection}' on '{conn.on}' "
+                        f"must equal alias on '{preset.on}'"
+                    )
+                if child_on_name(preset.on) and conn.kind in {"api_key", "endpoint"}:
+                    raise ValueError(
+                        f"{preset_name}: api_key and endpoint connections cannot be used when on is {preset.on}"
+                    )
                 if manifest.unmapped_backend == "print_cli":
                     placement = ("jail" if preset.place == "jail" or preset.execution_environment == "isolated"
                                  else preset.agent.place if preset.agent is not None else "host")
@@ -1464,16 +1490,24 @@ class HarnessConfig(BaseModel):
             for resource_name in preset.skill_refs:
                 if resource_name not in self.skill_definitions:
                     raise ValueError(f"{preset_name}.skill_refs: 不明な Skill '{resource_name}' です")
-            for resource_name in preset.mcp_refs:
-                if resource_name != MCP_NAME and resource_name not in self.mcps:
-                    raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
+            # child のカタログは接続前には無い。名指しは turn の開始まで遅らせる。
+            if child_on_name(preset.on) is None:
+                for resource_name in preset.mcp_refs:
+                    if resource_name != MCP_NAME and resource_name not in self.mcps:
+                        raise ValueError(f"{preset_name}.mcp_refs: 不明な MCP '{resource_name}' です")
             for resource_name in preset.prompt_file_refs:
                 if resource_name not in self.prompt_files:
                     raise ValueError(f"{preset_name}.prompt_file_refs: 不明な prompt file '{resource_name}' です")
 
             # 個別リソース / inline の優先順位を反映した後の MCP 設定を検査する。
             # 実行時にはここで見つかる template だけが request header を参照する。
-            _, _, mcp_servers = self.resolve_resources(preset)
+            # child のカタログは host に無いことがある。その名は turn まで解決しない。
+            if child_on_name(preset.on) is not None and any(
+                name != MCP_NAME and name not in self.mcps for name in preset.mcp_refs
+            ):
+                mcp_servers = {}
+            else:
+                _, _, mcp_servers = self.resolve_resources(preset)
             decision = alias_data_policy(self, preset_name)
             if message := decision.refusal(configured_capabilities(preset)):
                 raise ValueError(message)
@@ -1635,10 +1669,28 @@ def _load_yaml_config() -> HarnessConfig:
 
 
 _config = _load_yaml_config()
+_CONFIG_OVERRIDE: ContextVar[HarnessConfig | None] = ContextVar("kotoyose_config_override", default=None)
+
+
+@contextmanager
+def use_config(config: HarnessConfig):
+    """この task の間だけ get_config() を、ファイルを読まない設定へ差し替える。
+
+    child は config.yml を持たない。turn で受け取った定義から組んだ HarnessConfig を
+    既存の runtime builder に見せるための境目。
+    """
+    token = _CONFIG_OVERRIDE.set(config)
+    try:
+        yield config
+    finally:
+        _CONFIG_OVERRIDE.reset(token)
 
 
 def get_config() -> HarnessConfig:
     """現在の HarnessConfig を返す。"""
+    override = _CONFIG_OVERRIDE.get()
+    if override is not None:
+        return override
     return _config
 
 

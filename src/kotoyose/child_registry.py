@@ -26,6 +26,17 @@ def valid_child_name(name: str) -> bool:
     return bool(name) and len(name) <= 64 and name[0].isalnum() and all(char in _NAME_CHARS for char in name)
 
 
+def child_on_name(value: str) -> str | None:
+    """`child:<名前>` の名前。`local` や綴りの違う値は None。"""
+    prefix = "child:"
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    name = value[len(prefix):]
+    if not valid_child_name(name):
+        return None
+    return name
+
+
 class ChildRegistry:
     def __init__(self, path: Path, secret: bytes):
         if len(secret) != 32:

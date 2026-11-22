@@ -79,6 +79,8 @@ from ..models import (
     ErrorDetail,
     ErrorResponse,
 )
+from ..child_registry import child_on_name
+from ..child_server import child_generation
 from ..runtime.acp import AcpPrompt, acp_binding
 from ..runtime.base import RuntimeTurnError
 from ..session import (
@@ -343,7 +345,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     )
 
     secret_versions: dict[str, int] = {}
-    if selection is None and provider != "print_cli":
+    if selection is None and provider != "print_cli" and child_on_name(preset.on) is None:
         try:
             _, secret_versions = await resolve_preset_secrets_with_versions_async(cfg, preset)
         except ClaudeSubscriptionAuthError as exc:
@@ -373,6 +375,9 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             )
 
     identity_kwargs = {}
+    if child_on_name(preset.on) is not None:
+        identity_kwargs["on"] = preset.on
+        identity_kwargs["child_generation"] = child_generation(child_on_name(preset.on))
     if req.reasoning_effort is not None:
         identity_kwargs["reasoning_effort"] = req.reasoning_effort
     if service_tier is not None:
@@ -382,7 +387,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
         resolve_identity = functools.partial(
             _cache_identity, training_binding=training_binding(cfg, req.model), **identity_kwargs,
         )
-    elif provider == "cli_acp":
+    elif provider == "cli_acp" and child_on_name(preset.on) is None:
         resolve_identity = functools.partial(
             _cache_identity, acp_scope=acp_binding(cfg, preset, req.cwd),
             execution_environment=preset.execution_environment,

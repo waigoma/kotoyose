@@ -1,7 +1,9 @@
 # config.yml 仕様表
 
 `src/kotoyose/config.py` が正本。本書と食い違ったときはソースを信じ、本書を直すこと。
-行番号は 2026-07-29 時点のもの。
+行番号は 2026-07-29 時点のもの。`on` は 2026-11-22 に足した。
+
+alias と connection の `on` は `local` (既定) か `child:<登録名>` だけです。`on: child:*` の alias は、subscription の `on` が同じ名前でなければならず、`api_key` / `endpoint`、`mcp_refs: [kotoyose]`、空でない `mcp_servers` は読めません。`mcp_refs` の名前が host の `mcps` に無くても、child のカタログは turn まで見ないので、読み込みでは落ちません。
 
 ## 1. トップレベル 8 セクション
 

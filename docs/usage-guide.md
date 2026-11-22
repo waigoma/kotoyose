@@ -593,7 +593,7 @@ uv run python scripts/rotate_master_key.py --old-key /etc/kotoyose/master.key --
 
 ## 12. child を登録する
 
-別の機械で alias を動かす前に、その機械の child を host へ登録します。ここにあるのは接続、一覧、revoke までです。turn の実行、ログインの中継、CLI の導入はまだありません。
+別の機械で alias を動かす前に、その機械の child を host へ登録します。ログインの中継と CLI の導入はまだありません。turn は、alias と connection の `on` をその child の名前にすると、その機械で動きます。
 
 child の状態は `${KOTOYOSE_CHILD_HOME:-~/.local/share/kotoyose-child}` に置きます。中身は child の鍵と自己署名証明書、host の証明書 fingerprint、方針ファイル `policy.json` です。方針ファイルは child の機械だけで編集します。host は書きません。
 
@@ -631,4 +631,38 @@ kotoyose-child run
 登録済みの child は `GET /admin/children` とコンソールの Children で見ます。名前、online / offline、最後の heartbeat、版、adapter、MCP の名前が出ます。revoke はコンソールの Revoke、または `POST /admin/children/<名前>/revoke` です。generation が進み、張ってあった接続は切れ、同じ証明書では再接続できません。
 
 child の台帳は Postgres ではなく、host の data ディレクトリにある `children.json` です。待ち受けの証明書と同じ場所に置き、DB が無い起動でも登録を残すためです。
+
+child で動かす alias は、connection と同じ `on: child:<名前>` を書きます。この版では subscription だけです。secret も `config_dir` も書きません。ログインは、child の機械で `kotoyose-child run` を動かしている OS user の、その CLI の普段の login です。`mcp_refs` は child の `policy.json` にある名前だけを書きます。host の MCP の起動定義は送りません。`mcp_refs: [kotoyose]` はまだ使えません。
+
+```yaml
+connections:
+  dev-claude:
+    provider: claude
+    kind: subscription
+    data_policy: no_training
+    on: child:dev
+routes:
+  dev-claude:
+    driver: claude.agent-sdk
+    model: claude-sonnet-4-5
+    connection: dev-claude
+models:
+  dev:
+    route: dev-claude
+    on: child:dev
+    description: child の作業場
+    allow_cwd_override: true
+    cwd_allowed_roots: [/home/dev/projects]
+    mcp_refs: [files]
+```
+
+child の `policy.json` では、`adapters` に `claude.agent-sdk` を入れ、`workspace_roots` に作業場の絶対パスを入れ、`mcp.files` にその機械の起動定義を書きます。cwd の上書きには、alias の `allow_cwd_override` と `cwd_allowed_roots` が要ります。host は cwd を解決せず、文字列として `cwd_allowed_roots` の中かだけを確かめます。child が実パスにして、`workspace_roots` と alias の `cwd_allowed_roots` の両方の中でなければ、turn の前に拒否します。
+
+child の機械では、host のチャット API に向けた `kotoyose-acp --forward-cwd` を使います。`--forward-cwd` が、その機械の cwd を文字列のまま host に渡します。
+
+```bash
+# child の機械。KOTOYOSE_URL は host のチャット API です。
+kotoyose-child run
+kotoyose-acp --model dev --forward-cwd
+```
 

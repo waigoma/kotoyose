@@ -1,6 +1,6 @@
 """child と host が共有するフレーム、登録コード、拒否理由。
 
-K1 が送るのは stream 0 の制御フレームだけです。ほかの stream は上限付きの
+stream 0 は制御です。turn はそのほかの stream を使います。data stream は上限付きの
 queue に置き、満杯の frame は捨てます。制御フレームの取り出しは待ちません。
 """
 
@@ -14,7 +14,8 @@ from importlib.metadata import PackageNotFoundError, version
 
 PROTOCOL_VERSION = 1
 CONTROL_STREAM = 0
-STREAM_QUEUE_LIMIT = 8
+# data stream の frame の上限。溢れたら黙って捨てず、その stream を失敗にする (本文が欠けるため)。
+STREAM_QUEUE_LIMIT = 4096
 
 
 class ChildRejected(Exception):
@@ -94,6 +95,7 @@ class StreamMux:
         self.max_queue = max_queue
         self.control: asyncio.Queue[Frame | None] = asyncio.Queue()
         self._streams: dict[int, asyncio.Queue[Frame]] = {}
+        self._overflowed: set[int] = set()
 
     def queue(self, stream: int) -> asyncio.Queue[Frame]:
         existing = self._streams.get(stream)
@@ -106,13 +108,32 @@ class StreamMux:
         if frame.stream == CONTROL_STREAM:
             self.control.put_nowait(frame)
             return
+        if frame.stream in self._overflowed:
+            return
         queue = self.queue(frame.stream)
-        if queue.full():
+        if queue.qsize() >= self.max_queue - 1:
+            # 最後の 1 枠に失敗の frame を入れ、以後のこの stream の frame は捨てる。読む側は error として終わる。
+            self._overflowed.add(frame.stream)
+            queue.put_nowait(Frame(stream=frame.stream, kind="error", payload={
+                "message": "child stream overflowed", "diagnostics": {"terminal_reason": "stream_overflow"},
+                "retryable": False,
+            }))
             return
         queue.put_nowait(frame)
 
     def close(self) -> None:
         self.control.put_nowait(None)
+        # 待っている turn を、制御 stream を塞がずに起こす。
+        for queue in self._streams.values():
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(Frame(stream=0, kind="closed", payload={}))
+            except asyncio.QueueFull:
+                pass
 
 
 def _b64encode(raw: bytes) -> str:

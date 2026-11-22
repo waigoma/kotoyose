@@ -143,7 +143,11 @@ class HostIdentity:
 
 
 def ensure_child_identity(home: Path) -> ChildIdentity:
-    key_file, cert_file, fingerprint, cert_pem = _material(home, "kotoyose-child", "key.pem", "cert.pem")
+    # OpenSSL の trust store は subject が同じ証明書を 1 枚しか置かない。
+    # 再登録のたびに新しい証明書を足すので、CN は発行ごとに違う。
+    key_file, cert_file, fingerprint, cert_pem = _material(
+        home, f"kotoyose-child-{os.urandom(6).hex()}", "key.pem", "cert.pem",
+    )
     return ChildIdentity(home, key_file, cert_file, fingerprint, cert_pem)
 
 

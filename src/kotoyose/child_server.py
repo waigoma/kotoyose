@@ -78,8 +78,30 @@ def _quiet_logger() -> logging.Logger:
 class _Live:
     ws: object
     lock: asyncio.Lock
+    mux: StreamMux
+    name: str
+    generation: int
     connected: bool = True
     last_mono: float = 0.0
+
+
+_active_hub: "ChildHub | None" = None
+
+
+def active_child_hub() -> "ChildHub | None":
+    """この process で待ち受けている hub。起動前は None。"""
+    return _active_hub
+
+
+def child_generation(name: str) -> int | None:
+    """台帳上の generation。未登録なら None。offline でも revoke 後の値を返す。"""
+    hub = _active_hub
+    if hub is None:
+        return None
+    record = hub.registry.get(name)
+    if record is None:
+        return None
+    return int(record.get("generation") or 0)
 
 
 def _clean_mcp(value) -> list[dict]:
@@ -122,6 +144,7 @@ class ChildHub:
         self._live: dict[str, _Live] = {}
         self._server = None
         self._listening = False
+        self._next_stream = 1
 
     @property
     def host_fingerprint(self) -> str:
@@ -149,12 +172,17 @@ class ChildHub:
             raise RuntimeError("child listener did not bind")
         self.port = int(sockets[0].getsockname()[1])
         self._listening = True
+        global _active_hub
+        _active_hub = self
         log.info("child.listener.started", port=self.port)
 
     async def stop(self) -> None:
         server = self._server
         self._server = None
         self._listening = False
+        global _active_hub
+        if _active_hub is self:
+            _active_hub = None
         if server is None:
             return
         server.close()
@@ -214,6 +242,39 @@ class ChildHub:
             await self._reject(live, "child revoked")
         log.info("child.revoked", name=name, generation=record["generation"])
         return {"name": record["name"], "generation": record["generation"], "revoked": True}
+
+    def live_for(self, name: str) -> _Live | None:
+        """heartbeat が切れていない接続。offline なら None。"""
+        record = self.registry.get(name)
+        if record is None or record.get("revoked"):
+            return None
+        live = self._live.get(record.get("fingerprint") or "")
+        if live is None or not live.connected:
+            return None
+        limit = self.heartbeat_interval * self.missed_heartbeats
+        if (time.monotonic() - live.last_mono) >= limit:
+            return None
+        return live
+
+    def allocate_stream(self) -> int:
+        """turn 用の stream id。0 は制御のまま残す。"""
+        stream = self._next_stream
+        self._next_stream += 1
+        if self._next_stream > 1_000_000_000:
+            self._next_stream = 1
+        return stream
+
+    async def send_frame(self, name: str, stream: int, kind: str, payload: dict) -> bool:
+        """live な child へ 1 frame 送る。offline や切断では False。"""
+        live = self.live_for(name)
+        if live is None:
+            return False
+        try:
+            async with live.lock:
+                await live.ws.send(encode_frame(stream, kind, payload))
+        except ConnectionClosed:
+            return False
+        return True
 
     async def disconnect(self, name: str) -> None:
         record = self.registry.get(name)
@@ -340,7 +401,10 @@ class ChildHub:
             adapters=adapters,
             mcp=catalog,
         )
-        live = _Live(ws=ws, lock=asyncio.Lock(), last_mono=time.monotonic())
+        live = _Live(
+            ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
+            generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
+        )
         previous = self._live.get(fingerprint)
         self._live[fingerprint] = live
         if previous is not None and previous is not live:

@@ -1,0 +1,212 @@
+"""host から child へ 1 turn を送る RuntimeSession。
+
+cwd は文字列のまま渡す。解決も方針も child が行う。secret と MCP の起動定義は送らない。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+from ..child_server import active_child_hub
+from ..config import HarnessConfig, ModelPreset, resolve_prompt_texts, resolve_skill_fallback_texts
+from .base import (
+    RuntimeEvent,
+    RuntimeImageInput,
+    RuntimePrompt,
+    RuntimeResult,
+    RuntimeTextInput,
+    RuntimeTurnError,
+)
+
+_DROP_KEYS = frozenset({
+    "secret", "config_dir", "auth_file", "mcp_servers", "plugins", "codex_home", "cwd",
+    "anthropic_auth_token", "anthropic_auth_token_env", "anthropic_auth_token_secret",
+})
+
+
+class ChildRuntimeSession:
+    """`on: child:<name>` の会話を、既存の mux の新しい stream で実行する。"""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        provider: str,
+        alias: str,
+        config: HarnessConfig | None,
+        preset: ModelPreset,
+        conversation_key: str | None,
+        cwd: str | None,
+    ) -> None:
+        self.name = name
+        self.provider = provider
+        self.alias = alias
+        self.config = config
+        self.preset = preset
+        self.conversation_key = conversation_key
+        self.cwd = cwd
+        self._closed = False
+
+    async def disconnect(self) -> None:
+        """この host 側の proxy を閉じる。child 側の温かい session は、次のリンクまで残る。"""
+        self._closed = True
+
+    async def ask(self, prompt: RuntimePrompt) -> RuntimeResult:
+        """stream の最後の結果を返す。途中の失敗は RuntimeTurnError。"""
+        result: RuntimeResult | None = None
+        async for item in self.stream(prompt):
+            if isinstance(item, RuntimeResult):
+                result = item
+        if result is None:
+            raise RuntimeTurnError("child turn ended without a result", partial_result=RuntimeResult(text="", provider=self.provider))
+        return result
+
+    def stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        """text delta、RuntimeEvent、最後の RuntimeResult を child から受け取る。"""
+        return self._stream(prompt)
+
+    async def _stream(self, prompt: RuntimePrompt) -> AsyncIterator[str | RuntimeEvent | RuntimeResult]:
+        self._require_online()
+        hub = active_child_hub()
+        assert hub is not None
+        live = hub.live_for(self.name)
+        if live is None:
+            self._offline()
+        stream = hub.allocate_stream()
+        queue = live.mux.queue(stream)
+        payload = build_turn_payload(
+            alias=self.alias, config=self.config, preset=self.preset,
+            conversation_key=self.conversation_key, cwd=self.cwd, prompt=prompt,
+        )
+        if not await hub.send_frame(self.name, stream, "turn", payload):
+            self._offline()
+        finished = False
+        try:
+            while True:
+                frame = await queue.get()
+                if frame is None or frame.kind == "closed":
+                    self._offline()
+                if frame.kind == "delta":
+                    yield str(frame.payload.get("text") or "")
+                elif frame.kind == "event":
+                    body = frame.payload
+                    extra = body.get("payload")
+                    yield RuntimeEvent(
+                        kind=str(body.get("kind") or "event"),
+                        tool_name=body.get("tool_name"),
+                        summary=body.get("summary"),
+                        payload=extra if isinstance(extra, dict) else None,
+                    )
+                elif frame.kind == "result":
+                    finished = True
+                    yield _result_from_payload(frame.payload, self.provider)
+                    return
+                elif frame.kind == "error":
+                    finished = True
+                    raise _turn_error(frame.payload, self.provider)
+        finally:
+            if not finished:
+                send = asyncio.create_task(hub.send_frame(self.name, stream, "cancel", {}))
+                current = asyncio.current_task()
+                if current is None or not current.cancelling():
+                    await send
+
+    def _require_online(self) -> None:
+        if self._closed or active_child_hub() is None or active_child_hub().live_for(self.name) is None:
+            self._offline()
+
+    def _offline(self) -> None:
+        from ..session import SDKConnectionError
+        raise SDKConnectionError(f"child {self.name} is offline")
+
+
+def build_turn_payload(
+    *,
+    alias: str,
+    config: HarnessConfig | None,
+    preset: ModelPreset,
+    conversation_key: str | None,
+    cwd: str | None,
+    prompt: RuntimePrompt,
+) -> dict:
+    """child が builder を組むための定義。secret も MCP の起動定義も host の path も入れない。"""
+    prompts: list[str] = []
+    skills: list[dict[str, str]] = []
+    route: dict = {}
+    connection: dict = {}
+    if config is not None and preset.route is not None:
+        prompts = resolve_prompt_texts(config.resolve_prompt_files(preset))
+        skills = [
+            {"name": name, "text": text}
+            for name, text in resolve_skill_fallback_texts(config.skill_definitions, list(preset.skill_refs))
+        ]
+        route_model = config.routes[preset.route]
+        route = _scrub(route_model.model_dump(mode="json"))
+        connection_model = config.connections[route_model.connection]
+        connection = _scrub(connection_model.model_dump(mode="json"))
+    preset_body = _scrub(preset.model_dump(mode="json"))
+    return {
+        "alias": alias,
+        "conversation_key": conversation_key,
+        "cwd": cwd,
+        "prompt": _prompt_payload(prompt),
+        "preset": preset_body,
+        "route": route,
+        "connection": connection,
+        "prompts": prompts,
+        "skills": skills,
+    }
+
+
+def _prompt_payload(prompt: RuntimePrompt) -> dict:
+    if isinstance(prompt, str):
+        return {"text": prompt}
+    parts: list[dict[str, Any]] = []
+    for part in prompt:
+        if isinstance(part, RuntimeImageInput):
+            item: dict[str, Any] = {"type": "image", "url": part.url}
+            if part.detail is not None:
+                item["detail"] = part.detail
+            parts.append(item)
+        elif isinstance(part, RuntimeTextInput):
+            parts.append({"type": "text", "text": part.text})
+    return {"parts": parts}
+
+
+def _scrub(value: Any) -> Any:
+    """送ってはいけない鍵を、入れ子も含めて落とす。"""
+    if isinstance(value, dict):
+        return {str(key): _scrub(item) for key, item in value.items() if str(key) not in _DROP_KEYS}
+    if isinstance(value, list):
+        return [_scrub(item) for item in value]
+    return value
+
+
+def _result_from_payload(payload: dict, provider: str) -> RuntimeResult:
+    usage = payload.get("usage")
+    return RuntimeResult(
+        text=str(payload.get("text") or ""),
+        usage=usage if isinstance(usage, dict) else None,
+        runtime_session_id=payload.get("runtime_session_id"),
+        provider=str(payload.get("provider") or provider),
+        structured_output=payload.get("structured_output"),
+    )
+
+
+def _turn_error(payload: dict, provider: str) -> RuntimeTurnError:
+    partial = payload.get("partial_result") if isinstance(payload.get("partial_result"), dict) else {}
+    diagnostics: dict[str, str | int | bool] = {}
+    raw = payload.get("diagnostics")
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if isinstance(value, (str, int, bool)):
+                diagnostics[str(key)] = value
+    retryable = payload.get("retryable")
+    return RuntimeTurnError(
+        str(payload.get("message") or "child turn failed"),
+        partial_result=_result_from_payload(partial, provider),
+        diagnostics=diagnostics,
+        retryable=retryable if isinstance(retryable, bool) else None,
+    )

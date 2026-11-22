@@ -26,6 +26,8 @@ from claude_agent_sdk import ClaudeSDKClient
 from . import delegation
 from .data_policy import alias_data_policy, configured_capabilities, training_binding
 from .execution_resources import ExecutionError, NativeExecutionConfig
+from .child_registry import child_on_name
+from .child_server import active_child_hub, child_generation
 from .config import (
     SESSION_TTL_SECONDS,
     ClaudeSubscriptionAuthError,
@@ -47,6 +49,7 @@ from .runtime.print_cli import build_print_cli_session
 from .runtime.base import (
     RuntimePrompt, RuntimeProviderSpec, RuntimeResult, RuntimeSession, prompt_text,
 )
+from .runtime.child import ChildRuntimeSession
 from .runtime.claude import ClaudeRuntimeSession
 from .runtime.claude_auth import validate_auth_options
 from .runtime.codex import build_codex_session
@@ -205,9 +208,10 @@ async def get_or_resume_client(
         preset = preset.with_execution_environment()
     except ValueError as exc:
         raise SDKConnectionError(str(exc)) from exc
+    child_name = child_on_name(preset.on)
     provider = preset.provider
     spec = RUNTIME_PROVIDER_REGISTRY.get(provider)
-    if spec is not None and spec.stateless:
+    if child_name is None and spec is not None and spec.stateless:
         return await _build_registered_runtime_session(
             provider=provider,
             lookup_key=None,
@@ -225,7 +229,7 @@ async def get_or_resume_client(
         )
     preloaded_secrets: dict[str, str] = {}
     secret_versions: dict[str, int] = {}
-    if selection is None:
+    if selection is None and child_name is None:
         try:
             preloaded_secrets, secret_versions = await resolve_preset_secrets_with_versions_async(
                 config, preset
@@ -243,9 +247,10 @@ async def get_or_resume_client(
         codex_sandbox=preset.codex.get("sandbox") if provider == "codex" else None,
         **({"secret_versions": secret_versions} if secret_versions else {}),
         training_binding=binding,
-        acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" else None,
+        acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" and child_name is None else None,
         reasoning_effort=reasoning_effort,
         service_tier=service_tier,
+        **({"on": preset.on, "child_generation": child_generation(child_name)} if child_name is not None else {}),
     )
     if delegation_parent:
         requested_identity = delegation_identity(requested_identity, delegation_parent.client_id)
@@ -283,9 +288,24 @@ async def get_or_resume_client(
                     )
             discard_runtime(lookup_key, cached)
         else:
+            if child_name is not None and not _child_is_online(child_name):
+                raise SDKConnectionError(f"child {child_name} is offline")
             _touch(lookup_key)
             log.info("session.cache_hit", conversation_key=lookup_key, provider=provider)
             return cached, False
+
+    if child_name is not None:
+        if not _child_is_online(child_name):
+            raise SDKConnectionError(f"child {child_name} is offline")
+        client = ChildRuntimeSession(
+            name=child_name, provider=provider, alias=model, config=config, preset=preset,
+            conversation_key=lookup_key, cwd=cwd_override,
+        )
+        if lookup_key:
+            sessions[lookup_key] = client
+            _touch(lookup_key)
+            session_cache_identities[lookup_key] = requested_identity
+        return client, False
 
     if provider in RUNTIME_PROVIDER_REGISTRY:  # registry.runtime_providers と同じ dict (tests が差し替える)
         client, was_resumed = await _build_registered_runtime_session(
@@ -357,6 +377,11 @@ def _bind_delegation_runtime(runtime: RuntimeSession, grant: delegation.Delegati
         return runtime
     grant.runtime = runtime
     return delegation.DelegationRuntime(runtime, grant)
+
+
+def _child_is_online(name: str) -> bool:
+    hub = active_child_hub()
+    return hub is not None and hub.live_for(name) is not None
 
 
 def delegation_identity(identity: tuple[str, str, str], client_id: str) -> tuple[str, str, str]:
@@ -456,6 +481,8 @@ def _cache_identity(
     acp_scope: str | None = None,
     reasoning_effort: str | None = None,
     service_tier: str | None = None,
+    on: str | None = None,
+    child_generation: int | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -473,6 +500,7 @@ def _cache_identity(
                if secret_versions else {}),
             **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
             **({"service_tier": service_tier} if service_tier is not None else {}),
+            **({"on": on, "child_generation": child_generation} if on is not None else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)

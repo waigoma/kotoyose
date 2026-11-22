@@ -305,18 +305,20 @@ async def test_admin_api_issues_lists_and_revokes(hub: ChildHub, tmp_path: Path,
                 await session.until_closed()
 
 
-def test_full_stream_queue_does_not_block_control_frames():
-    """A saturated turn stream drops its own frame and still accepts a heartbeat."""
-    mux = StreamMux(max_queue=1)
-    mux.dispatch(decode_frame(encode_frame(1, "turn", {"seq": 1})))
-    mux.dispatch(decode_frame(encode_frame(1, "turn", {"seq": 2})))
+def test_full_stream_queue_fails_the_stream_and_never_blocks_control_frames():
+    """A saturated data stream ends with an explicit error frame instead of silently losing data."""
+    mux = StreamMux(max_queue=3)
+    for seq in range(1, 6):
+        mux.dispatch(decode_frame(encode_frame(1, "delta", {"seq": seq})))
     mux.dispatch(decode_frame(encode_frame(0, "heartbeat", {})))
     heartbeat = mux.control.get_nowait()
-    assert heartbeat.kind == "heartbeat"
-    assert heartbeat.stream == 0
+    assert heartbeat.kind == "heartbeat" and heartbeat.stream == 0
     queued = mux.queue(1)
-    assert queued.qsize() == 1
-    assert queued.get_nowait().payload == {"seq": 1}
+    frames = [queued.get_nowait() for _ in range(queued.qsize())]
+    assert [frame.payload.get("seq") for frame in frames[:2]] == [1, 2]
+    assert frames[-1].kind == "error"
+    assert frames[-1].payload["diagnostics"]["terminal_reason"] == "stream_overflow"
+    assert len(frames) == 3
     raw = json.loads(encode_frame(0, "heartbeat", {"n": 1}))
     assert raw == {"stream": 0, "kind": "heartbeat", "payload": {"n": 1}}
 
