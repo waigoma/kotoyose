@@ -3,12 +3,16 @@
 from pathlib import Path
 import re
 
+import pytest
 import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
 CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+# release-public.yml lives only in the private repository; the public snapshot runs these tests too.
+RELEASE_PUBLIC = WORKFLOWS / "release-public.yml"
+private_only = pytest.mark.skipif(not RELEASE_PUBLIC.exists(), reason="private-only workflow")
 
 
 def load_workflow(path):
@@ -33,8 +37,8 @@ def test_workflow_uses_are_pinned_to_a_commit_sha():
     """Actions use a 40-hex commit. docker:// steps use a sha256 image digest."""
     workflows = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
     assert [path.name for path in workflows]
-    release_public = (WORKFLOWS / "release-public.yml").read_text(encoding="utf-8")
-    assert CHECKOUT in release_public
+    if RELEASE_PUBLIC.exists():
+        assert CHECKOUT in RELEASE_PUBLIC.read_text(encoding="utf-8")
     seen = 0
     for path in workflows:
         targets = uses_targets(path.read_text(encoding="utf-8"))
@@ -49,8 +53,9 @@ def test_workflow_uses_are_pinned_to_a_commit_sha():
     assert seen >= 1
 
 
+@private_only
 def test_private_tag_job_writes_only_with_its_own_token():
-    document = load_workflow(WORKFLOWS / "release-public.yml")
+    document = load_workflow(RELEASE_PUBLIC)
     assert document["permissions"] == {"contents": "read"}
     jobs = document["jobs"]
     job = jobs["tag-private"]
