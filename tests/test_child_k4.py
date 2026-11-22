@@ -834,3 +834,27 @@ async def test_failed_runtime_build_releases_the_pid_set(tmp_path, monkeypatch):
     assert turns._pid_sets == []
     assert len(killed) == 1
     assert "conv" not in turns._warm
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    (r'{"workspace_roots": ["D:\Programming\ai\tmp"]}', "D:\\Programming\\ai\\tmp"),
+    (r'{"workspace_roots": ["D:\\Programming\\ai\\tmp"]}', "D:\\Programming\\ai\\tmp"),
+    (r'{"workspace_roots": ["D:\tmp"]}', "D:\\tmp"),
+    (r'{"workspace_roots": ["C:\new\users"]}', "C:\\new\\users"),
+    (r'{"workspace_roots": ["\\server\share\x"]}', "\\\\server\\share\\x"),
+    ('{"workspace_roots": ["/home/a/b"]}', "/home/a/b"),
+])
+def test_policy_accepts_pasted_windows_paths(text, want):
+    # Explorer paths pasted without JSON escaping: \t / \n / \u must not silently turn into other characters.
+    from kotoyose.child_identity import parse_policy_text
+
+    assert parse_policy_text(text)["workspace_roots"] == [want]
+
+
+def test_policy_still_rejects_broken_json():
+    import json
+
+    from kotoyose.child_identity import parse_policy_text
+
+    with pytest.raises(json.JSONDecodeError):
+        parse_policy_text('{"workspace_roots": [')

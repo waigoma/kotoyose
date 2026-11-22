@@ -217,9 +217,53 @@ def ensure_default_policy(home: Path) -> None:
     path.write_text(default_policy_text(), encoding="utf-8")
 
 
+def _backslashes_as_text(text: str) -> str:
+    """`\\"` 以外のバックスラッシュを、すべて文字そのものにする (エクスプローラーから貼った path 用)。
+
+    厳密に読めなかった文書は、エスケープを書いていないものとみなす。`\\\\server\\share` の UNC も
+    そのまま残る。一部だけエスケープした path は区切りが二重になるが、Windows は二重の区切りを 1 つとして扱う。
+    """
+    out: list[str] = []
+    for index, char in enumerate(text):
+        if char == "\\" and not (index + 1 < len(text) and text[index + 1] == '"'):
+            out.append("\\\\")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _has_control_chars(value: object) -> bool:
+    if isinstance(value, str):
+        return any(ord(char) < 0x20 for char in value)
+    if isinstance(value, list):
+        return any(_has_control_chars(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_control_chars(key) or _has_control_chars(item) for key, item in value.items())
+    return False
+
+
+def parse_policy_text(text: str) -> object:
+    """policy.json を読む。Windows の path をエスケープせずに貼ったものも受ける。
+
+    `D:\\work` のような 1 本の `\\` は JSON として読めない。`D:\\tmp` や `C:\\new` は `\\t` `\\n` がタブや改行に
+    化けて黙って別の path になる。厳密に読めないとき、または読めても文字列に制御文字が入ったときだけ、
+    `\\` を文字そのものとして読み直す。
+    """
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return json.loads(_backslashes_as_text(text))
+    if _has_control_chars(data):
+        try:
+            return json.loads(_backslashes_as_text(text))
+        except json.JSONDecodeError:
+            return data
+    return data
+
+
 def load_policy(path: Path) -> ChildPolicy:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = parse_policy_text(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("policy.json is not readable json") from exc
     if not isinstance(data, dict) or set(data) | {"logins"} != _POLICY_KEYS:

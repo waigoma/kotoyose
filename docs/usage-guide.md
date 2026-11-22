@@ -755,6 +755,8 @@ notepad $env:LOCALAPPDATA\kotoyose-child\policy.json
 }
 ```
 
+作業フォルダーの path は、エクスプローラーからコピーしたもの (`D:\work\proj`) をそのまま貼れます。JSON のエスケープ (`D:\\work\\proj`) で書いても同じ意味です。エスケープしないと `\t` や `\n` が別の文字に化ける JSON の規則は、child が見分けて path として読み直します。
+
 接続は、ログオンしている間だけ張れば足ります。サービスにはしません。セッション 0 では、あとから desktop や browser を使えないためです。前面で動かすか、ログオン時のタスクにします。タスクは、そのユーザー (`USERDOMAIN\USERNAME`) の対話セッションで、昇格せずに動きます。実行時間の上限は無く、バッテリーでも動きます。`install-task` は Task Scheduler の XML を child の home に書き、登録したあと、そのファイルを消します。
 
 ```powershell

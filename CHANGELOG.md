@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- child の `policy.json` に、エクスプローラーからコピーした Windows の path をエスケープせずに貼れるようにした (`\t` などが別の文字に化けない)。
 - `openai.chat` で、Bearer 認証の OpenAI 互換 endpoint に同期・SSE のテキストチャットを送れるようにした。
 - `kotoyose-acp` が会話履歴をローカルに保存し、ACP の `session/load` と `session/list` で再開・一覧表示できるようにした。
 - Linux child の公式 CLI に console からログインでき、接続中の child から subscription の残量を取得できるようにしました。
