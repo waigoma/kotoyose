@@ -138,26 +138,36 @@ pub async fn enroll(
 ) -> Result<Option<String>> {
     let mut backoff = Backoff::new();
     loop {
-        let python = state::python().ok();
-        let failure = match until_stopped(stopping, recover(home, python.as_deref())).await {
+        match until_stopped(stopping, attempt(home, name, code)).await {
             None => return Ok(None),
-            Some(Ok(Some(name))) => return Ok(Some(name)),
-            Some(Ok(None)) => {
-                let claims = enrollment_claims(name, code)?;
-                match until_stopped(stopping, start(home, name, code, claims)).await {
-                    None => return Ok(None),
-                    Some(Ok(())) => return Ok(Some(name.to_owned())),
-                    Some(Err(error)) if error.is::<Rejected>() => return Err(error),
-                    Some(Err(error)) => error,
+            Some(Ok(name)) => return Ok(Some(name)),
+            Some(Err((error, false))) => return Err(error),
+            Some(Err((error, true))) => {
+                if !backoff.wait(&error, stopping).await {
+                    return Ok(None);
                 }
             }
-            Some(Err(error)) if link::stop_reason(&error).is_some() => return Err(error),
-            Some(Err(error)) => error,
-        };
-        if !backoff.wait(&failure, stopping).await {
-            return Ok(None);
         }
     }
+}
+
+// The second error field indicates whether a CLI caller should retry.
+pub async fn attempt(home: &Path, name: &str, code: &str) -> Result<String, (anyhow::Error, bool)> {
+    let python = state::python().ok();
+    match recover(home, python.as_deref()).await {
+        Ok(Some(name)) => return Ok(name),
+        Ok(None) => {}
+        Err(error) => {
+            let retry = link::stop_reason(&error).is_none();
+            return Err((error, retry));
+        }
+    }
+    let claims = enrollment_claims(name, code).map_err(|error| (error, false))?;
+    start(home, name, code, claims).await.map_err(|error| {
+        let retry = !error.is::<Rejected>();
+        (error, retry)
+    })?;
+    Ok(name.to_owned())
 }
 
 fn enrollment_claims(name: &str, code: &str) -> Result<Claims> {

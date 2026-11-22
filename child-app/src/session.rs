@@ -1,18 +1,20 @@
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{cell::Cell, collections::HashMap, path::Path, rc::Rc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{Notify, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep_until, timeout},
 };
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
+    control::{self, Changes, Control},
     frame::{Frame, MAX_STREAM, Operation, write_timeout},
     link::{self, Socket},
+    local_log::{self, Event as LogEvent},
     outbox::Outbox,
     runner::{self, Event, Phase, Runner},
 };
@@ -62,6 +64,10 @@ struct Mux<'a> {
     home: &'a Path,
     idle_time: Duration,
     idle_at: Option<Instant>,
+    applying_policy: bool,
+    saving_policy: bool,
+    reload_idle: bool,
+    monitor: bool,
     work: HashMap<u32, Work>,
     runner: Option<Runner>,
     closing: Option<JoinHandle<()>>,
@@ -77,6 +83,10 @@ impl<'a> Mux<'a> {
             home,
             idle_time,
             idle_at: None,
+            applying_policy: false,
+            saving_policy: false,
+            reload_idle: false,
+            monitor: false,
             work: HashMap::new(),
             runner: None,
             closing: None,
@@ -115,6 +125,13 @@ impl<'a> Mux<'a> {
             if self.work.contains_key(&id) {
                 return Ok(());
             }
+            if self.saving_policy || self.applying_policy {
+                return self.host_priority(operation.error(
+                    id,
+                    "child policy is being applied",
+                    "",
+                ));
+            }
             if self.work.len() == WORK_LIMIT || !self.pipe.push(frame) {
                 return self.host_priority(operation.error(id, "child queue is full", ""));
             }
@@ -144,6 +161,11 @@ impl<'a> Mux<'a> {
             self.overflow(id)?;
         }
         Ok(())
+    }
+
+    fn observe_policy(&mut self, current: Changes, applied: Changes) {
+        self.saving_policy = current.saving_policy;
+        self.applying_policy = current.policy != applied.policy;
     }
 
     fn cancel(&mut self, id: u32, frame: Option<Frame>) -> Result<()> {
@@ -249,11 +271,17 @@ impl<'a> Mux<'a> {
         self.idle_at = None;
         if let Some(runner) = self.runner.take() {
             self.closing = Some(runner.close());
+            if self.monitor {
+                local_log::record(self.home, LogEvent::RunnerStop);
+            }
         }
     }
 
     fn failed(&mut self, error: &anyhow::Error) -> Result<()> {
         tracing::warn!("runner failure: {error}");
+        if self.monitor {
+            local_log::record(self.home, LogEvent::RunnerFailure);
+        }
         let stopping = self
             .runner
             .as_ref()
@@ -325,17 +353,29 @@ impl<'a> Mux<'a> {
         {
             self.failed(&anyhow::anyhow!("runner lifecycle timed out"))?;
         }
+        if self.work.is_empty() && (self.applying_policy || self.reload_idle) && self.ready() {
+            self.idle_at = Some(now);
+        }
         if self.idle_at.is_some_and(|at| now >= at) {
             self.idle_at = None;
-            if let Some(runner) = &mut self.runner
-                && let Err(error) = runner.shutdown(&self.pipe, now)
-            {
-                self.failed(&error)?;
+            if let Some(runner) = &mut self.runner {
+                self.reload_idle = false;
+                if let Err(error) = runner.shutdown(&self.pipe, now) {
+                    self.failed(&error)?;
+                }
             }
         }
+        if self.runner.is_none() {
+            self.reload_idle = false;
+        }
         if self.runner.is_none() && self.closing.is_none() && !self.work.is_empty() {
-            match Runner::start(self.home, self.idle_time, &self.pipe) {
-                Ok(runner) => self.runner = Some(runner),
+            match Runner::start(self.home, self.idle_time, &self.pipe, self.monitor) {
+                Ok(runner) => {
+                    self.runner = Some(runner);
+                    if self.monitor {
+                        local_log::record(self.home, LogEvent::RunnerStart);
+                    }
+                }
                 Err(error) => self.failed(&error)?,
             }
         }
@@ -346,6 +386,7 @@ impl<'a> Mux<'a> {
 pub struct SessionEnd {
     pub uptime: Duration,
     pub result: Result<()>,
+    pub reconnect: bool,
 }
 
 pub async fn run(
@@ -354,21 +395,31 @@ pub async fn run(
     idle: Duration,
     interval: Duration,
     stop: &mut watch::Receiver<bool>,
+    control: Option<&Control>,
+    applied: Changes,
 ) -> SessionEnd {
     let started = Instant::now();
     let mut mux = Mux::new(home, idle);
+    mux.monitor = control.is_some();
+    let mut changes = control.map(Control::changes);
+    let mut seen = applied;
     let (mut sink, mut source) = ws.split();
     let outbox = mux.host.clone();
     let (writer_stopped, mut failure) = oneshot::channel();
+    let writing = Rc::new((Cell::new(false), Notify::new()));
+    let writer_state = writing.clone();
     let writer = tokio::task::spawn_local(async move {
         let result = loop {
             let frame = outbox.next().await;
-            match timeout(
+            writer_state.0.set(true);
+            let result = timeout(
                 write_timeout(frame.body.len()),
                 sink.send(Message::Text(frame.body.into())),
             )
-            .await
-            {
+            .await;
+            writer_state.0.set(false);
+            writer_state.1.notify_one();
+            match result {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => break link::ws_error(error),
                 Err(_) => break anyhow::anyhow!("host socket write timed out"),
@@ -376,12 +427,30 @@ pub async fn run(
         };
         let _ = writer_stopped.send(result);
     });
+    let mut reconnect = false;
     let result = async {
         let mut send_at = Instant::now();
         let mut receive_by = send_at + interval * 3;
         let heartbeat = interval.min(Duration::from_secs(20));
         loop {
             let now = Instant::now();
+            let next = control::current(&mut changes);
+            mux.observe_policy(next, applied);
+            if let Some((_, idle)) = next.idle
+                && next.idle != seen.idle
+            {
+                mux.idle_time = idle;
+                mux.reload_idle |= mux.runner.as_ref().is_some_and(|runner| {
+                    matches!(runner.phase, Phase::Ready | Phase::Starting)
+                });
+            }
+            seen = next;
+            if mux.applying_policy && !mux.saving_policy && mux.work.is_empty() && mux.runner.is_none()
+                && mux.closing.is_none() && mux.host.is_empty() && !writing.0.get()
+            {
+                reconnect = true;
+                return Ok(());
+            }
             ensure!(now < receive_by, "host heartbeat timed out");
             if now >= send_at {
                 mux.host_priority(Frame::new(0, "heartbeat", json!({})))?;
@@ -391,11 +460,21 @@ pub async fn run(
                 }
             }
             mux.update(now)?;
+            if let Some(control) = control {
+                control.runner(
+                    mux.runner.is_some() || mux.closing.is_some(),
+                    mux.work.len(),
+                    mux.runner.as_ref().and_then(|runner| runner.memory.clone()),
+                    mux.saving_policy || mux.applying_policy,
+                );
+            }
             let tick = send_at
                 .min(receive_by)
                 .min(mux.deadline().unwrap_or(send_at));
             tokio::select! {
                 _ = stop.wait_for(|stop| *stop) => return Ok(()),
+                _ = control::changed(&mut changes) => {},
+                _ = writing.1.notified(), if mux.applying_policy => {},
                 error = &mut failure => return Err(error.context("host writer stopped")?),
                 _ = sleep_until(tick) => {},
                 event = runner::next(mux.runner.as_mut()) => mux.runner_event(event)?,
@@ -410,6 +489,9 @@ pub async fn run(
                     Some(Ok(Message::Text(body))) => {
                         let frame = link::parse_host_text(&body)?;
                         if frame.envelope.stream != 0 {
+                            if let Some(changes) = &changes {
+                                mux.observe_policy(*changes.borrow(), applied);
+                            }
                             mux.host_frame(frame)?;
                         } else if frame.envelope.kind == "heartbeat" {
                             receive_by = Instant::now() + interval * 3;
@@ -432,7 +514,14 @@ pub async fn run(
     {
         tracing::warn!("runner cleanup task failed: {error}");
     }
-    SessionEnd { uptime, result }
+    if let Some(control) = control {
+        control.runner(false, 0, None, false);
+    }
+    SessionEnd {
+        uptime,
+        result,
+        reconnect,
+    }
 }
 
 #[cfg(test)]
@@ -453,6 +542,47 @@ mod tests {
         mux.host_frame(Frame::new(34, "quota", json!({}))).unwrap();
         assert!(mux.work.contains_key(&34));
         assert!(mux.runner.is_none());
+    }
+
+    #[tokio::test]
+    async fn policy_apply_preserves_existing_work_and_rejects_new_streams() {
+        let mut mux = Mux::new(Path::new("."), Duration::ZERO);
+        mux.host_frame(Frame::new(1, "turn", json!({}))).unwrap();
+        mux.applying_policy = true;
+        for (id, start, expected) in [
+            (2, "turn", "error"),
+            (3, "login", "login_error"),
+            (4, "quota", "quota_error"),
+        ] {
+            mux.host_frame(Frame::new(id, start, json!({}))).unwrap();
+            let error = mux.host.next().await;
+            assert_eq!(
+                (error.envelope.stream, error.envelope.kind.as_str()),
+                (id, expected)
+            );
+        }
+        assert_eq!(mux.work.len(), 1);
+        assert!(mux.pipe.start_pending(1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_policy_write_resumes_accepting_work_without_reconnecting() {
+        let mut mux = Mux::new(Path::new("."), Duration::ZERO);
+        let control = std::sync::Arc::new(Control::new(|| {}));
+        let changes = control.changes();
+        let applied = *changes.borrow();
+        let write = control.begin_policy_save();
+        mux.observe_policy(*changes.borrow(), applied);
+        mux.host_frame(Frame::new(1, "turn", json!({}))).unwrap();
+        assert_eq!(mux.host.next().await.envelope.kind, "error");
+        assert!(mux.work.is_empty());
+        assert!(!mux.applying_policy);
+
+        drop(write);
+        mux.observe_policy(*changes.borrow(), applied);
+        mux.host_frame(Frame::new(2, "turn", json!({}))).unwrap();
+        assert!(mux.pipe.start_pending(2));
+        assert!(!mux.applying_policy);
     }
 
     #[tokio::test]

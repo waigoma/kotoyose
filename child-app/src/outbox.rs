@@ -115,6 +115,11 @@ impl Outbox {
         Some(frame)
     }
 
+    pub fn is_empty(&self) -> bool {
+        let queues = self.0.0.borrow();
+        queues.priority.is_empty() && queues.lanes.is_empty()
+    }
+
     pub async fn next(&self) -> Frame {
         loop {
             if let Some(frame) = self.pop() {

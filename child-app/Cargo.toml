@@ -1,4 +1,5 @@
 [package]
+default-run = "kotoyose-child-app"
 name = "kotoyose-child-app"
 version = "1.2.0"
 edition = "2024"
@@ -23,6 +24,14 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 x509-parser = "0.18"
 
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["json"] }
+getrandom = "0.4.3"
+hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"] }
+subtle = "2.6.1"
+tower = { version = "0.5.3", features = ["util"] }
+
 [build-dependencies]
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 
@@ -30,9 +39,16 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.26.1", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = ["json"] }
+getrandom = "0.4.3"
+hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"] }
+subtle = "2.6.1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes",
-    "Win32_System_Threading", "Win32_System_Console",
+    "Win32_System_Threading", "Win32_System_Console", "Win32_System_Registry",
+    "Win32_System_SystemInformation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

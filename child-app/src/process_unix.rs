@@ -83,6 +83,22 @@ impl Process {
         .context("runner tree did not exit within 5 seconds")?
     }
 
+    pub fn memory_probe(&self) -> crate::control::MemoryProbe {
+        let pid = self.group;
+        #[cfg(target_os = "linux")]
+        {
+            let parent_children = std::fs::read_link("/proc/thread-self")
+                .ok()
+                .map(|path| Path::new("/proc").join(path).join("children"));
+            std::sync::Arc::new(move || tree_rss(pid?, parent_children.as_deref()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            std::sync::Arc::new(|| None)
+        }
+    }
+
     pub fn reap_exited_descendants(&self) {
         #[cfg(target_os = "linux")]
         for pid in adopted() {
@@ -92,6 +108,43 @@ impl Process {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn tree_rss(root: i32, parent_children: Option<&Path>) -> Option<u64> {
+    use std::collections::HashSet;
+    use std::fs::{read_dir, read_to_string};
+
+    let mut seen = HashSet::new();
+    let mut pending = parent_children.map_or_else(Vec::new, children);
+    pending.push(root);
+    let mut bytes = 0;
+    while let Some(pid) = pending.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        let rss = read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|status| {
+                status.lines().find_map(|line| {
+                    line.strip_prefix("VmRSS:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+            });
+        if pid == root && rss.is_none() {
+            return None;
+        }
+        bytes += rss.unwrap_or(0) * 1024;
+        if let Ok(threads) = read_dir(format!("/proc/{pid}/task")) {
+            for thread in threads.flatten() {
+                pending.extend(children(&thread.path().join("children")));
+            }
+        }
+    }
+    Some(bytes)
 }
 
 #[cfg(target_os = "linux")]
@@ -120,7 +173,12 @@ async fn stop_adopted() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn adopted() -> Vec<i32> {
-    std::fs::read_to_string("/proc/thread-self/children")
+    children(Path::new("/proc/thread-self/children"))
+}
+
+#[cfg(target_os = "linux")]
+fn children(path: &Path) -> Vec<i32> {
+    std::fs::read_to_string(path)
         .unwrap_or_default()
         .split_whitespace()
         .filter_map(|pid| pid.parse().ok())

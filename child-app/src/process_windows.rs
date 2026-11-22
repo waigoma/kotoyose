@@ -8,6 +8,7 @@ use std::{
     },
     path::Path,
     ptr::{null, null_mut},
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,6 +16,7 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::{
     Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_TIMEOUT},
     System::{
+        Console::GetConsoleCP,
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -22,7 +24,7 @@ use windows_sys::Win32::{
             QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
             EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
             ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
@@ -38,7 +40,7 @@ pub fn prepare() -> io::Result<()> {
 }
 
 pub struct Process {
-    job: Option<OwnedHandle>,
+    job: Option<Arc<OwnedHandle>>,
     process: OwnedHandle,
 }
 
@@ -77,6 +79,27 @@ impl Process {
     }
 
     pub fn reap_exited_descendants(&self) {}
+
+    pub fn memory_probe(&self) -> crate::control::MemoryProbe {
+        let job = self.job.as_ref().map(Arc::downgrade);
+        Arc::new(move || {
+            let job = job.as_ref()?.upgrade()?;
+            // JobObjectMemoryUsageInformation returns current and peak commit in bytes.
+            // The Windows 11 ABI uses two 64-bit values for this information class.
+            const JOB_OBJECT_MEMORY_USAGE_INFORMATION: i32 = 28;
+            let mut usage = [0u64; 2];
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JOB_OBJECT_MEMORY_USAGE_INFORMATION,
+                    usage.as_mut_ptr().cast(),
+                    size_of_val(&usage) as u32,
+                    null_mut(),
+                )
+            };
+            (ok != 0).then_some(usage[0])
+        })
+    }
 }
 
 fn checked(success: bool) -> io::Result<()> {
@@ -221,6 +244,10 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
         quote(&mut command, argument);
     }
     command.push(0);
+    let mut flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+    if unsafe { GetConsoleCP() } == 0 {
+        flags |= CREATE_NO_WINDOW;
+    }
     let mut info = PROCESS_INFORMATION::default();
     checked(
         unsafe {
@@ -230,7 +257,7 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
                 null(),
                 null(),
                 1,
-                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                flags,
                 null(),
                 null(),
                 &startup.StartupInfo,
@@ -261,7 +288,7 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
     let output = std::fs::File::from(OwnedHandle::from(output));
     Ok((
         Process {
-            job: Some(job),
+            job: Some(Arc::new(job)),
             process,
         },
         Box::new(tokio::fs::File::from_std(input)),

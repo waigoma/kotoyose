@@ -108,12 +108,29 @@ mod tests {
         let path = home.path().join("key.pem");
         std::fs::write(&path, b"previous").unwrap();
         super::super::write_secret(&path, b"new").unwrap();
+        assert_owner_only(&path);
+    }
 
+    #[test]
+    fn policy_replacement_keeps_only_the_current_users_ace() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("policy.json");
+        std::fs::write(&path, b"previous").unwrap();
+        crate::policy::save(
+            home.path(),
+            &crate::policy::load(home.path()).revision,
+            super::super::EMPTY_POLICY.as_bytes(),
+        )
+        .unwrap();
+        assert_owner_only(&path);
+    }
+
+    fn assert_owner_only(path: &Path) {
         let mut acl = null_mut();
         let mut descriptor = null_mut();
         let status = unsafe {
             GetNamedSecurityInfoW(
-                wide_path(&path).as_ptr(),
+                wide_path(path).as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 null_mut(),

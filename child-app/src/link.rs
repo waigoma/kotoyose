@@ -73,6 +73,72 @@ impl std::fmt::Display for SlowRetry {
     }
 }
 
+pub fn status_error(error: &anyhow::Error) -> String {
+    if let Some(reason) = stop_reason(error) {
+        return match reason {
+            Stop::Unregistered => "host が child の登録を確認できません。".into(),
+            Stop::Revoked => "host が child の登録を取り消しました。".into(),
+            Stop::Version => {
+                let detail = error.downcast_ref::<Rejected>().and_then(|rejected| {
+                    let (kind, versions) = rejected.reason.split_once(": child ")?;
+                    let (child, host) = versions.split_once(" != host ")?;
+                    let valid = |value: &str| {
+                        !value.is_empty()
+                            && value.len() <= 24
+                            && value
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
+                    };
+                    let label = match kind {
+                        "protocol mismatch" => "プロトコル版",
+                        "package version mismatch" | "version mismatch" => "パッケージ版",
+                        _ => return None,
+                    };
+                    (valid(child) && valid(host))
+                        .then(|| format!("{label}が一致しません (child {child}、host {host})。"))
+                });
+                detail.unwrap_or_else(|| "host と child の版が一致しません。".into())
+            }
+        };
+    }
+    if let Some(retry) = error.downcast_ref::<SlowRetry>() {
+        for source in error.chain() {
+            let known = match source.to_string().as_str() {
+                "invalid app.json" => "app.json の形式が無効です。",
+                "cannot read app.json" => "app.json を読み込めません。",
+                "cannot read policy.json" => "policy.json を読み込めません。",
+                "invalid policy.json" | "invalid policy.json fields" => {
+                    "policy.json の形式が無効です。"
+                }
+                "cannot read cert.pem" | "cannot read key.pem" => {
+                    "child の登録情報を読み込めません。"
+                }
+                _ => continue,
+            };
+            return known.to_owned();
+        }
+        return match retry.0 {
+            "cannot use local child state" => "child のローカル設定を適用できません。",
+            "host certificate fingerprint mismatch" => "host 証明書の fingerprint が登録時と異なります。",
+            "host certificate validation failed" => "host 証明書の確認に失敗しました。",
+            "TLS could not read the current time; check the child clock" => "TLS が現在時刻を取得できません。child の時計を確認してください。",
+            "TLS alert from peer; check the client certificate expiry and the child and host clocks" => "host が TLS 接続を拒否しました。child 証明書の有効期限と host・child の時計を確認してください。",
+            "client certificate has expired; check the clocks and re-enroll if needed" => "child 証明書の期限が切れています。時計を確認し、必要なら再登録してください。",
+            "client certificate is not yet valid; check the child and host clocks" => "child 証明書の有効期間が始まっていません。host・child の時計を確認してください。",
+            _ => "TLS 接続を確立できませんでした。",
+        }.to_owned();
+    }
+    let reason = match error.to_string().as_str() {
+        "host heartbeat timed out" => "host からの heartbeat が途切れました。",
+        "disconnected from host" => "host との接続が切れました。",
+        "host connection timed out" => "host への接続がタイムアウトしました。",
+        "host response timed out" => "host の応答がタイムアウトしました。",
+        _ if error.is::<Rejected>() => "host が接続を拒否しました。",
+        _ => "host と通信できませんでした。",
+    };
+    reason.to_owned()
+}
+
 pub fn invalid_state(error: anyhow::Error) -> anyhow::Error {
     error.context(SlowRetry("cannot use local child state"))
 }

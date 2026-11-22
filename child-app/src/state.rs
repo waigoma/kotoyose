@@ -62,29 +62,95 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
 }
 
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
-    write_atomic(path, contents, |_| {})
+    write_atomic(path, contents, |_| Ok(()))
 }
 
 pub fn write_secret(path: &Path, contents: &[u8]) -> Result<()> {
     write_atomic(path, contents, |temp| {
-        #[cfg(windows)]
-        if let Err(error) = windows::restrict_to_user(temp) {
+        if let Err(error) = protect_secret(temp) {
             tracing::warn!("could not restrict child secret file ACL: {error}");
         }
-        #[cfg(unix)]
-        let _ = temp;
+        Ok(())
     })
 }
 
-fn write_atomic(path: &Path, contents: &[u8], protect: impl FnOnce(&Path)) -> Result<()> {
+pub fn protect_secret(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::restrict_to_user(path);
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+fn write_atomic(
+    path: &Path,
+    contents: &[u8],
+    protect: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<()> {
+    replace_checked(path, contents, protect, || Ok(()))?;
+    #[cfg(unix)]
+    File::open(path.parent().expect("state file has directory"))?.sync_all()?;
+    Ok(())
+}
+
+pub fn replace_checked(
+    path: &Path,
+    contents: &[u8],
+    protect: impl FnOnce(&Path) -> io::Result<()>,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let parent = path.parent().expect("state file has directory");
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    protect(tmp.path());
+    protect(tmp.path())?;
     tmp.write_all(contents)?;
     tmp.as_file().sync_all()?;
+    check()?;
     tmp.persist(path)?;
-    #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub fn revision(path: &Path) -> (String, io::Result<Option<Vec<u8>>>) {
+    match fs::read(path) {
+        Ok(raw) => (crate::link::fingerprint(&raw), Ok(Some(raw))),
+        Err(error) => {
+            let metadata = fs::symlink_metadata(path);
+            if error.kind() == io::ErrorKind::NotFound
+                && metadata
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                return ("missing".into(), Ok(None));
+            }
+            // There are no bytes to hash. Compare any available metadata before repairing.
+            let marker = metadata.ok().map(|meta| (meta.len(), meta.modified().ok()));
+            (
+                format!("unreadable:{:?}:{marker:?}", error.kind()),
+                Err(error),
+            )
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+pub struct Conflict;
+
+#[cfg(any(windows, test))]
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("編集中に設定ファイルが変更されました。読み込み直してください。")
+    }
+}
+
+#[cfg(any(windows, test))]
+impl std::error::Error for Conflict {}
+
+#[cfg(any(windows, test))]
+pub fn check_revision(path: &Path, expected: &str) -> Result<()> {
+    ensure!(revision(path).0 == expected, Conflict);
     Ok(())
 }
 
@@ -169,35 +235,76 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&text)?)
 }
 
-#[derive(Deserialize)]
-struct Settings {
+#[derive(Deserialize, Serialize)]
+pub struct Settings {
     #[serde(default = "default_idle")]
-    runner_idle_seconds: u32,
+    pub runner_idle_seconds: u32,
 }
 
 fn default_idle() -> u32 {
     600
 }
 
-pub fn idle(home: &Path) -> Result<Duration> {
-    let path = home.join("app.json");
-    let settings: Settings = match fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw).context("invalid app.json")?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Duration::from_secs(600));
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            runner_idle_seconds: default_idle(),
         }
-        Err(error) => return Err(error).context("cannot read app.json"),
-    };
-    Ok(Duration::from_secs(settings.runner_idle_seconds.into()))
+    }
 }
+
+impl Settings {
+    #[cfg(any(windows, test))]
+    pub fn save(&self, home: &Path, expected: &str) -> Result<String> {
+        let path = home.join("app.json");
+        let contents = serde_json::to_vec_pretty(self)?;
+        replace_checked(
+            &path,
+            &contents,
+            |_| Ok(()),
+            || check_revision(&path, expected),
+        )?;
+        #[cfg(unix)]
+        File::open(home)?.sync_all()?;
+        Ok(crate::link::fingerprint(&contents))
+    }
+}
+
+pub fn settings(home: &Path) -> Result<Settings> {
+    let path = home.join("app.json");
+    let raw = match fs::read(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    parse_settings(raw)
+}
+
+fn parse_settings(raw: io::Result<Option<Vec<u8>>>) -> Result<Settings> {
+    match raw.context("cannot read app.json")? {
+        Some(raw) => serde_json::from_slice(&raw).context("invalid app.json"),
+        None => Ok(Settings::default()),
+    }
+}
+
+#[cfg(any(windows, test))]
+pub fn settings_revision(home: &Path) -> (String, Result<Settings>) {
+    let (revision, raw) = revision(&home.join("app.json"));
+    (revision, parse_settings(raw))
+}
+
+pub fn idle(home: &Path) -> Result<Duration> {
+    Ok(Duration::from_secs(
+        settings(home)?.runner_idle_seconds.into(),
+    ))
+}
+
+pub const EMPTY_POLICY: &str = r#"{"adapters":[],"logins":[],"mcp":{},"workspace_roots":[]}"#;
 
 pub fn ensure_policy(home: &Path) -> Result<()> {
     let path = home.join("policy.json");
     if !path.try_exists()? {
-        write_private(
-            &path,
-            b"{\"adapters\":[],\"logins\":[],\"mcp\":{},\"workspace_roots\":[]}\n",
-        )?;
+        write_private(&path, format!("{EMPTY_POLICY}\n").as_bytes())?;
     }
     Ok(())
 }
@@ -230,59 +337,31 @@ pub fn parse_policy_text(text: &str) -> serde_json::Result<Value> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Policy {
-    workspace_roots: Vec<PathBuf>,
-    adapters: Vec<String>,
-    mcp: Map<String, Value>,
+pub struct Policy {
+    pub workspace_roots: Vec<PathBuf>,
+    pub adapters: Vec<String>,
+    pub mcp: Map<String, Value>,
     #[serde(default)]
-    logins: Vec<String>,
+    pub logins: Vec<String>,
 }
 
 pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<Value>)> {
     let source = fs::read_to_string(home.join("policy.json")).context("cannot read policy.json")?;
-    let policy: Policy =
-        serde_json::from_value(parse_policy_text(&source).context("invalid policy.json")?)
-            .context("invalid policy.json fields")?;
-    ensure!(
-        policy.workspace_roots.iter().all(|p| p.is_absolute()),
-        "policy workspace roots must be absolute"
-    );
-    ensure!(
-        policy.adapters.iter().all(|s| !s.is_empty()),
-        "policy adapters must be names"
-    );
-    let mut logins = std::collections::HashSet::new();
-    ensure!(
-        policy.logins.iter().all(|s| {
-            (1..=64).contains(&s.chars().count())
-                && !s.contains(|c: char| c.is_whitespace() || c == '\0')
-                && logins.insert(s.to_lowercase())
-        }),
-        "invalid policy login names"
-    );
-    let mut mcp = Vec::new();
-    for (name, spec) in policy.mcp {
-        ensure!(
-            !name.is_empty()
-                && spec["command"].as_str().is_some_and(|s| !s.is_empty())
-                && spec["args"]
-                    .as_array()
-                    .is_some_and(|args| args.iter().all(Value::is_string))
-                && (spec["description"].is_null() || spec["description"].is_string())
-                && (spec["env"].is_null()
-                    || spec["env"]
-                        .as_object()
-                        .is_some_and(|env| env.values().all(Value::is_string))),
-            "invalid policy MCP entry"
-        );
-        let mut item = json!({"name":name});
-        if let Some(description) = spec["description"].as_str() {
-            item["description"] = json!(description);
-        }
-        mcp.push(item);
-    }
+    let policy = Policy::parse(&source)?;
+    policy.validate()?;
+    let mcp = policy
+        .mcp
+        .iter()
+        .map(|(name, spec)| {
+            let mut item = json!({"name":name});
+            if let Some(description) = spec["description"].as_str() {
+                item["description"] = json!(description);
+            }
+            item
+        })
+        .collect();
     let sites = python.map_or_else(Vec::new, site_packages);
     Ok((
         policy
@@ -292,6 +371,71 @@ pub fn catalog(home: &Path, python: Option<&Path>) -> Result<(Vec<String>, Vec<V
             .collect(),
         mcp,
     ))
+}
+
+impl Policy {
+    pub fn parse(source: &str) -> Result<Self> {
+        serde_json::from_value(parse_policy_text(source).context("invalid policy.json")?)
+            .context("invalid policy.json fields")
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.workspace_roots.iter().all(|p| p.is_absolute()),
+            "policy workspace roots must be absolute"
+        );
+        ensure!(
+            self.adapters.iter().all(|s| !s.is_empty()),
+            "policy adapters must be names"
+        );
+        let mut logins = std::collections::HashSet::new();
+        ensure!(
+            self.logins.iter().all(|s| {
+                (1..=64).contains(&s.chars().count())
+                    && !s.contains(|c: char| c.is_whitespace() || c == '\0')
+                    && logins.insert(s.to_lowercase())
+            }),
+            "invalid policy login names"
+        );
+        for (name, spec) in &self.mcp {
+            ensure!(
+                (1..=64).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)),
+                "MCP の名前には半角英数字、_、.、- を使い、1〜64 文字で入力してください。"
+            );
+            ensure!(
+                spec["command"].as_str().is_some_and(|s| !s.is_empty())
+                    && spec["args"]
+                        .as_array()
+                        .is_some_and(|args| args.iter().all(Value::is_string))
+                    && (spec["description"].is_null() || spec["description"].is_string())
+                    && (spec["env"].is_null()
+                        || spec["env"]
+                            .as_object()
+                            .is_some_and(|env| env.values().all(Value::is_string))),
+                "invalid policy MCP entry"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(windows, test))]
+pub fn available_adapters(python: Option<&Path>) -> Vec<&'static str> {
+    let sites = python.map_or_else(Vec::new, site_packages);
+    [
+        "claude.agent-sdk",
+        "codex.app-server",
+        "cursor.sdk",
+        "antigravity.sdk",
+        "cli.acp",
+        "cli.print",
+    ]
+    .into_iter()
+    .filter(|name| installed(name, &sites))
+    .collect()
 }
 
 fn site_packages(python: &Path) -> Vec<PathBuf> {
@@ -410,8 +554,19 @@ mod tests {
         let app = home.path().join("app.json");
         fs::write(&app, "{}").unwrap();
         assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(600));
-        fs::write(&app, r#"{"runner_idle_seconds":0}"#).unwrap();
+        Settings {
+            runner_idle_seconds: 0,
+        }
+        .save(home.path(), &revision(&app).0)
+        .unwrap();
+        assert_eq!(settings(home.path()).unwrap().runner_idle_seconds, 0);
         assert!(idle(home.path()).unwrap().is_zero());
+        Settings {
+            runner_idle_seconds: 617,
+        }
+        .save(home.path(), &revision(&app).0)
+        .unwrap();
+        assert_eq!(idle(home.path()).unwrap(), Duration::from_secs(617));
         fs::write(&app, r#"{"runner_idle_seconds":-1}"#).unwrap();
         assert!(idle(home.path()).is_err());
     }

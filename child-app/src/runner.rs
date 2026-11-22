@@ -37,13 +37,14 @@ pub struct Runner {
     pub deadline: Option<Instant>,
     pub events: mpsc::Receiver<Event>,
     process: Process,
+    pub memory: Option<crate::control::MemoryProbe>,
     temp: Option<tempfile::TempDir>,
     reader: JoinHandle<()>,
     writer: JoinHandle<()>,
 }
 
 impl Runner {
-    pub fn start(home: &Path, idle: Duration, pipe: &Outbox) -> Result<Self> {
+    pub fn start(home: &Path, idle: Duration, pipe: &Outbox, monitor: bool) -> Result<Self> {
         let python = state::python()?;
         let temp = tempfile::Builder::new()
             .prefix(".runner-")
@@ -90,6 +91,7 @@ impl Runner {
         });
         tracing::info!("runner started");
         Ok(Self {
+            memory: monitor.then(|| process.memory_probe()),
             phase: Phase::Starting,
             deadline: Some(Instant::now() + START_TIMEOUT),
             events,
