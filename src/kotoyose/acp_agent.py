@@ -40,6 +40,8 @@ class _Session:
     model: str
     efforts: dict[str, list[str]] = field(default_factory=dict)
     effort: str = "default"
+    fast: dict[str, dict] = field(default_factory=dict)
+    fast_mode: str = "off"
     messages: list[dict] = field(default_factory=list)
     seen_tools: set[str] = field(default_factory=set)
     prompt_task: asyncio.Task | None = None
@@ -67,6 +69,20 @@ class _Session:
                     *[{"value": value, "name": value} for value in supported],
                 ],
             })
+        info = self.fast.get(self.model)
+        if info:
+            enabled = {"value": "on", "name": info.get("name") or "Fast"}
+            description = info.get("description")
+            if isinstance(description, str) and description:
+                enabled["description"] = description
+            options.append({
+                "id": "fast",
+                "name": "Fast",
+                "category": "other",
+                "type": "select",
+                "currentValue": self.fast_mode if self.fast_mode in {"off", "on"} else "off",
+                "options": [{"value": "off", "name": "Off"}, enabled],
+            })
         return options
 
     def keep_effort(self) -> None:
@@ -75,10 +91,17 @@ class _Session:
         if self.effort != "default" and (not supported or self.effort not in supported):
             self.effort = "default"
 
+    def keep_fast(self) -> None:
+        """Fast を出さない alias へ移ったときは Off に戻す。"""
+        if self.fast_mode != "off" and self.model not in self.fast:
+            self.fast_mode = "off"
+
     def conversation_key(self, session_id: str) -> str:
         key = f"acp:{session_id}:{self.model}"
         if self.model in self.efforts:
-            return f"{key}:{self.effort}"
+            key = f"{key}:{self.effort}"
+        if self.model in self.fast:
+            key = f"{key}:{self.fast_mode}"
         return key
 
 
@@ -96,6 +119,26 @@ def _effort_catalog(rows: object) -> dict[str, list[str]]:
         supported = [value for value in info["supported"] if isinstance(value, str) and value]
         if supported:
             catalog[item["id"]] = supported
+    return catalog
+
+
+def _fast_catalog(rows: object) -> dict[str, dict]:
+    """Keep Fast labels for aliases that published a priority fast tier."""
+    if not isinstance(rows, list):
+        return {}
+    catalog: dict[str, dict] = {}
+    for item in rows:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        info = item.get("fast")
+        if not isinstance(info, dict) or info.get("service_tier") != "priority":
+            continue
+        name = info.get("name")
+        description = info.get("description")
+        catalog[item["id"]] = {
+            "name": name if isinstance(name, str) and name else "Fast",
+            "description": description if isinstance(description, str) and description else None,
+        }
     return catalog
 
 
@@ -285,6 +328,8 @@ class AcpAgent:
             return await self._prompt(session_id, session, params.get("prompt"))
         if method == "session/set_config_option" and params.get("configId") == "effort":
             return self._set_effort(session, params.get("value"))
+        if method == "session/set_config_option" and params.get("configId") == "fast":
+            return self._set_fast(session, params.get("value"))
         if method == "session/set_config_option" and params.get("configId") != "model":
             raise _invalid("Unknown configId")
         alias = params.get("modelId" if method == "session/set_model" else "value")
@@ -293,9 +338,10 @@ class AcpAgent:
         previous = session.model
         session.model = alias
         session.keep_effort()
+        session.keep_fast()
         if method == "session/set_model":
-            # set_model の戻り値は空なので、effort の選択肢が変わるときは update で届ける。
-            if previous in session.efforts or alias in session.efforts:
+            # set_model の戻り値は空なので、effort か Fast の選択肢が変わるときは update で届ける。
+            if previous in session.efforts or alias in session.efforts or previous in session.fast or alias in session.fast:
                 self._update(session_id, {
                     "sessionUpdate": "config_option_update",
                     "configOptions": session.config_options(),
@@ -310,6 +356,14 @@ class AcpAgent:
         if not isinstance(value, str) or (value != "default" and value not in supported):
             raise _invalid("Unknown effort")
         session.effort = value
+        return {"configOptions": session.config_options()}
+
+    def _set_fast(self, session: _Session, value: object) -> dict:
+        if session.model not in session.fast:
+            raise _invalid("Unknown configId")
+        if value not in {"off", "on"}:
+            raise _invalid("Unknown fast setting")
+        session.fast_mode = value
         return {"configOptions": session.config_options()}
 
     @property
@@ -341,6 +395,7 @@ class AcpAgent:
             body = response.json()
             aliases = [item["id"] for item in body["data"]]
             efforts = _effort_catalog(body["data"])
+            fast = _fast_catalog(body["data"])
         except (ValueError, KeyError, TypeError):
             raise RpcError(-32000, "GET /v1/models returned an invalid model list") from None
         if not aliases or any(not isinstance(alias, str) or not alias for alias in aliases):
@@ -349,7 +404,7 @@ class AcpAgent:
         if model not in aliases:
             raise _invalid("The initial model alias is unavailable")
         session_id = str(uuid.uuid4())
-        session = self.sessions[session_id] = _Session(cwd, aliases, model, efforts)
+        session = self.sessions[session_id] = _Session(cwd, aliases, model, efforts, fast=fast)
         return {
             "sessionId": session_id,
             "configOptions": session.config_options(),
@@ -374,6 +429,8 @@ class AcpAgent:
         body = {"model": model, "messages": session.messages, "stream": True}
         if session.effort != "default":
             body["reasoning_effort"] = session.effort
+        if session.fast_mode == "on" and session.model in session.fast:
+            body["service_tier"] = "priority"
         if self.forward_cwd:
             body["cwd"] = session.cwd
         headers = {

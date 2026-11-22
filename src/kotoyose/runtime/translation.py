@@ -24,6 +24,9 @@ from ..logging_setup import log
 _SKILL_CAPABLE_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
 # preset.effort を実行設定へ渡す runtime。Antigravity SDK は警告するだけで転送しない。
 EFFORT_PROVIDERS = frozenset({"claude", "codex", "cursor"})
+# リクエストの service_tier=priority (Fast) を実行設定へ渡す runtime。
+# Claude と ACP / print CLI は受け取らない。
+FAST_PROVIDERS = frozenset({"codex", "cursor"})
 
 
 @dataclass(frozen=True, slots=True)

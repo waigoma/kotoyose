@@ -619,6 +619,30 @@ async def test_stream_injects_skills_and_effort_into_turn(patch_async_codex, tmp
     assert kwargs["effort"] == "high"
 
 
+async def test_stream_passes_service_tier_to_thread_and_turn(patch_async_codex):
+    """Fast is the Codex thread's serviceTier, on start, resume, and the turn."""
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    session = CodexRuntimeSession(model="gpt-5.1-codex", cwd="/tmp/work", service_tier="priority")
+
+    async for _ in session.stream("hi"):
+        pass
+
+    fake = _FakeCodex.last_instance
+    assert fake.start_calls[0]["service_tier"] == "priority"
+    assert fake.thread.turn_calls[0][1]["service_tier"] == "priority"
+
+    _FakeCodex.next_handle = _FakeHandle([_turn_completed(TurnStatus.completed)])
+    resumed = CodexRuntimeSession(
+        model="gpt-5.1-codex", cwd="/tmp/work", session_id="thread_abc", service_tier="priority",
+    )
+    async for _ in resumed.stream("again"):
+        pass
+
+    resumed_fake = _FakeCodex.last_instance
+    assert resumed_fake.resume_calls[0][1]["service_tier"] == "priority"
+    assert resumed_fake.thread.turn_calls[0][1]["service_tier"] == "priority"
+
+
 async def test_ask_carries_over_usage_from_stream(patch_async_codex):
     """ask(): stream() の最終 RuntimeResult から usage を引き継ぐ (cursor.py の ask と同型)。"""
     _FakeCodex.next_handle = _FakeHandle(

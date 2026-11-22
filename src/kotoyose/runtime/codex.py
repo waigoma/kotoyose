@@ -248,6 +248,8 @@ class CodexRuntimeSession:
     mcp_servers: dict[str, dict] = field(default_factory=dict)
     skills: tuple[RuntimeSkill, ...] = ()
     effort: str | None = None
+    # priority のときだけ app-server の serviceTier。未指定はモデルの既定速度のまま。
+    service_tier: str | None = None
     output_schema: dict[str, Any] | None = None
     # preset.codex_home を展開したもの。指定時は CODEX_HOME としてのみ渡す。
     codex_home: str | None = None
@@ -300,6 +302,9 @@ class CodexRuntimeSession:
             async with asyncio.timeout(timeout) as timeout_cm:
                 thread = await self._ensure_thread()
                 turn_options: dict[str, Any] = {"effort": self.effort}
+                if self.service_tier is not None:
+                    # TurnStartParams.serviceTier はこの turn と以降の thread 既定を上書きする。
+                    turn_options["service_tier"] = self.service_tier
                 if self.output_schema is not None:
                     turn_options["output_schema"] = self.output_schema
                 handle = await thread.turn(
@@ -416,6 +421,8 @@ class CodexRuntimeSession:
                 )
             sandbox = _map_sandbox(self.config.get("sandbox"), self.config)
             approval_mode = _map_approval_mode(self.config)
+            # ThreadStartParams / ThreadResumeParams の serviceTier。省略すると既定速度。
+            tier = {"service_tier": self.service_tier} if self.service_tier is not None else {}
             if self.session_id:
                 self._thread = await self._codex.thread_resume(
                     self.session_id,
@@ -423,6 +430,7 @@ class CodexRuntimeSession:
                     developer_instructions=self.instructions,
                     sandbox=sandbox,
                     approval_mode=approval_mode,
+                    **tier,
                 )
             else:
                 self._thread = await self._codex.thread_start(
@@ -431,6 +439,7 @@ class CodexRuntimeSession:
                     developer_instructions=self.instructions,
                     sandbox=sandbox,
                     approval_mode=approval_mode,
+                    **tier,
                 )
         except Exception:
             # thread_start/resume 失敗時に app-server subprocess を孤児化させない
@@ -476,6 +485,7 @@ def build_codex_session(
     request_headers: dict[str, str] | None = None,
     *,
     effort_override: str | None = None,
+    service_tier: str | None = None,
 ) -> CodexRuntimeSession:
     """ModelPreset から CodexRuntimeSession を構築する。
 
@@ -514,6 +524,7 @@ def build_codex_session(
         mcp_servers=mcp_servers,
         skills=translated.skills,
         effort=translated.effort,
+        service_tier=service_tier if service_tier == "priority" else None,
         output_schema=preset.output_schema,
         codex_home=(
             str(Path(preset.codex_home).expanduser()) if preset.codex_home else None

@@ -342,6 +342,93 @@ async def test_effort_option_follows_alias_and_request():
     assert "reasoning_effort" not in json.loads(second.content)
 
 
+def models_with_fast(request):
+    assert request.method == "GET"
+    return httpx.Response(200, json={"data": [
+        {"id": "one", "fast": {"service_tier": "priority", "name": "Fast", "description": "2x speed, increased usage"}},
+        {"id": "two"},
+        {"id": "three", "reasoning_efforts": {"supported": ["low"], "default": None},
+         "fast": {"service_tier": "priority", "name": "Fast", "description": None}},
+    ]})
+
+
+def _fast_option(current, *, description="2x speed, increased usage"):
+    enabled = {"value": "on", "name": "Fast"}
+    if description is not None:
+        enabled["description"] = description
+    return {
+        "id": "fast", "name": "Fast", "category": "other", "type": "select",
+        "currentValue": current,
+        "options": [{"value": "off", "name": "Off"}, enabled],
+    }
+
+
+async def test_fast_option_follows_alias_and_request():
+    """Fast is selectable, reset when the next alias cannot use it, and sent as service_tier."""
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "GET":
+            return models_with_fast(request)
+        return httpx.Response(200, content=sse("[DONE]"))
+
+    async with agent(handler) as wire:
+        new = await wire.new_session()
+        sid = new["sessionId"]
+        model_option = {
+            "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "one",
+            "options": [{"value": alias, "name": alias} for alias in ("one", "two", "three")],
+        }
+        assert new["configOptions"] == [model_option, _fast_option("off")]
+        configured = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "fast", "value": "on",
+        })
+        assert configured["result"]["configOptions"][1]["currentValue"] == "on"
+        unknown = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "fast", "value": "priority",
+        })
+        assert unknown["error"]["code"] == -32602
+        await wire.request("session/prompt", prompt(sid, "hurry"))
+        wire.send("session/set_model", {"sessionId": sid, "modelId": "two"}, 4)
+        update = await wire.receive()
+        assert update["method"] == "session/update"
+        assert update["params"]["update"] == {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{**model_option, "currentValue": "two"}],
+        }
+        switched = await wire.receive()
+        assert switched["id"] == 4 and switched["result"] == {}
+        missing = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "fast", "value": "on",
+        })
+        assert missing["error"]["code"] == -32602
+        await wire.request("session/prompt", prompt(sid, "plain"))
+        wire.send("session/set_model", {"sessionId": sid, "modelId": "three"}, 5)
+        restored = await wire.receive()
+        assert restored["params"]["update"]["configOptions"] == [
+            {**model_option, "currentValue": "three"},
+            _effort_option("default", ["low"]),
+            _fast_option("off", description=None),
+        ]
+        assert (await wire.receive())["result"] == {}
+        turned_on = await wire.request("session/set_config_option", {
+            "sessionId": sid, "configId": "fast", "value": "on",
+        })
+        assert turned_on["result"]["configOptions"][2]["currentValue"] == "on"
+        await wire.request("session/prompt", prompt(sid, "again"))
+
+    chat_calls = [call for call in calls if call.method != "GET"]
+    first, second, third = chat_calls
+    assert first.headers["X-Conversation-Key"] == f"acp:{sid}:one:on"
+    assert json.loads(first.content)["service_tier"] == "priority"
+    assert second.headers["X-Conversation-Key"] == f"acp:{sid}:two"
+    assert "service_tier" not in json.loads(second.content)
+    assert third.headers["X-Conversation-Key"] == f"acp:{sid}:three:default:on"
+    assert json.loads(third.content)["service_tier"] == "priority"
+    assert "reasoning_effort" not in json.loads(third.content)
+
+
 async def test_failed_prompt_is_not_resent():
     sent = []
 

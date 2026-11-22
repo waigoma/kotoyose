@@ -459,6 +459,7 @@ def build_cursor_session(
     request_headers: dict[str, str] | None = None,
     *,
     effort_override: str | None = None,
+    service_tier: str | None = None,
 ) -> CursorRuntimeSession:
     """preset の prompt/MCP resource を Cursor SDK の設定へ変換する。"""
     from ..config import get_config
@@ -502,6 +503,10 @@ def build_cursor_session(
                 fallback=sorted(_CURSOR_FALLBACK_EFFORTS),
             )
         model_params.setdefault("effort", translated.effort)
+    if service_tier == "priority":
+        # Cursor の Fast は model parameter id "fast" の boolean。SDK は値を文字列で受ける。
+        # リクエストの priority は preset の model_params.fast より優先する。
+        model_params["fast"] = "true"
 
     if (
         translated.plugin_paths

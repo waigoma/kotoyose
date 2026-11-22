@@ -142,6 +142,7 @@ async def get_or_resume_client(
     *, selection: "PinnedChatSelection | None" = None, config_snapshot: HarnessConfig | None = None,
     execution_settings: NativeExecutionConfig | None = None,
     reasoning_effort: str | None = None,
+    service_tier: str | None = None,
     delegation_parent: delegation.DelegationParent | None = None,
     delegated: bool = False,
 ) -> tuple[RuntimeSession, bool]:
@@ -220,6 +221,7 @@ async def get_or_resume_client(
             **({"builder_options": {"config": config, "settings": execution_settings}}
                if provider == "print_cli" else {}),
             effort_override=reasoning_effort,
+            service_tier=service_tier,
         )
     preloaded_secrets: dict[str, str] = {}
     secret_versions: dict[str, int] = {}
@@ -243,6 +245,7 @@ async def get_or_resume_client(
         training_binding=binding,
         acp_scope=acp_binding(config, preset, cwd_override) if provider == "cli_acp" else None,
         reasoning_effort=reasoning_effort,
+        service_tier=service_tier,
     )
     if delegation_parent:
         requested_identity = delegation_identity(requested_identity, delegation_parent.client_id)
@@ -299,6 +302,7 @@ async def get_or_resume_client(
             **({"builder_options": {"config": config, "settings": execution_settings}}
                if provider == "cli_acp" else {}),
             effort_override=reasoning_effort,
+            service_tier=service_tier,
         )
         if lookup_key:
             session_cache_identities[lookup_key] = requested_identity
@@ -451,6 +455,7 @@ def _cache_identity(
     training_binding: str | None = None,
     acp_scope: str | None = None,
     reasoning_effort: str | None = None,
+    service_tier: str | None = None,
 ) -> tuple[str, str, str]:
     """session cache が安全に再利用できる runtime 設定の同一性を返す。"""
     normalized = {key.lower(): value for key, value in (request_headers or {}).items()}
@@ -467,6 +472,7 @@ def _cache_identity(
             **({"secret_versions": sorted((name, int(ver)) for name, ver in secret_versions.items())}
                if secret_versions else {}),
             **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+            **({"service_tier": service_tier} if service_tier is not None else {}),
             "required_headers": [
                 (name.lower(), normalized.get(name.lower(), ""))
                 for name in sorted(required_headers, key=str.lower)
@@ -491,6 +497,7 @@ async def _build_registered_runtime_session(
     preloaded_secrets: Mapping[str, str] | None = None,
     builder_options: dict | None = None,
     effort_override: str | None = None,
+    service_tier: str | None = None,
     delegation_parent: delegation.DelegationParent | None = None,
 ) -> tuple[RuntimeSession, bool]:
     """registry に登録済みの subprocess provider session を構築する。"""
@@ -519,6 +526,9 @@ async def _build_registered_runtime_session(
         builder_kwargs = dict(builder_options or {})
         if effort_override is not None:
             builder_kwargs["effort_override"] = effort_override
+        if service_tier is not None and provider in {"codex", "cursor"}:
+            # Fast を受け取れる runtime だけへ渡す。他の builder は引数を持たない。
+            builder_kwargs["service_tier"] = service_tier
         with _new_delegation_grant(delegation_parent, model, lookup_key) as (token, grant):
             with use_resolved_secrets(secrets_map), delegation.runtime_credentials(token):
                 client = spec.builder(preset, cwd_override, existing_session_id, request_headers, **builder_kwargs)

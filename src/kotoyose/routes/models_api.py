@@ -7,7 +7,7 @@ from ..data_policy import alias_data_policy
 from ..agent_route import published_agent
 from ..agent_sanction import with_sanction
 from ..execution_resources import agent_profile_allowed
-from ..model_discovery import cached_reasoning_efforts
+from ..model_discovery import cached_fast_tier, cached_reasoning_efforts
 from ..model_pools import pool_data_policy, published_pool
 
 router = APIRouter(dependencies=[Depends(authorize_execution)])
@@ -19,16 +19,20 @@ def _agent_with_sanction(alias, policy, service, config) -> dict | None:
 
 
 def _published_model(config, alias: str, policy, service) -> dict:
-    """One alias row. reasoning_efforts is added only when the discovery cache knows it."""
+    """One alias row. reasoning_efforts and fast are added only when the discovery cache knows them."""
     row = {
         "id": alias, "object": "model", "owned_by": "local",
         **alias_data_policy(config, alias).view(),
         "agent": _agent_with_sanction(alias, policy, service, config)
         if service is not None and policy is not None and alias in config.models else None,
     }
-    efforts = cached_reasoning_efforts(config, alias) if alias in config.models else None
-    if efforts is not None:
-        row["reasoning_efforts"] = efforts
+    if alias in config.models:
+        efforts = cached_reasoning_efforts(config, alias)
+        if efforts is not None:
+            row["reasoning_efforts"] = efforts
+        fast = cached_fast_tier(config, alias)
+        if fast is not None:
+            row["fast"] = fast
     return row
 
 

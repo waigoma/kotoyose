@@ -134,6 +134,26 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 
 同じ `X-Conversation-Key` を使えば、前回の会話文脈を引き継ぎます。
 
+### 3.5 Fast (`service_tier`)
+
+Codex と Cursor の、Fast に対応する alias では OpenAI と同じ `service_tier` を送れます。
+`priority` がそのモデルの Fast です。`default`、`auto`、省略は通常の速度のままです。
+対応しない runtime やモデル、それ以外の値は 422 になります。
+`/v1/models` の `fast` に、その alias の表示名と説明が出ます。
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KOTOYOSE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "kotoyose-chat",
+    "messages": [
+      {"role": "user", "content": "急いで要点だけ"}
+    ],
+    "service_tier": "priority"
+  }'
+```
+
 ---
 
 ## 4. n8n からの呼び出し

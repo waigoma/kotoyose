@@ -37,6 +37,7 @@ from ..chat_policy import (
 from ..chat_request import (
     RequestPreparationPorts,
     ensure_reasoning_effort,
+    ensure_service_tier,
     prepare_chat_request,
     prompt_for_resolved_session,
 )
@@ -277,6 +278,7 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
 
     if req.reasoning_effort is not None and req.model in cfg.models:
         ensure_reasoning_effort(cfg, req.model, req.reasoning_effort)
+    service_tier = ensure_service_tier(cfg, req.model, req.service_tier)
 
     if req.metadata is not None and req.metadata.kotoyose is not None:
         missing = unsupported_capabilities(req.metadata.kotoyose.required_capabilities)
@@ -373,6 +375,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
     identity_kwargs = {}
     if req.reasoning_effort is not None:
         identity_kwargs["reasoning_effort"] = req.reasoning_effort
+    if service_tier is not None:
+        identity_kwargs["service_tier"] = service_tier
     resolve_identity = functools.partial(_cache_identity, **identity_kwargs)
     if decision.restricted:
         resolve_identity = functools.partial(
@@ -452,6 +456,8 @@ async def _chat_completions(req, request, response, x_conversation_key, *, deleg
             )
         if req.reasoning_effort is not None:
             client_kwargs["reasoning_effort"] = req.reasoning_effort
+        if service_tier is not None:
+            client_kwargs["service_tier"] = service_tier
         if delegation_metadata is not None:
             client_kwargs.update(delegated=True, config_snapshot=cfg)
         elif delegation_client:

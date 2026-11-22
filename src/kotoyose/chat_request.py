@@ -12,7 +12,7 @@ from .execution_resources import ExecutionError
 from .models import ChatCompletionRequest, ChatMessage
 from .runtime.acp import AcpPrompt
 from .runtime.base import RuntimePrompt, RuntimeTextInput, prompt_audit_text, prompt_image_urls, prompt_text
-from .runtime.translation import EFFORT_PROVIDERS
+from .runtime.translation import EFFORT_PROVIDERS, FAST_PROVIDERS
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +140,47 @@ def ensure_reasoning_effort(config: HarnessConfig, alias: str, requested: str | 
             f"reasoning_effort {requested!r} is not supported for this model (supported: {supported})",
             422,
         )
+
+
+def ensure_service_tier(config: HarnessConfig, alias: str, requested: str | None) -> str | None:
+    """この turn の service_tier を、Fast として渡すときだけ ``priority`` で返す。
+
+    ``default`` / ``auto`` / 未指定は速度を変えない。``priority`` は Fast に対応する
+    runtime で、discovery cache がその alias のモデルに Fast を覚えているときだけ通す。
+    cache が無いときは不明のまま通さず 422 にする (effort と違い、候補が分かっているときだけ有効)。
+
+    Returns:
+        ``"priority"`` か、速度を変えないときの ``None``。
+
+    Raises:
+        ExecutionError: 未知の値、未対応の provider、またはモデルが Fast を出していないとき HTTP 422。
+    """
+    if requested is None or requested in {"default", "auto"}:
+        return None
+    if requested != "priority":
+        raise ExecutionError(
+            "invalid_request",
+            f"service_tier {requested!r} is not supported (supported: default, auto, priority)",
+            422,
+        )
+    if alias not in config.models:
+        return None
+    preset = config.preset_for(alias)
+    if preset.provider not in FAST_PROVIDERS:
+        raise ExecutionError(
+            "invalid_request",
+            f"service_tier is not supported for provider '{preset.provider}'",
+            422,
+        )
+    from .model_discovery import cached_fast_tier
+
+    if cached_fast_tier(config, alias) is None:
+        raise ExecutionError(
+            "invalid_request",
+            "service_tier 'priority' is not supported for this model",
+            422,
+        )
+    return "priority"
 
 
 def prompt_for_resolved_session(

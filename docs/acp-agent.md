@@ -14,6 +14,9 @@ SDK の alias では、それまでの発言を新しい session の最初の入
 `/v1/models` が `reasoning_efforts` を返す alias には、Effort という選択が加わります。
 Default 以外を選ぶと、その値が `reasoning_effort` としてチャット API へ渡り、会話キーにも入ります。
 選んだ値が新しい alias の候補に無いときは、Default に戻します。
+`fast` を返す alias には、Fast という選択が加わります。
+On にすると `service_tier` が `priority` としてチャット API へ渡り、会話キーにも入ります。
+Fast を出さない alias へ切り替えると、Off に戻します。
 
 ## どこで動かすか
 
