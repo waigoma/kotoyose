@@ -13,7 +13,7 @@ import logging
 import shutil
 import ssl
 
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from .child_identity import (
@@ -106,36 +106,37 @@ def _client_context(*, cert_file=None, key_file=None, host_pem: str | None = Non
     return context
 
 
-class _Pinned(connect):
-    """TLS のあと、WebSocket の要求を書く前に host fingerprint を見る。"""
+def _pinned_connection_class(expected_fingerprint: str, peer_box: list[str], mismatch: list[bool]):
+    """TLS のあと、WebSocket の要求を書く前に host fingerprint を見る ClientConnection。
 
-    def __init__(self, uri: str, *, expected_fingerprint: str, peer_box: list[str], **kwargs):
-        super().__init__(uri, **kwargs)
-        self._expected_fingerprint = expected_fingerprint
-        self._peer_box = peer_box
+    websockets の公開の口 (`connect(create_connection=...)`) だけを使う。17 で `connect.create_connection`
+    の上書きの口が無くなり、それに頼っていた照合が呼ばれなくなったため (Windows で uv tool install が 17 を入れて発覚)。
+    """
 
-    async def create_connection(self):
-        connection = await super().create_connection()
-        ssl_object = connection.transport.get_extra_info("ssl_object")
-        der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
-        try:
-            actual = certificate_fingerprint(der) if der else ""
-        except ValueError:
-            actual = ""
-        if actual != self._expected_fingerprint:
-            connection.transport.abort()
-            raise HostFingerprintMismatch("host certificate fingerprint mismatch")
-        self._peer_box.append(der_to_pem(der))
-        return connection
+    class PinnedConnection(ClientConnection):
+        def connection_made(self, transport) -> None:
+            ssl_object = transport.get_extra_info("ssl_object")
+            der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
+            try:
+                actual = certificate_fingerprint(der) if der else ""
+            except ValueError:
+                actual = ""
+            if actual != expected_fingerprint:
+                mismatch.append(True)
+                transport.abort()
+                return
+            peer_box.append(der_to_pem(der))
+            super().connection_made(transport)
+
+    return PinnedConnection
 
 
 async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContext):
     host, port = parse_host_address(address)
     peer: list[str] = []
-    link = _Pinned(
+    mismatch: list[bool] = []
+    link = connect(
         f"wss://{host}:{port}/",
-        expected_fingerprint=fingerprint,
-        peer_box=peer,
         ssl=context,
         server_hostname=host,
         proxy=None,
@@ -143,9 +144,16 @@ async def _connect_pinned(address: str, fingerprint: str, context: ssl.SSLContex
         ping_interval=None,
         open_timeout=5,
         logger=_quiet_logger(),
+        create_connection=_pinned_connection_class(fingerprint, peer, mismatch),
     )
-    websocket = await link
+    try:
+        websocket = await link
+    except Exception:
+        if mismatch:
+            raise HostFingerprintMismatch("host certificate fingerprint mismatch") from None
+        raise
     pem = peer[0] if peer else ""
+    # 照合の口が呼ばれなかったときも、ここで止める (コードや証明書はまだ送っていない)。
     if not pem or pem_fingerprint(pem) != fingerprint:
         await websocket.close()
         raise HostFingerprintMismatch("host certificate fingerprint mismatch")

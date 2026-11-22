@@ -22,6 +22,8 @@ dependencies = [
     "cursor-sdk==1.3.1",
     "openai-codex==0.170.0",
     "cryptography>=46.0",
+    # child の接続 (child_client)。uv tool install は lock を使わないので、直接の依存として下限を書く。
+    "websockets>=17.4",
 ]
 
 [project.optional-dependencies]
