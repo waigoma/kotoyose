@@ -25,6 +25,7 @@ docs/example-coding-verification.md
 docs/example-coding-git.md
 docs/standards/
 .github/workflows/ci.yml
+.github/workflows/github-release.yml
 skills/README.md
 skills/example-bundle/
 skills/kotoyose-config-bundle/
@@ -37,5 +38,6 @@ scripts/rotate_master_key.py
 scripts/sanction_candidates.py
 scripts/export-public.py
 scripts/check-public.py
+scripts/release-notes.py
 release/public-paths.txt
 release/public-fake-ips.txt
