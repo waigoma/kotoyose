@@ -7,30 +7,8 @@ from .print_cli_profiles import (
     get_print_cli_profile,
     get_print_cli_profile_for_provider,
 )
-from .print_cli_hooks import LoginFlowKind
-
-CLAUDE_PROVIDERS = frozenset({"claude", "anthropic"})
-CLAUDE_QUOTA = ("-p", "/usage", "--output-format", "json")
-CODEX_QUOTA = ("app-server", "--listen", "stdio://")
-CLAUDE_LOGIN = PrintCliLoginSpec(
-    cli_timeout_seconds=600,
-    command=("auth", "login", "--claudeai"),
-    url_pattern=r"https://[^\s<>\"']+",
-    url_hosts=("claude.com", "claude.ai", "platform.claude.com"),
-    status_command=("auth", "status", "--json"),
-    success_json_field="loggedIn",
-    success_json_value=True,
-)
-CODEX_LOGIN = PrintCliLoginSpec(
-    cli_timeout_seconds=600,
-    command=("login", "--device-auth"),
-    url_pattern=r"https://auth\.openai\.com/[^\s<>\"']+",
-    url_hosts=("auth.openai.com",),
-    user_code_pattern=r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4,5})\b",
-    status_command=("login", "status"),
-    success_json_field=None,
-)
-
+from .provider_login import LoginFlowKind
+from .provider_spec import sdk_provider
 
 class PinnedCommandRejected(ValueError):
     """The provider does not declare the requested operation."""
@@ -39,7 +17,8 @@ class PinnedCommandRejected(ValueError):
 def normalize_child_provider(provider: str) -> str:
     """Return the shared host and child provider name for pinned operations."""
     name = provider.casefold()
-    return "claude" if name in CLAUDE_PROVIDERS else name
+    spec = sdk_provider(name)
+    return spec.id if spec else name
 
 
 def adapter_matches_provider(adapter: str, provider: str) -> bool:
@@ -62,12 +41,10 @@ def pinned_profile(provider: str, profile_id: str | None):
 
 
 def login_spec(provider: str, profile_id: str | None) -> tuple[PrintCliLoginSpec, LoginFlowKind]:
+    """Resolve the pinned login declaration for an SDK or a matching CLI profile."""
     provider = normalize_child_provider(provider)
-    if profile_id is None:
-        if provider == "claude":
-            return CLAUDE_LOGIN, "paste_code"
-        if provider == "codex":
-            return CODEX_LOGIN, "device_code"
+    if profile_id is None and (sdk := sdk_provider(provider)):
+        return sdk.login.spec, sdk.login.flow
     profile = pinned_profile(provider, profile_id)
     if profile.login is None or profile.login_flow is None:
         raise PinnedCommandRejected("No pinned login command")
@@ -75,9 +52,10 @@ def login_spec(provider: str, profile_id: str | None) -> tuple[PrintCliLoginSpec
 
 
 def status_spec(provider: str, profile_id: str | None) -> PrintCliLoginSpec | None:
+    """Resolve a pinned status command if one is declared."""
     provider = normalize_child_provider(provider)
-    if profile_id is None and provider in {"claude", "codex"}:
-        spec, _ = login_spec(provider, None)
+    if profile_id is None and (sdk := sdk_provider(provider)):
+        spec = sdk.login.spec
     else:
         profile = pinned_profile(provider, profile_id) if profile_id is not None else get_print_cli_profile_for_provider(provider)
         spec = profile.login if profile is not None else None
@@ -85,12 +63,10 @@ def status_spec(provider: str, profile_id: str | None) -> PrintCliLoginSpec | No
 
 
 def quota_command(provider: str, profile_id: str | None) -> tuple[str, ...]:
+    """Return the exact quota argv accepted on the child wire."""
     provider = normalize_child_provider(provider)
-    if profile_id is None:
-        if provider == "claude":
-            return CLAUDE_QUOTA
-        if provider == "codex":
-            return CODEX_QUOTA
+    if profile_id is None and (sdk := sdk_provider(provider)):
+        return sdk.login.quota_command
     profile = pinned_profile(provider, profile_id)
     if profile.quota_rpc is not None:
         return tuple(profile.quota_rpc.command)

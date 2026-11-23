@@ -48,6 +48,9 @@ pub const COMPONENT_PIP_FAILED: &str = "The package operation failed. See the pr
 pub const COMPONENT_PACKAGES_CHANGED: &str =
     "Package operation complete. Reconnecting to the host.";
 pub const COMPONENT_CLI_CHANGED: &str = "CLI preference saved. Reconnecting to the host.";
+pub const COMPONENT_CLI_UPDATED: &str = "Managed CLI updated.";
+pub const COMPONENT_CLI_FAILED: &str =
+    "Could not change the managed CLI. Check that it is available and idle.";
 pub const COMPONENT_UNKNOWN: &str = "Unknown provider.";
 pub const COMPONENT_BUSY: &str = "A component change is already in progress.";
 

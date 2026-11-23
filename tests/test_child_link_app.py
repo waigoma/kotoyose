@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from kotoyose.child_catalog import component_rows
 from kotoyose.child_client import enroll_child
 from kotoyose.child_lock import child_lock
 from kotoyose.child_protocol import current_package_version, decode_frame, encode_frame
@@ -645,7 +646,7 @@ async def test_components_stream_packages_and_refresh_hello(binary, host, child_
                 response.raise_for_status()
                 data = response.json()
                 assert data["can_manage_packages"]
-                assert {row["id"] for row in data["providers"]} == {"claude", "codex"}
+                assert [row["id"] for row in data["providers"]] == [row["id"] for row in component_rows()]
                 rows = [row for row in data["installed"] if row["id"] == provider]
                 assert rows, f"no installed row for {provider}: {data}"
                 return rows[0]

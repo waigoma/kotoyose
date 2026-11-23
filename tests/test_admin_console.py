@@ -1729,9 +1729,11 @@ assert.ok(peekPanel.textContent.includes('via claude-host'));
 
 def test_console_providers_show_quota_hiding_header_and_form_in_node(tmp_path):
     """Providers respects show_quota in attention, keeps the peek quota, and submits the setting."""
+    import json
     import shutil
     import subprocess
     from pathlib import Path
+    from kotoyose.child_catalog import host_connections
 
     node = shutil.which("node")
     if node is None:
@@ -1914,6 +1916,7 @@ const apiResponses = {{
   '/admin/config': config,
   '/admin/session': {{ user: 'admin' }},
   '/admin/machine': {{ enabled: false, drivers: {{}} }},
+  '/admin/tools': {{ tools: [], connections: {json.dumps(host_connections())} }},
   '/admin/connections': {{
     connections: [
       // Claude family: c-hidden has 95% quota + show_quota:false, c-shown has 42% + show_quota:true
@@ -2039,7 +2042,7 @@ const {{ renderDashboard }} = await import({repr((console_dir / "js/pages/dashbo
 const {{ routeBody }} = await import({repr((console_dir / "js/pages/routes.js").as_uri())});
 const cursorConn = connectionBody({{
   provider: 'cursor', kind: 'subscription', configDir: '/tmp/cursor-home', dataPolicy: 'no_training',
-}});
+}}, apiResponses['/admin/tools'].connections);
 assert.deepEqual(cursorConn, {{
   provider: 'cursor', kind: 'subscription', profile: 'cursor', config_dir: '/tmp/cursor-home', data_policy: 'no_training',
 }});
@@ -2104,6 +2107,7 @@ mainEl.replaceChildren();
 await renderProviders(mainEl, {{ config, rest: ['connection', 'c-hidden'], query: new URLSearchParams(''), refresh: async () => {{}} }});
 let peekPanel = doc.body.children.find((n) => n.classList && n.classList.contains('peek-root'));
 assert.ok(peekPanel);
+assert.ok(peekPanel.textContent.includes("CLAUDE_CONFIG_DIR='/tmp/claude-hidden' claude"));
 assert.equal(findAll(peekPanel, (n) => n.classList && n.classList.contains('quota-win')).length, 1);
 const editCheck = findAll(peekPanel, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Show quota on Dashboard')[0];
 assert.ok(editCheck, 'Show quota on Dashboard checkbox present on edit form');

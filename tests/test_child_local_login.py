@@ -150,8 +150,11 @@ async def test_parent_departure_and_timeout_kill_cli_process_group(tmp_path, pro
         cli, stop, *args = sys.argv[1:]
         helper._cli_prefix = lambda home, provider: (cli,)
         if stop == "timeout":
-            spec = helper._spec
-            helper._spec = lambda *args: (replace(spec(*args)[0], cli_timeout_seconds=1), spec(*args)[1])
+            login_spec = helper.login_spec
+            def short_login(*args):
+                spec, flow = login_spec(*args)
+                return replace(spec, cli_timeout_seconds=1), flow
+            helper.login_spec = short_login
             helper._STATUS_TIMEOUT = 1
         sys.argv[1:] = args
         helper.main()

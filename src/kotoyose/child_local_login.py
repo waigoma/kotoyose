@@ -16,7 +16,9 @@ import sys
 import tempfile
 from threading import Thread
 
-from .child_pinned import PinnedCommandRejected, login_spec
+from .child_components import providers, selected_cli
+from .child_pinned import PinnedCommandRejected, login_spec, status_spec
+from .provider_spec import sdk_provider
 
 
 _BROWSER_ENV = (
@@ -79,22 +81,23 @@ class _Parent:
             await asyncio.gather(work, closed, return_exceptions=True)
 
 
-def _spec(provider, platform):
-    if platform not in ("linux", "win32"):
+def _local_login(row, platform):
+    transport = (row.get("login") or {}).get("transports", {}).get(platform)
+    if transport is None:
         raise PinnedCommandRejected("No local login on this OS")
-    return login_spec(provider, None)
+    provider = row.get("provider", row["id"])
+    spec, flow = login_spec(provider, row.get("profile"))
+    return spec, flow, transport
 
 
-def _cli_prefix(home, provider):
-    if provider == "claude":
-        from .claude_cli import child_claude_cli
+def _cli_prefix(home, row):
+    if sdk := sdk_provider(row["id"]):
+        from .child_launch import sdk_cli_prefix
 
-        return (str(child_claude_cli(home)),)
-    if provider == "codex":
-        from .child_codex import resolve_child_codex
-
-        return resolve_child_codex(home).argv
-    raise PinnedCommandRejected("No local login for this provider")
+        return sdk_cli_prefix(home, sdk.child_turn.launch)
+    if binary := selected_cli(home, row):
+        return (str(binary),)
+    raise FileNotFoundError(row["id"])
 
 
 def _emit(state, **fields):
@@ -196,13 +199,14 @@ async def _run_pty_login(prefix, spec, flow, cwd, env, parent):
         _emit("running")
         interaction = asyncio.create_task(_interact(session, spec, flow, parent))
         try:
-            await parent.wait(proc.wait(), spec.cli_timeout_seconds)
+            returncode = await parent.wait(proc.wait(), spec.cli_timeout_seconds)
         finally:
             interaction.cancel()
             await asyncio.gather(interaction, return_exceptions=True)
     finally:
         close_master_fd(session)
         await _stop(proc, "linux")
+    return returncode, session._output_buf
 
 
 async def _run_console_login(prefix, spec, cwd, env, parent):
@@ -212,7 +216,7 @@ async def _run_console_login(prefix, spec, cwd, env, parent):
     )
     try:
         _emit("running")
-        await parent.wait(proc.wait(), spec.cli_timeout_seconds)
+        return await parent.wait(proc.wait(), spec.cli_timeout_seconds), ""
     finally:
         await _stop(proc, "win32")
 
@@ -221,30 +225,50 @@ async def run(home, provider, mode, platform, parent):
     """Run a pinned login or status check while the link's stdin remains open."""
     from .child_ops import child_cli_env
 
+    row = next((row for row in providers() if row["id"] == provider), None)
+    if row is None:
+        _emit("unsupported")
+        return
+    profile_id = row.get("profile")
+    provider = row.get("provider", provider)
     try:
-        spec, flow = _spec(provider, platform)
+        spec, flow, transport = _local_login(row, platform)
     except PinnedCommandRejected:
         _emit("unsupported")
         return
+    status = status_spec(provider, profile_id)
+    if mode == "status" and status is None:
+        _emit("unsupported")
+        return
     try:
-        prefix = _cli_prefix(home, provider)
+        prefix = _cli_prefix(home, row)
     except (OSError, ValueError):
         _emit("unavailable")
         return
     if not Path(prefix[0]).is_absolute() or (platform == "win32" and Path(prefix[0]).suffix.lower() != ".exe"):
         _emit("unavailable")
         return
-    env = child_cli_env(provider, None)
+    env = child_cli_env(provider, profile_id)
     env.update({key: os.environ[key] for key in _BROWSER_ENV if key in os.environ})
     try:
         # A process that opened the browser can still have the temporary directory open.
         with tempfile.TemporaryDirectory(prefix="kotoyose-local-login-", ignore_cleanup_errors=True) as cwd:
             if mode == "start":
-                if platform == "linux":
-                    await _run_pty_login(prefix, spec, flow, cwd, env, parent)
+                login_env = env
+                if profile_id:
+                    from .child_pinned import pinned_profile
+
+                    login_env = {**env, **pinned_profile(provider, profile_id).login_env}
+                if transport == "pty":
+                    result = await _run_pty_login(prefix, spec, flow, cwd, login_env, parent)
                 else:
-                    await _run_console_login(prefix, spec, cwd, env, parent)
-            logged_in = await _login_status(prefix, spec, platform, cwd, env, parent)
+                    result = await _run_console_login(prefix, spec, cwd, login_env, parent)
+            if status is None:
+                from .cli_login import _check_login_success
+
+                logged_in = _check_login_success(spec, *result)
+            else:
+                logged_in = await _login_status(prefix, status, platform, cwd, env, parent)
     except _ParentClosed:
         return
     except (OSError, ValueError, TimeoutError):
@@ -262,7 +286,7 @@ async def _serve(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", type=Path, required=True)
-    parser.add_argument("provider", choices=("claude", "codex"))
+    parser.add_argument("provider")
     parser.add_argument("mode", choices=("status", "start"))
     args = parser.parse_args()
     if not args.home.is_absolute():

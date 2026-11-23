@@ -63,6 +63,7 @@ from ..connections_probe import (
     probe_connection,
 )
 from ..print_cli_home import PrintCliHomeBusyError
+from ..child_catalog import host_connections
 from ..print_cli_profiles import PRINT_CLI_PROFILES
 from .admin import _save_config_or_422, _save_resource
 from .admin_catalog import route_sanction_view
@@ -176,7 +177,10 @@ def _resolve_state_store(request: Request | None):
 
 @router.get("/tools", summary="管理対象の CLI と導入状態")
 def list_tools():
-    return {"tools": [tool_status(profile) for profile in PRINT_CLI_PROFILES.values() if profile.install]}
+    return {
+        "tools": [tool_status(profile) for profile in PRINT_CLI_PROFILES.values() if profile.install],
+        "connections": host_connections(),
+    }
 
 
 @router.post("/tools/{profile}/install", summary="検証済みの CLI を導入する")

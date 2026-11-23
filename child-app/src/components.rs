@@ -1,7 +1,9 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::OnceLock,
     time::{Duration, SystemTime},
 };
 
@@ -17,7 +19,7 @@ use tokio::{
 
 use crate::{messages, parts, state};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
@@ -25,19 +27,71 @@ pub struct Provider {
     tone: String,
     pub driver: String,
     pub packages: Vec<String>,
+    aliases: Vec<String>,
+    provider: Option<String>,
+    login: Option<Login>,
+    quota: bool,
+    managed: Option<ManagedCli>,
+    #[serde(skip_deserializing)]
+    local_login: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Login {
+    command: Vec<String>,
+    cli_name: String,
+    #[serde(skip_serializing)]
+    transports: BTreeMap<String, String>,
+    status: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct ManagedCli {
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    version: String,
+    providers: Vec<Provider>,
+}
+
+fn catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut catalog: Catalog = serde_json::from_str(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/child_components.json"
+        )))
+        .expect("valid child components catalog");
+        let platform = if cfg!(windows) {
+            "win32"
+        } else {
+            std::env::consts::OS
+        };
+        for provider in &mut catalog.providers {
+            provider.local_login = provider
+                .login
+                .as_ref()
+                .is_some_and(|login| login.transports.contains_key(platform));
+        }
+        catalog
+    })
 }
 
 pub fn providers() -> Vec<Provider> {
-    serde_json::from_str(include_str!("../../src/kotoyose/child_components.json"))
-        .expect("valid child components catalog")
+    catalog().providers.clone()
 }
 
 pub fn manages_adapter(driver: &str) -> bool {
-    providers().iter().any(|provider| provider.driver == driver)
+    catalog()
+        .providers
+        .iter()
+        .any(|provider| !provider.packages.is_empty() && provider.driver == driver)
 }
 
 pub fn provider(id: &str) -> Option<Provider> {
-    providers().into_iter().find(|row| row.id == id)
+    catalog().providers.iter().find(|row| row.id == id).cloned()
 }
 
 pub fn command(program: &Path) -> Command {
@@ -51,6 +105,8 @@ pub fn command(program: &Path) -> Command {
 #[derive(Deserialize, Serialize)]
 pub struct Probe {
     id: String,
+    #[serde(skip_serializing)]
+    catalog_version: String,
     packages: Value,
     system_cli: bool,
     system_version: Option<String>,
@@ -58,6 +114,7 @@ pub struct Probe {
     choice: state::CliChoice,
     turns_supported: bool,
     sdk_importable: bool,
+    managed_available: bool,
 }
 
 pub static COMPONENT_LOCK: RwLock<()> = RwLock::const_new(());
@@ -86,13 +143,17 @@ async fn probe(home: &Path, python: &Path, mode: ProbeMode) -> Result<Vec<Probe>
     .await??;
     ensure!(output.status.success(), "runner components probe failed");
     let rows: Vec<Probe> = serde_json::from_slice(&output.stdout)?;
-    let providers = providers();
+    let catalog = catalog();
     ensure!(
-        rows.len() == providers.len()
-            && providers
+        rows.len() == catalog.providers.len()
+            && rows
+                .iter()
+                .all(|row| row.catalog_version == catalog.version)
+            && catalog
+                .providers
                 .iter()
                 .all(|provider| rows.iter().any(|row| row.id == provider.id)),
-        "runner components probe did not report all providers"
+        "runner components probe does not match the embedded catalog"
     );
     Ok(rows)
 }
@@ -101,7 +162,8 @@ fn detected_adapters(rows: &[Probe], python: &Path) -> Vec<String> {
     providers()
         .into_iter()
         .filter(|provider| {
-            !needs_reinstall(python, &provider.id)
+            !provider.packages.is_empty()
+                && !needs_reinstall(python, &provider.id)
                 && rows.iter().any(|row| {
                     row.id == provider.id
                         && row.turns_supported
@@ -280,7 +342,10 @@ pub fn carry_provider_repairs(previous: &Path, python: &Path, sites: &[PathBuf])
         }
     }
     for provider in providers() {
-        if needs_reinstall(previous, &provider.id) || has_provider_metadata(&entries, &provider) {
+        if !provider.packages.is_empty()
+            && (needs_reinstall(previous, &provider.id)
+                || has_provider_metadata(&entries, &provider))
+        {
             mark_for_reinstall(python, &provider.id)?;
         }
     }
@@ -301,7 +366,8 @@ pub async fn status(home: &Path, runtime: Option<&Runtime>, mode: ProbeMode) -> 
     let needs_reinstall = providers
         .iter()
         .filter(|provider| {
-            runtime.is_some_and(|runtime| needs_reinstall(&runtime.python, &provider.id))
+            !provider.packages.is_empty()
+                && runtime.is_some_and(|runtime| needs_reinstall(&runtime.python, &provider.id))
         })
         .map(|provider| provider.id.clone())
         .collect();
@@ -375,6 +441,29 @@ impl Job {
 
     async fn apply(&self, home: &Path) -> Result<&'static str> {
         match self.change {
+            Change::Install | Change::Remove if self.provider.packages.is_empty() => {
+                ensure!(self.provider.managed.is_some(), messages::COMPONENT_UNKNOWN);
+                let python = state::python()?;
+                let action = if matches!(self.change, Change::Install) {
+                    "install"
+                } else {
+                    "remove"
+                };
+                let status = timeout(
+                    PACKAGE_TIMEOUT,
+                    command(&python)
+                        .args(["-I", "-m", "kotoyose.child_tools"])
+                        .arg(home)
+                        .args([&self.provider.id, action])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                )
+                .await
+                .context(messages::COMPONENT_TIMEOUT)??;
+                ensure!(status.success(), messages::COMPONENT_CLI_FAILED);
+                Ok(messages::COMPONENT_CLI_UPDATED)
+            }
             Change::Install | Change::Remove => {
                 let runtime = self
                     .runtime
@@ -422,6 +511,10 @@ impl Job {
 pub const PACKAGE_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub fn install_command(runtime: &Runtime, provider: &Provider) -> Result<Command> {
+    ensure!(
+        !provider.packages.is_empty(),
+        messages::COMPONENT_PINS_MISSING
+    );
     let requirements = runtime
         .payload
         .join(format!("requirements-{}.txt", provider.id));

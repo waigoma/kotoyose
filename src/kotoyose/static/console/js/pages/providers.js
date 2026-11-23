@@ -38,11 +38,6 @@ const CONNECTION_KIND_LABELS = { subscription: "subscription", api_key: "api key
 const CONNECTION_KINDS = ["subscription", "api_key", "endpoint"];
 const ENDPOINT_ONLY_PROVIDERS = new Set(["openai_compat"]);
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
-const PRINT_CLI_CONNECTIONS = new Map([
-  ["antigravity", { profile: "agy", binary: "agy", loginHome: "~/.local/share/kotoyose/agy-home" }],
-  ["grok", { profile: "grok", binary: "grok", loginHome: "~/.local/share/kotoyose/grok-home" }],
-  ["cursor", { profile: "cursor", binary: "agent", loginHome: "~/.local/share/kotoyose/cursor-home" }],
-]);
 const COLLAPSED_STORAGE_KEY = "kotoyose.console.providers.collapsed";
 
 export const PROVIDER_TO_FAMILY = {
@@ -75,8 +70,9 @@ function isClaudeSubscription(provider, kind) {
   return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
 }
 
-function isPrintCliLogin(provider, kind) {
-  return kind === "subscription" && PRINT_CLI_CONNECTIONS.has(String(provider || "").trim().toLowerCase());
+function cliConnection(catalog, provider, kind) {
+  const key = String(provider || "").trim().toLowerCase();
+  return kind === "subscription" && Object.hasOwn(catalog, key) ? catalog[key] : null;
 }
 
 function filterQueryString(filter = {}) {
@@ -181,11 +177,12 @@ export function normalizeConnections(config, connResponse) {
     }));
 }
 
-export function connectionBody(values) {
+export function connectionBody(values, catalog = {}) {
   const body = {
     provider: values.provider.trim(),
     kind: values.kind,
   };
+  const cli = cliConnection(catalog, body.provider, body.kind);
   if (values.kind === "subscription") {
     if (isClaudeSubscription(body.provider, values.kind)) {
       const mode = values.claudeAuthMode;
@@ -199,10 +196,10 @@ export function connectionBody(values) {
         if (configDir) body.config_dir = configDir;
         if (secret) body.secret = secret;
       }
-    } else if (isPrintCliLogin(body.provider, values.kind)) {
+    } else if (cli?.profile) {
       const configDir = (values.configDir || "").trim();
       if (configDir) body.config_dir = configDir;
-      body.profile = values.profile || PRINT_CLI_CONNECTIONS.get(body.provider.toLowerCase()).profile;
+      body.profile = values.profile || cli.profile;
       const home = (values.home || "").trim();
       if (home) body.home = home;
     } else {
@@ -782,6 +779,7 @@ export function suggestConnectionId(provider, kind, claudeAuthMode, connections)
 
 function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, {
   onError = null,
+  catalog = {},
   defaultProvider = "",
   filterState = {},
 } = {}) {
@@ -806,7 +804,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     idUserEdited = true;
   });
 
-  const providerOptions = [...new Set([...KNOWN_PROVIDERS, ...(start.provider ? [start.provider] : [])])];
+  const providerOptions = [...new Set([...KNOWN_PROVIDERS, ...Object.keys(catalog), ...(start.provider ? [start.provider] : [])])];
   const providerSelect = el("select", { class: "input", "aria-label": "Provider" },
     providerOptions.map((p) => el("option", { value: p }, p)));
   providerSelect.value = start.provider || "claude";
@@ -944,7 +942,8 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     telemetryHint.hidden = p !== "antigravity";
     const claudeSub = isClaudeSubscription(p, k);
     const codexSub = k === "subscription" && p === "codex";
-    const printCliSub = isPrintCliLogin(p, k);
+    const cli = cliConnection(catalog, p, k);
+    const printCliSub = Boolean(cli?.profile);
     const otherSub = k === "subscription" && !claudeSub && !codexSub && !printCliSub;
 
     authModeField.hidden = Boolean(childPlacement) || !claudeSub;
@@ -955,7 +954,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
     endpointField.hidden = k !== "endpoint";
     secretField.hidden = !(k === "api_key" || k === "endpoint" || (!childPlacement && claudeSub && claudeAuthMode === "secret"));
 
-    const loginHome = PRINT_CLI_CONNECTIONS.get(p)?.loginHome;
+    const loginHome = cli?.login_home;
     if (isNew && !configDirUserEdited && configDirInput.value === autoConfigDir) {
       autoConfigDir = printCliSub ? loginHome : "";
       configDirInput.value = autoConfigDir;
@@ -1041,7 +1040,7 @@ function connectionForm(conn, isNew, secretNames, connections, refresh, tracker,
       quotaFrom: quotaFromSelect.value,
       dataPolicy: dataPolicySelect.value,
       showQuota: showQuotaInput.checked,
-    });
+    }, catalog);
     if (childPlacement) body.on = childPlacement;
     setBusy(true);
     try {
@@ -1611,21 +1610,22 @@ function claudeTokenSection(conn, setSecretNames, refresh, tracker) {
   return section;
 }
 
-function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
-  const printCli = PRINT_CLI_CONNECTIONS.get(conn.provider.toLowerCase());
-  const cursor = isPrintCli && printCli?.profile === "cursor";
-  const grok = isPrintCli && printCli?.profile === "grok";
-  const quote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
-  const cmd = cursor
-    ? `HOME=${quote(conn.config_dir)} CURSOR_CONFIG_DIR=${quote(conn.config_dir + "/.cursor")} NO_OPEN_BROWSER=1 agent login`
-    : isPrintCli
-    ? `HOME=${conn.config_dir} ${printCli.binary}`
-    : `CLAUDE_CONFIG_DIR=${conn.config_dir} claude`;
+function cliConfigDirSection(conn, state, cli) {
+  const isPrintCli = Boolean(cli?.profile);
+  const terminal = cli?.terminal;
+  const quote = (value) => "'" + value.replaceAll("'", `'"'"'`) + "'";
+  const cmd = terminal && [
+    ...Object.entries(terminal.env_paths).map(([key, path]) => {
+      const resolved = path === "." ? conn.config_dir : `${conn.config_dir}/${path}`;
+      return `${key}=${quote(resolved)}`;
+    }),
+    ...Object.entries(terminal.env).map(([key, value]) => `${key}=${quote(value)}`),
+    ...terminal.argv,
+  ].join(" ");
   const heading = isPrintCli ? "CLI login" : "Claude CLI login";
   const intro = isPrintCli
     ? "Click Log in above to sign in through the official CLI."
     : "Click Log in above to sign in through the official Claude Code CLI.";
-  const slashHint = isPrintCli ? "/usage" : "/login";
   const footer = isPrintCli
     ? "The official CLI stores credentials in its dedicated login home."
     : "The official Claude Code CLI manages credentials inside its own config directory; Kotoyose only acts as a terminal for login and runs /usage.";
@@ -1653,11 +1653,11 @@ function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
         dot(authTone(state.auth)),
         authLabel(state))),
     el("p", { class: "small" }, intro),
-    grok ? null : el("p", { class: "hint" },
+    !cmd ? null : el("p", { class: "hint" },
       "Fallback (terminal): ",
       el("code", { class: "mono" }, cmd),
-      cursor ? null : " then ",
-      cursor ? null : el("code", { class: "mono" }, slashHint),
+      terminal.follow_up ? " then " : null,
+      terminal.follow_up ? el("code", { class: "mono" }, terminal.follow_up) : null,
       " ",
       copyBtn,
       " ",
@@ -1665,7 +1665,7 @@ function cliConfigDirSection(conn, state, { isPrintCli = false } = {}) {
     el("p", { class: "hint" }, footer));
 }
 
-function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState = {}) {
+function openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState, catalog) {
   if (selectedConnId === null) return;
   const backHash = providersHash(filterState);
   const onClose = () => { location.hash = backHash; };
@@ -1688,6 +1688,7 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
   const tokenTracker = createDirtyTracker();
   let settingsDisclosure = null;
   const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
+    catalog,
     defaultProvider: filterState.defaultProvider || "",
     filterState,
     onError: () => {
@@ -1712,10 +1713,11 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
     const isCodexSub = conn.provider === "codex" && conn.kind === "subscription";
     const isClaudeSub = isClaudeSubscription(conn.provider, conn.kind);
     const usesConfigDir = Boolean(!isChild && isClaudeSub && conn.config_dir);
-    const usesPrintCliLogin = Boolean(!isChild && isPrintCliLogin(conn.provider, conn.kind) && conn.config_dir);
+    const cli = cliConnection(catalog, conn.provider, conn.kind);
+    const usesPrintCliLogin = Boolean(!isChild && cli?.profile && cli.child_login && conn.config_dir);
     const usesSecretStore = Boolean(!isChild && isClaudeSub && !usesConfigDir && conn.secret && !conn.secret.startsWith("env:"));
     const codexLogin = isCodexSub && !isChild ? codexLoginSection(conn, refresh, checkStatus) : null;
-    const childLogin = isChild && (isClaudeSub || isCodexSub || isPrintCliLogin(conn.provider, conn.kind));
+    const childLogin = isChild && cli?.child_login;
     let loginMode = null;
     if (childLogin || usesPrintCliLogin) loginMode = "cli_login";
     else if (usesConfigDir) loginMode = "login";
@@ -1774,10 +1776,8 @@ function openConnectionPeek(connections, selectedConnId, secretNames, setSecretN
           : null),
       renderQuotaRows(state.quota, { via: quotaVia })
         || (isChild ? el("p", { class: "small muted" }, "Quota unknown") : null)));
-    if (usesConfigDir) {
-      sections.push(cliConfigDirSection(conn, state, { isPrintCli: false }));
-    } else if (usesPrintCliLogin) {
-      sections.push(cliConfigDirSection(conn, state, { isPrintCli: true }));
+    if (usesConfigDir || usesPrintCliLogin) {
+      sections.push(cliConfigDirSection(conn, state, cli));
     } else if (!isChild && isClaudeSub) {
       sections.push(claudeTokenSection(conn, setSecretNames, refresh, tokenTracker));
     }
@@ -1968,7 +1968,9 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   const secretsList = secretResult.status === "fulfilled"
     ? ((secretResult.value && secretResult.value.secrets) || [])
     : [];
-  const tools = toolsResult.status === "fulfilled" ? (toolsResult.value?.tools || []) : [];
+  const toolCatalog = toolsResult.status === "fulfilled" ? toolsResult.value : null;
+  const tools = toolCatalog?.tools || [];
+  const catalog = toolCatalog?.connections || {};
   const secretNames = secretsList.map((s) => s.name);
   const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
 
@@ -2027,7 +2029,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   );
 
   if (selectedConnId !== null) {
-    openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState);
+    openConnectionPeek(connections, selectedConnId, secretNames, setSecretNames, refresh, filterState, catalog);
   } else if (selectedDriver !== null) {
     openDriverPeek(drivers, selectedDriver, config, machine, machineError, filterState);
   }

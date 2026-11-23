@@ -1,4 +1,4 @@
-"""子機 turn が参照する組み込みプロバイダー宣言。SDK には依存しない。"""
+"""実行、導入、ログインを記述する組み込み SDK プロバイダー宣言。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from typing import Literal
+
+from .provider_login import LoginFlowKind, PrintCliLoginSpec
 
 _Scalar = str | bool | int | float
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -31,6 +33,47 @@ class ChildLaunch(Enum):
 
     CLAUDE_AGENT_SDK_PATH = "cli_path"
     CODEX_EFFECTIVE_CONFIG_CHECK = "child_launch"
+
+
+LoginTransport = Literal["pty", "console"]
+
+
+@dataclass(frozen=True, slots=True)
+class LocalLogin:
+    """ローカルログインを検証済みの OS と起動方式に限定する。"""
+
+    transports: tuple[tuple[str, LoginTransport], ...] = ()
+
+    def __post_init__(self) -> None:
+        supported = {("linux", "pty"), ("win32", "console")}
+        if not set(self.transports) <= supported or len(dict(self.transports)) != len(self.transports):
+            raise ValueError("unsupported local login transport")
+
+
+@dataclass(frozen=True, slots=True)
+class SdkInstall:
+    """子機で所有する配布物、import 名、同梱 CLI、PATH の探索候補。"""
+
+    packages: tuple[str, ...]
+    module: str
+    cli: str
+    cli_name: str
+    windows_cli: tuple[str, ...]
+    bundled_cli: str
+    cli_package: str
+    windows_profile_cli: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SdkLogin:
+    """SDK 製品に付属する CLI のログイン、状態確認、残量取得の契約。"""
+
+    spec: PrintCliLoginSpec
+    flow: LoginFlowKind
+    local: LocalLogin
+    quota_command: tuple[str, ...]
+    quota_probe: Literal["claude_cli_usage", "codex_app_server"]
+    status_parser: Literal["strict_json_bool", "codex_exit_code"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +163,10 @@ class ProviderSpec:
     display_name: str
     drivers: tuple[str, ...]
     child_turn: ChildTurnSpec
+    install: SdkInstall
+    login: SdkLogin
+    initial: str
+    tone: str
     aliases: tuple[str, ...] = ()
 
 
@@ -143,9 +190,29 @@ CODEX_CHILD_OPTIONS = ChildOptions(
     force=(("approval_mode", "deny_all"),),
 )
 
+_SDK_LOCAL_LOGIN = LocalLogin((("linux", "pty"), ("win32", "console")))
+
 BUILTIN_PROVIDERS = (
     ProviderSpec(
         id="claude", display_name="Claude", drivers=("claude.agent-sdk",), aliases=("anthropic",),
+        initial="A", tone="claude",
+        install=SdkInstall(
+            packages=("claude-agent-sdk",), module="claude_agent_sdk", cli="claude", cli_name="Claude Code",
+            windows_cli=("claude.exe",), windows_profile_cli=".local/bin/claude.exe",
+            bundled_cli="claude_agent_sdk/_bundled/claude", cli_package="claude-agent-sdk",
+        ),
+        login=SdkLogin(
+            spec=PrintCliLoginSpec(
+                cli_timeout_seconds=600, command=("auth", "login", "--claudeai"),
+                url_pattern=r"https://[^\s<>\"']+",
+                url_hosts=("claude.com", "claude.ai", "platform.claude.com"),
+                status_command=("auth", "status", "--json"),
+                success_json_field="loggedIn", success_json_value=True,
+            ),
+            flow="paste_code", local=_SDK_LOCAL_LOGIN,
+            quota_command=("-p", "/usage", "--output-format", "json"),
+            quota_probe="claude_cli_usage", status_parser="strict_json_bool",
+        ),
         child_turn=ChildTurnSpec(
             login_home=ChildLoginHome("CLAUDE_CONFIG_DIR", ".claude", inject_config_dir=True),
             launch=ChildLaunch.CLAUDE_AGENT_SDK_PATH,
@@ -155,6 +222,22 @@ BUILTIN_PROVIDERS = (
     ),
     ProviderSpec(
         id="codex", display_name="Codex", drivers=(CODEX_CHILD_DRIVER,),
+        initial="O", tone="openai",
+        install=SdkInstall(
+            packages=("openai-codex", "openai-codex-cli-bin"), module="openai_codex", cli="codex", cli_name="Codex",
+            windows_cli=("codex.exe", "codex.cmd"), bundled_cli="codex_cli_bin/bin/codex", cli_package="openai-codex-cli-bin",
+        ),
+        login=SdkLogin(
+            spec=PrintCliLoginSpec(
+                cli_timeout_seconds=600, command=("login", "--device-auth"),
+                url_pattern=r"https://auth\.openai\.com/[^\s<>\"']+", url_hosts=("auth.openai.com",),
+                user_code_pattern=r"(?i)\b([a-z0-9]{4}-[a-z0-9]{4,5})\b",
+                status_command=("login", "status"), success_json_field=None,
+            ),
+            flow="device_code", local=_SDK_LOCAL_LOGIN,
+            quota_command=("app-server", "--listen", "stdio://"),
+            quota_probe="codex_app_server", status_parser="codex_exit_code",
+        ),
         child_turn=ChildTurnSpec(
             login_home=ChildLoginHome("CODEX_HOME", ".codex"),
             launch=ChildLaunch.CODEX_EFFECTIVE_CONFIG_CHECK,
@@ -166,3 +249,9 @@ BUILTIN_PROVIDERS = (
         ),
     ),
 )
+
+
+def sdk_provider(name: str) -> ProviderSpec | None:
+    """正規 ID と既存の別名から組み込み SDK 宣言を引く。"""
+    key = name.casefold()
+    return next((row for row in BUILTIN_PROVIDERS if key == row.id or key in row.aliases), None)

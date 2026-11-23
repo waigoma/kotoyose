@@ -386,7 +386,7 @@ test('all settings copy resolves from the English string table', () => {
     ...Array.from((script + providersScript).matchAll(/\btext\.([a-zA-Z]+)\b/g), ([, key]) => key),
   ];
   for (const key of new Set(keys)) {
-    assert.ok((typeof strings[key] === 'string' && strings[key]) || typeof strings[key] === 'function' || key === 'loginInstructions', key);
+    assert.ok((typeof strings[key] === 'string' && strings[key]) || typeof strings[key] === 'function', key);
   }
   const japanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
   const installer = readFileSync(new URL('../child-app/installer/setup.nsi', import.meta.url), 'utf8');
@@ -400,7 +400,8 @@ test('all settings copy resolves from the English string table', () => {
 const component = {
     providers: [{
       id: 'claude', name: 'Claude', initial: 'A', tone: 'claude', driver: 'claude.agent-sdk',
-      packages: ['claude-agent-sdk'],
+      packages: ['claude-agent-sdk'], aliases: ['anthropic'], quota: true, local_login: true,
+      login: { cli_name: 'Claude Code', command: ['claude', 'auth', 'login', '--claudeai'], status: ['auth', 'status', '--json'] },
     }],
     installed: [{
       id: 'claude', packages: { 'claude-agent-sdk': '1' }, system_cli: true, system_version: null,
@@ -444,6 +445,33 @@ test('Providers collapses package details and runs CLI version checks only on Ch
   ui.elements.get('refresh-components').onclick();
   await flush();
   assert.equal(ui.requests.filter(({ path }) => path === '/api/components/check').length, 1);
+});
+
+test('a CLI-only catalog row shows its pin and manual login while child turns are unavailable', async () => {
+  const provider = {
+    id: 'example', name: 'Example', initial: 'E', tone: 'cli', driver: 'cli.acp',
+    packages: [], aliases: [], local_login: false, quota: false,
+    managed: { version: '1.2.3' }, login: { cli_name: 'Example', command: ['example', 'sign-in'] },
+  };
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, {
+      ...component, providers: [provider],
+      installed: [{ id: provider.id, choice: 'bundled', managed_available: true }],
+    }];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.fail(path);
+  });
+  await flush();
+  ui.showProviders();
+  await flush();
+  const rows = ui.elements.get('component-rows');
+  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === 'Child turns are not enabled for this provider.'));
+  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent.includes('example sign-in')));
+  assert.ok(rows.querySelectorAll('p').some((p) => p.textContent === '1.2.3'));
+  assert.ok(rows.querySelectorAll('button').some((button) => button.textContent === 'Install'));
+  assert.equal(rows.querySelectorAll('input').length, 1);
 });
 
 test('provider toggles save driver and quota names independently of a Workspace draft', async () => {

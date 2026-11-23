@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 import structlog
 
+from .child_pinned import login_spec, quota_command
 from .claude_cli import bundled_claude_cli
 from . import process_env
 from .agent_spec import driver_manifest
@@ -380,7 +381,6 @@ def _build_codex_probe_config(
 ) -> Any:
     from openai_codex import CodexConfig
 
-    from .child_pinned import CODEX_QUOTA
 
     minimal_env = _minimal_probe_env(codex_home) if fixed_env is None else dict(fixed_env)
     work_dir = codex_home if (codex_home and Path(codex_home).is_dir()) else tempfile.gettempdir()
@@ -393,7 +393,7 @@ def _build_codex_probe_config(
             "-i",
             *(f"{k}={v}" for k, v in minimal_env.items()),
             resolved_bin,
-            *CODEX_QUOTA,
+            *quota_command("codex", None),
         )
     return CodexConfig(
         codex_bin=resolved_bin,
@@ -761,9 +761,7 @@ async def run_claude_auth_status(
         try:
             process = await asyncio.create_subprocess_exec(
                 str(cli_binary),
-                "auth",
-                "status",
-                "--json",
+                *login_spec("claude", None)[0].status_command,
                 cwd=tmpdir,
                 env=status_env,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -886,10 +884,7 @@ async def probe_claude_connection(
         try:
             process = await asyncio.create_subprocess_exec(
                 str(resolved_cli),
-                "-p",
-                "/usage",
-                "--output-format",
-                "json",
+                *quota_command("claude", None),
                 cwd=tmpdir,
                 env=probe_env,
                 stdin=asyncio.subprocess.DEVNULL,

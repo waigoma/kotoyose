@@ -17,7 +17,7 @@ import uuid
 import structlog
 
 from .claude_cli import bundled_claude_cli
-from .child_pinned import CLAUDE_LOGIN
+from .child_pinned import login_spec
 from .child_registry import child_on_name
 from .cli_login import (
     DEFAULT_START_TIMEOUT_SECONDS,
@@ -57,7 +57,7 @@ log = structlog.get_logger()
 DEFAULT_CLAUDE_LOGIN_TTL_SECONDS = 10 * 60
 
 _CLAUDE_SUBSCRIPTION_PROVIDERS = frozenset({"claude", "anthropic"})
-_CLAUDE_COMMAND_LOGIN = CLAUDE_LOGIN.command
+_CLAUDE_COMMAND_LOGIN = login_spec("claude", None)[0].command
 _CLAUDE_COMMAND_SETUP_TOKEN: tuple[str, ...] = ("setup-token",)
 _ALLOWED_CLAUDE_COMMANDS = frozenset({_CLAUDE_COMMAND_LOGIN, _CLAUDE_COMMAND_SETUP_TOKEN})
 

@@ -82,6 +82,7 @@ def grok_profile() -> PrintCliProfile:
         ),
         quota_source="grok_acp_billing",
         login_home_env="GROK_HOME",
+        terminal_login="hidden",
         login_home_env_paths={"HOME": "."},
         max_concurrent_per_home=1,
         login_flow="device_code",

@@ -44,7 +44,7 @@ Var OtherRoot
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch now"
-!define MUI_FINISHPAGE_TEXT "Setup has installed Kotoyose Child. Open Settings from the system tray, then select Components to add providers."
+!define MUI_FINISHPAGE_TEXT "Setup has installed Kotoyose Child. Open Settings from the system tray, then select Providers to add providers."
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchChild
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinish
 !insertmacro MUI_PAGE_FINISH
@@ -137,10 +137,7 @@ FunctionEnd
 
 Function ProviderRepairPending
     StrCpy $0 0
-    ${If} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\python\claude.needs-reinstall"
-    ${OrIf} ${FileExists} "$INSTDIR\${PRODUCT_VERSION}\python\codex.needs-reinstall"
-        StrCpy $0 1
-    ${EndIf}
+    !include "${PAYLOAD}\provider-repairs.nsh"
 FunctionEnd
 
 Function CheckDirectory
@@ -217,9 +214,9 @@ Function ShowFinish
     Call ProviderRepairPending
     ${If} $0 == 1
         ${If} $RuntimeFailed == "1"
-            ${NSD_SetText} $mui.FinishPage.Text "The base runtime could not be installed. Run Setup again when PyPI is reachable. Providers marked Needs reinstall can also be repaired in Components once the runtime is ready."
+            ${NSD_SetText} $mui.FinishPage.Text "The base runtime could not be installed. Run Setup again when PyPI is reachable. Providers marked Needs reinstall can also be repaired in Providers once the runtime is ready."
         ${Else}
-            ${NSD_SetText} $mui.FinishPage.Text "One or more providers need reinstalling. Open Settings from the system tray, select Components, and choose Repair when PyPI is reachable."
+            ${NSD_SetText} $mui.FinishPage.Text "One or more providers need reinstalling. Open Settings from the system tray, select Providers, and choose Repair when PyPI is reachable."
         ${EndIf}
     ${EndIf}
 FunctionEnd
@@ -263,7 +260,7 @@ Section -Install
     ${EndIf}
     Call ProviderRepairPending
     ${If} $0 == 1
-        DetailPrint "One or more providers need reinstalling. Open Settings, then Components, and choose Repair once the runtime is ready."
+        DetailPrint "One or more providers need reinstalling. Open Settings, then Providers, and choose Repair once the runtime is ready."
     ${EndIf}
 
     FileOpen $0 "$INSTDIR\${PRODUCT_VERSION}\kotoyose-child.install" w

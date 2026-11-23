@@ -86,48 +86,7 @@ uv build --no-config --no-python-downloads --default-index https://pypi.org/simp
 readarray -t wheels < <(find "$stage/bin/parts" -maxdepth 1 -name 'kotoyose-*.whl' -type f)
 [[ ${#wheels[@]} == 1 ]]
 
-# Windows pip evaluates the platform markers and selects a compatible wheel.
-python3 - "$stage/bin/parts" <<'PYLOCK'
-import json
-from pathlib import Path
-import re
-import subprocess
-import sys
-
-parts = Path(sys.argv[1])
-providers = json.loads(Path("src/kotoyose/child_components.json").read_bytes())
-vendor_packages = {package for provider in providers for package in provider["packages"]}
-excluded = {"uvloop", "cursor-sdk"} - vendor_packages
-
-
-def export(pruned):
-    args = ["uv", "export", "--quiet", "--offline", "--no-cache", "--no-config", "--frozen",
-            "--no-dev", "--no-emit-project", "--no-header", "--no-annotate"]
-    for package in sorted(excluded | pruned):
-        args.extend(("--prune", package))
-    rows = {}
-    for entry in re.split(r"(?m)^(?=\w)", subprocess.check_output(args, text=True)):
-        if not entry.strip():
-            continue
-        name, _, _ = entry.partition("==")
-        if not re.fullmatch(r"[a-z0-9-]+", name) or "--hash=sha256:" not in entry or name in rows:
-            raise SystemExit(f"Unexpected uv export entry: {entry[:120]}")
-        rows[name] = entry
-    return rows
-
-
-base = export(vendor_packages)
-(parts / "requirements.txt").write_text("".join(base.values()), encoding="utf-8")
-for provider in providers:
-    packages = set(provider["packages"])
-    provider_runtime = export(vendor_packages - packages)
-    # Keep provider-only dependencies with the provider. Shared pins are already in the base.
-    provider_only = provider_runtime.keys() - base.keys()
-    if not packages <= provider_only:
-        raise SystemExit(f'Missing locked packages for {provider["id"]}')
-    pins = "".join(entry for name, entry in provider_runtime.items() if name in provider_only)
-    (parts / f'requirements-{provider["id"]}.txt').write_text(pins, encoding="utf-8")
-PYLOCK
+PYTHONPATH=src python3 -B child-app/installer/build_payload.py "$stage"
 
 if $stage_only; then
     keep_stage=true

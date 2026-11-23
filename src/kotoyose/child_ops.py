@@ -17,8 +17,6 @@ from typing import TYPE_CHECKING
 
 from .child_identity import load_policy
 from .child_pinned import (
-    CLAUDE_LOGIN,
-    CLAUDE_PROVIDERS,
     PinnedCommandRejected,
     adapter_matches_provider,
     login_spec,
@@ -34,6 +32,7 @@ from .child_protocol import (
 from .host_place import kill_session
 from .print_cli_hooks import LoginFlowKind
 from .print_cli_profiles import PrintCliLoginSpec, build_print_cli_env, resolve_print_cli_binary
+from .provider_spec import ChildLaunch, sdk_provider
 from .runtime.claude_auth import _default_claude_config_dir, claude_dir_is_default
 
 if TYPE_CHECKING:
@@ -55,15 +54,15 @@ def login_pty_supported() -> bool:
 
 def child_cli_env(provider: str, profile_id: str | None, *, login: bool = False) -> dict[str, str]:
     env = {key: os.environ[key] for key in _ENV_KEYS if key in os.environ}
-    if provider in CLAUDE_PROVIDERS:
-        explicit = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
-        if explicit and not claude_dir_is_default(
-            explicit, str(_default_claude_config_dir()), windows=sys.platform == "win32",
-        ):
-            env["CLAUDE_CONFIG_DIR"] = explicit
-    elif provider == "codex":
-        if os.environ.get("CODEX_HOME"):
-            env["CODEX_HOME"] = os.environ["CODEX_HOME"]
+    if sdk := sdk_provider(provider):
+        home = sdk.child_turn.login_home
+        if home and (explicit := os.environ.get(home.env)):
+            if home.inject_config_dir:
+                explicit = explicit.strip()
+                if claude_dir_is_default(explicit, str(_default_claude_config_dir()), windows=sys.platform == "win32"):
+                    explicit = ""
+            if explicit:
+                env[home.env] = explicit
     else:
         profile = pinned_profile(provider, profile_id)
         env.update(build_print_cli_env(profile, None))
@@ -89,14 +88,16 @@ def _windows_exe(binary: Path) -> Path:
 
 
 def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> Path:
-    if provider in CLAUDE_PROVIDERS:
+    sdk = sdk_provider(provider)
+    launch = sdk.child_turn.launch if sdk else None
+    if launch is ChildLaunch.CLAUDE_AGENT_SDK_PATH:
         from .claude_cli import child_claude_cli
 
         binary: Path | None = child_claude_cli(home)
-    elif provider == "codex":
+    elif launch is ChildLaunch.CODEX_EFFECTIVE_CONFIG_CHECK:
         from .child_components import providers, selected_cli
 
-        row = next(row for row in providers() if row["id"] == "codex")
+        row = next(row for row in providers() if row["id"] == sdk.id)
         default = "bundled" if Path(sys.executable).with_name("kotoyose-ready").is_file() else "system"
         binary = selected_cli(home, row, default=default)
     else:
@@ -104,7 +105,7 @@ def resolve_child_binary(provider: str, profile_id: str | None, home: Path) -> P
     if binary is None:
         raise FileNotFoundError(provider)
     binary = Path(binary)
-    if provider in CLAUDE_PROVIDERS or provider == "codex":
+    if sdk:
         binary = _windows_exe(binary)
     return binary
 
@@ -274,7 +275,7 @@ class ChildOps:
                     await self._paste(stream, session)
                 returncode = await _wait_for_login_command(session)
                 success = not spec.status_command and _check_login_success(spec, returncode, session._output_buf)
-            if provider not in CLAUDE_PROVIDERS and provider != "codex":
+            if sdk_provider(provider) is None:
                 if pinned_profile(provider, profile_id).classify_exit_code(returncode) == "timeout":
                     raise TimeoutError
             if spec.status_command and (flow != "paste_code" or returncode == 0):
@@ -351,9 +352,11 @@ class ChildOps:
         if command != tuple(payload["command"]):
             raise PinnedCommandRejected
         binary = resolve_child_binary(provider, profile_id, self._home)
-        if provider in CLAUDE_PROVIDERS:
+        sdk = sdk_provider(provider)
+        quota_probe = sdk.login.quota_probe if sdk else None
+        if quota_probe == "claude_cli_usage":
             result = await self._claude_quota(binary, provider, command)
-        elif provider == "codex":
+        elif quota_probe == "codex_app_server":
             result = await self._codex_quota(binary)
         else:
             result = await self._print_quota(binary, provider, profile_id, command)
@@ -392,10 +395,11 @@ class ChildOps:
         return await asyncio.shield(task)
 
     async def _read_login_state(self, provider: str, profile_id: str | None, spec: PrintCliLoginSpec) -> str:
-        if provider == "codex":
-            from .child_codex import resolve_child_codex
+        sdk = sdk_provider(provider)
+        if sdk and sdk.child_turn.launch is ChildLaunch.CODEX_EFFECTIVE_CONFIG_CHECK:
+            from .child_launch import sdk_cli_prefix
 
-            argv = (*resolve_child_codex(self._home).argv, *spec.status_command)
+            argv = (*sdk_cli_prefix(self._home, sdk.child_turn.launch), *spec.status_command)
         else:
             binary = resolve_child_binary(provider, profile_id, self._home)
             argv = _probe_argv(binary, spec.status_command)
@@ -441,7 +445,7 @@ class ChildOps:
         from .connections_probe import classify_expiry_auth, parse_claude_auth_status, parse_claude_usage_output
 
         env = child_cli_env(provider, None)
-        stdout, _, _ = await self._exec(_probe_argv(binary, CLAUDE_LOGIN.status_command), env)
+        stdout, _, _ = await self._exec(_probe_argv(binary, login_spec(provider, None)[0].status_command), env)
         status = parse_claude_auth_status(stdout)
         if status is not None and not status["logged_in"]:
             result = {"auth": "logged_out", "quota": [], "quota_source": "claude_cli_usage"}
@@ -499,15 +503,17 @@ def _login_state(
     from .cli_login import _extract_json_dict, strip_ansi
 
     output = stdout.decode("utf-8", "replace")
-    if provider == "codex":
+    sdk = sdk_provider(provider)
+    parser = sdk.login.status_parser if sdk else None
+    if parser == "codex_exit_code":
         diagnostic = strip_ansi(stderr.decode("utf-8", "replace"))
         if code == 1 and "Not logged in" in (strip_ansi(output).strip(), diagnostic.strip()):
             return "logged_out"
         return "logged_in" if spec.matches_status(code, None, output) else "unknown"
 
     payload = _extract_json_dict(output) if spec.success_json_field is not None else None
-    if provider in CLAUDE_PROVIDERS:
-        logged_in = payload.get("loggedIn") if payload else None
+    if parser == "strict_json_bool":
+        logged_in = payload.get(spec.success_json_field) if payload else None
         if logged_in is False:
             return "logged_out"
         return "logged_in" if logged_in is True and code == spec.success_exit_code else "unknown"

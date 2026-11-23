@@ -452,7 +452,7 @@ def _prepare(home: Path, payload: dict) -> dict:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
     from .child_components import providers
 
-    component = next((row for row in providers() if row["driver"] == driver), None)
+    component = next((row for row in providers() if row["packages"] and row["driver"] == driver), None)
     if component and not supports_component_turn(driver):
         raise ChildTurnError(f"adapter '{driver}' does not support child turns")
     provider = child_provider(route)

@@ -38,6 +38,12 @@ def child_builder_options(home: Path, launch: ChildLaunch | None) -> dict:
     return {launch.value: _LAUNCH_RESOLVERS[launch](home)}
 
 
+def sdk_cli_prefix(home: Path, launch: ChildLaunch) -> tuple[str, ...]:
+    """子機 turn と同じローカル CLI を、ログインと状態確認の argv に使う。"""
+    resolved = _LAUNCH_RESOLVERS[launch](home)
+    return (str(resolved),) if isinstance(resolved, Path) else resolved.argv
+
+
 async def _build_claude(alias: str, preset: ModelPreset, cwd: str, *, cli_path: Path | None = None):
     from .claude_cli import use_claude_cli
     from .config import get_config

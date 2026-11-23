@@ -64,7 +64,7 @@ def _quiet_logger() -> logging.Logger:
 
 
 def adapter_installed(name: str, home: Path | None = None) -> bool:
-    row = next((row for row in providers() if row["driver"] == name), None)
+    row = next((row for row in providers() if row["packages"] and row["driver"] == name), None)
     if row:
         cli = bundled_cli(row) if home is None else selected_cli(home, row)
         return supports_component_turn(name) and cli is not None and sdk_importable(row)

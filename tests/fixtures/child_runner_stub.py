@@ -10,6 +10,7 @@ import sys
 import time
 
 from kotoyose import child_ops, child_runner
+from kotoyose.child_catalog import catalog_document, component_rows
 from kotoyose.registry import registry
 from kotoyose.runtime.base import RuntimeEvent, RuntimeProviderSpec, RuntimeResult
 
@@ -133,6 +134,19 @@ def fake_probe(home):
             "turns_supported": True,
             "sdk_importable": sdk_importable,
         })
+    catalog = catalog_document(component_rows())
+    sdk_rows = {row["id"]: row for row in rows}
+    rows = [
+        {
+            **sdk_rows.get(provider["id"], {
+                "id": provider["id"], "packages": {}, "system_cli": False, "system_version": None,
+                "bundled_cli": False, "choice": "bundled", "turns_supported": False, "sdk_importable": False,
+            }),
+            "catalog_version": catalog["version"],
+            "managed_available": False,
+        }
+        for provider in catalog["providers"]
+    ]
     print(json.dumps(rows))
     return 0
 

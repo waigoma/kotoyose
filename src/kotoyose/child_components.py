@@ -9,9 +9,14 @@ import subprocess
 import sys
 import tempfile
 
+from .child_catalog import catalog_document, component_rows
+from .cli_install_spec import installed_binary_version, managed_install_paths, platform_key
+from .print_cli_profiles import get_print_cli_profile
+
 
 def providers() -> list[dict]:
-    return json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
+    """現在の組み込み宣言からカタログ行を返す。"""
+    return component_rows()
 
 
 def cli_choice(home: Path, provider: str, *, default: str = "bundled") -> str:
@@ -62,14 +67,26 @@ def system_cli(row: dict) -> Path | None:
 def bundled_cli(row: dict) -> Path | None:
     relative = row["bundled_cli"] + (".exe" if sys.platform == "win32" else "")
     try:
-        path = Path(distribution(row["packages"][-1]).locate_file(relative))
+        path = Path(distribution(row["cli_package"]).locate_file(relative))
     except PackageNotFoundError:
         return None
     return path.resolve() if _executable(path) else None
 
 
 def selected_cli(home: Path, row: dict, *, default: str = "bundled") -> Path | None:
+    if row.get("profile"):
+        return system_cli(row) if cli_choice(home, row["id"], default=default) == "system" else managed_cli(home, row)
     return system_cli(row) if cli_choice(home, row["id"], default=default) == "system" else bundled_cli(row)
+
+
+def managed_cli(home: Path, row: dict) -> Path | None:
+    """子機が管理する、現在の OS に対応した固定版を探す。"""
+    managed = row.get("managed")
+    if not managed or platform_key() not in managed["platforms"]:
+        return None
+    profile = get_print_cli_profile(row["profile"])
+    release, binary = managed_install_paths(profile.id, profile.install, profile.binary, tools_root=home / "tools")
+    return binary if installed_binary_version(binary, release) else None
 
 
 def _version(path: Path) -> str | None:
@@ -114,7 +131,10 @@ def probe(home: Path, *, versions: bool) -> list[dict]:
     from .child_turn import supports_component_turn
 
     result = []
-    for row in providers():
+    rows = providers()
+    catalog_version = catalog_document(rows)["version"]
+    platform = platform_key()
+    for row in rows:
         choice = cli_choice(home, row["id"])
         installed = {}
         for package in row["packages"]:
@@ -122,16 +142,21 @@ def probe(home: Path, *, versions: bool) -> list[dict]:
                 installed[package] = version(package)
             except PackageNotFoundError:
                 installed[package] = None
-        system = system_cli(row)
-        bundled = bundled_cli(row)
+        sdk = bool(row["packages"])
+        managed_available = platform in (row.get("managed") or {}).get("platforms", ())
+        local = sys.platform in (row.get("login") or {}).get("transports", {})
+        system = system_cli(row) if sdk or local or managed_available else None
+        bundled = bundled_cli(row) if sdk else managed_cli(home, row)
         result.append({
             "id": row["id"],
+            "catalog_version": catalog_version,
             "packages": installed,
             "system_cli": system is not None,
             "system_version": _version(system) if system and versions else None,
             "bundled_cli": bundled is not None,
             "choice": choice,
-            "turns_supported": supports_component_turn(row["driver"]),
-            "sdk_importable": sdk_importable(row),
+            "turns_supported": sdk and supports_component_turn(row["driver"]),
+            "sdk_importable": sdk and sdk_importable(row),
+            "managed_available": managed_available,
         })
     return result

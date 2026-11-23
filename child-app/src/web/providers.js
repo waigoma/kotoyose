@@ -37,7 +37,7 @@ function checkBox(label, onChange) {
 
 function matchesLogin(provider, name) {
   const key = name.toLowerCase();
-  return key === provider.id || (provider.id === 'claude' && key === 'anthropic');
+  return key === (provider.provider ?? provider.id) || provider.aliases.includes(key);
 }
 
 function updateProviderPolicyControls() {
@@ -48,7 +48,7 @@ function updateProviderPolicyControls() {
     const readonly = closed || !revision || policyBusy || Boolean(policyError);
     adapter.disabled = readonly || (!adapter.checked && !canUse);
     quota.disabled = readonly;
-    unavailable.hidden = !revision || canUse;
+    unavailable.hidden = provider.packages.length > 0 && (!revision || canUse);
   }
 }
 
@@ -57,7 +57,7 @@ function changeProviderPolicy(provider, key, enable) {
   const adapter = key === 'adapters';
   const matches = (name) => adapter ? name === provider.driver : matchesLogin(provider, name);
   const entries = savedPolicy[key].filter((name) => !matches(name));
-  if (enable) entries.push(adapter ? provider.driver : provider.id);
+  if (enable) entries.push(adapter ? provider.driver : (provider.provider ?? provider.id));
   operate('provider-policy-message', null, () => editPolicy(async () => {
     await savePolicy({ ...savedPolicy, [key]: entries });
     message('provider-policy-message', text.policySaved);
@@ -93,7 +93,9 @@ function cliChoice(provider, installed) {
   });
   choice.input.checked = installed.choice === 'system';
   choice.input.disabled = !installed.system_cli && !choice.input.checked;
-  const bundled = installed.bundled_cli ? text.bundledCli : text.bundledMissing;
+  const bundled = provider.packages.length
+    ? (installed.bundled_cli ? text.bundledCli : text.bundledMissing)
+    : (installed.bundled_cli ? text.managedCli : text.managedCliMissing);
   const system = installed.system_cli
     ? [text.cliFound, installed.system_version].filter(Boolean).join(' · ')
     : text.noSystemCli;
@@ -101,6 +103,23 @@ function cliChoice(provider, installed) {
   const field = element('div', 'form');
   field.append(choice.wrapper, info);
   return field;
+}
+
+function renderManagedCli(provider, installed) {
+  const details = element('details');
+  details.append(element('summary', '', text.managedCli));
+  if (!installed?.managed_available) {
+    details.append(element('p', 'hint', text.cliPlatformUnavailable));
+    return details;
+  }
+  const controls = element('div', 'actions');
+  if (installed.bundled_cli) {
+    controls.append(button(text.remove, () => changeComponent(provider.id, 'remove')));
+  } else {
+    controls.append(button(text.install, () => changeComponent(provider.id, 'install')));
+  }
+  details.append(element('p', 'hint', provider.managed.version), controls);
+  return details;
 }
 
 function renderProviders({ providers, installed, can_manage_packages: canManage, needs_reinstall: needsReinstall, error }) {
@@ -123,17 +142,21 @@ function renderProviders({ providers, installed, can_manage_packages: canManage,
     header.append(heading);
 
     const login = element('div', 'form');
+    const sdk = provider.packages.length > 0;
     const checks = element('div', 'checks');
     const adapter = checkBox(text.useOnChild, (enabled) => changeProviderPolicy(provider, 'adapters', enabled));
     adapter.wrapper.title = text.adapterHint;
     const quota = checkBox(text.showQuota, (enabled) => changeProviderPolicy(provider, 'logins', enabled));
     quota.wrapper.title = text.quotaHint;
-    checks.append(adapter.wrapper, quota.wrapper);
-    const unavailable = element('p', 'hint', text.adapterUnavailable);
-    const details = renderPackageDetails(provider, probe, canManage, needsReinstall.includes(provider.id));
+    if (sdk) checks.append(adapter.wrapper);
+    if (provider.quota) checks.append(quota.wrapper);
+    const unavailable = element('p', 'hint', sdk ? text.adapterUnavailable : text.childTurnsUnavailable);
+    const details = sdk
+      ? renderPackageDetails(provider, probe, canManage, needsReinstall.includes(provider.id))
+      : renderManagedCli(provider, probe);
     details.open = expanded.has(provider.id);
     const runtime = element('fieldset', 'form');
-    if (probe) runtime.append(cliChoice(provider, probe));
+    if (probe && (sdk || probe.managed_available || provider.local_login)) runtime.append(cliChoice(provider, probe));
     runtime.append(details);
 
     const body = element('div', 'card-body form');
@@ -167,8 +190,12 @@ function renderLogin(card) {
   const view = loginStates.get(provider.id) ?? { state: 'checking' };
   card.loginButton = null;
   card.cancelButton = null;
-  if (view.state === 'unsupported') {
-    login.replaceChildren(element('p', 'hint', text.loginInstructions[provider.id]));
+  if (!provider.local_login || view.state === 'unsupported') {
+    login.replaceChildren();
+    if (provider.login) {
+      const { cli_name: name, command } = provider.login;
+      login.append(element('p', 'hint', text.loginInstructions(name, command.join(' '))));
+    }
     return;
   }
   const dot = element('span', view.state === 'logged_in' ? 'dot positive' : 'dot');
@@ -319,7 +346,10 @@ async function enterProviders() {
   if (!policyDirty) operate('provider-policy-message', null, loadPolicy);
   await refreshComponents();
   if (closed || activePage !== 'providers' || visit !== providerVisit) return;
-  for (const provider of providerCards.keys()) checkLogin(provider, visit);
+  for (const { provider } of providerCards.values()) {
+    if (provider.local_login && provider.login.status.length) checkLogin(provider.id, visit);
+    else if (provider.local_login) setLogin(provider.id, { state: 'unknown' });
+  }
 }
 
 async function streamComponentChange(provider, change, interrupt) {
