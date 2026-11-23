@@ -35,6 +35,7 @@ from .child_ops import ChildOps
 from .child_protocol import (
     CODEX_TURNS_FEATURE,
     LOGIN_STATUS_FEATURE,
+    PROVIDER_DATA_FEATURE,
     PROTOCOL_VERSION,
     ChildRejected,
     HostFingerprintMismatch,
@@ -220,6 +221,10 @@ class ChildSession:
         self._reader: asyncio.Task | None = None
         self._sender: asyncio.Task | None = None
         self._watch: asyncio.Task | None = None
+        self._home = None
+        self._fingerprint = ""
+        self.control_kinds: list[str] = []
+        self.catalog_received = asyncio.Event()
 
     def pause_heartbeats(self) -> None:
         self._send = False
@@ -229,7 +234,10 @@ class ChildSession:
         if self._error is not None:
             raise self._error
 
-    async def open(self, home, *, heartbeat_interval: float, package_version: str | None) -> None:
+    async def open(
+        self, home, *, heartbeat_interval: float, package_version: str | None,
+        features: list[str] | None = None,
+    ) -> None:
         try:
             pin = load_host_pin(home)
         except ChildRejectedNotEnrolled as exc:
@@ -238,6 +246,8 @@ class ChildSession:
             policy = load_policy(home / "policy.json")
         except ValueError as exc:
             raise ChildRejected(str(exc)) from exc
+        self._home = home
+        self._fingerprint = pin.fingerprint
         identity = ensure_child_identity(home)
         context = _client_context(
             cert_file=identity.certificate_file,
@@ -254,7 +264,9 @@ class ChildSession:
             version = package_version or current_package_version()
             await self._ws.send(encode_frame(0, "hello", {
                 "adapters": available_adapters(policy.adapters, home),
-                "features": [CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE],
+                "features": features if features is not None else [
+                    CODEX_TURNS_FEATURE, LOGIN_STATUS_FEATURE, PROVIDER_DATA_FEATURE,
+                ],
                 "mcp": mcp_catalog(policy),
                 "quota_providers": list(policy.logins),
                 "protocol": PROTOCOL_VERSION,
@@ -346,6 +358,16 @@ class ChildSession:
                 frame = await self._mux.control.get()
                 if frame is None:
                     return
+                self.control_kinds.append(frame.kind)
+                if frame.kind == "provider_catalog" and self._home is not None:
+                    from .provider_data_child import store_offers
+
+                    try:
+                        store_offers(self._home, self._fingerprint, frame.payload.get("offers"))
+                    except ValueError:
+                        continue
+                    self.catalog_received.set()
+                    continue
                 if frame.kind == "reject":
                     self._error = rejection(str(frame.payload.get("reason") or "rejected"))
                     return
@@ -379,12 +401,14 @@ class ChildSession:
 @asynccontextmanager
 async def child_session(
     home, *, heartbeat_interval: float = 20.0, package_version: str | None = None,
-    received_turns: list[dict] | None = None,
+    received_turns: list[dict] | None = None, features: list[str] | None = None,
 ):
     """child のリンクを開く。受信 turn の採取はテスト用のリストを渡した場合に限る。"""
     session = ChildSession(received_turns=received_turns)
     try:
-        await session.open(home, heartbeat_interval=heartbeat_interval, package_version=package_version)
+        await session.open(
+            home, heartbeat_interval=heartbeat_interval, package_version=package_version, features=features,
+        )
         yield session
     finally:
         await session.close()

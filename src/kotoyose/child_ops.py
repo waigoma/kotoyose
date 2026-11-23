@@ -195,21 +195,20 @@ class ChildOps:
         except ValueError:
             return False
         if status_only:
+            folded = provider.casefold()
+            if any(name.casefold() == folded for name in policy.adapters):
+                return True
             return any(adapter_matches_provider(adapter, provider) for adapter in policy.adapters)
         return any(normalize_child_provider(name) == provider for name in policy.logins)
 
     async def _run(self, frame: Frame) -> None:
+        from .provider_data_child import use_approved
+
         stream, payload = frame.stream, frame.payload
         kind = frame.kind
         try:
-            if kind == "login":
-                async with asyncio.timeout(LOGIN_CAP_SECONDS):
-                    await self._login(stream, payload)
-            elif kind == "status":
-                await self._status(stream, payload)
-            else:
-                async with _probe_scope(_QUOTA_TIMEOUT):
-                    await self._quota(stream, payload)
+            with use_approved(self._home):
+                await self._dispatch_operation(stream, payload, kind)
         except PinnedCommandRejected:
             await self._send(stream, f"{kind}_error", {"message": f"{kind} command does not match the pinned profile"})
         except TimeoutError:
@@ -218,6 +217,16 @@ class ChildOps:
             await self._send(stream, f"{kind}_error", {"message": "official CLI is unavailable"})
         except Exception:
             await self._send(stream, f"{kind}_error", {"message": f"{kind} failed"})
+
+    async def _dispatch_operation(self, stream: int, payload: dict, kind: str) -> None:
+        if kind == "login":
+            async with asyncio.timeout(LOGIN_CAP_SECONDS):
+                await self._login(stream, payload)
+        elif kind == "status":
+            await self._status(stream, payload)
+        else:
+            async with _probe_scope(_QUOTA_TIMEOUT):
+                await self._quota(stream, payload)
 
     async def _login(self, stream: int, payload: dict) -> None:
         if not login_pty_supported():

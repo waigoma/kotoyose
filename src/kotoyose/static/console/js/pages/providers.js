@@ -1,6 +1,7 @@
 // Providers: manage Connections (accounts & endpoints) and inspect installed machine drivers.
 
 import { api } from "../api.js";
+import { mountDeclarationCatalog } from "../provider-declarations.js";
 import { pathField } from "../path-picker.js";
 import { dot, el, errorLine, svgEl } from "../dom.js";
 import {
@@ -2016,6 +2017,14 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     ];
 
   list.append(...bodyNodes);
+  let declarations = null;
+  try {
+    declarations = await api.providerDeclarations();
+  } catch (error) {
+    declarations = { error: error.message || "Could not load data declarations.", declarations: [] };
+  }
+  const declarationHost = el("div");
+  declarationHost.append(mountDeclarationCatalog(declarationHost, declarations));
   main.append(
     el("header", { class: "page-head" },
       el("div", {},
@@ -2025,6 +2034,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
       el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, newConnFilter) }, "New connection")),
     providersToolbar(totalAttention, filterState),
     orderStatus,
+    declarationHost,
     list,
   );
 

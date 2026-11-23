@@ -302,6 +302,8 @@ class Connection(BaseModel):
                 profile = get_print_cli_profile(self.profile)
             except KeyError as exc:
                 raise ValueError(str(exc)) from exc
+            if profile.data_declaration is not None and self.config_dir is not None:
+                raise ValueError("data providers use the normal OS login location")
             if self.kind != "subscription":
                 validate_print_cli_connection(profile, self)
             elif self.provider != profile.provider:
@@ -405,6 +407,8 @@ class AgentRoute(BaseModel):
                 profile = get_print_cli_profile(self.profile)
             except KeyError as exc:
                 raise ValueError(f"unknown print CLI profile: {self.profile}") from exc
+            if profile.data_declaration is not None and self.driver != profile.data_declaration.driver:
+                raise ValueError("data provider route does not match its declared driver")
             if self.driver == "cli.acp" and profile.acp is None:
                 raise ValueError(f"profile '{profile.id}' does not support ACP")
         elif self.profile is not None:
@@ -489,7 +493,7 @@ class ModelPreset(BaseModel):
     allow: AliasAllow | None = Field(default=None, exclude_if=lambda value: value is None)
     # direct でも検証・保存し、Native への切替時に設定値を復元できるようにする。
     native: NativeAliasSettings | None = None
-    provider: Literal["claude", "codex", "cursor", "antigravity"] = "claude"
+    provider: Literal["claude", "codex", "cursor", "antigravity", "cli_acp", "print_cli"] = "claude"
     model: str | None = None  # SDK に渡す Claude モデル ID (例: "claude-sonnet-4-5-20241022")
     anthropic_base_url: str | None = None
     anthropic_auth_token_env: str | None = None

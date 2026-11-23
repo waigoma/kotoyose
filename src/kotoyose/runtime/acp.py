@@ -83,6 +83,11 @@ class AcpRuntimeSession:
             self._idle = None
         try:
             if self._process is not None:
+                pid = self._process.process.pid if self.profile.data_declaration is not None else 0
+                if pid:
+                    from ..provider_data_runtime import stop_process
+
+                    stop_process(self.profile.data_declaration.id, pid)
                 stop = await self._process.close()
                 if stop != "confirmed":
                     log.warning("acp.stop_unconfirmed", profile=self.profile.id)
@@ -127,12 +132,28 @@ class AcpRuntimeSession:
         assert spec is not None
         if self._fixed_cwd is None:
             self.cwd = Path(self._leases.enter_context(tempfile.TemporaryDirectory(prefix="kotoyose-acp-chat-")))
-        env = build_print_cli_env(self.profile, self.home, minimal=True)
-        env.update(spec.env)
+        if self.profile.data_declaration is not None:
+            from ..provider_data import reject_option_value
+            from ..provider_data_child import execution_home
+            from ..provider_data_runtime import data_env, managed_binary, read_permission_policy, register_declared_process
+
+            self.policy = read_permission_policy()
+            self.mcp_servers = []
+            try:
+                reject_option_value(self.model, "model")
+            except ValueError as exc:
+                raise AcpError("unsupported_acp_model") from exc
+            self.binary = managed_binary(self.profile.data_declaration, execution_home())
+            env = data_env()
+        else:
+            env = build_print_cli_env(self.profile, self.home, minimal=True)
+            env.update(spec.env)
         self._process = await AcpClient.spawn(
             [str(self.binary), *spec.arguments(self.model, mcp_servers=self.mcp_servers)],
             cwd=self.cwd, env=env,
         )
+        if self.profile.data_declaration is not None and self._process.process.pid:
+            register_declared_process(self.profile.data_declaration.id, self._process.process.pid)
         resumed = await self._process.start_session(
             spec, cwd=str(self.cwd), mcp_servers=self.mcp_servers,
             session_id=self.session_id, model=self.model,
@@ -285,9 +306,15 @@ def build_acp_session(
     if preset.place == "jail" or (preset.agent is not None and preset.agent.place != "host"):
         raise SDKConnectionError("ACP chat requires host placement")
     conn = config.connections[route.connection]
-    if conn.config_dir is None or conn.kind != "subscription":
-        raise SDKConnectionError("ACP chat requires a CLI login home")
     profile = get_print_cli_profile(route.profile)
+    if profile.data_declaration is not None:
+        if conn.config_dir is not None or conn.kind != "subscription":
+            raise SDKConnectionError("data providers use the normal OS login location")
+        login_home = Path.home()
+    elif conn.config_dir is None or conn.kind != "subscription":
+        raise SDKConnectionError("ACP chat requires a CLI login home")
+    else:
+        login_home = conn.config_dir.expanduser().resolve()
     binary = resolve_print_cli_binary(profile, settings)
     if binary is None:
         raise SDKConnectionError(f"Set drivers.cli.print.profile_binaries.{profile.id} to an available executable")
@@ -295,15 +322,22 @@ def build_acp_session(
     servers = _inject_mcp_request_headers(
         resolve_mcp_secrets(servers), headers or {}, builtin_delegation=MCP_NAME in preset.mcp_refs,
     )
+    if profile.data_declaration is not None:
+        from ..provider_data_runtime import read_permission_policy
+
+        servers = {}
     instructions = "\n".join(resolve_prompt_texts(config.resolve_prompt_files(preset)))
     if preset.output_schema is not None:
         instructions = compose_print_cli_prompt(instructions, "", output_contract="json", output_schema=preset.output_schema)
-    policy = AcpPermissionPolicy(
-        preset.agent.surface if preset.agent is not None else "read", "host",
-        tuple(preset.tools) if preset.tools is not None else None, tuple(preset.deny),
-    )
+    if profile.data_declaration is not None:
+        policy = read_permission_policy()
+    else:
+        policy = AcpPermissionPolicy(
+            preset.agent.surface if preset.agent is not None else "read", "host",
+            tuple(preset.tools) if preset.tools is not None else None, tuple(preset.deny),
+        )
     return AcpRuntimeSession(
-        profile, binary.absolute(), conn.config_dir.expanduser().resolve(),
+        profile, binary.absolute(), login_home,
         # Like cli.print chat: a private temporary cwd, never the alias cwd on the host.
         Path(cwd_override).resolve() if cwd_override else None, route.model, preset.timeout_seconds or 600.0,
         instructions, acp_mcp_servers(servers), policy, session_id,

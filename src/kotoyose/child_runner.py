@@ -252,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         tempfile.tempdir = str(args.temp)
     # Runtime builders import the shared host configuration module.
     # Their child configuration comes from the turn and policy instead.
+    os.environ["KOTOYOSE_CHILD_RUNNER"] = "1"
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     os.environ["KOTOYOSE_CONFIG"] = os.devnull
     os.environ.pop("KOTOYOSE_MASTER_KEY_FILE", None)

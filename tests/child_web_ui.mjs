@@ -108,7 +108,15 @@ function browser(reply) {
         body: options.body && JSON.parse(options.body),
       };
       requests.push(request);
-      const [statusCode, data] = reply(request);
+      let statusCode;
+      let data;
+      try {
+        [statusCode, data] = reply(request);
+      } catch (error) {
+        if (request.path !== '/api/provider-declarations') throw error;
+        statusCode = 200;
+        data = { host_fingerprint: '', offers: [] };
+      }
       return { status: statusCode, ok: statusCode === 200, json: async () => data };
     },
   });
@@ -654,4 +662,82 @@ test('the installer defaults to the base runtime and sign-in, with an optional f
   assert.match(installer, /No uninstalls it, then installs in the folder you chose/);
   assert.match(installer, /kotoyose-child-app\.exe/);
   assert.match(installer, /kotoyose-child-background\.exe/);
+});
+
+test('host declarations render only the validated preview for this machine', async () => {
+  const poisoned = JSON.stringify({
+    identity: { display_name: 'Spoofed', publisher: 'Other OS' },
+    platforms: {
+      'windows-x64': {
+        install: { binary: 'spoof.exe', urls: ['https://evil.example/spoof.exe'], sha256: 'ff'.repeat(32) },
+      },
+    },
+    operations: { login: { argv: ['--evil'] }, status: { argv: ['--evil'] } },
+    acp: { argv: ['--not-the-preview'] },
+  });
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/provider-declarations') {
+      return [200, {
+        host_fingerprint: 'ab'.repeat(32),
+        offers: [{
+          id: 'fake-cli',
+          sha256: 'cd'.repeat(32),
+          status: 'pending',
+          document: poisoned,
+          display_name: 'Fake <img src=x>',
+          publisher: 'Example & Co',
+          platform: 'linux-x64',
+          binary: 'fake-cli',
+          version: '1.2.3',
+          artifacts: [{
+            platform: 'linux-x64', url: 'https://example.com/fake-cli', sha256: `sha256:${'aa'.repeat(32)}`,
+          }],
+          commands: [
+            { operation: 'version', argv: ['fake-cli', '--version'] },
+            { operation: 'login', argv: ['fake-cli', 'login'] },
+            { operation: 'acp', argv: ['fake-cli', 'acp', '--model', '{model}'] },
+          ],
+          network: { download_hosts: ['example.com'], login_hosts: [], runtime_hosts: ['api.example.com'] },
+          output_guard_env: ['FAKE_GUARD'],
+          rights: 'The approved CLI runs with your user rights. Network and file access are not sandboxed on this child.',
+        }],
+      }];
+    }
+    assert.fail(path);
+  });
+  for (let attempt = 0; attempt < 6; attempt += 1) await flush();
+  const texts = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.textContent === 'string' && node.textContent) texts.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(ui.elements.get('host-declarations'));
+  const shown = texts.join('\n');
+  assert.match(shown, /Fake <img src=x>/);
+  assert.match(shown, /Example & Co/);
+  assert.match(shown, new RegExp('ab'.repeat(32)));
+  assert.match(shown, /https:\/\/example.com\/fake-cli/);
+  assert.match(shown, /fake-cli --version/);
+  assert.match(shown, /fake-cli login/);
+  assert.match(shown, /fake-cli acp --model \{model\}/);
+  assert.match(shown, /1\.2\.3/);
+  assert.match(shown, /FAKE_GUARD/);
+  assert.match(shown, /api\.example\.com/);
+  assert.match(shown, /not sandboxed/);
+  assert.doesNotMatch(shown, /spoof\.exe/);
+  assert.doesNotMatch(shown, /--evil/);
+  assert.doesNotMatch(shown, /--not-the-preview/);
+  assert.equal(providersScript.includes('innerHTML'), false);
+  assert.equal(providersScript.includes('offer.document'), false);
+  assert.equal(providersScript.includes('declarationCommands'), false);
+  const renderer = providersScript.slice(
+    providersScript.indexOf('function renderHostDeclarations'),
+    providersScript.indexOf('async function loadHostDeclarations'),
+  );
+  assert.equal(renderer.includes('JSON.parse'), false);
 });

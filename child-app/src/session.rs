@@ -497,6 +497,10 @@ pub async fn run(
                             mux.host_frame(frame)?;
                         } else if frame.envelope.kind == "heartbeat" {
                             receive_by = Instant::now() + interval * 3;
+                        } else if frame.envelope.kind == "provider_catalog" {
+                            if let Ok(payload) = frame.payload() {
+                                let _ = crate::declarations::store_catalog(mux.home, &payload);
+                            }
                         } else if frame.envelope.kind == "reject" {
                             return Err(link::reject(&frame));
                         }

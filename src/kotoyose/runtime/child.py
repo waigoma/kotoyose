@@ -162,7 +162,18 @@ def build_turn_payload(
     preset_body = _scrub(preset.model_dump(mode="json"))
     if provider := child_provider(route):
         provider.turn.project(route, preset_body)
-    return {
+    declaration_sha256 = None
+    profile_id = route.get("profile")
+    if isinstance(profile_id, str):
+        from ..print_cli_profiles import get_print_cli_profile
+
+        try:
+            profile = get_print_cli_profile(profile_id)
+        except KeyError:
+            profile = None
+        if profile is not None and profile.data_declaration is not None:
+            declaration_sha256 = profile.data_declaration.sha256
+    body = {
         "alias": alias,
         "conversation_key": conversation_key,
         "cwd": cwd,
@@ -173,6 +184,10 @@ def build_turn_payload(
         "prompts": prompts,
         "skills": skills,
     }
+    if declaration_sha256 is not None:
+        body["declaration_sha256"] = declaration_sha256
+        body["capability"] = "read"
+    return body
 
 
 def _prompt_payload(prompt: RuntimePrompt) -> dict:

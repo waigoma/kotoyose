@@ -284,7 +284,7 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
         await eventually(lambda: live.last_mono > stamp + 0.3)
         assert host.hello_payloads[-1] == {
             "protocol": 2, "version": current_package_version(), "adapters": ["claude.agent-sdk"],
-            "features": ["codex-turns", "login-status"],
+            "features": ["codex-turns", "login-status", "provider-data/1"],
             "mcp": [{"name": "files", "description": "workspace files"}],
             "quota_providers": ["claude"],
         }
@@ -366,10 +366,11 @@ async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_en
 
         monkeypatch.setattr("kotoyose.child_server.current_package_version", lambda: "0.0.0-host")
         await host.disconnect("dev")
-        assert await asyncio.wait_for(proc.wait(), 6) == 1
-        await eventually(lambda: any("package version mismatch" in line for line in lines))
-        assert current_package_version() in lines[-1] and "0.0.0-host" in lines[-1]
-        assert host.hello_count == 2
+        await eventually(lambda: host.hello_count == 3 and host.live_for("dev") is not None)
+        with pytest.raises(RuntimeTurnError, match="package version mismatch"):
+            async with asyncio.timeout(30):
+                await child_turn(config, tmp_path, "mismatch").ask("mismatch")
+        assert proc.returncode is None
 
 
 async def test_python_enrollment_runner_failure_and_zero_idle(binary, host, child_env, tmp_path):

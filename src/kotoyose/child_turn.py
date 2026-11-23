@@ -250,9 +250,14 @@ class ChildTurns:
                     await self._release(key)
 
     async def _handle_turn(self, stream: int, payload: dict) -> None:
-        token = None
+        from .provider_data_child import use_approved
+
         key = _conversation_key(payload)
-        timing = _TurnTiming()
+        with use_approved(self._home):
+            await self._handle_turn_body(stream, payload, key, _TurnTiming())
+
+    async def _handle_turn_body(self, stream: int, payload: dict, key: str | None, timing) -> None:
+        token = None
         try:
             if self._received is not None:
                 self._received.append(json.loads(json.dumps(payload)))
@@ -448,7 +453,24 @@ def _prepare(home: Path, payload: dict) -> dict:
     connection = _strip_connection(_mapping(payload.get("connection")))
     _reject_launch_definitions(preset)
     driver = str(route.get("driver") or "")
-    if driver not in policy.adapters:
+    declared = None
+    profile_id = route.get("profile")
+    if isinstance(profile_id, str):
+        from .print_cli_profiles import get_print_cli_profile
+
+        try:
+            declared = get_print_cli_profile(profile_id).data_declaration
+        except KeyError:
+            declared = None
+    if declared is None and payload.get("declaration_sha256"):
+        raise ChildTurnError("unapproved or changed provider declaration")
+    if declared is not None:
+        names = {declared.id, declared.profile_id, *declared.aliases}
+        if names.isdisjoint(policy.adapters):
+            raise ChildTurnError(f"provider '{declared.id}' is not allowed")
+        if payload.get("declaration_sha256") != declared.sha256 or payload.get("capability") != "read":
+            raise ChildTurnError("unapproved or changed provider declaration")
+    elif driver not in policy.adapters:
         raise ChildTurnError(f"adapter '{driver}' is not allowed")
     from .child_components import providers
 
@@ -473,6 +495,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         except (ValueError, FileNotFoundError) as exc:
             raise ChildTurnError(str(exc)) from exc
     mcp_refs = [str(name) for name in preset.get("mcp_refs") or []]
+    if declared is not None and mcp_refs:
+        raise ChildTurnError("read declarations cannot use MCP")
     for name in mcp_refs:
         if name not in policy.mcp:
             raise ChildTurnError(f"unknown MCP '{name}'")
@@ -524,6 +548,8 @@ def _prepare(home: Path, payload: dict) -> dict:
         "mcps": mcps,
         "login_home": login_home,
         "builder_options": builder_options,
+        "declaration_sha256": declared.sha256 if declared is not None else None,
+        "capability": "read" if declared is not None else None,
     }, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
     def cleanup() -> None:

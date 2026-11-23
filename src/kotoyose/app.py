@@ -35,7 +35,7 @@ from .logging_setup import configure_logging
 from .middleware import RequestIDMiddleware
 from .models import ErrorDetail, ErrorResponse
 from .routes import (
-    admin, admin_children, admin_clients, admin_secrets, admin_settings, admin_ui, api_keys, chat,
+    admin, admin_children, admin_clients, admin_provider_data, admin_secrets, admin_settings, admin_ui, api_keys, chat,
     conversations, executions, health, models_api, observability, playground,
 )
 from .secret_store import SecretKeyError, SecretStore, set_secret_store
@@ -135,6 +135,9 @@ async def lifespan(app: FastAPI):
             app.state.child_hub = ChildHub(default_host_child_home())
         if listen is not None and app.state.child_hub is not None and not app.state.child_hub.listening:
             await app.state.child_hub.start(*listen)
+        from .provider_data_host import reload_catalog
+
+        reload_catalog()
         log.info("app.started")
         yield
     finally:
@@ -223,6 +226,7 @@ app.include_router(admin.router)
 app.include_router(admin_clients.router)
 app.include_router(admin_secrets.router)
 app.include_router(admin_settings.router)
+app.include_router(admin_provider_data.router)
 app.include_router(admin_children.router)
 app.include_router(api_keys.router)
 app.include_router(api_keys.client_router)

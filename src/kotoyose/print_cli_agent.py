@@ -447,9 +447,22 @@ class PrintCliWorker:
             print_timeout_seconds = max(0.1, remaining_now * 0.85)
 
             with tempfile.TemporaryDirectory(prefix="kotoyose-print-cli-") as settings_dir:
-                env = build_print_cli_env(profile, job.login_home or settings_dir, minimal=self.chat)
-                secret = None
-                if job.api_key_secret is not None:
+                prompt = compose_print_cli_prompt(
+                    job.instructions, job.prompt,
+                    output_contract=job.output_contract, output_schema=job.output_schema,
+                )
+                stdin_text = None
+                if profile.data_declaration is not None:
+                    from .provider_data_runtime import data_env
+
+                    env = data_env()
+                    secret = None
+                    if not job.acp and profile.data_declaration.prompt_via == "stdin":
+                        stdin_text = prompt
+                else:
+                    env = build_print_cli_env(profile, job.login_home or settings_dir, minimal=self.chat)
+                    secret = None
+                if profile.data_declaration is None and job.api_key_secret is not None:
                     if profile.api_key_env is None:
                         raise AgentStartRejected("unsupported_capability", "cli.print profile does not declare api_key_env", 422)
                     try:
@@ -469,10 +482,7 @@ class PrintCliWorker:
                     settings_path = profile.write_settings_file(job.surface, Path(settings_dir))
                     argv = profile.render_argv(
                         model=job.model,
-                        prompt=compose_print_cli_prompt(
-                            job.instructions, job.prompt,
-                            output_contract=job.output_contract, output_schema=job.output_schema,
-                        ),
+                        prompt=prompt,
                         timeout_seconds=print_timeout_seconds,
                         surface=job.surface,
                         settings_path=settings_path,
@@ -485,7 +495,7 @@ class PrintCliWorker:
                         *argv,
                         cwd=job.workspace,
                         start_new_session=True,
-                        stdin=asyncio.subprocess.PIPE if job.acp else asyncio.subprocess.DEVNULL,
+                        stdin=asyncio.subprocess.PIPE if job.acp or stdin_text is not None else asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                         limit=stream_limit,
@@ -493,6 +503,14 @@ class PrintCliWorker:
                     )
                 )
                 process = await asyncio.shield(spawn)
+                if profile.data_declaration is not None and process.pid:
+                    from .provider_data_runtime import register_declared_process
+
+                    register_declared_process(profile.data_declaration.id, process.pid)
+                if stdin_text is not None and process.stdin is not None:
+                    process.stdin.write(stdin_text.encode())
+                    await process.stdin.drain()
+                    process.stdin.close()
 
                 assert process.stdout is not None
                 assert process.stderr is not None
@@ -636,6 +654,10 @@ class PrintCliWorker:
                     except asyncio.CancelledError:
                         continue
                 stop = cleanup.result()
+                if profile.data_declaration is not None and process.pid:
+                    from .provider_data_runtime import untrack_process
+
+                    untrack_process(profile.data_declaration.id, process.pid)
                 if stop == "confirmed" and on_runtime_stopped is not None:
                     try:
                         on_runtime_stopped()

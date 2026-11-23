@@ -341,10 +341,82 @@ function refreshComponents(endpoint) {
   });
 }
 
+function textLine(tag, className, value) {
+  const node = element(tag, className);
+  node.textContent = value || '';
+  return node;
+}
+
+function renderHostDeclarations(payload) {
+  const host = document.getElementById('host-declarations');
+  if (!host) return;
+  host.replaceChildren();
+  host.append(textLine('h2', 'card-title', 'Host declarations'));
+  const offers = payload && Array.isArray(payload.offers) ? payload.offers : [];
+  if (!offers.length) {
+    host.append(textLine('p', 'hint', payload && payload.error
+      ? payload.error
+      : 'No declarations have been offered by the linked host.'));
+    return;
+  }
+  for (const offer of offers) {
+    const card = element('article', 'card');
+    const content = element('div', 'card-body form');
+    content.append(
+      textLine('h3', '', offer.display_name || offer.id || ''),
+      textLine('p', '', offer.publisher || ''),
+      textLine('p', 'hint', `Host ${payload.host_fingerprint || ''}`),
+      textLine('p', 'hint', `SHA-256 ${offer.sha256 || ''}`),
+      textLine('p', '', `Status ${offer.status || 'pending'}`),
+      textLine('p', '', `Platform ${offer.platform || ''}`),
+      textLine('p', '', `Binary ${offer.binary || ''}`),
+      textLine('p', '', `Version ${offer.version || ''}`),
+      textLine('p', '', offer.rights || ''),
+    );
+    for (const artifact of offer.artifacts || []) {
+      content.append(textLine('p', '', `${artifact.platform || ''} ${artifact.url || ''} ${artifact.sha256 || ''}`));
+    }
+    const network = offer.network || {};
+    content.append(textLine(
+      'p', '',
+      `download ${((network.download_hosts) || []).join(' ')} login ${((network.login_hosts) || []).join(' ')} runtime ${((network.runtime_hosts) || []).join(' ')}`,
+    ));
+    content.append(textLine('p', '', `output_guard_env ${(offer.output_guard_env || []).join(' ')}`));
+    const commands = element('ul');
+    for (const command of offer.commands || []) {
+      const argv = Array.isArray(command.argv) ? command.argv.join(' ') : '';
+      commands.append(textLine('li', '', `${command.operation || ''}: ${argv}`));
+    }
+    content.append(element('h4', '', 'Commands'), commands);
+    const action = element('button', 'btn btn-sm', offer.status === 'approved' ? 'Revoke' : 'Approve');
+    action.type = 'button';
+    action.onclick = () => operate('components-message', action, async () => {
+      if (offer.status === 'approved') await api(`provider-declarations/${offer.id}`, undefined, 'DELETE');
+      else await api(`provider-declarations/${offer.id}`, { sha256: offer.sha256, capability: 'read' });
+      await loadHostDeclarations();
+    });
+    content.append(action);
+    card.append(content);
+    host.append(card);
+  }
+}
+
+async function loadHostDeclarations() {
+  try {
+    renderHostDeclarations(await api('provider-declarations'));
+  } catch (error) {
+    const host = document.getElementById('host-declarations');
+    if (host) {
+      host.replaceChildren(textLine('p', 'error', error.message || 'Could not load declarations.'));
+    }
+  }
+}
+
 async function enterProviders() {
   const visit = ++providerVisit;
   if (!policyDirty) operate('provider-policy-message', null, loadPolicy);
   await refreshComponents();
+  await loadHostDeclarations();
   if (closed || activePage !== 'providers' || visit !== providerVisit) return;
   for (const { provider } of providerCards.values()) {
     if (provider.local_login && provider.login.status.length) checkLogin(provider.id, visit);

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -12,12 +14,16 @@ import re
 import shutil
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .acp_spec import AcpSpec
 from .cli_install_spec import CliArtifact, CliInstallSpec, installed_binary_version, managed_install_paths
 from .provider_login import PrintCliLoginSpec as PrintCliLoginSpec
 from .provider_spec import ChildTurnSpec, LocalLogin
+
+
+if TYPE_CHECKING:
+    from .provider_data import Declaration
 
 
 def _freeze_value(value: Any) -> Any:
@@ -164,6 +170,8 @@ class PrintCliProfile:
     host_sdk_packages: tuple[str, ...] = ()
     terminal_login: Literal["command", "interactive", "hidden"] = "command"
 
+    data_declaration: Declaration | None = None
+
     def __post_init__(self) -> None:
         if self.child_local_login.transports and (self.login is None or self.login_flow not in ("paste_code", "browser_wait", "device_code")):
             raise ValueError("child local login requires a supported login flow")
@@ -224,6 +232,10 @@ class PrintCliProfile:
         add_dirs: Sequence[Path | str] = (),
     ) -> list[str]:
         """Render CLI arguments safely without `str.format` interpretation of prompt text."""
+        if any("{model}" in token for token in self.argv_template):
+            from .provider_data import reject_option_value
+
+            reject_option_value(model, "model")
         spec = self.surface_spec(surface)
         timeout_str = self.format_timeout(timeout_seconds)
         replacements = {
@@ -244,6 +256,8 @@ class PrintCliProfile:
                 argv.extend(extra_args)
                 continue
             if token in replacements:
+                if token == "{prompt}" and self.data_declaration is not None and (not argv or argv[-1] != "--"):
+                    raise ValueError("prompt can become an option")
                 argv.append(replacements[token])
                 continue
             argv.append(re.sub(r"\{(?:model|prompt|timeout)\}", lambda match: replacements[match[0]], token))
@@ -321,6 +335,8 @@ class PrintCliProfile:
 
     def profile_digest(self, *, acp: bool = False) -> str:
         """Return a stable SHA-256 digest of the canonical profile definition."""
+        if self.data_declaration is not None:
+            return self.data_declaration.sha256
         encoded = json.dumps(
             self.to_canonical_dict() | ({"acp": asdict(self.acp)} if acp and self.acp else {}),
             ensure_ascii=False,
@@ -477,23 +493,56 @@ def register_print_cli_profile(profile: PrintCliProfile) -> None:
     _REGISTRY[profile.id] = profile
 
 
+_host_profiles: dict[str, PrintCliProfile] = {}
+_local_profiles: ContextVar[dict[str, PrintCliProfile] | None] = ContextVar("local_cli_profiles", default=None)
+
+
+def set_host_data_profiles(profiles: tuple[PrintCliProfile, ...]) -> None:
+    global _host_profiles
+    _host_profiles = {profile.id: profile for profile in profiles}
+
+
+@contextmanager
+def child_cli_profiles(profiles: PrintCliProfile | tuple[PrintCliProfile, ...] | None):
+    if isinstance(profiles, PrintCliProfile):
+        mapping = {profiles.id: profiles}
+    elif profiles:
+        mapping = {profile.id: profile for profile in profiles}
+    else:
+        mapping = {}
+    token = _local_profiles.set(mapping)
+    try:
+        yield
+    finally:
+        _local_profiles.reset(token)
+
+
+def _data_profiles() -> dict[str, PrintCliProfile]:
+    local = _local_profiles.get()
+    return _host_profiles if local is None else local
+
+
+def builtin_print_cli_profiles() -> tuple[PrintCliProfile, ...]:
+    return tuple(PRINT_CLI_PROFILES.values())
+
+
 def get_print_cli_profile(profile_id: str) -> PrintCliProfile:
     """Look up a registered print-CLI profile by id."""
     try:
-        return PRINT_CLI_PROFILES[profile_id]
+        return PRINT_CLI_PROFILES.get(profile_id) or _data_profiles()[profile_id]
     except KeyError as exc:
         raise KeyError(f"Unknown print CLI profile: {profile_id!r}") from exc
 
 
 def list_print_cli_profiles() -> tuple[PrintCliProfile, ...]:
     """Return all registered print-CLI profiles in registration order."""
-    return tuple(PRINT_CLI_PROFILES.values())
+    return (*builtin_print_cli_profiles(), *_data_profiles().values())
 
 
 def get_print_cli_profile_for_provider(provider: str) -> PrintCliProfile | None:
     """Find a unique profile for provider-wide model discovery."""
     target = provider.strip().lower()
-    candidates = [profile for profile in PRINT_CLI_PROFILES.values() if profile.provider.lower() == target]
+    candidates = [profile for profile in list_print_cli_profiles() if profile.provider.lower() == target]
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -527,6 +576,16 @@ def build_print_cli_env(
 
 def resolve_print_cli_binary(profile: PrintCliProfile, settings: Any = None) -> Path | None:
     """Resolve the machine override, managed version, or PATH binary."""
+    if profile.data_declaration is not None:
+        from .provider_data_child import execution_home
+        from .provider_data_runtime import DeclarationRejected, ensure_executable, installed_path
+
+        home = execution_home()
+        try:
+            ensure_executable(profile.data_declaration, home)
+        except DeclarationRejected:
+            return None
+        return installed_path(profile.data_declaration, home)
     drivers = getattr(settings, "drivers", None) or {}
     install = drivers.get("cli.print")
     if install is not None:
@@ -551,7 +610,7 @@ def validate_print_cli_connection(profile, connection, *, placement: str = "host
     if connection.provider != profile.provider:
         raise ValueError(f"{label} requires provider '{profile.provider}'")
     if connection.kind == "subscription":
-        if connection.config_dir is None:
+        if connection.config_dir is None and profile.data_declaration is None:
             raise ValueError(f"{label} requires config_dir (login home)")
     elif connection.kind == "api_key":
         if not profile.api_key_env:

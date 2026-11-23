@@ -1,0 +1,364 @@
+"""Pinned installation and declared-command launch for data providers.
+
+A child process starts only after the approval store accepts the exact bytes.
+The launched environment is the OS user's home plus locale and temp paths.
+PATH and credential variables are not copied, and argv comes from the declaration.
+"""
+
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+
+from .cli_install_spec import platform_key
+from .config_paths import default_data_dir
+from .provider_data import Declaration
+from .provider_data_storage import atomic_write, locked, private_directory, private_read, restrict_owner_directory
+
+_MAX_BYTES = 64 * 1024 * 1024
+_CAPTURE_LIMIT = 64 * 1024
+_ENV_KEYS = frozenset({"HOME", "USERPROFILE", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "TZ"})
+_LOGIN_LOCATION = frozenset({"HOME", "USERPROFILE"})
+_SECRET_ENV = re.compile(r"(?i)(key|token|secret|password|credential)")
+_LIVE: dict[str, dict[int, Callable[[], None]]] = {}
+_LIVE_LOCK = threading.Lock()
+
+
+class DeclarationRejected(ValueError):
+    """The declaration is not approved for execution on this machine."""
+
+
+def data_env() -> dict[str, str]:
+    """Login location, locale, and temp paths for a data-provider process.
+
+    Credential-like names are dropped from the inherited environment. ``HOME`` and
+    ``USERPROFILE`` stay so the official client keeps the OS user's login location.
+    ``PATH`` is not passed. The process still runs with the user's own rights.
+    """
+    env = {}
+    for key, value in os.environ.items():
+        if not value:
+            continue
+        if key in _LOGIN_LOCATION:
+            env[key] = value
+            continue
+        if _SECRET_ENV.search(key) or key not in _ENV_KEYS:
+            continue
+        env[key] = value
+    if "HOME" not in env and os.name == "posix":
+        env["HOME"] = str(Path.home())
+    return env
+
+
+def read_permission_policy():
+    """ACP policy for a read declaration: allow read-like tools and deny write and exec."""
+    from .acp_turn import AcpPermissionPolicy
+
+    return AcpPermissionPolicy(
+        "read", "host",
+        ("read", "search", "think"),
+        ("edit", "delete", "move", "execute", "fetch", "switch_mode", "other"),
+    )
+
+
+def track_process(declaration_id: str, pid: int, kill: Callable[[], None]) -> None:
+    with _LIVE_LOCK:
+        _LIVE.setdefault(declaration_id, {})[pid] = kill
+
+
+def untrack_process(declaration_id: str, pid: int) -> None:
+    with _LIVE_LOCK:
+        found = _LIVE.get(declaration_id)
+        if found is None:
+            return
+        found.pop(pid, None)
+        if not found:
+            _LIVE.pop(declaration_id, None)
+
+
+def stop_process(declaration_id: str, pid: int) -> None:
+    """Stop one declared process and its group. Session close uses this."""
+    with _LIVE_LOCK:
+        found = _LIVE.get(declaration_id)
+        kill = None if found is None else found.pop(pid, None)
+        if found is not None and not found:
+            _LIVE.pop(declaration_id, None)
+    if kill is not None:
+        with suppress(OSError):
+            kill()
+
+
+def stop_declaration(declaration_id: str) -> None:
+    """Stop every running process started from this declaration. Revoke calls this."""
+    with _LIVE_LOCK:
+        killers = list(_LIVE.pop(declaration_id, {}).values())
+    for kill in killers:
+        with suppress(OSError):
+            kill()
+
+
+def _kill_tree(pid: int, job=None) -> None:
+    if job is not None:
+        with suppress(OSError):
+            job.kill()
+        return
+    if os.name == "nt" or pid <= 0:
+        return
+    from .child_process_tree import kill_process_group
+    from .host_place import kill_session
+
+    with suppress(OSError):
+        kill_process_group(pid)
+    with suppress(OSError):
+        kill_session(pid)
+
+
+def register_declared_process(declaration_id: str, pid: int):
+    """Record a declared process so cancel, timeout, and revoke stop its group."""
+    job = _windows_job(pid) if os.name == "nt" else None
+
+    def kill() -> None:
+        _kill_tree(pid, job)
+
+    track_process(declaration_id, pid, kill)
+    return job
+
+
+def _windows_job(pid: int):
+    import ctypes
+
+    from .child_process_tree import TurnJob, windows_kernel
+
+    kernel = windows_kernel()
+    handle = ctypes.windll.kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
+    if not handle:
+        raise OSError("OpenProcess failed")
+    job = TurnJob(kernel)
+    job.attach(int(handle), 0, pid, resume=False)
+    return job
+
+
+def _root(child_home: Path | None) -> Path:
+    if child_home is not None:
+        restrict_owner_directory(child_home)
+    return child_home if child_home is not None else default_data_dir()
+
+
+def _release(row: Declaration, child_home: Path | None) -> Path:
+    platform = row.platform(platform_key())
+    if platform is None:
+        raise DeclarationRejected("no artifact for this platform")
+    digest = platform.artifact.digest.removeprefix("sha256:")
+    return _root(child_home).absolute() / "tools" / "provider-data" / row.profile_id / digest
+
+
+def _runnable(row: Declaration) -> None:
+    platform = row.platform(platform_key())
+    if platform is None or platform.capability != "read":
+        raise DeclarationRejected("no read declaration for this platform")
+
+
+def ensure_executable(row: Declaration, child_home: Path | None) -> None:
+    """Refuse before any process starts when the child has not approved these bytes."""
+    _runnable(row)
+    if child_home is not None or os.environ.get("KOTOYOSE_CHILD_RUNNER"):
+        if child_home is None:
+            raise DeclarationRejected("unapproved provider declaration")
+        from .provider_data_child import approved_for
+
+        approved_for(child_home, row)
+        return
+    from .provider_data_host import host_catalog
+
+    if not any(item.id == row.id and item.sha256 == row.sha256 for item in host_catalog().rows):
+        raise DeclarationRejected("provider declaration is not in the host catalog")
+
+
+def installed_path(row: Declaration, child_home: Path | None) -> Path | None:
+    try:
+        platform = row.platform(platform_key())
+        if platform is None:
+            return None
+        release = _release(row, child_home)
+        if not release.is_dir() or release.is_symlink():
+            return None
+        private_directory(release)
+        record = json.loads(private_read(release / "manifest.json", 4096))
+        path = release / platform.binary
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or record.get("artifact") != platform.artifact.digest
+            or record.get("version") != row.install.version
+            or record.get("executable") != _digest(path)
+        ):
+            return None
+        return path
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def _digest(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def managed_binary(row: Declaration, child_home: Path | None) -> Path:
+    ensure_executable(row, child_home)
+    path = installed_path(row, child_home)
+    if path is None:
+        raise DeclarationRejected("pinned CLI is not installed or failed integrity verification")
+    return path
+
+
+def install_bytes(row: Declaration, payload: bytes, *, child_home: Path | None, source: str) -> Path:
+    """Install bytes whose SHA-256 is the pin. The caller has already approved the declaration."""
+    ensure_executable(row, child_home)
+    platform = row.platform(platform_key())
+    assert platform is not None
+    if len(payload) == 0 or len(payload) > _MAX_BYTES:
+        raise ValueError("artifact exceeds its size limit")
+    actual = hashlib.sha256(payload).hexdigest()
+    if "sha256:" + actual != platform.artifact.digest:
+        raise ValueError("artifact SHA-256 mismatch")
+    release = _release(row, child_home)
+    with locked(release.parent):
+        if existing := installed_path(row, child_home):
+            return existing
+        if release.exists() or release.is_symlink():
+            raise ValueError("managed release already exists with invalid contents")
+        with tempfile.TemporaryDirectory(dir=release.parent, prefix=".install-") as temporary:
+            stage = Path(temporary)
+            binary = stage / platform.binary
+            if platform.artifact.format != "raw":
+                raise ValueError("archive install is not enabled for this local artifact")
+            binary.write_bytes(payload)
+            binary.chmod(0o500)
+            if _digest(binary) != actual:
+                raise ValueError("staged artifact changed")
+            output = _run(binary, ("--version",), timeout=15, child_home=child_home, row=row, check=True)
+            text = output.stdout[:1024].decode("utf-8", errors="replace")
+            if not re.search(rf"(?<![\w.-])v?{re.escape(row.install.version)}(?![\w.-])", text):
+                raise ValueError("artifact reported an unexpected version")
+            atomic_write(stage / "manifest.json", json.dumps({
+                "url": source, "version": row.install.version, "artifact": platform.artifact.digest,
+                "executable": actual, "platform": platform.artifact.platform,
+                "verified_at": datetime.now(timezone.utc).isoformat(),
+            }).encode())
+            stage.rename(release)
+    installed = release / platform.binary
+    if installed_path(row, child_home) != installed:
+        raise ValueError("installed artifact failed integrity verification")
+    return installed
+
+
+def install_local(row: Declaration, artifact: Path, *, child_home: Path | None = None) -> Path:
+    """Install a local file after checking the declaration pin. Used for the fake CLI and tests."""
+    path = artifact.absolute()
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
+        raise ValueError("local artifact must be a regular file")
+    return install_bytes(row, path.read_bytes(), child_home=child_home, source=f"file:{path.name}")
+
+
+def _capture(proc: subprocess.Popen, timeout: float) -> bytes:
+    assert proc.stdout is not None
+    fd = proc.stdout.fileno()
+    os.set_blocking(fd, False)
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        readable, _, _ = select.select([fd], [], [], min(remaining, 0.2))
+        if not readable:
+            if proc.poll() is not None:
+                break
+            continue
+        try:
+            data = os.read(fd, 16384)
+        except BlockingIOError:
+            continue
+        if not data:
+            break
+        total += len(data)
+        if total > _CAPTURE_LIMIT:
+            raise ValueError("provider command output exceeded the capture limit")
+        chunks.append(data)
+    return b"".join(chunks)
+
+
+def _run(binary: Path, argv: tuple[str, ...], *, timeout: int, child_home, row: Declaration, check: bool) -> subprocess.CompletedProcess:
+    ensure_executable(row, child_home)
+    job = None
+    with tempfile.TemporaryDirectory(prefix="kotoyose-provider-op-") as temporary:
+        options: dict = {
+            "cwd": temporary, "env": data_env(), "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            from .child_process_tree import TurnJob, windows_kernel
+
+            job = TurnJob(windows_kernel())
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            options["start_new_session"] = True
+        proc = subprocess.Popen([str(binary), *argv], **options)
+        if job is not None:
+            job.attach(int(proc._handle), 0, proc.pid, resume=False)
+
+        def kill() -> None:
+            _kill_tree(proc.pid, job)
+            with suppress(OSError):
+                proc.kill()
+
+        track_process(row.id, proc.pid, kill)
+        try:
+            try:
+                stdout = _capture(proc, timeout)
+            except TimeoutError:
+                kill()
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                raise ValueError("provider command timed out") from None
+            except ValueError:
+                kill()
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                raise
+            code = proc.wait(timeout=5)
+        finally:
+            untrack_process(row.id, proc.pid)
+            if proc.stdout is not None:
+                proc.stdout.close()
+    if code >= 126 or code < 0:
+        raise ValueError("provider command could not execute")
+    if check and code != 0:
+        raise ValueError("provider command failed")
+    return subprocess.CompletedProcess([str(binary), *argv], code, stdout, b"")
+
+
+def operation(row: Declaration, action: str, *, child_home: Path | None = None) -> bool:
+    """Run a declared login or status command. Returns whether the process exited 0."""
+    argv, timeout = {
+        "login": (row.login.command, row.login.cli_timeout_seconds),
+        "status": (row.login.status_command, row.status_timeout),
+    }[action]
+    binary = managed_binary(row, child_home)
+    result = _run(binary, argv, timeout=timeout, child_home=child_home, row=row, check=False)
+    return result.returncode == 0

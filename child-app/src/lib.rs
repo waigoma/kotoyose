@@ -3,6 +3,7 @@ mod autostart;
 mod component_output;
 mod components;
 mod control;
+mod declarations;
 mod desktop;
 mod local_log;
 mod messages;

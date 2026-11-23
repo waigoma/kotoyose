@@ -4,7 +4,7 @@ from dataclasses import asdict
 import hashlib
 import json
 
-from .print_cli_profiles import list_print_cli_profiles
+from .print_cli_profiles import builtin_print_cli_profiles, list_print_cli_profiles
 from .provider_login import PrintCliLoginSpec
 from .provider_spec import BUILTIN_PROVIDERS, LocalLogin
 
@@ -35,7 +35,7 @@ def component_rows() -> list[dict]:
             ),
             "quota": bool(provider.login.quota_command),
         })
-    for profile in list_print_cli_profiles():
+    for profile in builtin_print_cli_profiles():
         # CLI の操作では製品 ID と profile ID の組を使う。
         install = profile.install
         managed = {
@@ -75,6 +75,9 @@ def host_connections() -> dict:
             }
         connections.update({name: row for name in (provider.id, *provider.aliases)})
     for profile in list_print_cli_profiles():
+        if profile.data_declaration is not None:
+            connections[profile.provider] = {"profile": profile.id, "child_login": False, "data_declaration": True}
+            continue
         row = {
             "profile": profile.id,
             "login_home": f"~/.local/share/kotoyose/{profile.id}-home",

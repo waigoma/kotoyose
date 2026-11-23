@@ -193,7 +193,9 @@ async def test_version_mismatch_is_rejected_with_a_reason_the_child_can_print(hu
     home = tmp_path / "child"
     await enroll_child(hub.issue_enrollment_code(_address(hub)), home, name="box")
     with pytest.raises(ChildRejected, match="version mismatch") as caught:
-        async with child_session(home, package_version="0.0.0-not-this"):
+        async with child_session(
+            home, package_version="0.0.0-not-this", features=["codex-turns", "login-status"],
+        ):
             pass
     message = str(caught.value)
     assert "0.0.0-not-this" in message

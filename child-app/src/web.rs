@@ -8,7 +8,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -267,6 +267,11 @@ fn router(web: Web) -> Router {
             get(component_status).post(change_component),
         )
         .route("/api/components/check", get(check_components))
+        .route("/api/provider-declarations", get(list_declarations))
+        .route(
+            "/api/provider-declarations/{id}",
+            post(approve_declaration).delete(revoke_declaration),
+        )
         .route("/api/login/status/{provider}", post(login::check))
         .route(
             "/api/login/{provider}",
@@ -639,6 +644,45 @@ async fn check_components(State(web): State<Web>) -> Json<components::Status> {
         )
         .await,
     )
+}
+
+#[derive(Deserialize)]
+struct DeclarationApproval {
+    sha256: String,
+    capability: String,
+}
+
+async fn list_declarations(State(web): State<Web>) -> Json<serde_json::Value> {
+    Json(crate::declarations::list(&web.home))
+}
+
+async fn approve_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+    Json(body): Json<DeclarationApproval>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::declarations::approve(&web.home, &id, &body.sha256, &body.capability)
+        .map(Json)
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Could not approve the provider declaration.",
+            )
+        })
+}
+
+async fn revoke_declaration(
+    State(web): State<Web>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::declarations::revoke(&web.home, &id)
+        .map(Json)
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Could not revoke the provider declaration.",
+            )
+        })
 }
 
 #[derive(Deserialize)]

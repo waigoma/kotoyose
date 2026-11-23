@@ -29,6 +29,8 @@ from .child_identity import (
 from .child_pinned import normalize_child_provider
 from .child_protocol import (
     PROTOCOL_VERSION,
+    PROVIDER_DATA_FEATURE,
+    Frame,
     StreamMux,
     current_package_version,
     decode_frame,
@@ -41,6 +43,9 @@ log = structlog.get_logger()
 
 _HEARTBEAT_INTERVAL = 20.0
 _MISSED_HEARTBEATS = 3
+# A mismatched package may carry the declaration catalog and stay alive. Nothing else is forwarded.
+_VERSION_SKEW_ALLOW = frozenset({"provider_catalog", "heartbeat", "cancel"})
+_VERSION_SKEW_ERROR = {"turn": "error", "login": "login_error", "status": "status_error", "quota": "quota_error"}
 
 
 def child_listen_config(environ: Mapping[str, str] | None = None) -> tuple[str, int] | None:
@@ -83,6 +88,7 @@ class _Live:
     name: str
     generation: int
     features: frozenset[str]
+    package_match: bool = True
     quota_providers: frozenset[str] | None = None
     connected: bool = True
     last_mono: float = 0.0
@@ -278,6 +284,12 @@ class ChildHub:
         live = self.live_for(name)
         if live is None or (link is not None and live is not link):
             return False
+        if not live.package_match and kind not in _VERSION_SKEW_ALLOW:
+            refusal = _VERSION_SKEW_ERROR.get(kind, "error")
+            live.mux.queue(stream).put_nowait(Frame(stream, refusal, {
+                "message": "package version mismatch", "retryable": False,
+            } if kind == "turn" else {"message": "package version mismatch"}))
+            return True
         try:
             async with live.lock:
                 if not live.connected:
@@ -286,6 +298,14 @@ class ChildHub:
         except ConnectionClosed:
             return False
         return True
+
+    async def broadcast_catalog(self) -> None:
+        """Send the current declaration snapshot to children that negotiated it."""
+        payload = {"offers": _provider_offers()}
+        for live in list(self._live.values()):
+            if not live.connected or PROVIDER_DATA_FEATURE not in live.features:
+                continue
+            await self.send_frame(live.name, 0, "provider_catalog", payload, link=live)
 
     async def disconnect(self, name: str) -> None:
         record = self.registry.get(name)
@@ -391,7 +411,9 @@ class ChildHub:
             return
         theirs = payload.get("version")
         ours = current_package_version()
-        if theirs != ours:
+        features = frozenset(_clean_names(payload.get("features")))
+        package_match = theirs == ours
+        if not package_match and PROVIDER_DATA_FEATURE not in features:
             reason = f"package version mismatch: child {theirs} != host {ours}"
             await ws.send(encode_frame(0, "reject", {"reason": reason}))
             await ws.close()
@@ -416,7 +438,7 @@ class ChildHub:
         )
         live = _Live(
             ws=ws, lock=asyncio.Lock(), mux=mux, name=record["name"],
-            features=frozenset(_clean_names(payload.get("features"))),
+            features=features, package_match=package_match,
             quota_providers=_quota_providers(payload.get("quota_providers")),
             generation=int(record.get("generation") or 0), last_mono=time.monotonic(),
         )
@@ -431,6 +453,8 @@ class ChildHub:
                     "generation": record["generation"],
                     "heartbeat_interval": self.heartbeat_interval,
                 }))
+                if PROVIDER_DATA_FEATURE in live.features:
+                    await ws.send(encode_frame(0, "provider_catalog", {"offers": _provider_offers()}))
             sender = asyncio.create_task(self._beat(live))
             try:
                 while True:
@@ -481,6 +505,12 @@ class ChildHub:
         if not der:
             return None
         return certificate_fingerprint(der)
+
+
+def _provider_offers() -> list[dict]:
+    from .provider_data_host import host_catalog
+
+    return host_catalog().offers()
 
 
 def open_host_hub(environ: Mapping[str, str] | None = None, **kwargs) -> ChildHub:

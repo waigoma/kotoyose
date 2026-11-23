@@ -20,6 +20,7 @@ from .provider_spec import CODEX_TURNS_FEATURE as CODEX_TURNS_FEATURE
 
 PROTOCOL_VERSION = 2
 LOGIN_STATUS_FEATURE = "login-status"
+PROVIDER_DATA_FEATURE = "provider-data/1"
 QUOTA_POLICY_REFUSAL = "quota refused by child policy"
 CONTROL_STREAM = 0
 CHILD_CONNECTION_FIELDS = frozenset({"provider", "kind", "data_policy", "on", "profile"})
@@ -106,10 +107,38 @@ def decode_frame(raw: str | bytes) -> Frame:
         raise ValueError("frame kind is invalid")
     if not isinstance(payload, dict):
         raise ValueError("frame payload is invalid")
-    if kind in _SPECIAL and (stream == CONTROL_STREAM or stream > 1_000_000_000):
+    if kind == "provider_catalog":
+        if stream != CONTROL_STREAM:
+            raise ValueError("invalid catalog stream")
+        _validate_provider_catalog(payload)
+    elif kind in _SPECIAL and (stream == CONTROL_STREAM or stream > 1_000_000_000):
         raise ValueError("invalid operation stream")
     _validate_special(kind, payload)
     return Frame(stream=stream, kind=kind, payload=payload)
+
+
+def _validate_provider_catalog(payload: dict) -> None:
+    """Bound a declaration snapshot. Each document is checked again by the child."""
+    from .provider_data import MAX_CATALOG, MAX_DOCUMENT, MAX_OFFERS
+
+    _exact(payload, frozenset({"offers"}))
+    offers = payload.get("offers")
+    if not isinstance(offers, list) or len(offers) > MAX_OFFERS:
+        raise ValueError("invalid provider catalog")
+    total = 0
+    for item in offers:
+        if not isinstance(item, dict) or set(item) != {"id", "sha256", "document"}:
+            raise ValueError("invalid provider catalog")
+        document = item["document"]
+        if not isinstance(document, str) or len(document.encode("utf-8")) > MAX_DOCUMENT:
+            raise ValueError("invalid provider catalog")
+        _name(item.get("id"), "provider")
+        digest = item.get("sha256")
+        if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ValueError("invalid provider catalog")
+        total += len(document.encode("utf-8"))
+    if total > MAX_CATALOG:
+        raise ValueError("invalid provider catalog")
 
 
 def _validate_special(kind: str, payload: dict) -> None:
