@@ -540,7 +540,44 @@ pub fn python() -> Result<PathBuf> {
             return Ok(std::path::absolute(path)?);
         }
     }
+    // `uv tool install <kotoyose の wheel>` で入れた Kotoyose。環境変数なしで (自動起動でも) 見つける。
+    for dir in uv_tool_dirs() {
+        let path = dir.join("kotoyose").join(bin).join(executable_name);
+        if executable(&path) {
+            return Ok(path);
+        }
+    }
     path_executable(executable_name).ok_or_else(|| anyhow!("runner Python is unavailable"))
+}
+
+/// uv の tool の置き場所の候補 (`uv tool dir` と同じ規則)。`UV_TOOL_DIR` があればそれだけ。
+fn uv_tool_dirs() -> Vec<PathBuf> {
+    if let Some(dir) = env::var_os("UV_TOOL_DIR").filter(|value| !value.is_empty()) {
+        return vec![PathBuf::from(dir)];
+    }
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Some(appdata) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+            // 版によって `%APPDATA%\uv\tools` と `%APPDATA%\uv\data\tools` がある。両方を見る。
+            let uv = PathBuf::from(appdata).join("uv");
+            dirs.push(uv.join("tools"));
+            dirs.push(uv.join("data").join("tools"));
+        }
+    } else {
+        if let Some(data) = env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+            dirs.push(PathBuf::from(data).join("uv").join("tools"));
+        }
+        if let Some(home) = env::var_os("HOME").filter(|value| !value.is_empty()) {
+            dirs.push(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("uv")
+                    .join("tools"),
+            );
+        }
+    }
+    dirs.into_iter().filter(|dir| dir.is_absolute()).collect()
 }
 
 #[cfg(test)]

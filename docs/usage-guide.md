@@ -718,6 +718,8 @@ $env:KOTOYOSE_CHILD_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
 .\child-app\target\release\kotoyose-child-app.exe run
 ```
 
+Python Runner は `KOTOYOSE_CHILD_PYTHON`、有効な venv、`uv tool install` で入れた Kotoyose (`uv tool dir` の `kotoyose`)、PATH の順に探します。wheel を `uv tool install --python 3.13 -c constraints.txt <wheel>` で入れておけば、環境変数なしで exe を起動するだけで動きます (自動起動でも同じです)。
+
 タスクトレイの Kotoyose Child から **設定を開く** を選ぶと、既定のブラウザーが開きます。登録済みなら **状態** に接続先と Runner の情報が表示されます。初回または再登録では、**登録** に host が発行した登録コードと child 名を入力します。
 
 **方針** ではエクスプローラーからコピーした作業フォルダーの絶対パスをそのまま貼り付けられます。adapter、残量確認を許可する provider、MCP の起動定義も編集できます。方針を保存すると、実行中の仕事が終わったあとに host に再接続します。待機時間の変更は接続を維持し、次の Runner から適用されます。既定は 600 秒で、0 秒では仕事の後始末が済み次第、温存 session を解放して Runner が終了します。
