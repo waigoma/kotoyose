@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from typing import Any
 
@@ -18,6 +19,7 @@ from .base import RuntimeResult, RuntimeTurnError
 log = structlog.get_logger()
 _START_ERROR = "Codex app-server startup failed"
 _MCP_MISMATCH = "Codex MCP configuration differs from the child policy"
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 _MCP_FIELDS = {
     "command": None, "args": [], "env": {}, "env_vars": [], "disabled_tools": [], "enabled": True,
 }
@@ -80,9 +82,11 @@ def child_sdk_config(
     `disabled` は、ローカルの config.toml にあって方針に無い MCP の名前。その turn では起動させない。
     """
     mcp, env = _mcp_config(servers)
-    overrides += tuple(f"mcp_servers.{json.dumps(name)}.enabled=false" for name in disabled)
+    # 方針の表 (mcp_servers={...}) の後に置く。前に置くと表の上書きで無効化が消える。
+    # codex の -c はキーの引用符を受け付けない (app-server が応答しなくなる)。素のキーだけを使う。
     overrides += (
         f"mcp_servers={_inline_toml(mcp)}",
+        *(f"mcp_servers.{name}.enabled=false" for name in disabled),
         "features.plugins=false", "features.apps=false", 'model_provider="openai"',
     )
     if launch.bundled:
@@ -166,6 +170,13 @@ async def start_child_sdk(
     expected, _ = _mcp_config(servers)
     extras = _local_extras(effective, expected)
     if extras and not disabled:
+        unsupported = [name for name in extras if not _BARE_KEY.fullmatch(name)]
+        if unsupported:
+            # 素のキーで書けない名前は -c で無効にできない。
+            raise RuntimeTurnError(
+                f"{_MCP_MISMATCH}: local MCP servers that cannot be disabled: {', '.join(unsupported)}",
+                partial_result=RuntimeResult(text="", provider="codex"),
+            )
         raise LocalMcpToDisable(extras)
     if not _matches_mcp_policy(effective, expected):
         raise RuntimeTurnError(_MCP_MISMATCH, partial_result=RuntimeResult(text="", provider="codex"))

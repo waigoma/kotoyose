@@ -541,5 +541,9 @@ async def test_local_codex_mcp_outside_policy_is_disabled_for_the_turn(monkeypat
     await runtime._ensure_thread()
     first.close.assert_awaited_once()
     second.thread_start.assert_awaited_once()
-    assert 'mcp_servers."mine".enabled=false' in configs[1].config_overrides
+    overrides = list(configs[1].config_overrides)
+    # Bare key (codex -c does not accept quoted keys) and after the policy table (which would reset it).
+    assert "mcp_servers.mine.enabled=false" in overrides
+    table = next(i for i, item in enumerate(overrides) if item.startswith("mcp_servers={"))
+    assert overrides.index("mcp_servers.mine.enabled=false") > table
     assert not any('"mine"' in item for item in configs[0].config_overrides)
