@@ -12,7 +12,9 @@ import shutil
 import subprocess
 import sys
 from textwrap import dedent
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 
 from kotoyose.child_client import enroll_child
@@ -96,8 +98,11 @@ async def invoke(binary, env, *args):
 
 
 @asynccontextmanager
-async def running(binary, env, *args):
-    proc = await asyncio.create_subprocess_exec(binary, *(args or ("run",)), env=env, stderr=asyncio.subprocess.PIPE)
+async def running(binary, env, *args, capture_url=False):
+    proc = await asyncio.create_subprocess_exec(
+        binary, *(args if capture_url else args or ("run",)), env=env,
+        stdout=asyncio.subprocess.PIPE if capture_url else None, stderr=asyncio.subprocess.PIPE,
+    )
     lines = []
 
     async def drain():
@@ -136,6 +141,69 @@ def child_turn(config, cwd, conversation):
         name="dev", provider="claude", alias="dev", config=config, preset=config.models["dev"],
         cwd=str(cwd), conversation_key=conversation,
     )
+
+
+async def read_settings_url(proc):
+    url = urlsplit((await asyncio.wait_for(proc.stdout.readline(), 5)).decode().strip())
+    assert url.scheme == "http" and url.hostname == "127.0.0.1"
+    assert url.path == "/" and not url.query and len(url.fragment) == 43
+    return url
+
+
+@pytest.mark.parametrize("program", ["kotoyose-child-app", "kotoyose-child-background"])
+async def test_no_arguments_starts_unregistered_child_on_enrollment_page(binary, child_env, program):
+    home, env = child_env
+    async with running(binary.with_name(program), env, capture_url=True) as (proc, lines):
+        url = await read_settings_url(proc)
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            assert session.status_code == 200
+            assert session.json()["start_page"] == "enrollment"
+            token = session.json()["token"]
+            assert (await client.post("/api/session", headers=origin, json={"code": url.fragment})).status_code == 401
+            status = await client.get("/api/status", headers={"Authorization": f"Bearer {token}"})
+            assert status.json()["link"]["connection"] == "unregistered"
+        assert proc.returncode is None
+        assert not any("Usage:" in line for line in lines)
+        logs = (home / "logs" / "child.log").read_text()
+        assert "child is not enrolled" in logs
+        assert url.fragment not in logs and token not in logs
+        assert not (home / "starts").exists()
+
+
+async def test_second_start_signals_existing_child(binary, host, child_env):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    async with running(binary, env, "run", capture_url=True) as (proc, _):
+        live = await eventually(lambda: host.live_for("dev"))
+        rc, stdout, stderr = await invoke(binary, env)
+        assert rc == 0, stderr
+        assert not stdout
+        first = await read_settings_url(proc)
+        rc, _, stderr = await invoke(binary, env)
+        assert rc == 0, stderr
+        second = await read_settings_url(proc)
+        assert first.netloc == second.netloc and first.fragment != second.fragment
+        assert proc.returncode is None and host.live_for("dev") is live
+
+
+async def test_ui_starts_settings_and_link_for_an_enrolled_child(binary, host, child_env):
+    home, env = child_env
+    await enroll_child(issue(host), home, name="dev")
+    async with running(binary, env, "ui", capture_url=True) as (proc, _):
+        url = await read_settings_url(proc)
+        await eventually(lambda: host.live_for("dev"))
+        async with httpx.AsyncClient(base_url=f"http://{url.netloc}", trust_env=False) as client:
+            page = await client.get("/")
+            assert page.status_code == 200 and "/console.css" in page.text
+            assert "default-src 'none'" in page.headers["Content-Security-Policy"]
+            style = await client.get("/console.css")
+            assert style.status_code == 200 and "--font-ui" in style.text
+            origin = {"Origin": str(client.base_url).rstrip("/")}
+            session = await client.post("/api/session", headers=origin, json={"code": url.fragment})
+            assert session.json()["start_page"] == "status"
+        assert not (home / "starts").exists()
 
 
 async def test_enroll_and_stream_through_on_demand_runner(binary, host, child_env, tmp_path, monkeypatch):

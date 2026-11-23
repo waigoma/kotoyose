@@ -260,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             asyncio.run(serve(args.home, source, sink))
         except (OSError, ValueError, RecursionError) as exc:
-            print(f"runner stopped ({type(exc).__name__})", file=sys.stderr)
+            print(f"runner stopped reason={type(exc).__name__}", file=sys.stderr, flush=True)
             return 1
     return 0
 

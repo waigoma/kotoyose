@@ -42,9 +42,14 @@ pub fn prepare() -> io::Result<()> {
 pub struct Process {
     job: Option<Arc<OwnedHandle>>,
     process: OwnedHandle,
+    pid: u32,
 }
 
 impl Process {
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
     pub async fn stop(&mut self) -> Result<()> {
         tokio::time::timeout(STOP_TIMEOUT, self.stop_job())
             .await
@@ -290,6 +295,7 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
         Process {
             job: Some(Arc::new(job)),
             process,
+            pid: info.dwProcessId,
         },
         Box::new(tokio::fs::File::from_std(input)),
         Box::new(tokio::fs::File::from_std(output)),

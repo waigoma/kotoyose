@@ -540,6 +540,7 @@ async fn desktop_opens_loopback_lazily_and_closes_on_exit() {
                 commands.clone(),
                 inbox,
                 shutdown,
+                crate::desktop::Mode::Tray,
                 move |event| {
                     notify.send(event).unwrap();
                 },
@@ -578,7 +579,7 @@ async fn desktop_opens_loopback_lazily_and_closes_on_exit() {
                 .await
                 .unwrap();
             assert!(result.await.unwrap().is_ok());
-            assert!(!task.await.unwrap());
+            assert!(!task.await.unwrap().unwrap());
             assert!(tokio::net::TcpStream::connect(address).await.is_err());
         })
         .await;

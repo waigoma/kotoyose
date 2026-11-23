@@ -4,129 +4,194 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kotoyose Child</title>
+  <link rel="stylesheet" href="/console.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
-  <header class="top">
-    <div class="shell">
-      <h1>Kotoyose Child</h1>
-      <nav aria-label="設定画面">
-        <button type="button" data-page="status" aria-current="page">状態</button>
-        <button type="button" data-page="enrollment">登録</button>
-        <button type="button" data-page="policy">方針</button>
-        <button type="button" data-page="settings">設定と操作</button>
-      </nav>
-    </div>
-  </header>
-  <main class="shell">
-    <p id="closed" role="alert" hidden>設定画面の接続が終了しました。タスクトレイの「設定を開く」から開き直してください。</p>
-    <section id="status" class="page">
-      <div class="heading">
-        <h2>状態</h2>
-        <button type="button" id="refresh-status">更新</button>
+<body class="child">
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="Kotoyose Child">
+      <div class="sidebar-bar">
+        <div class="brand"><span class="brand-ring" aria-hidden="true"></span>Kotoyose Child</div>
+        <button type="button" class="btn btn-sm nav-toggle" id="menu" aria-expanded="false" aria-controls="child-nav">メニュー</button>
       </div>
-      <dl class="card">
-        <dt>接続</dt><dd id="connection">取得中…</dd>
-        <dt>host のアドレス</dt><dd id="host">—</dd>
-        <dt>child の版</dt><dd id="version">—</dd>
-        <dt>host の版</dt><dd id="host-version">—</dd>
-        <dt>最後のエラー</dt><dd id="last-error">—</dd>
-        <dt>Runner</dt><dd id="runner">—</dd>
-        <dt>Runner のメモリ</dt><dd id="memory">—</dd>
-        <dt>実行中・起動待ちの仕事</dt><dd id="work">—</dd>
-      </dl>
-      <p id="hint" class="note"></p>
-      <p id="status-message" role="status"></p>
-    </section>
-
-    <section id="enrollment" class="page" hidden>
-      <h2>登録</h2>
-      <p class="note">host の管理画面で発行した登録コードを使います。</p>
-      <form id="enroll-form" class="card stack" autocomplete="off">
-        <label>child 名<input id="child-name" type="text" required maxlength="64" spellcheck="false"></label>
-        <label>登録コード<input id="enroll-code" type="password" required spellcheck="false"></label>
-        <div><button class="primary">登録する</button></div>
-      </form>
-      <p id="enroll-message" role="status"></p>
-    </section>
-
-    <section id="policy" class="page" hidden>
-      <div class="heading">
-        <h2>方針</h2>
-        <button type="button" id="reload-policy">読み込み直す</button>
+      <div class="sidebar-drawer" id="child-nav">
+        <nav aria-label="設定画面">
+          <ul class="nav-list">
+            <li><button type="button" class="nav-link" data-page="status" aria-current="page">状態</button></li>
+            <li><button type="button" class="nav-link" data-page="enrollment">登録</button></li>
+            <li><button type="button" class="nav-link" data-page="policy">方針</button></li>
+            <li><button type="button" class="nav-link" data-page="settings">設定と操作</button></li>
+          </ul>
+        </nav>
       </div>
-      <p id="policy-load-error" role="status"></p>
-      <p id="policy-warnings" role="status" class="note"></p>
-      <form id="policy-form" class="stack" autocomplete="off">
-        <fieldset class="card" id="policy-inputs" disabled>
-          <div class="subsection">
-            <h3>作業フォルダー</h3>
-            <p class="note">エクスプローラーからコピーした絶対パスを貼り付けられます。</p>
-            <div id="roots" class="stack"></div>
-            <button type="button" id="add-root">作業フォルダーを追加</button>
-          </div>
-          <div class="subsection">
-            <h3>adapter</h3>
-            <div id="adapters" class="stack"></div>
-          </div>
-          <div class="subsection">
-            <h3>ログイン・残量確認を許可する provider</h3>
-            <p class="note">Windows では公式 CLI でログインしてください。登録した provider の残量を host から確認できます。</p>
-            <div id="logins" class="stack"></div>
-            <button type="button" id="add-login">provider を追加</button>
-          </div>
-          <div class="subsection">
-            <h3>MCP</h3>
-            <div id="mcp" class="stack"></div>
-            <button type="button" id="add-mcp">MCP を追加</button>
-          </div>
-          <div class="subsection">
-            <button class="primary">方針を保存</button>
-            <p class="note">適用中は新しい仕事を停止し、実行中の仕事が終わると host に再接続します。すぐに適用する場合は設定と操作から再起動できます。</p>
-          </div>
-        </fieldset>
-      </form>
-      <p id="policy-message" role="status"></p>
-    </section>
+    </aside>
 
-    <section id="settings" class="page" hidden>
-      <h2>設定と操作</h2>
-      <form id="idle-form" class="card stack" autocomplete="off">
-        <fieldset id="idle-inputs" class="stack" disabled>
-          <label>Runner の待機時間 (秒)<input id="idle" type="number" min="0" max="4294967295" step="1" required></label>
-          <p class="note">既定は 600 秒です。0 秒では仕事の後始末が済み次第、Runner を終了します。</p>
-          <div><button class="primary">待機時間を保存</button></div>
-        </fieldset>
-        <p id="idle-message" role="status"></p>
-      </form>
-      <form id="autostart-form" class="card stack" hidden>
-        <h3>自動起動</h3>
-        <label class="check"><input id="autostart" type="checkbox">Windows へのサインイン時に起動する</label>
-        <p class="note">自動起動を有効にすると、旧 Python 版の KotoyoseChild タスクがあれば削除します。</p>
-        <p id="autostart-message" role="status"></p>
-      </form>
-      <section class="card stack" aria-labelledby="controls-title">
-        <h3 id="controls-title">アプリの操作</h3>
-        <p id="interrupt-hint" class="note">実行中の仕事を確認しています。</p>
-        <div class="actions">
-          <button type="button" id="restart">再起動</button>
-          <button type="button" id="stop">停止</button>
-        </div>
-        <p id="action-message" role="status"></p>
-      </section>
-      <section class="card stack" aria-labelledby="logs-title">
-        <div class="heading">
-          <h3 id="logs-title">最近のログ (最大 100 行)</h3>
-          <div class="actions">
-            <button type="button" id="open-logs">ログフォルダーを開く</button>
-            <button type="button" id="refresh-logs">更新</button>
+    <main class="main">
+      <p id="closed" class="card card-body" role="alert" hidden>設定画面の接続が終了しました。新しい設定 URL で開き直してください。</p>
+      <section id="status" class="page">
+        <header class="page-head">
+          <h1 class="page-title">状態</h1>
+          <button type="button" class="btn btn-sm" id="refresh-status">更新</button>
+        </header>
+        <section class="card card-body form" aria-label="ホスト接続">
+          <div class="status-row">
+            <div class="row-main">
+              <span class="row-title">ホスト接続</span>
+              <span id="host" class="row-sub mono" hidden></span>
+            </div>
+            <span class="row-status"><span id="connection-dot" class="dot" aria-hidden="true"></span><span id="connection">取得中…</span></span>
           </div>
-        </div>
-        <pre id="logs">取得中…</pre>
-        <p id="logs-message" role="status"></p>
+          <p id="last-error" class="exception" hidden><span class="dot negative" aria-hidden="true"></span><span id="error-text"></span></p>
+          <p id="applying-policy" class="hint" hidden>方針を適用中</p>
+        </section>
+
+        <section class="card card-body form" aria-label="Runner">
+          <div class="status-row">
+            <div class="row-main">
+              <span class="row-title">Runner</span>
+              <span class="row-sub">
+                <span id="work" hidden><span id="work-count" class="mono"></span>件の仕事</span>
+                <span id="memory" hidden></span>
+              </span>
+            </div>
+            <span class="row-status"><span id="runner-dot" class="dot" aria-hidden="true"></span><span id="runner">取得中…</span></span>
+          </div>
+        </section>
+
+        <details class="card">
+          <summary class="card-head card-title">バージョン</summary>
+          <dl class="card-body metadata">
+            <dt>child</dt><dd id="version" class="mono">—</dd>
+            <dt id="host-version-label" hidden>host</dt><dd id="host-version" class="mono" hidden></dd>
+          </dl>
+        </details>
+        <p id="status-message" role="status"></p>
       </section>
-    </section>
-  </main>
+
+      <section id="enrollment" class="page" hidden>
+        <header class="page-head">
+          <div>
+            <h1 class="page-title">登録</h1>
+            <p class="page-sub">ホストの管理画面で発行した登録コードを使います。</p>
+          </div>
+        </header>
+        <form id="enroll-form" class="card card-body form" autocomplete="off">
+          <label class="field">
+            <span class="field-label">child 名</span>
+            <input id="child-name" class="input" type="text" required maxlength="64" spellcheck="false">
+          </label>
+          <label class="field">
+            <span class="field-label">登録コード</span>
+            <input id="enroll-code" class="input input-mono" type="password" required spellcheck="false">
+          </label>
+          <div class="form-actions"><button class="btn btn-primary">登録する</button></div>
+          <p id="enroll-message" role="status"></p>
+        </form>
+      </section>
+
+      <section id="policy" class="page" hidden>
+        <header class="page-head">
+          <h1 class="page-title">方針</h1>
+          <button type="button" class="btn btn-sm" id="reload-policy">読み込み直す</button>
+        </header>
+        <p id="policy-load-error" role="status"></p>
+        <p id="policy-warnings" role="status" class="hint"></p>
+        <form id="policy-form" class="form" autocomplete="off">
+          <fieldset class="form" id="policy-inputs" disabled>
+            <section class="card" aria-labelledby="roots-title">
+              <div class="card-head"><h2 class="card-title" id="roots-title">作業フォルダー</h2></div>
+              <div class="card-body form">
+                <div id="roots" class="form"></div>
+                <p class="hint empty-state">作業フォルダーが登録されていません。</p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-root">作業フォルダーを追加</button></div>
+              </div>
+            </section>
+
+            <section class="card" aria-labelledby="adapters-title">
+              <div class="card-head"><h2 class="card-title" id="adapters-title">アダプター</h2></div>
+              <div id="adapters" class="rows"></div>
+              <p class="card-body hint empty-state">利用できるアダプターが見つかりません。</p>
+            </section>
+
+            <details class="card">
+              <summary class="card-head card-title">ログインと残量確認</summary>
+              <div class="card-body form">
+                <p class="hint">Windows では公式 CLI でログインしてください。ここで許可したプロバイダーの残量をホストから確認できます。</p>
+                <div id="logins" class="form"></div>
+                <p class="hint empty-state">許可したプロバイダーはありません。</p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-login">プロバイダーを追加</button></div>
+              </div>
+            </details>
+
+            <details class="card">
+              <summary class="card-head card-title">MCP</summary>
+              <div class="card-body form">
+                <div id="mcp" class="form"></div>
+                <p class="hint empty-state">MCP が登録されていません。</p>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp">MCP を追加</button></div>
+              </div>
+            </details>
+
+            <div class="form-actions">
+              <button class="btn btn-primary">方針を保存</button>
+              <p class="hint">実行中の仕事が終わるとホストに再接続して適用します。</p>
+            </div>
+          </fieldset>
+        </form>
+        <p id="policy-message" role="status"></p>
+      </section>
+
+      <section id="settings" class="page" hidden>
+        <header class="page-head"><h1 class="page-title">設定と操作</h1></header>
+        <form id="idle-form" class="card" autocomplete="off">
+          <div class="card-head"><h2 class="card-title">Runner の待機時間</h2></div>
+          <fieldset id="idle-inputs" class="card-body form" disabled>
+            <label class="field">
+              <span class="field-label">待機時間 (秒)</span>
+              <input id="idle" class="input input-mono" type="number" min="0" max="4294967295" step="1" required>
+            </label>
+            <p class="hint">既定は 600 秒です。0 秒では仕事の後始末が済み次第、Runner を終了します。</p>
+            <div class="form-actions"><button class="btn btn-primary">待機時間を保存</button></div>
+            <p id="idle-message" role="status"></p>
+          </fieldset>
+        </form>
+
+        <details id="autostart-form" class="card" hidden>
+          <summary class="card-head card-title">自動起動</summary>
+          <div class="card-body form">
+            <label class="check"><input id="autostart" type="checkbox">Windows へのサインイン時に起動する</label>
+            <p class="hint">自動起動を有効にすると、旧 Python 版の KotoyoseChild タスクがあれば削除します。</p>
+            <p id="autostart-message" role="status"></p>
+          </div>
+        </details>
+
+        <details class="card">
+          <summary class="card-head card-title">アプリの操作</summary>
+          <div class="card-body form">
+            <p id="interrupt-hint" class="hint"></p>
+            <div class="actions">
+              <button type="button" class="btn" id="restart">再起動</button>
+              <button type="button" class="btn" id="stop">停止</button>
+            </div>
+            <p id="action-message" role="status"></p>
+          </div>
+        </details>
+
+        <details id="log-panel" class="card">
+          <summary class="card-head card-title">最近のログ</summary>
+          <div class="card-body form">
+            <div class="actions">
+              <button type="button" class="btn btn-sm" id="open-logs" hidden>ログフォルダーを開く</button>
+              <button type="button" class="btn btn-sm" id="refresh-logs">更新</button>
+            </div>
+            <p id="logs-empty" class="hint">取得中…</p>
+            <pre id="logs" hidden></pre>
+            <p id="logs-message" role="status"></p>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
 </body>
 </html>

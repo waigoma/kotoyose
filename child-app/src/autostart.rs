@@ -60,7 +60,7 @@ impl Key {
                 null_mut(),
             )
         })
-        .context("自動起動のレジストリを開けません。")?;
+        .context("cannot open autostart registry key")?;
         Ok(Self(handle))
     }
     fn existing() -> Result<Option<Self>> {
@@ -77,7 +77,7 @@ impl Key {
         if code == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
-        check(code).context("自動起動のレジストリを開けません。")?;
+        check(code).context("cannot open autostart registry key")?;
         Ok(Some(Self(handle)))
     }
 }
@@ -104,7 +104,7 @@ pub fn enabled() -> Result<bool> {
     if code == ERROR_FILE_NOT_FOUND {
         return Ok(false);
     }
-    check(code).context("自動起動の設定を読み込めません。")?;
+    check(code).context("cannot read autostart setting")?;
     Ok(length > 2)
 }
 
@@ -112,7 +112,7 @@ fn background_path() -> Result<PathBuf> {
     let path = std::env::current_exe()?.with_file_name(BACKGROUND);
     ensure!(
         path.is_absolute() && path.is_file(),
-        "{BACKGROUND} を同じフォルダーに配置してください。"
+        "{BACKGROUND} must be next to this executable"
     );
     Ok(path)
 }
@@ -124,15 +124,50 @@ fn quoted(path: &Path) -> Vec<u16> {
     wide(value)
 }
 
-pub fn set(enabled: bool) -> Result<String> {
+pub enum Outcome {
+    Disabled,
+    Enabled,
+    EnabledAndMigrated,
+    EnabledWithWarning(anyhow::Error),
+}
+
+impl Outcome {
+    pub fn log(&self) -> String {
+        match self {
+            Self::Disabled => "autostart disabled".into(),
+            Self::Enabled => "autostart enabled".into(),
+            Self::EnabledAndMigrated => {
+                "autostart enabled; legacy KotoyoseChild task removed".into()
+            }
+            Self::EnabledWithWarning(error) => {
+                format!("autostart enabled; legacy task cleanup failed: {error}")
+            }
+        }
+    }
+
+    pub fn ui(&self) -> String {
+        match self {
+            Self::Disabled => "Windows サインイン時の自動起動を無効にしました。".into(),
+            Self::Enabled => "Windows サインイン時の自動起動を有効にしました。".into(),
+            Self::EnabledAndMigrated => {
+                "自動起動を有効にし、旧 Python 版の KotoyoseChild タスクを削除しました。".into()
+            }
+            Self::EnabledWithWarning(error) => {
+                format!("自動起動を有効にしました。旧タスクの削除を確認できません。\n{error}")
+            }
+        }
+    }
+}
+
+pub fn set(enabled: bool) -> Result<Outcome> {
     if !enabled {
         if let Some(key) = Key::existing()? {
             let code = unsafe { RegDeleteValueW(key.0, wide(VALUE).as_ptr()) };
             if code != ERROR_FILE_NOT_FOUND {
-                check(code).context("自動起動の設定を解除できません。")?;
+                check(code).context("cannot remove autostart setting")?;
             }
         }
-        return Ok("Windows サインイン時の自動起動を無効にしました。".into());
+        return Ok(Outcome::Disabled);
     }
 
     enable(write_run, remove_legacy)
@@ -141,16 +176,12 @@ pub fn set(enabled: bool) -> Result<String> {
 fn enable(
     write_run: impl FnOnce() -> Result<()>,
     remove_legacy: impl FnOnce() -> Result<bool>,
-) -> Result<String> {
+) -> Result<Outcome> {
     write_run()?;
     Ok(match remove_legacy() {
-        Ok(true) => {
-            "自動起動を有効にし、旧 Python 版の KotoyoseChild タスクを削除しました。".into()
-        }
-        Ok(false) => "Windows サインイン時の自動起動を有効にしました。".into(),
-        Err(error) => {
-            format!("自動起動を有効にしました。旧タスクの削除を確認できません。{error:#}")
-        }
+        Ok(true) => Outcome::EnabledAndMigrated,
+        Ok(false) => Outcome::Enabled,
+        Err(error) => Outcome::EnabledWithWarning(error),
     })
 }
 
@@ -168,7 +199,7 @@ fn write_run() -> Result<()> {
             (command.len() * size_of::<u16>()) as u32,
         )
     })
-    .context("自動起動を登録できません。")
+    .context("cannot register autostart")
 }
 
 fn remove_legacy() -> Result<bool> {
@@ -176,7 +207,7 @@ fn remove_legacy() -> Result<bool> {
     let size = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     ensure!(
         size > 0 && size < buffer.len(),
-        "Windows のシステムフォルダーを取得できません。"
+        "cannot resolve Windows system directory"
     );
     let path = PathBuf::from(OsString::from_wide(&buffer[..size])).join("schtasks.exe");
     // Enumerating avoids interpreting a localized "task not found" error as absence.
@@ -184,10 +215,10 @@ fn remove_legacy() -> Result<bool> {
         .creation_flags(CREATE_NO_WINDOW)
         .args(["/Query", "/FO", "CSV", "/NH"])
         .output()
-        .context("タスク スケジューラを照会できません。")?;
+        .context("cannot query Task Scheduler")?;
     ensure!(
         query.status.success(),
-        "旧 KotoyoseChild タスクの有無を確認できません。"
+        "could not check for legacy KotoyoseChild task"
     );
     let first_column = format!("\"{LEGACY}\",");
     if !query.stdout.split(|b| *b == b'\n').any(|row| {
@@ -200,10 +231,10 @@ fn remove_legacy() -> Result<bool> {
         .creation_flags(CREATE_NO_WINDOW)
         .args(["/Delete", "/TN", LEGACY, "/F"])
         .output()
-        .context("旧 KotoyoseChild タスクを削除できません。")?;
+        .context("could not remove legacy KotoyoseChild task")?;
     ensure!(
         delete.status.success(),
-        "旧 KotoyoseChild タスクを削除できません。"
+        "could not remove legacy KotoyoseChild task"
     );
     Ok(true)
 }
@@ -236,6 +267,6 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(result.contains("delete failed"));
+        assert!(result.log().contains("delete failed"));
     }
 }

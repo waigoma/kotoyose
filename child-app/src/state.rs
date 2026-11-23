@@ -68,7 +68,7 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
 pub fn write_secret(path: &Path, contents: &[u8]) -> Result<()> {
     write_atomic(path, contents, |temp| {
         if let Err(error) = protect_secret(temp) {
-            tracing::warn!("could not restrict child secret file ACL: {error}");
+            tracing::warn!("child secret file ACL update failed: {}", error.kind());
         }
         Ok(())
     })
@@ -111,7 +111,6 @@ pub fn replace_checked(
     Ok(())
 }
 
-#[cfg(any(windows, test))]
 pub fn revision(path: &Path) -> (String, io::Result<Option<Vec<u8>>>) {
     match fs::read(path) {
         Ok(raw) => (crate::link::fingerprint(&raw), Ok(Some(raw))),
@@ -134,21 +133,17 @@ pub fn revision(path: &Path) -> (String, io::Result<Option<Vec<u8>>>) {
     }
 }
 
-#[cfg(any(windows, test))]
 #[derive(Debug)]
 pub struct Conflict;
 
-#[cfg(any(windows, test))]
 impl std::fmt::Display for Conflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("編集中に設定ファイルが変更されました。読み込み直してください。")
     }
 }
 
-#[cfg(any(windows, test))]
 impl std::error::Error for Conflict {}
 
-#[cfg(any(windows, test))]
 pub fn check_revision(path: &Path, expected: &str) -> Result<()> {
     ensure!(revision(path).0 == expected, Conflict);
     Ok(())
@@ -254,7 +249,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    #[cfg(any(windows, test))]
     pub fn save(&self, home: &Path, expected: &str) -> Result<String> {
         let path = home.join("app.json");
         let contents = serde_json::to_vec_pretty(self)?;
@@ -287,7 +281,6 @@ fn parse_settings(raw: io::Result<Option<Vec<u8>>>) -> Result<Settings> {
     }
 }
 
-#[cfg(any(windows, test))]
 pub fn settings_revision(home: &Path) -> (String, Result<Settings>) {
     let (revision, raw) = revision(&home.join("app.json"));
     (revision, parse_settings(raw))
@@ -422,7 +415,6 @@ impl Policy {
     }
 }
 
-#[cfg(any(windows, test))]
 pub fn available_adapters(python: Option<&Path>) -> Vec<&'static str> {
     let sites = python.map_or_else(Vec::new, site_packages);
     [
@@ -520,18 +512,21 @@ fn executable(path: &Path) -> bool {
     metadata.is_file()
 }
 
-#[cfg(windows)]
+/// installer の配置 (`<版>\\bin\\<exe>` と `<版>\\python\\`) の同梱ランタイム。
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
-    let path = exe.parent()?.parent()?.join(r"python\python.exe");
+    let path = exe.parent()?.parent()?.join(if cfg!(windows) {
+        "python/python.exe"
+    } else {
+        "python/bin/python3"
+    });
     executable(&path).then_some(path)
 }
 
 pub fn python() -> Result<PathBuf> {
-    #[cfg(windows)]
     if let Some(path) = bundled_python(&env::current_exe()?) {
         ensure!(
             path.with_file_name("kotoyose-ready").is_file(),
-            "実行部品を取得してください。kotoyose-child-app.exe repair"
+            "runtime parts are missing; run kotoyose-child-app repair"
         );
         return Ok(path);
     }
@@ -597,6 +592,28 @@ fn uv_tool_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_python_is_resolved_relative_to_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        // installer の配置: <版>/bin/<exe> と <版>/python/。
+        let exe = dir.path().join("bin").join("kotoyose-child-app");
+        let python = if cfg!(windows) {
+            dir.path().join("python").join("python.exe")
+        } else {
+            dir.path().join("python").join("bin").join("python3")
+        };
+        assert_eq!(bundled_python(&exe), None);
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(bundled_python(&exe), None);
+            fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(bundled_python(&exe), Some(python));
+    }
 
     #[test]
     fn idle_defaults_to_ten_minutes_and_accepts_zero() {

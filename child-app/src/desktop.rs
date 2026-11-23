@@ -1,11 +1,31 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use anyhow::Result;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     control::{Connection, Control},
-    enrollment, link, until_stopped, web,
+    enrollment, link, local_log, until_stopped, web,
 };
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    #[cfg(any(windows, test))]
+    Tray,
+    Terminal,
+    Preview,
+}
+
+impl Mode {
+    pub fn request_initial_page(self, home: &Path, commands: &mpsc::Sender<Request>) {
+        if matches!(self, Self::Preview) || enrollment::needed(home) {
+            let _ = commands.try_send(Request::Open);
+        }
+    }
+}
 
 pub enum Action {
     Enroll { name: String, code: String },
@@ -45,10 +65,8 @@ fn report(
         let _ = reply.send(result);
     } else if let Err(error) = result {
         let message = match error {
-            ActionError::Busy => {
-                "実行中の仕事があります。状態を確認して操作し直してください。".into()
-            }
-            ActionError::Unavailable => "アプリを操作できません。".into(),
+            ActionError::Busy => "app is busy".into(),
+            ActionError::Unavailable => "app is unavailable".into(),
             ActionError::Failed(message) => message,
         };
         notify(Notice::Error(message));
@@ -61,17 +79,26 @@ pub async fn run(
     commands: mpsc::Sender<Request>,
     mut inbox: mpsc::Receiver<Request>,
     mut shutdown: watch::Receiver<bool>,
+    mode: Mode,
     notify: impl Fn(Notice),
-) -> bool {
+) -> Result<bool> {
     let mut server = None::<web::Server>;
     loop {
         let (stop, mut stopping) = watch::channel(false);
         let link_task = async {
-            if let Err(error) = crate::run(&home, &mut stopping, Some(&state)).await
-                && link::stop_reason(&error).is_none()
+            let result = crate::run(&home, &mut stopping, &state).await;
+            if let Err(error) = &result
+                && !matches!(state.status().connection, Connection::Stopped)
             {
-                state.connection(&home, Connection::Stopped, Some(link::status_error(&error)));
+                state.connection(&home, Connection::Stopped, Some(link::status_error(error)));
             }
+            if !matches!(mode, Mode::Terminal) && result.is_err() {
+                tracing::warn!(
+                    "connection stopped: {}",
+                    state.status().error.as_deref().unwrap_or("link failed")
+                );
+            }
+            result
         };
         tokio::pin!(link_task);
         let mut link_done = false;
@@ -84,7 +111,10 @@ pub async fn run(
                     server = None;
                     continue;
                 },
-                () = &mut link_task, if !link_done => {
+                result = &mut link_task, if !link_done => {
+                    if matches!(mode, Mode::Terminal) {
+                        result?;
+                    }
                     link_done = true;
                     continue;
                 },
@@ -98,16 +128,20 @@ pub async fn run(
                         {
                             Ok(live) => server = Some(live),
                             Err(error) => {
-                                notify(Notice::Error(format!("設定画面を開けません。{error}")));
+                                notify(Notice::Error(format!(
+                                    "settings open failed: {}",
+                                    error.kind()
+                                )));
                                 continue;
                             }
                         }
                     }
                     match server.as_ref().expect("running settings server").open() {
                         Ok(url) => notify(Notice::Browser(url)),
-                        Err(error) => {
-                            notify(Notice::Error(format!("設定画面を開けません。{error}")))
-                        }
+                        Err(error) => notify(Notice::Error(format!(
+                            "settings open failed: {}",
+                            error.kind()
+                        ))),
                     }
                 }
                 Some(Request::Action {
@@ -129,10 +163,10 @@ pub async fn run(
         let _ = stop.send(true);
         // Poll the link to completion before touching registration or releasing the instance lock.
         if !link_done {
-            link_task.await;
+            let _ = link_task.await;
         }
         let Some((action, reply)) = request else {
-            return false;
+            return Ok(false);
         };
         match action {
             Action::Exit { restart } => {
@@ -149,20 +183,20 @@ pub async fn run(
                 if let Some(live) = server.take() {
                     live.finish().await;
                 }
-                return restart;
+                return Ok(restart);
             }
             Action::Enroll { name, code } => {
                 state.connection(&home, Connection::Trying, None);
                 let result =
                     until_stopped(&mut shutdown, enrollment::attempt(&home, &name, &code)).await;
                 let Some(result) = result else {
-                    return false;
+                    return Ok(false);
                 };
                 report(
                     reply,
                     result
                         .map(|name| format!("{name} を登録しました。"))
-                        .map_err(|(error, _)| ActionError::Failed(format!("{error:#}"))),
+                        .map_err(|(error, _)| ActionError::Failed(local_log::diagnostic(&error))),
                     &notify,
                 );
             }

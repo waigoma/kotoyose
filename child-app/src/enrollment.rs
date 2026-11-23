@@ -91,6 +91,10 @@ fn discard(home: &Path) -> Result<()> {
     }
 }
 
+pub fn needed(home: &Path) -> bool {
+    matches!(home.join("host.json").try_exists(), Ok(false)) && !is_pending(home)
+}
+
 pub fn is_pending(home: &Path) -> bool {
     home.join(PENDING).is_file()
 }

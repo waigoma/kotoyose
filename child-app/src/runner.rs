@@ -1,4 +1,7 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -11,6 +14,7 @@ use tokio::{
 use crate::{
     VERSION,
     frame::{self, Frame, IPC, write_timeout},
+    local_log::{self, Event as LogEvent},
     outbox::Outbox,
     process::{self, Process},
     state,
@@ -37,6 +41,9 @@ pub struct Runner {
     pub deadline: Option<Instant>,
     pub events: mpsc::Receiver<Event>,
     process: Process,
+    pid: u32,
+    log_home: Option<PathBuf>,
+    shutdown_reason: &'static str,
     pub memory: Option<crate::control::MemoryProbe>,
     temp: Option<tempfile::TempDir>,
     reader: JoinHandle<()>,
@@ -89,8 +96,15 @@ impl Runner {
                 }
             }
         });
-        tracing::info!("runner started");
+        let pid = process.id();
+        tracing::info!("runner started pid={pid}");
+        if monitor {
+            local_log::record(home, LogEvent::RunnerStart(pid));
+        }
         Ok(Self {
+            pid,
+            log_home: monitor.then(|| home.to_owned()),
+            shutdown_reason: "idle",
             memory: monitor.then(|| process.memory_probe()),
             phase: Phase::Starting,
             deadline: Some(Instant::now() + START_TIMEOUT),
@@ -116,7 +130,8 @@ impl Runner {
         Ok(())
     }
 
-    pub fn shutdown(&mut self, pipe: &Outbox, now: Instant) -> Result<()> {
+    pub fn shutdown(&mut self, pipe: &Outbox, now: Instant, reason: &'static str) -> Result<()> {
+        self.shutdown_reason = reason;
         self.phase = Phase::Stopping;
         self.deadline = Some(now + SHUTDOWN_TIMEOUT);
         pipe.enable_data(false);
@@ -141,13 +156,32 @@ impl Runner {
         self.process.reap_exited_descendants();
     }
 
-    pub fn close(mut self) -> JoinHandle<()> {
+    pub fn close(mut self, reason: &'static str) -> JoinHandle<()> {
+        let reason = if self.phase == Phase::Stopped && reason != "failure" {
+            self.shutdown_reason
+        } else {
+            reason
+        };
+        let pid = self.pid;
         self.reader.abort();
         self.writer.abort();
         tokio::task::spawn_local(async move {
             match self.process.stop().await {
-                Ok(()) => tracing::info!("runner stopped"),
-                Err(error) => tracing::warn!("runner tree cleanup abandoned: {error:#}"),
+                Ok(()) => {
+                    tracing::info!("runner stopped pid={pid} reason={reason}");
+                    if let Some(home) = &self.log_home {
+                        local_log::record(home, LogEvent::RunnerStop { pid, reason });
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "runner cleanup failed pid={pid}: {}",
+                        local_log::diagnostic(&error)
+                    );
+                    if let Some(home) = &self.log_home {
+                        local_log::record(home, LogEvent::RunnerFailure);
+                    }
+                }
             }
             if let Err(error) = self
                 .temp

@@ -64,6 +64,10 @@ pub fn spawn(python: &Path, home: &Path, temp: &Path) -> Result<(Process, Input,
 }
 
 impl Process {
+    pub fn id(&self) -> u32 {
+        self.child.id().expect("runner process ID before wait")
+    }
+
     fn kill_group(&mut self) {
         if let Some(group) = self.group.take() {
             // The direct child is still owned here, so its group ID cannot be reused.

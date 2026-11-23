@@ -5,19 +5,35 @@ use std::{
     time::Duration,
 };
 
-pub enum Event {
+pub enum Event<'a> {
     Connecting,
     Connected,
-    Reconnecting(Duration),
+    Reconnecting { delay: Duration, reason: &'a str },
     Unregistered,
-    Stopped,
-    RunnerStart,
-    RunnerStop,
+    Stopped(Option<&'a str>),
+    RunnerStart(u32),
+    RunnerStop { pid: u32, reason: &'static str },
     RunnerFailure,
-    #[cfg(any(windows, test))]
     PolicySaved,
-    #[cfg(any(windows, test))]
     IdleSaved,
+}
+
+pub fn diagnostic(error: &anyhow::Error) -> String {
+    if error.is::<crate::link::Rejected>() {
+        return crate::link::status_error(error);
+    }
+    error
+        .chain()
+        .map(|cause| match cause.downcast_ref::<io::Error>() {
+            Some(error) if error.raw_os_error().is_some() => format!(
+                "{} os_error={}",
+                error.kind(),
+                error.raw_os_error().expect("OS error code"),
+            ),
+            _ => cause.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 const LIMIT: u64 = 1024 * 1024;
@@ -66,36 +82,34 @@ fn append(home: &Path, line: &str) -> io::Result<()> {
     open.open(current)?.write_all(line.as_bytes())
 }
 
-pub fn record(home: &Path, event: Event) {
+pub fn record(home: &Path, event: Event<'_>) {
     let text = match event {
-        Event::Connecting => "接続を試行中",
-        Event::Connected => "接続済み",
-        Event::Reconnecting(_) => "接続に失敗しました。再接続を待っています",
-        Event::Unregistered => "登録が必要です",
-        Event::Stopped => "接続停止",
-        Event::RunnerStart => "Runner が起動しました",
-        Event::RunnerStop => "Runner を停止しました",
-        Event::RunnerFailure => "Runner の処理または回収に失敗しました",
-        #[cfg(any(windows, test))]
-        Event::PolicySaved => "方針を保存しました",
-        #[cfg(any(windows, test))]
-        Event::IdleSaved => "Runner の待機時間を保存しました",
+        Event::Connecting => "connecting to host".into(),
+        Event::Connected => "connected to host".into(),
+        Event::Reconnecting { delay, reason } => {
+            format!(
+                "host link: {reason}; retrying in {:.1}s",
+                delay.as_secs_f64()
+            )
+        }
+        Event::Unregistered => "child is not enrolled".into(),
+        Event::Stopped(Some(reason)) => format!("connection stopped: {reason}"),
+        Event::Stopped(None) => "connection stopped".into(),
+        Event::RunnerStart(pid) => format!("runner started pid={pid}"),
+        Event::RunnerStop { pid, reason } => format!("runner stopped pid={pid} reason={reason}"),
+        Event::RunnerFailure => "runner failed".into(),
+        Event::PolicySaved => "policy saved".into(),
+        Event::IdleSaved => "runner idle timeout saved".into(),
     };
     let timestamp = time::OffsetDateTime::now_utc()
         .replace_nanosecond(0)
         .expect("zero nanoseconds");
-    let line = match event {
-        Event::Reconnecting(delay) => {
-            format!("{timestamp} {text} ({:.1} 秒)\n", delay.as_secs_f32())
-        }
-        _ => format!("{timestamp} {text}\n"),
-    };
+    let line = format!("{timestamp} {text}\n");
     if let Err(error) = append(home, &line) {
         tracing::warn!("child log write failed: {}", error.kind());
     }
 }
 
-#[cfg(any(windows, test))]
 pub fn tail(home: &Path) -> io::Result<Vec<String>> {
     use std::{
         collections::VecDeque,

@@ -265,20 +265,17 @@ impl<'a> Mux<'a> {
         Ok(())
     }
 
-    fn close_runner(&mut self) {
+    fn close_runner(&mut self, reason: &'static str) {
         self.pipe.enable_data(false);
         self.pipe.clear_priority();
         self.idle_at = None;
         if let Some(runner) = self.runner.take() {
-            self.closing = Some(runner.close());
-            if self.monitor {
-                local_log::record(self.home, LogEvent::RunnerStop);
-            }
+            self.closing = Some(runner.close(reason));
         }
     }
 
     fn failed(&mut self, error: &anyhow::Error) -> Result<()> {
-        tracing::warn!("runner failure: {error}");
+        tracing::warn!("runner failure: {}", local_log::diagnostic(error));
         if self.monitor {
             local_log::record(self.home, LogEvent::RunnerFailure);
         }
@@ -286,7 +283,7 @@ impl<'a> Mux<'a> {
             .runner
             .as_ref()
             .is_some_and(|runner| matches!(runner.phase, Phase::Stopping | Phase::Stopped));
-        self.close_runner();
+        self.close_runner("failure");
         if !stopping {
             for (id, work) in std::mem::take(&mut self.work) {
                 self.pipe.discard(id);
@@ -318,7 +315,7 @@ impl<'a> Mux<'a> {
                     .as_ref()
                     .is_some_and(|r| r.phase == Phase::Stopped) =>
             {
-                self.close_runner();
+                self.close_runner("link_closed");
                 Ok(())
             }
             Ok(Event::Read(Ok(None))) => Err(anyhow::anyhow!("unexpected runner EOF")),
@@ -359,8 +356,15 @@ impl<'a> Mux<'a> {
         if self.idle_at.is_some_and(|at| now >= at) {
             self.idle_at = None;
             if let Some(runner) = &mut self.runner {
+                let reason = if self.applying_policy {
+                    "policy_changed"
+                } else if self.reload_idle {
+                    "settings_changed"
+                } else {
+                    "idle"
+                };
                 self.reload_idle = false;
-                if let Err(error) = runner.shutdown(&self.pipe, now) {
+                if let Err(error) = runner.shutdown(&self.pipe, now, reason) {
                     self.failed(&error)?;
                 }
             }
@@ -370,12 +374,7 @@ impl<'a> Mux<'a> {
         }
         if self.runner.is_none() && self.closing.is_none() && !self.work.is_empty() {
             match Runner::start(self.home, self.idle_time, &self.pipe, self.monitor) {
-                Ok(runner) => {
-                    self.runner = Some(runner);
-                    if self.monitor {
-                        local_log::record(self.home, LogEvent::RunnerStart);
-                    }
-                }
+                Ok(runner) => self.runner = Some(runner),
                 Err(error) => self.failed(&error)?,
             }
         }
@@ -508,7 +507,7 @@ pub async fn run(
     let uptime = started.elapsed();
     writer.abort();
     drop(source);
-    mux.close_runner();
+    mux.close_runner("link_closed");
     if let Some(closing) = mux.closing
         && let Err(error) = closing.await
     {

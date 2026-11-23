@@ -16,6 +16,7 @@ class Element {
   children = [];
   listeners = new Map();
   attributes = new Map();
+  classList = { toggle() {} };
   hidden = false;
   disabled = false;
   textContent = '';
@@ -38,14 +39,21 @@ function browser(reply) {
     ([, id]) => [id, new Element()]));
   elements.get('closed').hidden = true;
   elements.get('policy-inputs').disabled = true;
-  const policyTab = Object.assign(new Element(), { dataset: { page: 'policy' } });
+  const pageIds = ['status', 'enrollment', 'policy', 'settings'];
+  const pages = pageIds.map((id) => Object.assign(elements.get(id), { id, hidden: id !== 'status' }));
+  const tabs = pageIds.map((page) => Object.assign(new Element(), { dataset: { page } }));
+  const select = (page) => tabs.find((tab) => tab.dataset.page === page).listeners.get('click')();
   const intervals = new Map();
   const requests = [];
   const location = { hash: '#open-code', pathname: '/' };
   const document = new Element();
   document.visibilityState = 'visible';
   document.getElementById = (id) => elements.get(id);
-  document.querySelectorAll = (selector) => selector === 'nav button' ? [policyTab] : [];
+  document.querySelectorAll = (selector) => {
+    if (selector === 'nav button') return tabs;
+    if (selector === '.page') return pages;
+    return [];
+  };
   let timerId = 0;
 
   runInNewContext(script, {
@@ -73,7 +81,8 @@ function browser(reply) {
 
   return {
     elements, intervals, location, requests,
-    showPolicy: () => policyTab.listeners.get('click')(),
+    showPolicy: () => select('policy'),
+    showSettings: () => select('settings'),
     visibility: (value) => {
       document.visibilityState = value;
       document.listeners.get('visibilitychange')();
@@ -151,4 +160,33 @@ test('a broken policy shows its error and allows a fresh save using its revision
   });
   assert.equal(ui.elements.get('policy-load-error').textContent, '');
   assert.equal(ui.elements.get('policy-warnings').textContent, 'Drive root warning');
+});
+
+
+test('the enrollment tab opens first and log text is displayed verbatim', async () => {
+  const line = '2026-11-23 0:00:00 +00:00:00 connection stopped: child revoked';
+  const ui = browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token', start_page: 'enrollment' }];
+    if (path === '/api/status') return [200, {
+      ...status,
+      link: { ...status.link, connection: 'stopped', error: 'child revoked' },
+    }];
+    if (path === '/api/settings') return [200, { revision: 'test', autostart: null }];
+    assert.equal(path, '/api/logs');
+    return [200, [line]];
+  });
+  await flush();
+  assert.equal(ui.elements.get('enrollment').hidden, false);
+  assert.equal(ui.elements.get('status').hidden, true);
+  assert.equal(ui.elements.get('connection').textContent, '接続停止');
+  assert.equal(ui.elements.get('error-text').textContent, 'child revoked');
+
+  ui.showSettings();
+  await flush();
+  assert.equal(ui.requests.some(({ path }) => path === '/api/logs'), false);
+  const logPanel = ui.elements.get('log-panel');
+  logPanel.open = true;
+  logPanel.listeners.get('toggle')({ currentTarget: logPanel });
+  await flush();
+  assert.equal(ui.elements.get('logs').textContent, line);
 });

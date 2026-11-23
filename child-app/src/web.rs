@@ -217,6 +217,15 @@ fn router(web: Web) -> Router {
     Router::new()
         .route("/", get(async || Html(include_str!("web/index.html"))))
         .route(
+            "/console.css",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../src/kotoyose/static/console/console.css"),
+                )
+            }),
+        )
+        .route(
             "/style.css",
             get(async || {
                 (
@@ -412,11 +421,16 @@ async fn exchange_session(
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNAUTHORIZED,
-                "設定画面を開くコードが無効です。タスクトレイから開き直してください。",
+                "設定画面を開くコードが無効です。新しい URL で開き直してください。",
             )
         })?;
     web.activity.send_replace(now);
-    Ok(Json(json!({ "token": token })))
+    let start_page = if crate::enrollment::needed(&web.home) {
+        "enrollment"
+    } else {
+        "status"
+    };
+    Ok(Json(json!({ "token": token, "start_page": start_page })))
 }
 
 async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
@@ -506,6 +520,7 @@ async fn settings(State(web): State<Web>) -> Result<Json<serde_json::Value>, Api
             "settings_error": settings.err().map(|_| "app.json を読み込めません。待機時間を入力して保存し直してください。"),
             "autostart": autostart,
             "autostart_error": autostart_error,
+            "can_open_logs": cfg!(windows),
         }))
     })
     .await
@@ -648,7 +663,7 @@ async fn autostart(Input(setting): Input<Autostart>) -> Result<Json<serde_json::
             .await
             .map_err(|_| ApiError::internal("自動起動を変更できません。"))?
             .map_err(|error| ApiError::internal(format!("{error:#}")))?;
-        Ok(Json(json!({ "message": message })))
+        Ok(Json(json!({ "message": message.ui() })))
     }
     #[cfg(not(windows))]
     {

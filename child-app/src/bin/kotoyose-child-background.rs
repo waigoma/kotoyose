@@ -7,6 +7,5 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
-    eprintln!("kotoyose-child-background is available on Windows");
-    std::process::ExitCode::FAILURE
+    kotoyose_child_app::cli()
 }

@@ -34,8 +34,8 @@ use windows_sys::Win32::{
 use crate::{
     autostart::wide,
     control::{Connection, Control, Status},
-    desktop::{self, Action, Notice, Request},
-    local_log, state,
+    desktop::{self, Action, Mode, Notice, Request},
+    instance, local_log, state,
 };
 
 const TITLE: &str = "Kotoyose Child";
@@ -165,7 +165,7 @@ impl Tray {
             mailbox.post(Event::Menu(selected));
         }));
         let icon = TrayIconBuilder::new()
-            .with_tooltip(format!("{TITLE} · {}", label(Connection::Trying)))
+            .with_tooltip(format!("{TITLE}  {}", label(Connection::Trying)))
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(true)
             .with_icon(symbol(Connection::Trying)?)
@@ -176,7 +176,7 @@ impl Tray {
     fn refresh(&self, state: &Status) -> Result<()> {
         let label = label(state.connection);
         self.status.set_text(format!("状態の表示 ({label})"));
-        self.icon.set_tooltip(Some(format!("{TITLE} · {label}")))?;
+        self.icon.set_tooltip(Some(format!("{TITLE}  {label}")))?;
         self.icon.set_icon(Some(symbol(state.connection)?))?;
         Ok(())
     }
@@ -202,7 +202,7 @@ fn spawn_dialog(show: impl FnOnce() + Send + 'static) {
         .name("kotoyose-dialog".into())
         .spawn(show)
     {
-        tracing::warn!("could not start tray dialog: {error}");
+        tracing::warn!("tray dialog start failed: {}", error.kind());
     }
 }
 
@@ -305,8 +305,7 @@ fn pump(
             )
         };
         if result == WAIT_FAILED {
-            return Err(io::Error::last_os_error())
-                .context("タスクトレイのイベントを受け取れません。");
+            return Err(io::Error::last_os_error()).context("cannot receive tray events");
         }
         if result == WAIT_OBJECT_0 {
             for event in mailbox.try_iter() {
@@ -321,7 +320,9 @@ fn pump(
                             show_error(format!("設定画面を開けません。{problem}"));
                         }
                     }
-                    Event::Notice(Notice::Error(message)) => show_error(message),
+                    Event::Notice(Notice::Error(message)) => {
+                        show_error(format!("操作を完了できません。\n{message}"))
+                    }
                     Event::Menu(Item::Show) => show_status(&state.status()),
                     Event::Menu(Item::Settings) => send(commands, Request::Open),
                     Event::Menu(Item::Logs) => {
@@ -371,13 +372,15 @@ fn pump(
 pub fn run(background: bool) -> Result<()> {
     let _apartment = Apartment::enter();
     let home = state::home()?;
-    state::private_dir(&home).context("状態ディレクトリを作成できません。")?;
-    let lock = state::lock(&home)?.context("Kotoyose Child はすでに起動しています。")?;
+    let Some((instance, listener)) = instance::claim(&home)? else {
+        return Ok(());
+    };
     let (mailbox, receiver) = Mailbox::new()?;
-    let tray = Tray::new(mailbox.clone()).context("タスクトレイを起動できません。")?;
+    let tray = Tray::new(mailbox.clone()).context("cannot start tray")?;
     let status_mailbox = mailbox.clone();
     let state = Arc::new(Control::new(move || status_mailbox.post(Event::Status)));
     let (commands, inbox) = async_mpsc::channel(8);
+    Mode::Tray.request_initial_page(&home, &commands);
     let (stop, stopping) = watch::channel(false);
     let worker = {
         let (home, state, commands, stop, mailbox) = (
@@ -393,7 +396,8 @@ pub fn run(background: bool) -> Result<()> {
                 let _wake = WorkerWake(mailbox.clone());
                 let runtime = crate::runtime()?;
                 let local = tokio::task::LocalSet::new();
-                Ok::<_, anyhow::Error>(runtime.block_on(local.run_until(async move {
+                runtime.block_on(local.run_until(async move {
+                    let _listener = listener.listen(commands.clone())?;
                     if !background {
                         tokio::task::spawn_local(async move {
                             if crate::signal().await.is_ok() {
@@ -401,29 +405,33 @@ pub fn run(background: bool) -> Result<()> {
                             }
                         });
                     }
-                    desktop::run(home, state, commands, inbox, stopping, |notice| {
-                        mailbox.post(Event::Notice(notice))
-                    })
+                    desktop::run(
+                        home,
+                        state,
+                        commands,
+                        inbox,
+                        stopping,
+                        Mode::Tray,
+                        |notice| mailbox.post(Event::Notice(notice)),
+                    )
                     .await
-                })))
+                }))
             })?
     };
     let result = pump(&tray, &home, &state, &commands, &mailbox.signal, receiver);
     let _ = stop.send(true);
     let restart = worker
         .join()
-        .map_err(|_| anyhow::anyhow!("接続処理が異常終了しました。"))??;
+        .map_err(|_| anyhow::anyhow!("link worker panicked"))??;
     drop(tray);
-    drop(lock);
+    drop(instance);
     result?;
     if restart {
         let mut command = Command::new(std::env::current_exe()?);
         if !background {
             command.arg("run");
         }
-        command
-            .spawn()
-            .context("Kotoyose Child を再起動できません。")?;
+        command.spawn().context("app restart failed")?;
     }
     Ok(())
 }

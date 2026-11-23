@@ -9,7 +9,15 @@ const connectionLabels = {
   unregistered: '登録が必要です',
   stopped: '接続停止',
 };
-let activePage = 'status';
+const connectionTones = { connected: 'positive', trying: 'warning', waiting: 'warning', stopped: 'negative' };
+const providers = {
+  claude: ['Anthropic', 'claude'],
+  codex: ['OpenAI', 'openai'],
+  antigravity: ['Google', 'google'],
+  cursor: ['Cursor', 'cursor'],
+  grok: ['xAI', 'xai'],
+};
+let initialPage = 'status';
 let revision;
 let settingsRevision;
 let policyDirty = false;
@@ -71,7 +79,9 @@ async function openSession() {
     return;
   }
   try {
-    ({ token } = await request('session', { code }));
+    const session = await request('session', { code });
+    token = session.token;
+    initialPage = session.start_page;
   } catch (error) {
     disconnected();
     message('status-message', error.message, true);
@@ -80,7 +90,7 @@ async function openSession() {
 
 async function api(path, data) {
   await sessionReady;
-  if (!token) throw new Error('タスクトレイから設定画面を開き直してください。');
+  if (!token) throw new Error('新しい設定 URL で開き直してください。');
   return request(path, data);
 }
 
@@ -96,25 +106,36 @@ async function operate(id, target, task) {
   }
 }
 
+function show(id, value) {
+  byId(id).textContent = value ?? '';
+  byId(id).hidden = value == null;
+}
+
 function renderStatus(result) {
   const link = result.link;
-  const display = {
-    connection: connectionLabels[link.connection] + (link.applying_policy ? ' (方針を適用中)' : ''),
-    host: link.host,
-    version: result.version,
-    'host-version': link.host_version,
-    'last-error': link.error,
-    runner: link.runner ? '起動中' : '停止中',
-    memory: result.runner_bytes === null ? '取得できません' : `${(result.runner_bytes / 1048576).toFixed(1)} MiB`,
-    work: `${link.work} 件`,
-  };
-  for (const [key, value] of Object.entries(display)) byId(key).textContent = value || '—';
-  message('hint', link.runner
-    ? '温存中の session では初期化の待ち時間が短くなります。'
-    : '次の仕事を受けると Runner を起動します。初回の処理は初期化に時間がかかります。');
+  message('connection', connectionLabels[link.connection]);
+  byId('connection-dot').className = `dot ${connectionTones[link.connection] || ''}`;
+  show('host', link.host);
+  byId('last-error').hidden = !link.error;
+  message('error-text', link.error);
+  byId('applying-policy').hidden = !link.applying_policy;
+
+  message('runner', link.runner ? '起動中' : '休止中');
+  byId('runner-dot').className = link.runner ? 'dot positive' : 'dot';
+  byId('work').hidden = !link.work;
+  message('work-count', link.work);
+  const memory = result.runner_bytes == null
+    ? null
+    : `${(result.runner_bytes / 1048576).toFixed(1)} MiB`;
+  byId('memory').className = memory ? 'mono' : '';
+  show('memory', link.runner ? (memory ?? 'メモリを取得できません') : null);
+
+  message('version', result.version);
+  byId('host-version-label').hidden = !link.host_version;
+  show('host-version', link.host_version);
   message('interrupt-hint', link.work
     ? `再起動や停止を行うと、実行中・起動待ちの仕事 ${link.work} 件が中断されます。`
-    : '中断される仕事はありません。');
+    : '');
   return link;
 }
 
@@ -136,27 +157,32 @@ async function confirmInterruption() {
   return window.confirm(`実行中・起動待ちの仕事 ${link.work} 件を中断して続けますか？`) ? true : null;
 }
 
-function field(text, value = '', { password = false, required = false } = {}) {
+function field(text, value = '', { password = false, required = false, mono = false } = {}) {
   const label = document.createElement('label');
+  label.className = 'field';
+  const title = document.createElement('span');
+  title.className = 'field-label';
+  title.textContent = text;
   const input = document.createElement('input');
-  label.textContent = text;
+  input.className = mono ? 'input input-mono' : 'input';
   if (password) input.type = 'password';
   input.value = value;
   input.required = required;
   input.spellcheck = false;
-  label.append(input);
+  label.append(title, input);
   return { label, input };
 }
 
 function button(text, handler) {
   const element = document.createElement('button');
   element.type = 'button';
+  element.className = 'btn btn-sm';
   element.textContent = text;
   element.addEventListener('click', handler);
   return element;
 }
 
-function listRow(container, fields, className = 'row') {
+function listRow(container, fields, className = 'input-row') {
   const row = document.createElement('div');
   row.className = className;
   row.append(...fields, button('削除', () => {
@@ -174,7 +200,7 @@ function addText(container, label, value = '', options = {}) {
 }
 
 function addEnvironment(container, name = '', value = '') {
-  const key = field('変数名', name, { required: true });
+  const key = field('変数名', name, { required: true, mono: true });
   const secret = field('値', value, { password: true });
   const row = listRow(container, [key.label, secret.label]);
   const reveal = button('表示', () => {
@@ -187,17 +213,19 @@ function addEnvironment(container, name = '', value = '') {
 
 function addMcp(name = '', entry = { args: [] }) {
   const card = document.createElement('fieldset');
-  card.className = 'card stack mcp-entry';
+  card.className = 'card card-body mcp-entry';
   const legend = document.createElement('legend');
-  legend.textContent = 'MCP';
+  legend.className = 'row-title';
+  legend.textContent = name || 'MCP';
   const nameField = field('名前', name, { required: true });
+  nameField.input.addEventListener('input', () => { legend.textContent = nameField.input.value || 'MCP'; });
   nameField.input.pattern = String.raw`[A-Za-z0-9_.\-]{1,64}`;
   nameField.input.title = '半角英数字、_、.、- を使って 1〜64 文字で入力してください。';
-  const command = field('コマンド', entry.command, { required: true });
+  const command = field('コマンド', entry.command, { required: true, mono: true });
   const description = field('説明', entry.description || '');
   const args = document.createElement('div');
   const env = document.createElement('div');
-  args.className = env.className = 'stack';
+  args.className = env.className = 'form';
   for (const arg of entry.args || []) addText(args, '引数', arg);
   for (const [key, value] of Object.entries(entry.env || {})) addEnvironment(env, key, value);
   const addArg = button('引数を追加', () => {
@@ -208,8 +236,11 @@ function addMcp(name = '', entry = { args: [] }) {
     addEnvironment(env).focus();
     policyDirty = true;
   });
-  card.append(legend, nameField.label, description.label, command.label, args, addArg, env, addEnv);
-  listRow(byId('mcp'), [card], 'stack');
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.append(addArg, addEnv);
+  card.append(legend, nameField.label, description.label, command.label, args, env, actions);
+  listRow(byId('mcp'), [card], 'mcp-item');
   card.readEntry = () => {
     const variables = Object.create(null);
     for (const row of env.children) {
@@ -226,6 +257,56 @@ function addMcp(name = '', entry = { args: [] }) {
     }];
   };
   return nameField.input;
+}
+
+function updateProviderMark(mark, provider) {
+  const [company, tone] = Object.hasOwn(providers, provider) ? providers[provider] : [provider, 'other'];
+  mark.className = `provider-mark is-${tone}`;
+  mark.textContent = company.slice(0, 1).toUpperCase() || '?';
+  return company;
+}
+
+function addLogin(name = '') {
+  const control = field('プロバイダー名', name, { required: true });
+  const mark = document.createElement('span');
+  mark.setAttribute('aria-hidden', 'true');
+  const update = () => updateProviderMark(mark, control.input.value.trim());
+  update();
+  control.input.addEventListener('input', update);
+  listRow(byId('logins'), [mark, control.label]);
+  return control.input;
+}
+
+function adapterRow(name, enabled, available) {
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.value = name;
+  checkbox.checked = enabled;
+  const mark = document.createElement('span');
+  mark.setAttribute('aria-hidden', 'true');
+  const company = updateProviderMark(mark, name.split('.')[0]);
+
+  const title = document.createElement('span');
+  title.className = 'row-title';
+  title.textContent = company;
+  const key = document.createElement('span');
+  key.className = 'mono';
+  key.textContent = name;
+  const meta = document.createElement('span');
+  meta.className = 'row-sub';
+  meta.append(key);
+  if (!available) {
+    const exception = document.createElement('span');
+    exception.textContent = 'この環境では未検出';
+    meta.append(exception);
+  }
+  const body = document.createElement('span');
+  body.className = 'row-main';
+  body.append(title, meta);
+  const label = document.createElement('label');
+  label.className = 'row';
+  label.append(mark, body, checkbox);
+  return label;
 }
 
 async function editPolicy(task) {
@@ -250,19 +331,11 @@ async function loadPolicy() {
     const { workspace_roots: roots, adapters, mcp, logins } = result.policy;
     const supported = new Set(result.available_adapters);
     for (const id of ['roots', 'adapters', 'mcp', 'logins']) byId(id).replaceChildren();
-    for (const root of roots) addText(byId('roots'), '絶対パス', root, { required: true });
-    for (const name of logins) addText(byId('logins'), 'provider 名', name, { required: true });
+    for (const root of roots) addText(byId('roots'), '絶対パス', root, { required: true, mono: true });
+    for (const name of logins) addLogin(name);
     for (const name of new Set([...supported, ...adapters])) {
-      const label = document.createElement('label');
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = name;
-      checkbox.checked = adapters.includes(name);
-      label.className = 'check';
-      label.append(checkbox, supported.has(name) ? name : `${name} (現在の環境では未検出)`);
-      byId('adapters').append(label);
+      byId('adapters').append(adapterRow(name, adapters.includes(name), supported.has(name)));
     }
-    if (!byId('adapters').childElementCount) message('adapters', '利用できる adapter が見つかりません。');
     for (const [name, entry] of Object.entries(mcp)) addMcp(name, entry || undefined);
     revision = result.revision;
     policyDirty = false;
@@ -297,6 +370,7 @@ async function loadSettings() {
     byId('autostart-form').hidden = settings.autostart === null && !settings.autostart_error;
     byId('autostart').disabled = settings.autostart === null;
     byId('autostart').checked = settings.autostart === true;
+    byId('open-logs').hidden = !settings.can_open_logs;
     message('autostart-message', settings.autostart_error, Boolean(settings.autostart_error));
   });
 }
@@ -314,27 +388,39 @@ async function editIdle(task) {
 }
 
 async function loadLogs() {
-  message('logs', (await api('logs')).join('\n') || 'ログはまだありません。');
+  const logs = await api('logs');
+  show('logs', logs.length ? logs.join('\n') : null);
+  show('logs-empty', logs.length ? null : 'ログはまだありません。');
 }
 
-for (const tab of document.querySelectorAll('nav button')) {
-  tab.addEventListener('click', () => {
-    if (closed) return;
-    activePage = tab.dataset.page;
-    document.querySelectorAll('.page').forEach((section) => { section.hidden = section.id !== activePage; });
-    document.querySelectorAll('nav button').forEach((item) => {
-      if (item === tab) item.setAttribute('aria-current', 'page');
-      else item.removeAttribute('aria-current');
-    });
-    if (activePage === 'status') operate('status-message', null, refreshStatus);
-    if (activePage === 'policy' && !revision) operate('policy-message', null, loadPolicy);
-    if (activePage === 'settings') {
-      operate('idle-message', null, loadSettings);
-      operate('logs-message', null, loadLogs);
-      operate('action-message', null, refreshStatus);
-    }
-  });
+function showMenu(open) {
+  byId('sidebar').classList.toggle('is-menu-open', open);
+  byId('menu').setAttribute('aria-expanded', String(open));
 }
+
+const tabs = [...document.querySelectorAll('nav button')];
+function selectPage(tab) {
+  if (closed) return;
+  const page = tab.dataset.page;
+  document.querySelectorAll('.page').forEach((section) => { section.hidden = section.id !== page; });
+  for (const item of tabs) {
+    if (item === tab) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
+  showMenu(false);
+  if (page === 'status') operate('status-message', null, refreshStatus);
+  if (page === 'policy' && !revision) operate('policy-message', null, loadPolicy);
+  if (page === 'settings') {
+    operate('idle-message', null, loadSettings);
+    operate('action-message', null, refreshStatus);
+  }
+}
+
+for (const tab of tabs) tab.addEventListener('click', () => selectPage(tab));
+byId('menu').onclick = () => showMenu(byId('menu').getAttribute('aria-expanded') !== 'true');
+byId('log-panel').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open && !closed) operate('logs-message', null, loadLogs);
+});
 
 byId('refresh-status').onclick = (event) => operate('status-message', event.currentTarget, refreshStatus);
 byId('refresh-logs').onclick = (event) => operate('logs-message', event.currentTarget, loadLogs);
@@ -346,12 +432,17 @@ byId('reload-policy').onclick = () => {
 };
 
 byId('policy-form').oninput = () => { policyDirty = true; };
+byId('policy-form').addEventListener('invalid', (event) => {
+  for (let parent = event.target.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS') parent.open = true;
+  }
+}, true);
 byId('add-root').onclick = () => {
-  addText(byId('roots'), '絶対パス', '', { required: true }).focus();
+  addText(byId('roots'), '絶対パス', '', { required: true, mono: true }).focus();
   policyDirty = true;
 };
 byId('add-login').onclick = () => {
-  addText(byId('logins'), 'provider 名', '', { required: true }).focus();
+  addLogin().focus();
   policyDirty = true;
 };
 byId('add-mcp').onclick = () => {
@@ -421,4 +512,7 @@ for (const id of ['restart', 'stop']) {
 
 const sessionReady = openSession();
 document.addEventListener('visibilitychange', updateHeartbeat);
-sessionReady.then(updateHeartbeat);
+sessionReady.then(() => {
+  if (initialPage === 'enrollment') selectPage(tabs.find((tab) => tab.dataset.page === 'enrollment'));
+  updateHeartbeat();
+});

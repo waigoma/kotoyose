@@ -47,7 +47,6 @@ pub struct Control {
 }
 
 impl Control {
-    #[cfg(any(windows, test))]
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             status: Mutex::default(),
@@ -56,24 +55,20 @@ impl Control {
         }
     }
 
-    #[cfg(any(windows, test))]
     pub fn status(&self) -> Status {
         self.status.lock().expect("desktop status").clone()
     }
 
-    #[cfg(any(windows, test))]
     pub fn modify(&self, change: impl FnOnce(&mut Changes)) {
         self.changes.send_modify(change);
     }
 
-    #[cfg(any(windows, test))]
     pub fn update_idle(&self, idle: Duration) {
         self.modify(|changes| {
             changes.idle = Some((changes.idle.map_or(1, |(version, _)| version + 1), idle));
         });
     }
 
-    #[cfg(any(windows, test))]
     pub fn begin_policy_save(self: &Arc<Self>) -> PolicySave {
         self.modify(|changes| changes.saving_policy = true);
         PolicySave {
@@ -94,14 +89,17 @@ impl Control {
         .then(|| crate::state::Host::load(home).ok().map(|host| host.address));
         let mut status = self.status.lock().expect("desktop status");
         status.connection = connection;
-        if let Some(error) = error {
-            status.error = Some(error);
+        if error.is_some() || connection == Connection::Connected {
+            status.error = error;
         }
         status.host_version =
             (connection == Connection::Connected).then(|| crate::VERSION.to_owned());
         if let Some(host) = host {
             status.host = host;
         }
+        let stopped = (connection == Connection::Stopped)
+            .then(|| status.error.clone())
+            .flatten();
         drop(status);
         (self.wake)();
 
@@ -110,7 +108,7 @@ impl Control {
             Connection::Connected => crate::local_log::Event::Connected,
             Connection::Waiting => return,
             Connection::Unregistered => crate::local_log::Event::Unregistered,
-            Connection::Stopped => crate::local_log::Event::Stopped,
+            Connection::Stopped => crate::local_log::Event::Stopped(stopped.as_deref()),
         };
         crate::local_log::record(home, event);
     }
@@ -130,20 +128,17 @@ impl Control {
     }
 }
 
-#[cfg(any(windows, test))]
 pub struct PolicySave {
     control: Arc<Control>,
     committed: bool,
 }
 
-#[cfg(any(windows, test))]
 impl PolicySave {
     pub fn commit(mut self) {
         self.committed = true;
     }
 }
 
-#[cfg(any(windows, test))]
 impl Drop for PolicySave {
     fn drop(&mut self) {
         self.control.modify(|changes| {

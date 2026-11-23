@@ -1,20 +1,18 @@
 #[cfg(windows)]
 mod autostart;
 mod control;
-#[cfg(any(windows, test))]
 mod desktop;
 mod local_log;
 #[cfg(windows)]
 mod parts;
-#[cfg(any(windows, test))]
 mod policy;
 #[cfg(windows)]
 mod tray;
-#[cfg(any(windows, test))]
 mod web;
 
 mod enrollment;
 mod frame;
+mod instance;
 mod link;
 mod outbox;
 mod process;
@@ -24,7 +22,7 @@ mod state;
 
 use std::{ffi::OsString, future::Future, path::Path, time::Duration};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::{sync::watch, time::sleep};
 use tracing_subscriber::{
     filter::{LevelFilter, Targets},
@@ -66,7 +64,8 @@ impl Backoff {
     async fn wait(&mut self, error: &anyhow::Error, stopping: &mut watch::Receiver<bool>) -> bool {
         let delay = self.next(error);
         tracing::warn!(
-            "host link: {error:#}; retrying in {:.1}s",
+            "host link: {}; retrying in {:.1}s",
+            link::status_error(error),
             delay.as_secs_f64()
         );
         until_stopped(stopping, sleep(delay)).await.is_some()
@@ -110,32 +109,24 @@ fn watch_stop() -> watch::Receiver<bool> {
     let (stop, stopping) = watch::channel(false);
     tokio::task::spawn_local(async move {
         if let Err(error) = signal().await {
-            tracing::error!("cannot watch for stop signal: {error}");
+            tracing::error!("cannot watch for stop signal: {}", error.kind());
         }
         let _ = stop.send(true);
     });
     stopping
 }
 
-async fn run(
-    home: &Path,
-    stopping: &mut watch::Receiver<bool>,
-    monitor: Option<&Control>,
-) -> Result<()> {
+async fn run(home: &Path, stopping: &mut watch::Receiver<bool>, monitor: &Control) -> Result<()> {
     process::prepare()?;
-    let mut changes = monitor.map(Control::changes);
+    let mut changes = Some(monitor.changes());
     let mut backoff = Backoff::new();
     loop {
         let applied = control::current(&mut changes);
-        if let Some(monitor) = monitor {
-            if matches!(home.join("host.json").try_exists(), Ok(false))
-                && !enrollment::is_pending(home)
-            {
-                monitor.connection(home, Connection::Unregistered, None);
-                return Ok(());
-            }
-            monitor.connection(home, Connection::Trying, None);
+        if enrollment::needed(home) {
+            monitor.connection(home, Connection::Unregistered, None);
+            return Ok(());
         }
+        monitor.connection(home, Connection::Trying, None);
         let registration = async {
             let idle = state::idle(home).map_err(link::invalid_state)?;
             let python = state::python().ok();
@@ -152,11 +143,9 @@ async fn run(
         let failure = match connected {
             Ok((ws, interval, idle)) => {
                 tracing::info!("connected to host");
-                if let Some(monitor) = monitor {
-                    monitor.connection(home, Connection::Connected, None);
-                }
+                monitor.connection(home, Connection::Connected, None);
                 let ended =
-                    session::run(ws, home, idle, interval, stopping, monitor, applied).await;
+                    session::run(ws, home, idle, interval, stopping, Some(monitor), applied).await;
                 control::current(&mut changes);
                 backoff.session_ended(ended.uptime);
                 if ended.reconnect {
@@ -170,35 +159,31 @@ async fn run(
             }
             Err(error) => error,
         };
+        let reason = link::status_error(&failure);
         if link::stop_reason(&failure).is_some() {
-            if let Some(monitor) = monitor {
-                monitor.connection(
-                    home,
-                    Connection::Stopped,
-                    Some(link::status_error(&failure)),
-                );
-            }
-            return Err(failure);
+            monitor.connection(home, Connection::Stopped, Some(reason.clone()));
+            return Err(anyhow!(reason));
         }
-        if let Some(monitor) = monitor {
-            let reason = link::status_error(&failure);
-            let delay = backoff.next(&failure);
-            tracing::warn!(
-                "host link: {reason}; retrying in {:.1}s",
-                delay.as_secs_f64()
-            );
-            monitor.connection(home, Connection::Waiting, Some(reason));
-            local_log::record(home, local_log::Event::Reconnecting(delay));
-            tokio::select! {
-                waiting = until_stopped(stopping, sleep(delay)) => {
-                    if waiting.is_none() {
-                        return Ok(());
-                    }
+        let delay = backoff.next(&failure);
+        tracing::warn!(
+            "host link: {reason}; retrying in {:.1}s",
+            delay.as_secs_f64()
+        );
+        local_log::record(
+            home,
+            local_log::Event::Reconnecting {
+                delay,
+                reason: &reason,
+            },
+        );
+        monitor.connection(home, Connection::Waiting, Some(reason));
+        tokio::select! {
+            waiting = until_stopped(stopping, sleep(delay)) => {
+                if waiting.is_none() {
+                    return Ok(());
                 }
-                _ = control::changed(&mut changes) => backoff = Backoff::new(),
             }
-        } else if !backoff.wait(&failure, stopping).await {
-            return Ok(());
+            _ = control::changed(&mut changes) => backoff = Backoff::new(),
         }
     }
 }
@@ -206,6 +191,7 @@ async fn run(
 enum Command {
     Enroll { code: String, name: String },
     Run { no_tray: bool },
+    Ui,
     Status,
     Autostart(Autostart),
     Repair,
@@ -217,7 +203,7 @@ enum Autostart {
     Status,
 }
 
-const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | status | autostart on|off|status | repair";
+const USAGE: &str = "Usage: kotoyose-child-app enroll <code> --name <name> | run [--no-tray] | ui | status | autostart on|off|status | repair";
 
 fn arguments(args: &[OsString]) -> Result<Option<Command>> {
     match args {
@@ -229,6 +215,8 @@ fn arguments(args: &[OsString]) -> Result<Option<Command>> {
             println!("kotoyose-child-app {VERSION}");
             Ok(None)
         }
+        [] => Ok(Some(Command::Run { no_tray: false })),
+        [command] if command == "ui" => Ok(Some(Command::Ui)),
         [command] if command == "run" => Ok(Some(Command::Run { no_tray: false })),
         [command, flag] if command == "run" && flag == "--no-tray" => {
             Ok(Some(Command::Run { no_tray: true }))
@@ -265,8 +253,8 @@ async fn entry(command: Command) -> Result<()> {
         #[cfg(windows)]
         {
             match action {
-                Autostart::On => println!("{}", autostart::set(true)?),
-                Autostart::Off => println!("{}", autostart::set(false)?),
+                Autostart::On => println!("{}", autostart::set(true)?.log()),
+                Autostart::Off => println!("{}", autostart::set(false)?.log()),
                 Autostart::Status => {
                     println!("{}", if autostart::enabled()? { "on" } else { "off" })
                 }
@@ -302,6 +290,15 @@ async fn entry(command: Command) -> Result<()> {
         return Ok(());
     }
     let mut stopping = watch_stop();
+    let (code, name) = match command {
+        Command::Run { no_tray } => {
+            let _ = no_tray;
+            return run_terminal(home, stopping, desktop::Mode::Terminal).await;
+        }
+        Command::Ui => return run_terminal(home, stopping, desktop::Mode::Preview).await,
+        Command::Enroll { code, name } => (code, name),
+        Command::Status | Command::Autostart(_) | Command::Repair => unreachable!(),
+    };
     let mut backoff = Backoff::new();
     let _lock = loop {
         let lock = state::private_dir(&home)
@@ -318,19 +315,53 @@ async fn entry(command: Command) -> Result<()> {
             }
         }
     };
-    match command {
-        Command::Run { no_tray } => {
-            let _ = no_tray;
-            run(&home, &mut stopping, None).await
-        }
-        Command::Enroll { code, name } => {
-            if let Some(name) = enrollment::enroll(&home, &name, &code, &mut stopping).await? {
-                println!("enrolled {name}");
-            }
-            Ok(())
-        }
-        Command::Status | Command::Autostart(_) | Command::Repair => unreachable!(),
+    if let Some(name) = enrollment::enroll(&home, &name, &code, &mut stopping).await? {
+        println!("enrolled {name}");
     }
+    Ok(())
+}
+
+async fn run_terminal(
+    home: std::path::PathBuf,
+    shutdown: watch::Receiver<bool>,
+    mode: desktop::Mode,
+) -> Result<()> {
+    use std::{io::Write, sync::Arc};
+    use tokio::sync::mpsc;
+
+    let Some((instance, listener)) = instance::claim(&home)? else {
+        return Ok(());
+    };
+    let state = Arc::new(Control::new(|| {}));
+    let (commands, inbox) = mpsc::channel(8);
+    mode.request_initial_page(&home, &commands);
+    let listener = listener.listen(commands.clone())?;
+    let result = desktop::run(
+        home,
+        state,
+        commands,
+        inbox,
+        shutdown,
+        mode,
+        |notice| match notice {
+            desktop::Notice::Browser(url) => {
+                if let Err(error) = writeln!(std::io::stdout().lock(), "{url}") {
+                    tracing::warn!("settings URL write failed: {}", error.kind());
+                }
+            }
+            desktop::Notice::Error(message) => tracing::warn!("{message}"),
+        },
+    )
+    .await;
+    listener.abort();
+    let _ = listener.await;
+    drop(instance);
+    if result? {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.args(std::env::args_os().skip(1));
+        command.spawn().context("app restart failed")?;
+    }
+    Ok(())
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -364,7 +395,7 @@ fn tracing() {
 pub fn background() -> std::process::ExitCode {
     tracing();
     if let Err(error) = tray::run(true) {
-        tray::error(&format!("{error:#}"));
+        tray::error(&format!("Kotoyose Child を起動できません。\n{error:#}"));
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
@@ -385,7 +416,7 @@ pub fn cli() -> std::process::ExitCode {
         Ok::<(), anyhow::Error>(())
     })();
     if let Err(error) = result {
-        tracing::error!("connection stopped: {error:#}");
+        tracing::error!("connection stopped: {}", local_log::diagnostic(&error));
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
@@ -395,6 +426,25 @@ pub fn cli() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_arguments_selects_the_same_run_mode_as_run() {
+        for args in [vec![], vec![OsString::from("run")]] {
+            assert!(matches!(
+                arguments(&args).unwrap(),
+                Some(Command::Run { no_tray: false })
+            ));
+        }
+    }
+
+    #[test]
+    fn ui_selects_preview_mode_and_rejects_extra_arguments() {
+        assert!(matches!(
+            arguments(&["ui".into()]).unwrap(),
+            Some(Command::Ui)
+        ));
+        assert!(arguments(&["ui".into(), "--no-tray".into()]).is_err());
+    }
 
     #[test]
     fn backoff_doubles_and_caps_for_transport_and_state() {

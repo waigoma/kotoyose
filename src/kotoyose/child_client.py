@@ -385,7 +385,7 @@ async def run_child(
     last_status = ""
 
     def status(text: str) -> None:
-        # 同じ状態を繰り返し出さない。秘密は含めない (例外の型と短い本文だけ)。
+        # Report each transition once. Exception bodies can contain sensitive data.
         nonlocal last_status
         if text != last_status:
             print(text, file=sys.stderr, flush=True)
@@ -412,11 +412,11 @@ async def run_child(
         except ChildRejected as exc:
             if not exc.retryable:
                 raise
-            status(f"host refused the connection: {exc}; retrying")
+            status("host rejected the connection; retrying")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            status(f"cannot reach host: {type(exc).__name__}: {str(exc)[:200]}; retrying")
+            status(f"cannot reach host: {type(exc).__name__}; retrying")
         if stop.is_set():
             return
         try:
